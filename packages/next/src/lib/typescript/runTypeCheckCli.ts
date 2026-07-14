@@ -1,11 +1,36 @@
 import path from 'node:path'
 
 import { CompileError } from '../compile-error'
+import { loadTsConfigOptions } from './loadTsConfig'
 import type { TypeCheckResult } from './runTypeCheck'
 import {
   getTypeScriptConfigurationCli,
   runTypeScriptCli,
 } from './runTypeScriptCli'
+
+/**
+ * Reads the config in this process, because asking `tsc` for it means running
+ * it twice. Only asks `tsc` when we can't tell which files the config extends.
+ */
+async function isIncremental(options: {
+  baseDir: string
+  tsConfigPath: string
+  tscPath: string
+}): Promise<boolean> {
+  try {
+    const { incremental, composite, isUncertain } = loadTsConfigOptions(
+      options.tsConfigPath
+    )
+    if (!isUncertain) {
+      return Boolean(incremental || composite)
+    }
+  } catch {
+    // `tsc` reports errors in the config.
+  }
+
+  const { compilerOptions } = await getTypeScriptConfigurationCli(options)
+  return Boolean(compilerOptions.incremental || compilerOptions.composite)
+}
 
 export async function runTypeCheckCli({
   baseDir,
@@ -24,15 +49,7 @@ export async function runTypeCheckCli({
    */
   onFirstOutput?: () => void
 }): Promise<TypeCheckResult> {
-  const configuration = await getTypeScriptConfigurationCli({
-    baseDir,
-    tsConfigPath,
-    tscPath,
-  })
-  const incremental = Boolean(
-    configuration.compilerOptions.incremental ||
-    configuration.compilerOptions.composite
-  )
+  const incremental = await isIncremental({ baseDir, tsConfigPath, tscPath })
   const args = [
     '--project',
     tsConfigPath,
@@ -44,7 +61,12 @@ export async function runTypeCheckCli({
   ]
 
   if (incremental && cacheDir) {
-    args.push('--tsBuildInfoFile', path.join(cacheDir, '.tsbuildinfo'))
+    args.push(
+      // `--tsBuildInfoFile` is an error without it.
+      '--incremental',
+      '--tsBuildInfoFile',
+      path.join(cacheDir, '.tsbuildinfo')
+    )
   }
 
   const result = await runTypeScriptCli({
