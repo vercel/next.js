@@ -183,6 +183,7 @@ interface ScrollHandlerProps {
  */
 function InnerScrollHandler(props: ScrollHandlerProps) {
   const childrenRef = React.useRef<FragmentInstance>(null)
+  const [, retryScroll] = React.useReducer((count: number) => count + 1, 0)
 
   useLayoutEffect(
     () => {
@@ -322,9 +323,19 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
         }
       )
 
-      if (!didHandleScroll || hashFragment) {
-        // Either nothing scrolled, or a hash is still pending; leave the
-        // hash state for whichever segment handles it.
+      if (!didHandleScroll) {
+        // The Fragment has no client rects yet: its content is behind a
+        // fallback without host nodes or is not hydrated yet. Run this
+        // effect again once the content lays out.
+        const fragment = instance as FragmentInstance
+        const observer = new ResizeObserver(retryScroll)
+        fragment.observeUsing(observer)
+        return () => fragment.unobserveUsing(observer)
+      }
+
+      if (hashFragment) {
+        // A hash is still pending; leave the hash state for whichever
+        // segment handles it.
         return
       }
 
