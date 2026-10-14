@@ -1271,7 +1271,6 @@ type TestHook = Box<dyn FnOnce(&mut ExecuteContext<'_>) + Send>;
 /// Processing a removal after the addition of the same edge is the ordinary case. A removal that
 /// is still processed before its addition (from another queue) records follower debt (see module
 /// docs), so the deferral doesn't change correctness.
-#[derive(Default)]
 pub struct AggregationUpdateQueue {
     jobs: JobQueue<AggregationUpdateJobItem>,
     /// Edge removal jobs, processed after `jobs`, aggregation number updates and balancing.
