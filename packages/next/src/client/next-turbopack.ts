@@ -6,6 +6,7 @@ import '../lib/require-instrumentation-client'
 
 // TODO: Remove use of `any` type.
 import { initialize, version, router, emitter, hydrate } from './'
+import { createTurbopackSetPublicPath } from './turbopack-public-path'
 
 window.next = {
   version,
@@ -18,7 +19,7 @@ window.next = {
 }
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
-;(self as any).__next_set_public_path__ = () => {}
+;(self as any).__next_set_public_path__ = createTurbopackSetPublicPath()
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
 ;(self as any).__webpack_hash__ = ''

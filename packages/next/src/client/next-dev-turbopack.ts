@@ -2,6 +2,7 @@
 import './register-deployment-id-global'
 import { initialize, version, router, emitter } from './'
 import initHMR from './dev/hot-middleware-client'
+import { createTurbopackSetPublicPath } from './turbopack-public-path'
 
 import { pageBootstrap } from './page-bootstrap'
 //@ts-expect-error requires "moduleResolution": "node16" in tsconfig.json and not .ts extension
@@ -19,7 +20,7 @@ window.next = {
 }
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
-;(self as any).__next_set_public_path__ = () => {}
+;(self as any).__next_set_public_path__ = createTurbopackSetPublicPath()
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
 ;(self as any).__webpack_hash__ = ''
