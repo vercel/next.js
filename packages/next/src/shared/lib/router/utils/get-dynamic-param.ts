@@ -21,6 +21,7 @@ import { resolveParamValue } from './resolve-param-value'
 function getParamValue(
   interpolatedParams: Params,
   segmentKey: string,
+  dynamicParamType: DynamicParamTypesShort,
   fallbackRouteParams: OpaqueFallbackRouteParams | null
 ) {
   let value = interpolatedParams[segmentKey]
@@ -33,7 +34,16 @@ function getParamValue(
   } else if (Array.isArray(value)) {
     value = value.map((i) => encodeURIComponent(i))
   } else if (typeof value === 'string') {
-    value = encodeURIComponent(value)
+    const isCatchAll =
+      dynamicParamType === 'c' ||
+      dynamicParamType === 'oc' ||
+      dynamicParamType.startsWith('ci')
+
+    if (isCatchAll && value.includes('/')) {
+      value = value.split('/').map((i) => encodeURIComponent(i))
+    } else {
+      value = encodeURIComponent(value)
+    }
   }
 
   return value
@@ -127,6 +137,7 @@ export function getDynamicParam(
   let value: string | string[] | undefined = getParamValue(
     interpolatedParams,
     segmentKey,
+    dynamicParamType,
     fallbackRouteParams
   )
 
