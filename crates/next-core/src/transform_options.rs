@@ -16,15 +16,18 @@ use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 
 use crate::{mode::NextMode, next_config::NextConfig};
 
+/// Reads the tsconfig of the project and the tsconfigs it extends. `package_map` is the path of
+/// the package map to find the packages of `extends` with, if any.
 async fn get_typescript_options(
     project_path: FileSystemPath,
     tsconfig_path: Option<FileSystemPath>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Option<Vec<(Vc<FileJsonContent>, ResolvedVc<Box<dyn Source>>)>>> {
     if let Some(tsconfig_path) = tsconfig_path {
         let tsconfigs = read_tsconfigs(
             tsconfig_path.read(),
             ResolvedVc::upcast(FileSource::new(tsconfig_path.clone()).to_resolved().await?),
-            node_cjs_resolve_options(None),
+            node_cjs_resolve_options(package_map.clone()),
         )
         .await
         .ok();
@@ -36,7 +39,7 @@ async fn get_typescript_options(
             Some(FindContextFileResult::Found(path, _)) => read_tsconfigs(
                 path.read(),
                 ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?),
-                node_cjs_resolve_options(None),
+                node_cjs_resolve_options(package_map),
             )
             .await
             .ok(),
@@ -61,8 +64,10 @@ struct TsConfigCompilerOptions {
 async fn tsconfig_compiler_options(
     project_path: FileSystemPath,
     tsconfig_path: Option<FileSystemPath>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Vc<TsConfigCompilerOptions>> {
-    let Some(tsconfig) = get_typescript_options(project_path, tsconfig_path).await? else {
+    let Some(tsconfig) = get_typescript_options(project_path, tsconfig_path, package_map).await?
+    else {
         return Ok(TsConfigCompilerOptions::default().cell());
     };
     let bool_option = async |name: &str| {
@@ -95,8 +100,9 @@ async fn tsconfig_compiler_options(
 pub async fn get_typescript_transform_options(
     project_path: FileSystemPath,
     tsconfig_path: Option<FileSystemPath>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Vc<TypescriptTransformOptions>> {
-    let options = tsconfig_compiler_options(project_path, tsconfig_path).await?;
+    let options = tsconfig_compiler_options(project_path, tsconfig_path, package_map).await?;
 
     let ts_transform_options = TypescriptTransformOptions {
         use_define_for_class_fields: options.use_define_for_class_fields.unwrap_or(false),
@@ -112,8 +118,9 @@ pub async fn get_typescript_transform_options(
 pub async fn get_decorators_transform_options(
     project_path: FileSystemPath,
     tsconfig_path: Option<FileSystemPath>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Vc<DecoratorsOptions>> {
-    let options = tsconfig_compiler_options(project_path, tsconfig_path).await?;
+    let options = tsconfig_compiler_options(project_path, tsconfig_path, package_map).await?;
     let experimental_decorators = options.experimental_decorators.unwrap_or(false);
     let emit_decorators_metadata = options.emit_decorator_metadata.unwrap_or(false);
     let use_define_for_class_fields = options.use_define_for_class_fields.unwrap_or(false);
@@ -191,7 +198,11 @@ pub async fn get_jsx_transform_options(
     };
 
     // An explicit `jsxImportSource` in the tsconfig wins over the default.
-    let jsx_import_source = tsconfig_compiler_options(project_path, tsconfig_path)
+    let package_map = next_config
+        .turbopack_package_map(project_path.clone())
+        .owned()
+        .await?;
+    let jsx_import_source = tsconfig_compiler_options(project_path, tsconfig_path, package_map)
         .await?
         .jsx_import_source
         .clone();
@@ -242,7 +253,7 @@ mod tests {
             ) -> anyhow::Result<Vc<TsConfigCompilerOptions>> {
                 let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
                 let project_path = fs.root().owned().await?;
-                Ok(tsconfig_compiler_options(project_path, None))
+                Ok(tsconfig_compiler_options(project_path, None, None))
             }
 
             let options = compiler_options_operation(root)
