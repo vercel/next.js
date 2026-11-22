@@ -50,7 +50,14 @@ const FORKS = {
 // imports, for the app's build to resolve, so there's one copy per app. A trailing
 // `/*` matches any subpath. Contexts and async-context stores join when code first
 // needs them.
-const EXTERNALS = ['react', 'react-server-dom-webpack/*']
+const EXTERNALS = [
+  'react',
+  // Fizz, from the vendored React that App Router loads, which `react` resolves to in
+  // the SSR layer. `react-dom/server` isn't listed: the SSR layer maps it to a separate
+  // compiled copy with its own React (see core/document.ts).
+  'next/dist/server/route-modules/app-page/vendored/ssr/react-dom-server',
+  'react-server-dom-webpack/*',
+]
 
 function bundleName(entry, bundleType) {
   return [entry, ...Object.keys(AXES).map((a) => bundleType[a])].join('.')
