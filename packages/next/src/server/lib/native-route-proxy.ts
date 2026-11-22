@@ -23,7 +23,8 @@ export function proxyNativeRequest(
   req: IncomingMessage,
   res: ServerResponse,
   url: string,
-  target: { port: number; agent: Agent; token: string }
+  target: { port: number; agent: Agent; token: string },
+  route: string
 ): Promise<void> {
   const { headers, hasBody } = prepareNativeRequestHeaders(req)
   // Header overrides can remove Content-Length. Transfer-Encoding is hop-by-hop,
@@ -33,6 +34,8 @@ export function proxyNativeRequest(
     headers['transfer-encoding'] = 'chunked'
   }
   headers['x-next-internal-go-token'] = target.token
+  // A production executable serves every route.go and selects this route.
+  headers['x-next-internal-go-route'] = route
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
       hostname: '127.0.0.1',
