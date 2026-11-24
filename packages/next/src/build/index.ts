@@ -823,6 +823,8 @@ export interface FunctionsConfigManifest {
         has?: Rewrite['has']
         missing?: Rewrite['has']
       }>
+      /** The page is on the native RSC runtime. Router-server hands it to its entry. */
+      nativeRscRuntime?: true
     } & (
       | { runtime?: 'nodejs'; nativeEntry?: never }
       | { runtime: 'go'; nativeEntry: string }
@@ -2750,7 +2752,8 @@ export default async function build(
                 if (
                   typeof staticInfo?.runtime !== 'undefined' ||
                   typeof maxDuration !== 'undefined' ||
-                  typeof preferredRegion !== 'undefined'
+                  typeof preferredRegion !== 'undefined' ||
+                  staticInfo?.nativeRscRuntime
                 ) {
                   const regions = preferredRegion
                     ? typeof preferredRegion === 'string'
@@ -2761,6 +2764,9 @@ export default async function build(
                   functionsConfigManifest.functions[page] = {
                     maxDuration,
                     ...(regions && { regions }),
+                    ...(staticInfo?.nativeRscRuntime && {
+                      nativeRscRuntime: true,
+                    }),
                   }
                 }
 

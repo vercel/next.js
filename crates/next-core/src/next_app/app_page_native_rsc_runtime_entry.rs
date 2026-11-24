@@ -26,8 +26,11 @@ use crate::{
 };
 
 /// Computes the entry for a page on the native RSC runtime (`experimental_nativeRscRuntime =
-/// true`). Unlike [`get_app_page_entry`](super::get_app_page_entry), the entry imports nothing
-/// from App Router: only the renderer's precompiled bundles, the root layout, and the page.
+/// true`). Unlike [`get_app_page_entry`](super::get_app_page_entry), the entry has no App Router
+/// route module or loader tree: it imports the renderer's precompiled bundles, the bridge, the
+/// root layout, and the page. The bundles borrow App Router's vendored React and response helpers
+/// for now. Its `handler` is what the deployment adapter's launcher (and router-server, under
+/// `next start`) calls.
 ///
 /// Only a page directly inside the root layout is supported so far. Any other file structure or
 /// segment export the route uses is a build error, never a fallback to App Router.
@@ -65,13 +68,7 @@ pub async fn get_app_page_native_rsc_runtime_entry(
     };
 
     let mut unsupported: Vec<(FileSystemPath, RcStr)> = Vec::new();
-    if *next_config.enable_native_rsc_runtime().await? {
-        // Nothing serves the page yet.
-        unsupported.push((
-            page_path.clone(),
-            rcstr!("The native RSC runtime isn't implemented yet."),
-        ));
-    } else {
+    if !*next_config.enable_native_rsc_runtime().await? {
         unsupported.push((
             page_path.clone(),
             rcstr!("It requires `experimental.nativeRscRuntime`."),
