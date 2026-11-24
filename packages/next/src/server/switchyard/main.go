@@ -302,6 +302,11 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// sent (pr.In). It runs once per request, before anything goes to Node.
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			fw.rewrite(pr)
+			// Go's proxy also deletes the client's hop-by-hop headers; put
+			// them back too. This runs before the connection metadata below is
+			// set, so a client can't bring back a value of its own for that
+			// header by naming it in Connection.
+			restoreHopHeaders(pr.Out.Header, pr.In.Header)
 			// Connect to Node. Node sees the client's address on the socket it reads the request
 			// from (restoreSwitchyardConnection), so a connection to Node must
 			// only ever carry one client's requests. Each client connection has
