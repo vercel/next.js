@@ -36,6 +36,15 @@ const OUTPUTS = {
       { engine: 'node', mode: 'dev' },
     ],
   },
+  // The bridge: owns HTTP for hosts of the deployment adapter contract, such as
+  // `next start` and Vercel, and calls the renderer interface.
+  bridge: {
+    entries: { bridge: 'entries/bridge.ts' },
+    bundleTypes: [
+      { engine: 'node', mode: 'prod' },
+      { engine: 'node', mode: 'dev' },
+    ],
+  },
 }
 
 // The fork sets, by name, and the axis each varies on. A fork set `<name>` is imported
@@ -44,6 +53,7 @@ const OUTPUTS = {
 // set or a stray fork.
 const FORKS = {
   'engine-config': 'engine',
+  'engine-http': 'engine',
 }
 
 // The reviewed list of a bundle's externals: modules the precompile leaves as
@@ -57,6 +67,11 @@ const EXTERNALS = [
   // compiled copy with its own React (see core/document.ts).
   'next/dist/server/route-modules/app-page/vendored/ssr/react-dom-server',
   'react-server-dom-webpack/*',
+  // App Router's response helpers, for the bridge: its Cache-Control header, and the
+  // Node fork's response streaming and abort signal.
+  'next/dist/server/lib/cache-control',
+  'next/dist/server/pipe-readable',
+  'next/dist/server/web/spec-extension/adapters/next-request',
 ]
 
 function bundleName(entry, bundleType) {
