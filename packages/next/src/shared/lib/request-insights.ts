@@ -1,3 +1,5 @@
+export type RequestInsightKind = 'request' | 'instant-insights' | 'background'
+
 export const REQUEST_INSIGHT_REQUEST_SPAN_TYPE = 'BaseServer.handleRequest'
 export const REQUEST_INSIGHT_PROXY_SPAN_TYPE = 'Middleware.execute'
 
@@ -8,6 +10,7 @@ export const REQUEST_INSIGHT_SOURCES = [
   'image',
   'asset',
   'proxy',
+  'background',
   'unknown',
 ] as const
 
@@ -68,7 +71,7 @@ export type RequestInsightFetch = {
 // It has no source of its own: it is a render, not an incoming request.
 export type RequestInsightRelation =
   | {
-      kind: 'request'
+      kind: Exclude<RequestInsightKind, 'instant-insights'>
       parentRequestId?: undefined
       source: RequestInsightSource
     }

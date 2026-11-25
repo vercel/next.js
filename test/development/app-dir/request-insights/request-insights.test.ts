@@ -215,6 +215,7 @@ describe('request insights', () => {
         )
       ).toEqual(
         expect.arrayContaining([
+          'Router.invokeRender',
           'BaseServer.handleRequest',
           'AppRender.getBodyResult',
         ])
@@ -665,7 +666,9 @@ describe('request insights', () => {
           root?.querySelectorAll<HTMLButtonElement>('.request-insights-row') ??
             []
         ).find(
-          (candidate) => !candidate.textContent?.includes('Instant Insights')
+          (candidate) =>
+            !candidate.textContent?.includes('Instant Insights') &&
+            !candidate.textContent?.includes('Background')
         )
         row?.click()
         return row !== undefined
