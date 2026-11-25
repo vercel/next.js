@@ -1,4 +1,4 @@
-export type RequestInsightKind = 'request' | 'instant-insights'
+export type RequestInsightKind = 'request' | 'instant-insights' | 'background'
 
 export const REQUEST_INSIGHT_REQUEST_SPAN_TYPE = 'BaseServer.handleRequest'
 export const REQUEST_INSIGHT_PROXY_SPAN_TYPE = 'Middleware.execute'
@@ -11,6 +11,7 @@ export const REQUEST_INSIGHT_SOURCES = [
   'asset',
   'proxy',
   'instant-insights',
+  'background',
   'unknown',
 ] as const
 
@@ -71,7 +72,7 @@ export type RequestInsightFetch = {
 // Instant Insights validates another request, so it must name that request.
 export type RequestInsightRelation =
   | {
-      kind: 'request'
+      kind: Exclude<RequestInsightKind, 'instant-insights'>
       parentRequestId?: undefined
     }
   | { kind: 'instant-insights'; parentRequestId: string }
