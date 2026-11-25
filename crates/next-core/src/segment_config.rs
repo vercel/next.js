@@ -119,6 +119,8 @@ pub struct NextSegmentConfig {
     /// Whether these exports are defined in the source file.
     pub generate_image_metadata: bool,
     pub generate_sitemaps: bool,
+    /// The `metadata`, `generateMetadata`, `viewport`, or `generateViewport` export.
+    pub has_metadata: bool,
     #[turbo_tasks(unsafe_ignore)]
     #[bincode(with_serde)]
     pub generate_static_params: Option<Span>,
@@ -172,6 +174,7 @@ impl NextSegmentConfig {
             unstable_allow_dynamic: _,
             generate_image_metadata: _,
             generate_sitemaps: _,
+            has_metadata: _,
             generate_static_params: _,
         } = self;
         *dynamic = dynamic.or(parent.dynamic);
@@ -225,6 +228,7 @@ impl NextSegmentConfig {
             unstable_allow_dynamic: _,
             generate_image_metadata: _,
             generate_sitemaps: _,
+            has_metadata: _,
             generate_static_params: _,
         } = self;
         // Carry the leaf page's RSC classification up through its loader-tree branch. Unlike route
@@ -1232,6 +1236,9 @@ async fn parse_config_value(
         }
         "ensureStatic" => {
             config.ensure_static = Some(span);
+        }
+        "metadata" | "generateMetadata" | "viewport" | "generateViewport" => {
+            config.has_metadata = true;
         }
         _ => {}
     }
