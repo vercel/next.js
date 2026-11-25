@@ -13,40 +13,15 @@ related:
 
 Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
 
-You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Enable Request Insights in `next.config.js` and restart `next dev` to start recording requests.
+You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Request Insights is enabled by default in `next dev`. To turn it off, set `experimental.requestInsights` to `false` in `next.config.js` and restart `next dev`.
 
 ## Example
 
 As an example, we'll use the Request Insights panel in Next.js DevTools to diagnose a `/reports` page that takes over three seconds to load.
 
-### Step 1: Enable Request Insights and select the slow request
+### Step 1: Select the slow request in the overlay
 
-Enable Request Insights in `next.config.ts` or `next.config.js`:
-
-```ts filename="next.config.ts" switcher
-import type { NextConfig } from 'next'
-
-const nextConfig: NextConfig = {
-  experimental: {
-    requestInsights: true,
-  },
-}
-
-export default nextConfig
-```
-
-```js filename="next.config.js" switcher
-/** @type {import('next').NextConfig} */
-const nextConfig = {
-  experimental: {
-    requestInsights: true,
-  },
-}
-
-module.exports = nextConfig
-```
-
-Restart `next dev` if it is already running. Suppose `http://localhost:3000/reports` then takes `3.65s` to respond. From the browser alone, you can't tell whether that delay is on-demand route compilation or slow server work in the route itself.
+Suppose `http://localhost:3000/reports` takes `3.65s` to respond in `next dev`. From the browser alone, you can't tell whether that delay is on-demand route compilation or slow server work in the route itself.
 
 Click the Next.js DevTools button in the corner of the browser and select **Request Insights**. The **Requests** list shows completed requests from newest to oldest with their route, type (`Page load`, `RSC`, `API`), duration, and status. Because loading a page can trigger multiple requests, use these columns to find and select the `3.65s` `/reports` `Page load` row.
 
@@ -64,7 +39,7 @@ Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline,
 
 The trace places each server operation on the request timeline, nested under the parent span that started it. In this example, we see:
 
-- Compilation and module loading complete in milliseconds at the start of the request, so cold compilation did not cause the delay.
+- Compiling the route (`compile-path`) and loading its modules complete in milliseconds at the start of the request, so cold compilation did not cause the delay.
 - Fetching `GET /reports` for the page starts alongside metadata generation and finishes in `120ms`.
 - `ResolveMetadata.generateMetadata` spans `3.54s` of the `3.65s` request, and almost the entire bar is filled by a `3.53s` `GET /metadata` fetch (`cache: skip` in the **Fetches** table).
 
@@ -140,10 +115,13 @@ next experimental-request-insights list --sort start
 ```
 
 ```txt filename="Terminal"
-Showing 1 of 1 retained requests (most recent, by start time).
+Showing 2 of 2 retained requests (most recent, by start time).
+Background · start-dev-server 1.42 s ok
+  kind background id 00000000 page 00000000
+  timeline +0 ms to +1.42 s
 /reports 3.65 s ok
   kind request id UCnuZCvP page UCnuZCvP
-  timeline +0 ms to +3.65 s
+  timeline +1.80 s to +5.45 s
   fetch 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
   fetch 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
 ```
@@ -159,6 +137,8 @@ next experimental-request-insights get UCnuZCvP
   request UCnuZCvPiW3e3fY9LzIAb
   page UCnuZCvPiW3e3fY9LzIAb
   Spans (relative to request start):
+    +0 ms 42 ms compile-path
+      span 0000000000000009 parent 0000000000000001
     ...
     +102 ms 3.55 s render route (app) /reports
       span 0000000000000018 parent 0000000000000015
