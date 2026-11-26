@@ -9,6 +9,8 @@ dist
 /rspack/target
 /test/e2e/swc-plugins-env/plugin/target
 packages/next/wasm/@next
+# The native imports addon's binaries (packages/next-native-imports)
+packages/next/native
 tarballs/
 packages/**/*.tgz
 
