@@ -50,7 +50,10 @@ use crate::{
     next_config::{
         NextConfig, SERVER_CHUNKING_CONFIG_OPTION_NAMES, warn_on_adjusted_chunking_config,
     },
-    next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_server_import_map},
+    next_import_map::{
+        get_next_edge_and_server_fallback_import_map, get_next_server_import_map,
+        get_next_server_resolved_map,
+    },
     next_server::{
         resolve::{ExternalCjsModulesResolvePlugin, ExternalPredicate},
         transforms::{get_next_server_internal_transforms_rules, get_next_server_transforms_rules},
@@ -101,6 +104,13 @@ pub enum ServerContextType {
         app_dir: FileSystemPath,
         ecmascript_client_reference_transition_name: Option<RcStr>,
     },
+    /// Pages on the native RSC runtime (`experimental_nativeRscRuntime = true`): their entry, root
+    /// layout, and page, and everything those import. Compiled like [`ServerContextType::AppRSC`]
+    /// for now, in a layer of its own, so that only these pages can import native code.
+    NativeRscRuntime {
+        app_dir: FileSystemPath,
+        ecmascript_client_reference_transition_name: Option<RcStr>,
+    },
     Middleware {
         app_dir: Option<FileSystemPath>,
         ecmascript_client_reference_transition_name: Option<RcStr>,
@@ -116,6 +126,7 @@ impl ServerContextType {
         matches!(
             self,
             ServerContextType::AppRSC { .. }
+                | ServerContextType::NativeRscRuntime { .. }
                 | ServerContextType::AppRoute { .. }
                 | ServerContextType::Middleware { .. }
                 | ServerContextType::Instrumentation { .. }
@@ -235,6 +246,7 @@ pub async fn get_server_resolve_options_context(
         }
         ServerContextType::AppSSR { .. }
         | ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. } => {
             vec![
                 ResolvedVc::upcast(next_node_shared_runtime_plugin),
@@ -259,6 +271,11 @@ pub async fn get_server_resolve_options_context(
         custom_conditions,
         import_map: Some(next_server_import_map),
         fallback_import_map: Some(next_server_fallback_import_map),
+        resolved_map: get_next_server_resolved_map(
+            ty.clone(),
+            *next_config.enable_native_rsc_runtime().await?,
+        )
+        .await?,
         // A request starting with `/` is resolved from the project directory, which is not
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),
@@ -745,6 +762,11 @@ pub async fn get_server_module_options_context(
             }
         }
         ServerContextType::AppRSC {
+            app_dir,
+            ecmascript_client_reference_transition_name,
+            ..
+        }
+        | ServerContextType::NativeRscRuntime {
             app_dir,
             ecmascript_client_reference_transition_name,
             ..
