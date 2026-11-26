@@ -138,6 +138,20 @@ export function isSameRequestInsightFetch(
   )
 }
 
+// Instant Insights names the request it validated; background work has its own source.
+export function getRequestInsightRelation(identity: {
+  parentRequestId?: string
+  source?: RequestInsightSource
+}): RequestInsightRelation {
+  if (identity.parentRequestId) {
+    return {
+      kind: 'instant-insights',
+      parentRequestId: identity.parentRequestId,
+    }
+  }
+  return { kind: identity.source === 'background' ? 'background' : 'request' }
+}
+
 export function getRequestInsightSource(insight: {
   kind?: RequestInsightKind
   source?: RequestInsightSource
