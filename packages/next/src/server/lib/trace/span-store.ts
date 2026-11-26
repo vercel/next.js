@@ -2,6 +2,7 @@ import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local
 import type {
   RequestInsightProxyStatus,
   RequestInsightSource,
+  RequestInsightSpanCategory,
 } from '../../../shared/lib/request-insights'
 
 export type SpanStoreAttributeValue =
@@ -28,6 +29,7 @@ export type SpanStoreEvent = {
 
 export type SpanStoreRecord = {
   name: string
+  category: RequestInsightSpanCategory
   timestamp: number
   startTime?: number
   durationMs?: number
