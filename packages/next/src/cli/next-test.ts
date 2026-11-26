@@ -150,6 +150,7 @@ async function runPlaywright(
       tsconfigPath: nextConfig.typescript.tsconfigPath,
       typedRoutes: Boolean(nextConfig.typedRoutes),
       disableStaticImages: nextConfig.images.disableStaticImages,
+      nativeRscRuntime: Boolean(nextConfig.experimental.nativeRscRuntime),
       hasAppDir: !!appDir,
       hasPagesDir: !!pagesDir,
       appDir: appDir || undefined,

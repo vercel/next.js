@@ -55,6 +55,7 @@ const nextTypegen = async (options: NextTypegenOptions, directory?: string) => {
     tsconfigPath: nextConfig.typescript.tsconfigPath,
     typedRoutes: Boolean(nextConfig.typedRoutes),
     disableStaticImages: nextConfig.images.disableStaticImages,
+    nativeRscRuntime: Boolean(nextConfig.experimental.nativeRscRuntime),
     hasAppDir: !!appDir,
     hasPagesDir: !!pagesDir,
     appDir: appDir || undefined,

@@ -89,6 +89,22 @@ Session owners must cancel compilation and stop module-cache watchers at shutdow
 `GoBuildSession::new` remains available for transient consumers. The application
 integration lives outside this crate.
 
+### Shared libraries
+
+`go_shared_library_from_sources(sources, session, import_path, main_module, main)`
+compiles the package of a source set into a C shared library: a package of the
+application called through a generated `main`. The `main` source, from the caller,
+imports the package as `import_path` and exports the C functions; it lives in a
+generated module, `main_module`, in a temporary directory, joined to the application's
+module by a generated `go.work` (see [src/shared_library.rs](src/shared_library.rs)),
+because cgo runs in the package's directory and can't use an overlay. The project needs
+a `go.mod` and can't have a `go.work`, and `go_module_path` reads its module path with
+`go mod edit -json`. Builds run with `CGO_ENABLED=1` and `-buildmode=c-shared`;
+packages of the application can't use cgo, since C sources aren't tracked. Discovery,
+compilation, input tracking and the result are the same as for executables, with a
+`GoBuildKind` selecting the differences, so publication works the same way, but the
+library has no executable permissions.
+
 ## Source analysis and managed sessions
 
 `go_source_set(boundary, directory, selection, session)` returns a tracked source set.
