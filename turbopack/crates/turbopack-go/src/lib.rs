@@ -9,6 +9,7 @@ mod inputs;
 mod paths;
 mod process;
 mod session;
+mod shared_library;
 mod sources;
 
 use std::{
@@ -47,9 +48,11 @@ pub use crate::{
     exports::{GoExportProblem, GoExportedFunction, GoExports, GoParameter, go_exports},
     paths::{paths_refer_to_same_file, validate_source_path},
     session::{GoSessionPool, GoTarget, GoToolchainOptions},
+    shared_library::go_module_path,
     sources::{
         GoSourceSelection, GoSourceSet, go_bundle_from_sources, go_package_bundle_from_sources,
-        go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
+        go_packages_bundle_from_sources, go_packages_root, go_shared_library_from_sources,
+        go_source_failure, go_source_set,
     },
 };
 use crate::{
@@ -590,6 +593,14 @@ fn module_escape(value: &str) -> String {
 enum GoBuildKind {
     /// Named files forming one `package main`, with generated files added through `-overlay`.
     Executable { generated: BTreeMap<RcStr, RcStr> },
+    /// The package at `import_path`, called through a generated `main` package, the module
+    /// `main_module`, in a generated workspace, built with `-buildmode=c-shared` (see
+    /// `shared_library.rs`).
+    SharedLibrary {
+        import_path: RcStr,
+        main_module: RcStr,
+        main: RcStr,
+    },
 }
 
 /// A `go list` or `go build` command for one kind, with the temporary files it reads.
@@ -610,15 +621,30 @@ impl GoBuildKind {
                 !project.join("go.work").exists(),
                 "Go workspaces are not supported in this release"
             ),
+            Self::SharedLibrary { .. } => {
+                ensure!(
+                    project.join("go.mod").exists(),
+                    "a shared library's package needs a go.mod file"
+                );
+                ensure!(
+                    !project.join("go.work").exists(),
+                    "Go workspaces are not supported in this release"
+                );
+            }
         }
         Ok(())
     }
 
     /// Checks against the project's module path, once its configuration is read.
-    fn check_module(&self, _module: &str) -> Result<()> {
+    fn check_module(&self, module: &str) -> Result<()> {
         match self {
-            Self::Executable { .. } => Ok(()),
+            Self::Executable { .. } => {}
+            Self::SharedLibrary { import_path, .. } => ensure!(
+                import_path == module || import_path.starts_with(&format!("{module}/")),
+                "the Go package {import_path} isn't in the module {module}"
+            ),
         }
+        Ok(())
     }
 
     /// Paths of the files the build adds to the project's inputs, without reading them from
@@ -626,13 +652,16 @@ impl GoBuildKind {
     fn generated_files(&self) -> Vec<RcStr> {
         match self {
             Self::Executable { generated } => generated.keys().cloned().collect(),
+            // The generated package is outside the project.
+            Self::SharedLibrary { .. } => Vec::new(),
         }
     }
 
     /// Generated packages are task input. They aren't observed or compared between listings.
-    fn is_generated(&self, _pkg: &Package) -> bool {
+    fn is_generated(&self, pkg: &Package) -> bool {
         match self {
             Self::Executable { .. } => false,
+            Self::SharedLibrary { main_module, .. } => pkg.import_path == main_module.as_str(),
         }
     }
 
@@ -663,6 +692,20 @@ impl GoBuildKind {
                     _temp: overlay,
                 })
             }
+            Self::SharedLibrary {
+                main_module, main, ..
+            } => {
+                let workspace =
+                    shared_library::workspace(project, &go_context.version, main_module, main)?;
+                let mut command = shared_library::workspace_command(go_context, &workspace);
+                command.arg(subcommand);
+                Ok(Invocation {
+                    command,
+                    directory: workspace.package,
+                    targets: vec![".".to_owned()],
+                    _temp: workspace.temp,
+                })
+            }
         }
     }
 
@@ -691,6 +734,32 @@ impl GoBuildKind {
                 }
                 ensure!(main, "Go inputs must define package main");
             }
+            Self::SharedLibrary { import_path, .. } => {
+                let mut found = false;
+                for pkg in packages {
+                    check_listed(pkg)?;
+                    if pkg.standard || self.is_generated(pkg) {
+                        continue;
+                    }
+                    // Only the generated package may use cgo: C sources aren't tracked as inputs.
+                    ensure!(
+                        pkg.cgo_files.is_empty(),
+                        "cgo isn't supported in imported Go packages yet: {}",
+                        pkg.import_path
+                    );
+                    if pkg.import_path == import_path.as_str() {
+                        ensure!(
+                            pkg.name != "main",
+                            "a main package can't be imported: {import_path}"
+                        );
+                        found = true;
+                    }
+                }
+                ensure!(
+                    found,
+                    "the generated Go package doesn't import {import_path}"
+                );
+            }
         }
         Ok(())
     }
@@ -705,6 +774,11 @@ impl GoBuildKind {
                 format!("program{}", go_context.exe_suffix),
                 &[],
                 Permissions::Executable,
+            ),
+            Self::SharedLibrary { .. } => (
+                "library".to_owned(),
+                &["-buildmode=c-shared"],
+                Permissions::default(),
             ),
         }
     }
@@ -785,19 +859,28 @@ async fn module_configuration(
     if !input.exists() {
         return Ok(Vc::cell(rcstr!("{}")));
     }
-    let mut command = go_context.command(Path::new(project.as_str()));
     go_context
         .cancellation
         .module_configs
         .fetch_add(1, Ordering::Relaxed);
+    Ok(Vc::cell(
+        mod_edit_json(Path::new(project.as_str()), &go_context)
+            .await?
+            .into(),
+    ))
+}
+
+/// `go mod edit -json` for the module in `project`.
+async fn mod_edit_json(project: &Path, go_context: &GoBuildContext) -> Result<String> {
+    let mut command = go_context.command(project);
     command.args(["mod", "edit", "-json"]);
     let report = process::output(command, &go_context.cancellation.token).await?;
     ensure!(
         report.status.success(),
         "{}",
-        diagnostic(&report.stderr, Path::new(project.as_str()))
+        diagnostic(&report.stderr, project)
     );
-    Ok(Vc::cell(String::from_utf8(report.stdout)?.into()))
+    Ok(String::from_utf8(report.stdout)?)
 }
 
 /// Named-file arguments relative to the module root, where Go commands run.

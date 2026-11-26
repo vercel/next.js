@@ -30,7 +30,12 @@ const OUTPUTS = {
   renderer: {
     // Entry name (the first part of each file name) to its source, relative to the
     // source tree.
-    entries: { rsc: 'entries/rsc.ts', ssr: 'entries/ssr.ts' },
+    entries: {
+      rsc: 'entries/rsc.ts',
+      ssr: 'entries/ssr.ts',
+      // What the wrapper of a native import (a Go package) calls.
+      'native-imports': 'entries/native-imports.ts',
+    },
     bundleTypes: [
       { engine: 'node', mode: 'prod' },
       { engine: 'node', mode: 'dev' },
