@@ -1,0 +1,19 @@
+[package]
+name = "next-native-imports"
+version = "0.0.0"
+description = "Loads and calls native libraries imported by pages on the native RSC runtime"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+libloading = "0.8.1"
+serde = { workspace = true }
+serde_json = { workspace = true }

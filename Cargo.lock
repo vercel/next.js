@@ -4443,6 +4443,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "next-native-imports"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "libloading 0.8.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "next-native-imports-napi"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "next-native-imports",
+]
+
+[[package]]
 name = "next-taskless"
 version = "0.0.1"
 dependencies = [
