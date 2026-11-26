@@ -4,6 +4,7 @@
 //! Native Go file inputs. Discovery and compilation run in the original project; Turbo Tasks
 //! records their filesystem dependencies and validates inputs across each external command.
 mod analysis;
+mod exports;
 mod inputs;
 mod paths;
 mod process;
@@ -43,6 +44,7 @@ pub use crate::{
         GoDeclaration, GoDeclarations, GoImport, GoSourcePosition, GoValue, GoValueElement,
         go_declarations,
     },
+    exports::{GoExportProblem, GoExportedFunction, GoExports, GoParameter, go_exports},
     paths::{paths_refer_to_same_file, validate_source_path},
     session::{GoSessionPool, GoTarget, GoToolchainOptions},
     sources::{
