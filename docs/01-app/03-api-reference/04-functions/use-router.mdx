@@ -102,7 +102,7 @@ With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partial
 
 The default, `'auto'`, and `'shell'` options prefetch the route's [App Shell](/docs/app/glossary#app-shell). The `'full'` and `'prefetch'` options also prefetch the per-link stage, including content below [`await prefetch()`](/docs/app/api-reference/functions/prefetch).
 
-The `'navigation'` option also prefetches content deferred with [`await navigation()`](/docs/app/api-reference/functions/navigation), rendered with the user's cookies and headers. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
+The `'navigation'` option also prefetches content deferred with [`await navigation()`](/docs/app/api-reference/functions/navigation). See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
 
 ### `router.back()`
 
@@ -258,8 +258,8 @@ When `cacheComponents` is enabled, the App Router preserves Client Component sta
 
 ## Version History
 
-| Version   | Changes                                                           |
-| --------- | ----------------------------------------------------------------- |
-| `v16.5.0` | `kind` option for `router.prefetch` introduced.                   |
-| `v15.4.0` | Optional `onInvalidate` callback for `router.prefetch` introduced |
-| `v13.0.0` | `useRouter` from `next/navigation` introduced.                    |
+| Version   | Changes                                                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `v16.5.0` | `kind` option for `router.prefetch` introduced, with `'auto'`, `'shell'`, `'full'`, `'prefetch'`, and `'navigation'` values. |
+| `v15.4.0` | Optional `onInvalidate` callback for `router.prefetch` introduced                                                            |
+| `v13.0.0` | `useRouter` from `next/navigation` introduced.                                                                               |
