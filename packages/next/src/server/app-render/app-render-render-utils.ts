@@ -24,13 +24,14 @@ export function runInSequentialTasks<R>(
       '`runInSequentialTasks` should not be called in edge runtime.'
     )
   } else {
-    return new Promise((resolve, reject) => {
+    const abortController = new AbortController()
+    return new Promise<Awaited<R>>((resolve, reject) => {
       const tasks: (() => void)[] = []
-      const abortController = new AbortController()
 
       let result: R
       tasks.push(() => {
         try {
+          expectNoPendingImmediates()
           DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
           result = first()
           // If the first function returns a thenable, suppress unhandled
@@ -52,6 +53,7 @@ export function runInSequentialTasks<R>(
         const fn = rest[i]
         tasks.push(() => {
           try {
+            expectNoPendingImmediates()
             DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
             fn()
           } catch (err) {
@@ -73,6 +75,11 @@ export function runInSequentialTasks<R>(
       })
 
       scheduleSequentialTasks(tasks, abortController.signal)
+    }).catch((err) => {
+      if (abortController.signal.aborted) {
+        expectNoPendingImmediates()
+      }
+      throw err
     })
   }
 }

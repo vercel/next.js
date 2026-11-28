@@ -4,85 +4,35 @@ import {
   bindSnapshot,
   getOrCreateGlobalAsyncLocalStorage,
 } from '../app-render/async-local-storage'
-import { runAsIOForReactIOTracking } from '../app-render/app-render-scheduling/react-io-tracking'
-
-type Execution = {
-  isCapturing: boolean
-  state: ExecutionState
-  queuedImmediates: QueueItem[]
-  queuedAfterImmediates: TaskItem[]
-}
-
-enum ExecutionState {
-  Waiting = 1,
-  Working = 2,
-  Finished = 3,
-  Abandoned = 4,
-}
+import * as FastTasks from '../app-render/fast-tasks/fast-tasks.external'
+import { ArrayQueue, type QueueItem } from '../app-render/fast-tasks/task-queue'
 
 type FastSetImmediateOriginals = {
   setImmediate: typeof globalThis.setImmediate
   clearImmediate: typeof globalThis.clearImmediate
-  nextTick: typeof process.nextTick
 }
 
 const FAST_SET_IMMEDIATE_ORIGINALS_KEY = Symbol.for(
   'next.fast-set-immediate.originals'
 )
 
+type GlobalThisWithState = typeof globalThis & {
+  [FAST_SET_IMMEDIATE_ORIGINALS_KEY]?: FastSetImmediateOriginals
+}
+
 // Re-evaluations in dev should always use the same base/original functions.
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-const originals = ((globalThis as any)[FAST_SET_IMMEDIATE_ORIGINALS_KEY] ??
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ((globalThis as any)[FAST_SET_IMMEDIATE_ORIGINALS_KEY] = {
+const originals = ((globalThis as GlobalThisWithState)[
+  FAST_SET_IMMEDIATE_ORIGINALS_KEY
+] ??
+  ((globalThis as GlobalThisWithState)[FAST_SET_IMMEDIATE_ORIGINALS_KEY] = {
     setImmediate: globalThis.setImmediate,
     clearImmediate: globalThis.clearImmediate,
-    nextTick: process.nextTick,
   })) as FastSetImmediateOriginals
 
 let wasEnabledAtLeastOnce = false
 
-let pendingNextTicks = 0
-
-const currentExecutionStack: Execution[] = []
-
-function getCurrentExecution(): Execution | null {
-  if (currentExecutionStack.length === 0) {
-    return null
-  }
-  return currentExecutionStack[currentExecutionStack.length - 1]
-}
-
-function pushNewExecution() {
-  const execution: Execution = {
-    isCapturing: false,
-    state: ExecutionState.Waiting,
-    queuedImmediates: [],
-    queuedAfterImmediates: [],
-  }
-  currentExecutionStack.push(execution)
-  if (debug) {
-    const len = currentExecutionStack.length
-    debug?.(`execution :: pushed new execution (${len - 1} -> ${len})`)
-  }
-  return execution
-}
-
-function popCurrentExecution() {
-  const prevLen = currentExecutionStack.length
-  currentExecutionStack.pop()
-  if (debug) {
-    debug?.(
-      `execution :: popped execution stack (${prevLen} -> ${currentExecutionStack.length})`
-    )
-  }
-}
-
 const originalSetImmediate = originals.setImmediate
 const originalClearImmediate = originals.clearImmediate
-const originalNextTick = originals.nextTick
 const originalSetImmediatePromisify: (typeof setImmediate)['__promisify__'] =
   typeof originalSetImmediate === 'function'
     ? // @ts-expect-error: the types for `promisify.custom` are strange
@@ -91,13 +41,15 @@ const originalSetImmediatePromisify: (typeof setImmediate)['__promisify__'] =
       // and won't ever enable the patch, so this can be a dummy value
       undefined!
 
+export { originalSetImmediate as unpatchedSetImmediate }
+
 function install() {
   if (process.env.NEXT_RUNTIME === 'edge') {
     // Nothing to patch. The exported functions all error if used in the edge runtime,
     // so we're not going to violate any assumptions by not patching.
     return
   } else {
-    debug?.('installing fast setImmediate patch')
+    debug?.('fast-set-immediate :: installing fast setImmediate patch')
 
     const nodeTimers = require('node:timers') as typeof import('node:timers')
     globalThis.setImmediate = nodeTimers.setImmediate =
@@ -110,8 +62,6 @@ function install() {
       require('node:timers/promises') as typeof import('node:timers/promises')
     nodeTimersPromises.setImmediate =
       patchedSetImmediatePromise as typeof import('node:timers/promises').setImmediate
-
-    process.nextTick = patchedNextTick
   }
 }
 
@@ -183,27 +133,128 @@ export function DANGEROUSLY_runPendingImmediatesAfterCurrentTask() {
       'DANGEROUSLY_runPendingImmediatesAfterCurrentTask cannot be called in the edge runtime'
     )
   } else {
-    const execution = startCapturingImmediates()
-
-    try {
-      scheduleWorkAfterNextTicksAndMicrotasks(execution)
-    } catch (err) {
-      // If this error comes from a bail() call, rethrow it.
-      if (execution.state === ExecutionState.Abandoned) {
-        throw err
-      }
-      // Otherwise, bail out here.
-      bail(
-        execution,
-        new InvariantError(
-          'An unexpected error occurred while starting to capture immediates',
-          {
-            cause: err,
-          }
-        )
-      )
-    }
+    startCapturingImmediates()
   }
+}
+
+const StateTag = Symbol.for('next.fast-set-immediate.StateTag')
+
+type State = {
+  [StateTag]: true
+  isCapturing: boolean
+  queue: ArrayQueue<FastTasks.TaskItem<ImmediateTaskData>>
+}
+
+type ImmediateTaskData = {
+  callback: (...args: any[]) => any
+  args: any[] | null
+  immediateObject: NextImmediate
+}
+
+type TaskHandle = QueueItem<FastTasks.TaskItem<ImmediateTaskData>>
+
+type Scheduler = FastTasks.Scheduler<ImmediateTaskData, State>
+
+function runImmediateCallback(data: ImmediateTaskData) {
+  const { callback, args, immediateObject } = data
+
+  detachFromImmediateTask(immediateObject)
+
+  if (args !== null) {
+    callback.apply(null, args)
+  } else {
+    callback()
+  }
+}
+
+function startCapturingImmediates(): Scheduler {
+  debug?.('fast-set-immediate :: immediate capture was requested')
+
+  const state: State = {
+    [StateTag]: true,
+    isCapturing: false,
+    queue: new ArrayQueue<FastTasks.TaskItem<ImmediateTaskData>>(),
+  }
+
+  const scheduler = FastTasks.startSchedulerInNativeTask(
+    state,
+    getNextTaskForScheduler,
+    onSchedulerEnd,
+    onSchedulerBail
+  )
+
+  wasEnabledAtLeastOnce = true
+  state.isCapturing = true
+
+  return scheduler
+}
+
+function scheduleImmediateTask(
+  scheduler: Scheduler,
+  task: (data: ImmediateTaskData) => void,
+  data: ImmediateTaskData
+): TaskHandle {
+  const { queue } = scheduler.ownerState
+  const taskItem = FastTasks.createTaskItem(task, data)
+  return queue.push(taskItem)
+}
+
+function cancelImmediateTask(
+  scheduler: Scheduler,
+  taskHandle: TaskHandle
+): boolean {
+  const { queue } = scheduler.ownerState
+  return queue.remove(taskHandle)
+}
+
+function getNextTaskForScheduler(
+  state: State
+): FastTasks.TaskItem<ImmediateTaskData> | null {
+  return state.queue.takeNext()
+}
+
+function onSchedulerEnd(state: State): FastTasks.OnEnd {
+  state.isCapturing = false
+  return FastTasks.OnEnd.Finish
+}
+
+function onSchedulerBail(
+  state: State,
+  _currentTask: FastTasks.TaskItem<ImmediateTaskData> | null,
+  _error: unknown
+) {
+  state.isCapturing = false
+
+  for (const queueItem of state.queue.items) {
+    if (queueItem.isCleared) {
+      continue
+    }
+    scheduleQueuedImmediateAsNativeImmediate(queueItem.data.data)
+  }
+  state.queue.clear()
+}
+
+function bail(scheduler: Scheduler, error: Error) {
+  FastTasks.bail(scheduler, error)
+}
+
+function getCurrentScheduler(): Scheduler | null {
+  const scheduler = FastTasks.getCurrentScheduler()
+  if (scheduler === null) {
+    return null
+  }
+  const state = scheduler.ownerState
+  if (
+    !(
+      state &&
+      typeof state === 'object' &&
+      StateTag in state &&
+      state[StateTag]
+    )
+  ) {
+    throw new InvariantError('Unexpected alternative scheduler installed')
+  }
+  return scheduler as Scheduler
 }
 
 /**
@@ -219,52 +270,32 @@ export function expectNoPendingImmediates() {
       'expectNoPendingImmediates cannot be called in the edge runtime'
     )
   } else {
-    debug?.('execution :: asserting that no immediates are pending')
-    const currentExecution = getCurrentExecution()
-    if (currentExecution !== null && currentExecution.isCapturing) {
-      bail(
-        currentExecution,
-        new InvariantError(
-          `Expected all captured immediates to have been executed (state: ${ExecutionState[currentExecution.state]})`
-        )
-      )
-    }
+    FastTasks.expectNoPendingTasks()
   }
 }
 
-export function scheduleAfterFastImmediates(callback: () => void): () => void {
-  if (process.env.NEXT_RUNTIME === 'edge') {
-    throw new InvariantError(
-      'expectNoPendingImmediates cannot be called in the edge runtime'
-    )
-  } else {
-    const currentExecution = getCurrentExecution()
-    if (currentExecution === null) {
-      throw new InvariantError(
-        'Cannot schedule a callback after fast immediates without an execution'
-      )
-    }
+function scheduleQueuedImmediateAsNativeImmediate(
+  immediateTaskData: ImmediateTaskData
+) {
+  const { callback, args, immediateObject } = immediateTaskData
 
-    const callbackWithAsyncContext = bindSnapshot(
-      process.env.NODE_ENV === 'development'
-        ? runAsIOForReactIOTracking.bind(null, callback)
-        : callback
-    )
+  const hasRef = immediateObject[INTERNALS].hasRef
 
-    const taskItem: ActiveTaskItem = {
-      type: ItemType.Task,
-      isCleared: false,
-      callback: callbackWithAsyncContext,
-    }
-    currentExecution.queuedAfterImmediates.push(taskItem)
+  const nativeImmediate =
+    args !== null
+      ? originalSetImmediate(callback, ...args)
+      : originalSetImmediate(callback)
 
-    const cancel = clearTaskItem.bind(null, taskItem)
-
-    return cancel
+  if (!hasRef) {
+    nativeImmediate.unref()
   }
+
+  // Make our fake immediate object proxy all relevant operations
+  // (clearing, ref(), unref(), hasRef()) to the actual native immediate.
+  proxyQueuedImmediateToNativeImmediate(immediateObject, nativeImmediate)
 }
 
-export { originalSetImmediate as unpatchedSetImmediate }
+//========================================================
 
 const immediateAsyncStorage =
   getOrCreateGlobalAsyncLocalStorage<ImmediateTracker>(
@@ -380,552 +411,7 @@ export class ImmediateTracker {
   }
 }
 
-let nextScheduleAttemptId = 0
-
-function getScheduleAttemptId() {
-  const attemptId = nextScheduleAttemptId
-  nextScheduleAttemptId = (nextScheduleAttemptId % Number.MAX_SAFE_INTEGER) + 1
-  return attemptId
-}
-
-/**
- * Execute the next captured immediate once the current task is done.
- *
- * Waits until all nextTicks and microtasks spawned from the current task are done,
- * then executes any immediates that they queued.
- *
- * @param execution The current execution, which must be waiting.
- * @throws {InvariantError} If the execution is not waiting.
- */
-function scheduleWorkAfterNextTicksAndMicrotasks(execution: Execution) {
-  const attemptId = getScheduleAttemptId()
-  debug?.(`scheduler :: scheduling work attempt: ${attemptId}`)
-
-  if (execution.state !== ExecutionState.Waiting) {
-    debug?.(
-      `scheduler :: cannot schedule work attempt (state: ${ExecutionState[execution.state]})`,
-      execution
-    )
-    // TODO(bail): shouldn't this be a bail?
-    throw new InvariantError(
-      `scheduleWorkAfterTicksAndMicrotasks can only be called while waiting (state: ${ExecutionState[execution.state]})`
-    )
-  }
-
-  // We want to execute "fast immediates" after all the nextTicks and microtasks
-  // spawned from the current task are done.
-  // The ordering here is:
-  //
-  // 1. sync code
-  // 2. process.nextTick (scheduled from sync code, or from one of these nextTicks)
-  // 3. microtasks
-  // 4. process.nextTick (scheduled from microtasks, e.g. `queueMicrotask(() => process.nextTick(callback))`)
-  // 5. back to step 3 if a callback from step 4 queued microtasks, until both queues are empty
-  //
-  // We want to run in step 4, once nothing else is left to run before the next task.
-  // However, there might also be other callbacks scheduled to run in that step.
-  // But importantly, they had to be scheduled using a `process.nextTick`, so we can detect them:
-  // - The ones queued behind us are still pending when we run, so `pendingNextTicks > 0`.
-  // - The ones queued ahead of us have already run by then, so `pendingNextTicks` can be back to 0
-  //   even though the microtasks that they queued only run in step 5.
-  //   We detect those when we queue ourselves instead (`hadPendingNextTicks`).
-  // In both cases, we'll just reschedule ourselves in the same way again to let them run first.
-  // (this process can theoretically repeat multiple times, hence the recursion).
-
-  queueMicrotask(() => {
-    // The nextTick queue is FIFO: every nextTick that is pending now will run before our callback below.
-    const hadPendingNextTicks = pendingNextTicks > 0
-
-    // (note that this call won't increment `pendingNextTicks`,
-    // only the patched `process.nextTick` does that, so this won't loop infinitely)
-    originalNextTick(() => {
-      // We're now in a nextTick, which means that we're executing inside `processTicksAndRejections`:
-      // https://github.com/nodejs/node/blob/d546e7fd0bc3cbb4bcc2baae6f3aa44d2e81a413/lib/internal/process/task_queues.js#L84
-      // All the work scheduled here will happen within that `processTicksAndRejections` loop.
-      // Reading the source of `processTicksAndRejections` can help understand the timing here --
-      // All we're really doing is strategically pushing callbacks into the two queues
-      // (nextTicks and microtasks) that that function is currently looping over.
-      debug?.(`scheduler :: running work attempt: ${attemptId}`)
-
-      try {
-        if (
-          execution.state === ExecutionState.Abandoned ||
-          getCurrentExecution() !== execution
-        ) {
-          debug?.(`scheduler :: the execution was abandoned`)
-          // TODO(bail): maybe we don't skip it here,
-          // and let performWork handle it?
-          return
-        }
-        if (hadPendingNextTicks || pendingNextTicks > 0) {
-          // Other nextTicks have been scheduled. Let those and their microtasks run first, then try again --
-          // we're simulating a event loop task, so all nextTicks and microtasks should be exhausted before we execute.
-          debug?.(`scheduler :: yielding to nextTicks and their microtasks`)
-          return scheduleWorkAfterNextTicksAndMicrotasks(execution)
-        }
-
-        // There's no other nextTicks, we're the last one, so we're about to move on to the next task (likely a timer).
-        // Now, we can try and execute any queued immediates.
-        return performWork(execution, attemptId)
-      } catch (err) {
-        // If this error comes from a bail() call, rethrow it.
-
-        // typescript can't tell that the state might've been mutated
-        // and the narrowing from above is no longer valid
-        const executionAfterWork = execution as Execution
-        if (executionAfterWork.state === ExecutionState.Abandoned) {
-          throw err
-        }
-
-        // Otherwise, bail out here (which will trigger an uncaught exception)
-        // Note that we're using the same microtask trick as `safelyRunNextTickCallback`.
-        queueMicrotask(() => {
-          bail(
-            execution,
-            new InvariantError(
-              'An unexpected error occurred while executing immediates',
-              { cause: err }
-            )
-          )
-        })
-      }
-    })
-  })
-}
-
-/** Execute one immediate, and schedule a check for more (in case there's others in the queue) */
-function performWork(execution: Execution, attemptId: number) {
-  if (execution.state === ExecutionState.Abandoned) {
-    // TODO(bail): handle bail / abandoned state
-    return
-  }
-  const label = debug ? `work ${(attemptId + '').padEnd(4)}` : undefined
-
-  debug?.(`${label} :: performing work`)
-
-  if (execution.state !== ExecutionState.Waiting) {
-    throw new InvariantError(
-      `performWork can only be called while waiting (state: ${ExecutionState[execution.state]})`
-    )
-  }
-
-  execution.state = ExecutionState.Working
-  const queueItem = takeNextActiveQueueItem(execution.queuedImmediates)
-  if (queueItem !== null) {
-    debug?.(`${label} :: executing queued immediate`)
-    const { callback, args, immediateObject } = queueItem
-
-    immediateObject[INTERNALS].queueItem = null
-    clearQueueItem(queueItem)
-
-    executeCallback(callback, args)
-
-    // Schedule the loop again in case there's more immediates after this one.
-    // Note that we can't just check if the queue is empty now, because new immediates
-    // might still be scheduled asynchronously, from an upcoming nextTick or microtask.
-    execution.state = ExecutionState.Waiting
-    return scheduleWorkAfterNextTicksAndMicrotasks(execution)
-  }
-
-  // After we've exhausted the current immediate queue, run callbacks
-  // scheduled with `scheduleAfterFastImmediates`.
-  // If one of them schedules more immediates, we'll run them before the next one.
-  const taskItem = takeNextActiveQueueItem(execution.queuedAfterImmediates)
-  if (taskItem !== null) {
-    debug?.(`${label} :: executing queued task`)
-    const { callback } = taskItem
-    clearTaskItem(taskItem)
-
-    execution.state = ExecutionState.Waiting
-
-    const nestedExecution = pushNewExecution()
-    nestedExecution.state = ExecutionState.Working
-    executeCallback(callback, null)
-    // TODO(bail): handle bail / abandoned state
-    // right now, a sync bail caused by the callback will lead to:
-    // 1. uncaughtException (because `executeCallback` rethrows in a microtask)
-    // 2. scheduling work and then skipping it because it's abandoned
-
-    if (nestedExecution.isCapturing) {
-      // If the task started capturing immediates, then it has
-      // scheduled work on the new execution already.
-      debug?.(
-        `${label} :: task started capturing immediates, yielding to it (nested state: ${ExecutionState[nestedExecution.state]})`
-      )
-      return
-    } else {
-      debug?.(
-        `${label} :: task did not start capturing immediates, scheduling more work to finish it (nested state: ${ExecutionState[nestedExecution.state]})`
-      )
-      // If the task did not start capturing immediates, then we have to
-      // let ticks and microtasks from the callback run first.
-      // Then, we'll finish the new execution and return to the current one.
-      nestedExecution.state = ExecutionState.Waiting
-      return scheduleWorkAfterNextTicksAndMicrotasks(nestedExecution)
-    }
-  }
-
-  debug?.(`${label} :: no immediates or tasks queued, finishing`)
-  const parentExution = finishExecution(execution)
-  if (parentExution !== null) {
-    // We've already waited for ticks and microtasks to get here,
-    // so we can go back to the parent execution immediately.
-    debug?.(
-      `${label} :: no immediates or tasks queued, switching back to parent execution`
-    )
-    try {
-      return performWork(parentExution, getScheduleAttemptId())
-    } catch (err) {
-      if (parentExution.state === ExecutionState.Abandoned) {
-        throw err
-      }
-      bail(
-        parentExution,
-        new InvariantError(
-          'An unexpected error occurred while returning to parent execution',
-          { cause: err }
-        )
-      )
-    }
-  }
-
-  debug?.(
-    `${label} :: no immediates or tasks queued and no parent execution, done`
-  )
-}
-
-function executeCallback(
-  callback: (...args: any[]) => any,
-  args: any[] | null
-) {
-  // Execute the immediate.
-
-  // If a sync error was thrown in the immediate, we want to trigger a `uncaughtException`.
-  // However, we're executing in a nextTick, and if a nextTick callback errors,
-  // It'll break out of `processTicksAndRejections` (note the lack of a `catch` block):
-  //   https://github.com/nodejs/node/blob/d546e7fd0bc3cbb4bcc2baae6f3aa44d2e81a413/lib/internal/process/task_queues.js#L81-L97
-  // Meaning that the event loop will stop executing nextTicks and move on to the next timer
-  // (or other phase of the event loop, but we expect to be running in a sequence of timers here).
-  // Then, the remaining ticks will run after that timer, since they're still in the queue.
-  //
-  // This would completely break the timing we're trying to achieve here --
-  // The point of this patch is to execute immediates before the next timer!
-  // So, we need to work around this behavior. (both here and in our `process.nextTick` patch).
-  //
-  // We can sidestep this by catching the synchronous error and rethrowing it in a microtask.
-  // (NOTE: if we use `queueMicrotask`, it'll trigger `uncaughtException`, not `unhandledRejection`,
-  // because there's no promise being rejected.)
-  //
-  // This will make `uncaughtException` happen:
-  // - Before the next fast immediate (`scheduleWorkAfterNextTicksAndMicrotasks` also uses `queueMicrotask`).
-  //   This is good, and matches usual observable behavior of immediates.
-  // - AFTER nextTicks scheduled from the immediate itself.
-  //   This deviates from native setImmediate, which would call `uncaughtException` first,
-  //   and skip ahead to the next task as explained above.
-  //
-  // This is technically an observable difference in behavior, but it seems niche enough that
-  // it shouldn't cause problems -- we don't expect user code to use `uncaughtException` for control flow,
-  // only error reporting, so subtly changing the timing shouldn't matter.
-
-  let didThrow = false
-  let thrownValue: unknown = undefined
-  queueMicrotask(() => {
-    if (didThrow) {
-      debug?.('scheduler :: rethrowing sync error from immediate in microtask')
-      throw thrownValue
-    }
-  })
-
-  try {
-    if (args !== null) {
-      callback.apply(null, args)
-    } else {
-      callback()
-    }
-  } catch (err) {
-    // We'll rethrow the error in the microtask above.
-    // TODO(bail): maybe we should check for bails here?
-    didThrow = true
-    thrownValue = err
-  }
-}
-
-function takeNextActiveQueueItem(queue: QueueItem[]): ActiveQueueItem | null
-function takeNextActiveQueueItem(queue: TaskItem[]): ActiveTaskItem | null
-function takeNextActiveQueueItem(
-  queue: QueueItem[] | TaskItem[]
-): ActiveQueueItem | ActiveTaskItem | null {
-  // Find the first (if any) queued immediate that wasn't cleared.
-  // We don't remove immediates from the array when they're cleared,
-  // so this requires some legwork to exclude (and possibly drop) cleared items.
-
-  let firstActiveItem: ActiveQueueItem | ActiveTaskItem | null = null
-  let firstActiveItemIndex = -1
-  for (let i = 0; i < queue.length; i++) {
-    const item = queue[i]
-    if (!item.isCleared) {
-      firstActiveItem = item
-      firstActiveItemIndex = i
-      break
-    }
-  }
-
-  if (firstActiveItem === null) {
-    // We didn't find an active item.
-
-    // If the queue isn't empty, then it must only contain cleared items. Empty it.
-    if (queue.length > 0) {
-      queue.length = 0
-    }
-
-    return null
-  }
-
-  // Remove all items up to and including `nextActiveItemIndex` from the queue.
-  // (if it's not the first item, then it must be preceded by cleared items, which we want to drop anyway)
-  if (firstActiveItemIndex === 0) {
-    // Fast path - drop the first item
-    // (`splice` creates a result array for the removed items, so this is more efficient)
-    queue.shift()
-  } else {
-    queue.splice(0, firstActiveItemIndex + 1)
-  }
-
-  return firstActiveItem
-}
-
-function startCapturingImmediates(): Execution {
-  debug?.('execution :: immediate capture was requested')
-  let currentExecution = getCurrentExecution()
-  if (currentExecution !== null && currentExecution.isCapturing) {
-    bail(
-      currentExecution,
-      new InvariantError(
-        `Cannot start capturing immediates again without finishing the previous task (state: ${ExecutionState[currentExecution.state]})`
-      )
-    )
-  }
-  wasEnabledAtLeastOnce = true
-
-  // NOTE: We may be in a nested execution pushed by performWork.
-  if (currentExecution === null) {
-    currentExecution = pushNewExecution()
-  }
-  currentExecution.isCapturing = true
-  currentExecution.state = ExecutionState.Waiting
-  return currentExecution
-}
-
-/** @returns the parent execution to return to, if any. */
-function finishExecution(execution: Execution): Execution | null {
-  if (execution.state === ExecutionState.Abandoned) {
-    // TODO(bail): what do we do if a child execution was abandoned
-    // but the parent wasn't? how can that happen
-    return getCurrentExecution()
-  }
-
-  // This check enforces that we run performWork at least once before stopping
-  // to make sure that we've waited for all the nextTicks and microtasks
-  // that might've scheduled some immediates after sync code.
-  if (execution.state !== ExecutionState.Working) {
-    throw new InvariantError(
-      `Cannot stop capturing immediates before execution is finished (state: ${ExecutionState[execution.state]})`
-    )
-  }
-
-  execution.state = ExecutionState.Finished
-
-  if (getCurrentExecution() === execution) {
-    popCurrentExecution()
-  }
-  return getCurrentExecution()
-}
-
-function bail(execution: Execution, error: Error): never {
-  debug?.('bailing', error, execution)
-  // Reset the state as best we can to prevent further crashes.
-  // Otherwise, any subsequent call to `DANGEROUSLY_runPendingImmediatesAfterCurrentTask`
-  // would error, requiring a server restart to fix.
-
-  // TODO(bail): does this work?
-  // Pop the execution stack up to here.
-  const executionIndex = currentExecutionStack.indexOf(execution)
-  if (executionIndex !== -1) {
-    currentExecutionStack.splice(executionIndex)
-  }
-
-  execution.state = ExecutionState.Abandoned
-
-  // If we have any queued immediates, schedule them with native `setImmediate` and clear the queue.
-  // We don't want to skip running them altogether, because that could lead to
-  // e.g. hanging promises (for `new Promise((resolve) => setImmediate(resolve))`),
-  // but we're in an inconsistent state and can't run them as fast immediates,
-  // so this is the next best thing.
-
-  // TODO(bail): what about `queuedAfterImmediates`?
-  for (const queueItem of execution.queuedImmediates) {
-    if (queueItem.isCleared) {
-      continue
-    }
-    scheduleQueuedImmediateAsNativeImmediate(queueItem)
-  }
-  execution.queuedImmediates.length = 0
-
-  // Don't reset `pendingNextTicks` -- it will reset to 0 on its own as the nextTicks execute.
-  // If we set it to 0 here while we still have pending ticks, they'd decrement it below 0.
-
-  throw error
-}
-
-function scheduleQueuedImmediateAsNativeImmediate(queueItem: ActiveQueueItem) {
-  const { callback, args, immediateObject } = queueItem
-
-  const hasRef = immediateObject[INTERNALS].hasRef
-
-  clearQueueItem(queueItem)
-
-  const nativeImmediate =
-    args !== null
-      ? originalSetImmediate(callback, ...args)
-      : originalSetImmediate(callback)
-
-  if (!hasRef) {
-    nativeImmediate.unref()
-  }
-
-  // Make our fake immediate object proxy all relevant operations
-  // (clearing, ref(), unref(), hasRef()) to the actual native immediate.
-  proxyQueuedImmediateToNativeImmediate(immediateObject, nativeImmediate)
-}
-
-const enum ItemType {
-  Immediate = 1,
-  Task = 2,
-}
-
-type QueueItem = ActiveQueueItem | ClearedQueueItem
-type TaskItem = ActiveTaskItem | ClearedTaskItem
-
-type ActiveQueueItem = {
-  type: ItemType.Immediate
-  isCleared: false
-  callback: (...args: any[]) => any
-  args: any[] | null
-  immediateObject: NextImmediate
-}
-type ClearedQueueItem = {
-  type: ItemType.Immediate
-  isCleared: true
-  callback: null
-  args: null
-  immediateObject: null
-}
-
-type ActiveTaskItem = {
-  type: ItemType.Task
-  isCleared: false
-  callback: (...args: any[]) => any
-}
-type ClearedTaskItem = {
-  type: ItemType.Task
-  isCleared: true
-  callback: null
-}
-
-function clearQueueItem(originalQueueItem: QueueItem) {
-  const queueItem = originalQueueItem as ClearedQueueItem
-  queueItem.isCleared = true
-  queueItem.callback = null
-  queueItem.args = null
-  queueItem.immediateObject = null
-}
-
-function clearTaskItem(originalQueueItem: TaskItem) {
-  const queueItem = originalQueueItem as ClearedTaskItem
-  queueItem.isCleared = true
-  queueItem.callback = null
-}
-
 //========================================================
-
-function patchedNextTick<TArgs extends any[]>(
-  callback: (...args: TArgs) => void,
-  ...args: TArgs
-): void
-function patchedNextTick() {
-  // NOTE: when running nested executions, we need to keep
-  // nextTick patched even when the current execution isn't capturing,
-  // because we need to know when to end it.
-  const currentExecution = getCurrentExecution()
-
-  if (currentExecution === null) {
-    return originalNextTick.apply(
-      null,
-      // @ts-expect-error: this is valid, but typescript doesn't get it
-      arguments
-    )
-  }
-
-  if (arguments.length === 0 || typeof arguments[0] !== 'function') {
-    // Let the original nextTick error for invalid arguments
-    // so that we don't have to mirror the error message.
-    originalNextTick.apply(
-      null,
-      // @ts-expect-error: explicitly passing arguments that we know are invalid
-      arguments
-    )
-
-    // We expect the above call to throw. If it didn't, something's broken.
-    bail(
-      currentExecution,
-      new InvariantError(
-        'Expected process.nextTick to reject invalid arguments'
-      )
-    )
-  }
-
-  debug?.(
-    `scheduler :: process.nextTick called (previous pending: ${pendingNextTicks})`
-  )
-
-  const callback: (...args: any[]) => any = arguments[0]
-  const args: any[] | null =
-    arguments.length > 1 ? Array.prototype.slice.call(arguments, 1) : null
-
-  pendingNextTicks += 1
-  return originalNextTick(safelyRunNextTickCallback, callback, args)
-}
-
-function safelyRunNextTickCallback(
-  callback: (...args: any[]) => any,
-  args: any[] | null
-) {
-  pendingNextTicks -= 1
-  debug?.(
-    `scheduler :: process.nextTick executing (still pending: ${pendingNextTicks})`
-  )
-
-  // Synchronous errors in nextTick break out of `processTicksAndRejections` and cause us
-  // to move on to the next timer without having executed the whole nextTick queue,
-  // which breaks our entire scheduling mechanism. See `performWork` for more details.
-  try {
-    if (args !== null) {
-      callback.apply(null, args)
-    } else {
-      callback()
-    }
-  } catch (err) {
-    // We want to make sure `nextTick` is cheap, so unlike `performWork`,
-    // we only queue the microtask if an error actually occurs.
-    // This (observably) changes the timing of `uncaughtException` even more,
-    // because it'll run after microtasks queued from the nextTick,
-    // but hopefully this is niche enough to not affect any real world code.
-    queueMicrotask(() => {
-      debug?.(`scheduler :: rethrowing sync error from nextTick in a microtask`)
-      throw err
-    })
-  }
-}
 
 function patchedSetImmediate<TArgs extends any[]>(
   callback: (...args: TArgs) => void,
@@ -933,8 +419,8 @@ function patchedSetImmediate<TArgs extends any[]>(
 ): NodeJS.Immediate
 function patchedSetImmediate(callback: (args: void) => void): NodeJS.Immediate
 function patchedSetImmediate(): NodeJS.Immediate {
-  const currentExecution = getCurrentExecution()
-  if (currentExecution === null || !currentExecution.isCapturing) {
+  const scheduler = getCurrentScheduler()
+  if (scheduler === null || !scheduler.ownerState.isCapturing) {
     const immediate = originalSetImmediate.apply(
       null,
       // @ts-expect-error: this is valid, but typescript doesn't get it
@@ -955,7 +441,7 @@ function patchedSetImmediate(): NodeJS.Immediate {
 
     // We expect the above call to throw. If it didn't, something's broken.
     bail(
-      currentExecution,
+      scheduler,
       new InvariantError('Expected setImmediate to reject invalid arguments')
     )
   }
@@ -964,22 +450,24 @@ function patchedSetImmediate(): NodeJS.Immediate {
   const args: any[] | null =
     arguments.length > 1 ? Array.prototype.slice.call(arguments, 1) : null
 
-  // Normally, Node would capture and propagate the async context to the immediate.
+  // Normally, Node would capture and propagate the async context to the task.
   // We'll be running it on our own queue, so we need to propagate it ourselves.
   const callbackWithAsyncContext = bindSnapshot(callback)
 
   const immediateObject = new NextImmediate()
-
-  const queueItem: ActiveQueueItem = {
-    type: ItemType.Immediate,
-    isCleared: false,
+  const data: ImmediateTaskData = {
     callback: callbackWithAsyncContext,
     args,
     immediateObject,
   }
-  currentExecution.queuedImmediates.push(queueItem)
 
-  immediateObject[INTERNALS].queueItem = queueItem
+  const taskHandle = scheduleImmediateTask(
+    scheduler,
+    runImmediateCallback,
+    data
+  )
+
+  attachToImmediateTask(immediateObject, scheduler, taskHandle)
 
   return immediateObject
 }
@@ -988,8 +476,8 @@ function patchedSetImmediatePromise<T = void>(
   value: T,
   options?: import('node:timers').TimerOptions
 ): Promise<T> {
-  const currentExecution = getCurrentExecution()
-  if (currentExecution === null || !currentExecution.isCapturing) {
+  const scheduler = getCurrentScheduler()
+  if (scheduler === null || !scheduler.ownerState.isCapturing) {
     const promise = originalSetImmediatePromisify(value, options)
     immediateAsyncStorage.getStore()?.scheduleIdleCheck()
     return promise
@@ -1054,22 +542,42 @@ type NextImmediateInternals =
   | {
       /** Stored to reflect `ref()`/`unref()` calls, but has no effect otherwise */
       hasRef: boolean
-      queueItem: ActiveQueueItem | null
+      scheduler: Scheduler | null
+      taskHandle: TaskHandle | null
       nativeImmediate: null
     }
   | {
       hasRef: null
-      queueItem: null
+      scheduler: null
+      taskHandle: null
       nativeImmediate: NodeJS.Immediate
     }
+
+function attachToImmediateTask(
+  immediateObject: NextImmediate,
+  scheduler: Scheduler,
+  taskHandle: TaskHandle
+) {
+  const internals = immediateObject[INTERNALS]
+  internals.scheduler = scheduler
+  internals.taskHandle = taskHandle
+}
+
+function detachFromImmediateTask(immediateObject: NextImmediate) {
+  const internals = immediateObject[INTERNALS]
+  internals.scheduler = null
+  internals.taskHandle = null
+}
 
 function proxyQueuedImmediateToNativeImmediate(
   immediateObject: NextImmediate,
   nativeImmediate: NodeJS.Immediate
 ) {
-  immediateObject[INTERNALS].hasRef = null
-  immediateObject[INTERNALS].queueItem = null
-  immediateObject[INTERNALS].nativeImmediate = nativeImmediate
+  const internals = immediateObject[INTERNALS]
+  internals.hasRef = null
+  internals.scheduler = null
+  internals.taskHandle = null
+  internals.nativeImmediate = nativeImmediate
 }
 
 /** Makes sure that we're implementing all the public `Immediate` methods */
@@ -1078,13 +586,14 @@ interface NativeImmediate extends NodeJS.Immediate {}
 /** Implements a shim for the native `Immediate` class returned by `setImmediate` */
 class NextImmediate implements NativeImmediate {
   [INTERNALS]: NextImmediateInternals = {
-    queueItem: null,
+    scheduler: null,
+    taskHandle: null,
     hasRef: true,
     nativeImmediate: null,
   }
   hasRef() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.taskHandle) {
       return internals.hasRef
     } else if (internals.nativeImmediate) {
       return internals.nativeImmediate.hasRef()
@@ -1095,7 +604,7 @@ class NextImmediate implements NativeImmediate {
   }
   ref() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.taskHandle) {
       internals.hasRef = true
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate.ref()
@@ -1104,7 +613,7 @@ class NextImmediate implements NativeImmediate {
   }
   unref() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.taskHandle) {
       internals.hasRef = false
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate.unref()
@@ -1122,11 +631,12 @@ class NextImmediate implements NativeImmediate {
   [Symbol.dispose]() {
     // This is equivalent to `clearImmediate`.
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.scheduler && internals.taskHandle) {
       // this is still queued. drop it.
-      const queueItem = internals.queueItem
-      internals.queueItem = null
-      clearQueueItem(queueItem)
+      const { scheduler: execution, taskHandle: queueItem } = internals
+      internals.scheduler = null
+      internals.taskHandle = null
+      cancelImmediateTask(execution, queueItem)
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate[Symbol.dispose]()
     }

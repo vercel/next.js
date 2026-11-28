@@ -13,15 +13,16 @@ import {
 import * as TimerScheduler from '../app-render/app-render-scheduling/timer-scheduler'
 import * as ImmediateScheduler from '../app-render/app-render-scheduling/immediate-scheduler'
 import * as MessagePortScheduler from '../app-render/app-render-scheduling/message-port-scheduler'
-import * as NextTickScheduler from '../app-render/app-render-scheduling/next-tick-scheduler'
+// import * as NextTickScheduler from '../app-render/app-render-scheduling/next-tick-scheduler'
+const NextTickScheduler = null
 
 function createLogger() {
   const logs: string[] = []
 
-  const log = (...args: any[]) => {
-    const { inspect } = require('node:util') as typeof import('node:util')
-    const { writeFileSync } = require('node:fs') as typeof import('node:fs')
+  const { inspect } = require('node:util') as typeof import('node:util')
+  const { writeFileSync } = require('node:fs') as typeof import('node:fs')
 
+  const log = (...args: any[]) => {
     let logLine = args
       .map((arg) =>
         typeof arg === 'string' ? arg : inspect(arg, { colors: true })
@@ -31,6 +32,8 @@ function createLogger() {
     logs.push(logLine)
     writeFileSync(process.stdout.fd, logLine + '\n')
   }
+
+  writeFileSync(process.stdout.fd, '='.repeat(80) + '\n')
   return { logs, log }
 }
 
@@ -38,7 +41,7 @@ describe.each([
   { description: 'Timer scheduler', scheduler: TimerScheduler },
   { description: 'Immediate scheduler', scheduler: ImmediateScheduler },
   { description: 'MessagePort scheduler', scheduler: MessagePortScheduler },
-  { description: 'NextTick scheduler', scheduler: NextTickScheduler },
+  // { description: 'NextTick scheduler', scheduler: NextTickScheduler },
 ])('$description', ({ scheduler }) => {
   const { scheduleSequentialTasks } = scheduler
 
@@ -2259,21 +2262,10 @@ describe.each([
           },
         ]
 
-        describe.each([
-          {
-            description: 'starting capture twice in the same task',
-            invalidCall: () => {
-              DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
-            },
-          },
-          {
-            description:
-              'expectNoPendingImmediates in the same task as capture',
-            invalidCall: () => {
-              expectNoPendingImmediates()
-            },
-          },
-        ])('crash reason - $description', ({ invalidCall }) => {
+        describe('expectNoPendingImmediates in the same task as capture', () => {
+          const invalidCall = () => {
+            expectNoPendingImmediates()
+          }
           it.each(schedulingCases)(
             'after a crash - $description',
             async ({ scheduleCrash }) => {
