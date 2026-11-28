@@ -35,9 +35,16 @@ type importSpec struct {
 	Path string `json:"path"`
 }
 
+type position struct {
+	File   string `json:"file"`
+	Offset int    `json:"offset"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+}
+
 type value struct {
-	Pos      string `json:"pos"`
-	Constant bool   `json:"constant"`
+	Pos      position `json:"pos"`
+	Constant bool     `json:"constant"`
 	// Type is the declared type as written, such as "time.Duration", or empty for an
 	// untyped declaration. A type typeName cannot render is reported as unsupportedType.
 	Type    string       `json:"type,omitempty"`
@@ -53,8 +60,9 @@ type file struct {
 	positions *token.FileSet
 }
 
-func (f file) pos(n ast.Node) string {
-	return f.positions.Position(n.Pos()).String()
+func (f file) pos(n ast.Node) position {
+	p := f.positions.Position(n.Pos())
+	return position{File: p.Filename, Offset: p.Offset, Line: p.Line, Column: p.Column}
 }
 
 func (f file) unsupported(n ast.Node) node {
@@ -91,6 +99,13 @@ func (f file) describe(expr ast.Expr) node {
 			}
 		case token.INT:
 			if v, err := strconv.ParseInt(e.Value, 0, 64); err == nil {
+				return node{"kind": "int", "pos": f.pos(e), "value": v}
+			}
+		}
+	case *ast.UnaryExpr:
+		if literal, ok := e.X.(*ast.BasicLit); ok && literal.Kind == token.INT && (e.Op == token.ADD || e.Op == token.SUB) {
+			// Parse the sign with the magnitude so the minimum int64 stays representable.
+			if v, err := strconv.ParseInt(e.Op.String()+literal.Value, 0, 64); err == nil {
 				return node{"kind": "int", "pos": f.pos(e), "value": v}
 			}
 		}

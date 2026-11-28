@@ -51,6 +51,23 @@ describe('static Go config', () => {
     ).toBeNull()
   })
 
+  it.each(['byte', 'rune', 'uintptr'])(
+    'accepts MaxDuration declared as %s',
+    async (type) => {
+      const response = await next.fetch(`/typed-${type}`)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(`typed ${type}`)
+      if (isNextStart) {
+        const manifest = await next.readJSON(
+          '.next/server/functions-config-manifest.json'
+        )
+        expect(manifest.functions[`/typed-${type}`]).toEqual({
+          maxDuration: 30,
+        })
+      }
+    }
+  )
+
   it('validates conditional alternatives after an unconditional match', async () => {
     const response = await fetchViaRawHttp(next.url, '/configured', {
       headers: { 'x-resource': ['private', 'public'] },
@@ -327,6 +344,17 @@ describe('static Go config', () => {
           runtime: 'go',
           config: { maxDuration: 17 },
         })
+        for (const type of ['byte', 'rune', 'uintptr']) {
+          expect(
+            output.routes.find(
+              (route: { pathname: string }) =>
+                route.pathname === `/typed-${type}`
+            )
+          ).toMatchObject({
+            runtime: 'go',
+            config: { maxDuration: 30 },
+          })
+        }
       } finally {
         await next.patchFile('next.config.ts', config)
       }
@@ -598,6 +626,13 @@ describe('static Go config diagnostics', () => {
       from: 'const MaxDuration = 17',
       to: 'const MaxDuration = 10 + 7',
       error: 'positive integer literal',
+    },
+    {
+      file: 'app/configured/route.go',
+      from: 'const MaxDuration = 17',
+      to: 'const MaxDuration = -5',
+      error:
+        'app/configured/route.go:5:21: MaxDuration must be a positive integer literal',
     },
     {
       file: 'app/configured/route.go',

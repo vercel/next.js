@@ -1,5 +1,5 @@
 //! Cached Go syntax queries. Frameworks interpret declarations and generate their own entrypoints.
-use std::{collections::BTreeMap, io::Read, path::Path, sync::atomic::Ordering};
+use std::{collections::BTreeMap, fmt, io::Read, path::Path, sync::atomic::Ordering};
 
 use anyhow::{Context, Result, ensure};
 use bincode::{Decode, Encode};
@@ -42,10 +42,27 @@ pub struct GoDeclarations {
     pub syntax_errors: Vec<RcStr>,
 }
 
+/// A source position reported by Go's parser.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, NonLocalValue, Encode, Decode)]
+pub struct GoSourcePosition {
+    pub file: RcStr,
+    /// Zero-based byte offset in the source file.
+    pub offset: u32,
+    /// One-based line and byte column, matching Go's diagnostics.
+    pub line: u32,
+    pub column: u32,
+}
+
+impl fmt::Display for GoSourcePosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
 /// An exported package-level value and the imports in the file declaring it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, NonLocalValue, Encode, Decode)]
 pub struct GoDeclaration {
-    pub pos: RcStr,
+    pub pos: GoSourcePosition,
     pub constant: bool,
     /// The declared type as written, or `None` for an untyped declaration.
     #[serde(default, rename = "type")]
@@ -65,30 +82,30 @@ pub struct GoImport {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum GoValue {
     String {
-        pos: RcStr,
+        pos: GoSourcePosition,
         value: RcStr,
     },
     Int {
-        pos: RcStr,
+        pos: GoSourcePosition,
         value: i64,
     },
     Bool {
-        pos: RcStr,
+        pos: GoSourcePosition,
         value: bool,
     },
     Composite {
-        pos: RcStr,
+        pos: GoSourcePosition,
         #[serde(rename = "type")]
         type_name: Option<RcStr>,
         elements: Vec<GoValueElement>,
     },
     Unsupported {
-        pos: RcStr,
+        pos: GoSourcePosition,
     },
 }
 
 impl GoValue {
-    pub fn pos(&self) -> &str {
+    pub fn pos(&self) -> &GoSourcePosition {
         match self {
             Self::String { pos, .. }
             | Self::Int { pos, .. }
