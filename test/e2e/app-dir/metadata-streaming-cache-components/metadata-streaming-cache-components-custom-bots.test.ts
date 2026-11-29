@@ -238,7 +238,8 @@ describeCacheComponents(
         'next.config.js': `
         module.exports = {
           cacheComponents: true,
-          htmlLimitedBots: new RegExp('MyBot|' + 'é'.repeat(513)),
+          // 4098 UTF-8 bytes: over the Vercel adapter's 4096-byte matcher limit.
+          htmlLimitedBots: new RegExp('MyBot|' + 'é'.repeat(2046)),
         }
       `,
       },
