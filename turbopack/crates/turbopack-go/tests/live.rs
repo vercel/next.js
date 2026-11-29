@@ -17,10 +17,10 @@ use turbo_tasks_fs::{
 };
 use turbopack_go::{
     GoBuildContext, GoBuildOptions, GoBuildOutcome, GoBuildSession, GoBundleResult, GoDeclarations,
-    GoSessionPool, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions, filesystem,
-    filesystem_with_poll_interval, go_bundle_from_sources, go_bundle_with_generated_files,
-    go_declarations, go_package_bundle_from_sources, go_packages_bundle_from_sources,
-    go_source_set, read_with_validated_inputs,
+    GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions,
+    GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
+    go_bundle_with_generated_files, go_declarations, go_package_bundle_from_sources,
+    go_packages_bundle_from_sources, go_source_set, read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {

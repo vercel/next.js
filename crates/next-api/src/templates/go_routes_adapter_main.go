@@ -33,6 +33,10 @@ func main() {
 		panic(err)
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !nextGoValidConditionHeaders(r) {
+			http.Error(w, "Go proxy conditions require unambiguous request headers", http.StatusBadRequest)
+			return
+		}
 		// Adapter builds serve requests from the platform, not from Next.js, so
 		// x-next-internal-* request headers can only come from the client.
 		for name := range r.Header {

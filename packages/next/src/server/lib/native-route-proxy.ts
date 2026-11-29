@@ -18,16 +18,6 @@ const MERGED_RESPONSE_HEADERS = new Set([
   'cache-control',
 ])
 
-function distinctHeaders(message: IncomingMessage): Record<string, string[]> {
-  // Node's headersDistinct getter throws for names inherited from Object.prototype.
-  const headers: Record<string, string[]> = Object.create(null)
-  for (let i = 0; i < message.rawHeaders.length; i += 2) {
-    const name = message.rawHeaders[i].toLowerCase()
-    ;(headers[name] ||= []).push(message.rawHeaders[i + 1])
-  }
-  return headers
-}
-
 /**
  * The header that names the route a production Go executable serves, as
  * Vercel's routing sets it for the Next.js server in minimal mode.
@@ -52,36 +42,10 @@ export function proxyNativeRequest(
   target: { port: number; agent: Agent; token: string },
   route: string
 ): Promise<void> {
-  // Discard client-supplied internal Next.js headers and routing metadata: the
-  // executable selects its handler from x-matched-path, which only this proxy
-  // may set. Authenticate forwarded requests with this Go worker's token.
-  // Use normalized headers so proxy.ts request-header mutations are respected.
-  const rawValues = distinctHeaders(req)
-  const connection = String(req.headers.connection || '').toLowerCase()
-  const connectionHeaders = connection
-    ? new Set(connection.split(',').map((name) => name.trim()))
-    : undefined
-  const headers: typeof req.headers = Object.create(null)
-  for (const name in req.headers) {
-    const lowerName = name.toLowerCase()
-    if (
-      !Object.hasOwn(req.headers, name) ||
-      HOP_BY_HOP_HEADERS.has(lowerName) ||
-      connectionHeaders?.has(lowerName) ||
-      lowerName.startsWith('x-next-internal-') ||
-      lowerName === NATIVE_ROUTE_HEADER
-    ) {
-      continue
-    }
-    const value = req.headers[name]
-    const raw = rawValues[name]
-    headers[name] =
-      raw &&
-      raw.length > 1 &&
-      value === raw.join(name === 'cookie' ? '; ' : ', ')
-        ? raw
-        : value
-  }
+  const { headers, hasBody } = prepareNativeRequestHeaders(
+    req,
+    NATIVE_ROUTE_HEADER
+  )
   // Header overrides can remove Content-Length. Transfer-Encoding is hop-by-hop,
   // so regenerate framing for the admitted body instead of relying on Node's
   // method-specific defaults (DELETE and OPTIONS do not default to chunking).
@@ -89,7 +53,6 @@ export function proxyNativeRequest(
     headers['transfer-encoding'] = 'chunked'
   }
   headers['x-next-internal-go-token'] = target.token
-  // A production executable serves every route.go and selects this route.
   headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
