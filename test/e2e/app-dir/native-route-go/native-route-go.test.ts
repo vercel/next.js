@@ -7,7 +7,8 @@ import {
   killApp,
   retry,
 } from 'next-test-utils'
-import { request } from 'http'
+import { request, type IncomingMessage } from 'http'
+import { once } from 'events'
 import { promises as fs } from 'fs'
 import { dirname, join, relative } from 'path'
 import { tmpdir } from 'os'
@@ -1329,26 +1330,44 @@ func GET(w http.ResponseWriter, r *http.Request) {
             })
           ).status
         ).toBe(405)
-        await new Promise<void>((resolve, reject) => {
+        const origin = `http://127.0.0.1:${port}`
+        const stream = await new Promise<IncomingMessage>((resolve, reject) => {
           const req = request(
-            `http://127.0.0.1:${port}/adapter-base/native/stream?stream=1`,
-            { headers: { 'x-matched-path': nativeOutput.id } },
-            (res) => {
-              res.once('data', (chunk) => {
-                try {
-                  expect(chunk.toString()).toBe('first')
-                  res.destroy()
-                  resolve()
-                } catch (error) {
-                  reject(error)
-                }
-              })
-            }
+            `${origin}/adapter-base/native/stream?stream=1`,
+            {
+              headers: { 'x-matched-path': nativeOutput.id },
+              signal: AbortSignal.timeout(10_000),
+            },
+            resolve
           )
-          req.setTimeout(5000, () => req.destroy(new Error('Stream timed out')))
           req.on('error', reject)
           req.end()
         })
+        try {
+          // The first handler flushes a chunk and waits for cancellation. The same
+          // process must serve another output before this response finishes.
+          const [chunk] = await once(stream, 'data')
+          expect(stream.statusCode).toBe(200)
+          expect(chunk.toString()).toBe('first')
+
+          const other = await fetchViaHTTP(
+            origin,
+            '/adapter-base/catch/static',
+            undefined,
+            {
+              headers: { 'x-matched-path': '/catch/static' },
+              signal: AbortSignal.timeout(10_000),
+            }
+          )
+          expect(other.status).toBe(200)
+          expect(await other.json()).toMatchObject({
+            route: 'app/catch/static',
+          })
+          expect(stream.complete).toBe(false)
+          expect(stream.destroyed).toBe(false)
+        } finally {
+          stream.destroy()
+        }
       })
       for (const [id, path, expected] of [
         [
