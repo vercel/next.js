@@ -22,6 +22,7 @@ import {
   queryReleaseMetadata,
   readReleaseAgePolicy,
 } from 'next/dist/lib/upgrade/release-age'
+import { resolveCanaryVersion } from 'next/dist/lib/upgrade/resolve-canary-version'
 import loadConfig from 'next/dist/server/config'
 import { normalizeConfig } from 'next/dist/server/config-shared'
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants'
@@ -84,6 +85,9 @@ jest.mock('next/dist/lib/upgrade/prepare-upgrade', () => ({
 jest.mock('next/dist/lib/upgrade/release-age', () => ({
   readReleaseAgePolicy: jest.fn(),
   queryReleaseMetadata: jest.fn(),
+}))
+jest.mock('next/dist/lib/upgrade/resolve-canary-version', () => ({
+  resolveCanaryVersion: jest.fn(),
 }))
 jest.mock('next/dist/server/config', () => ({
   __esModule: true,
@@ -182,6 +186,13 @@ describe('agentic upgrade prompts', () => {
   beforeEach(() => {
     jest.resetAllMocks()
     jest.mocked(readReleaseAgePolicy).mockResolvedValue(null)
+    // Use the real lookup and validation unless a test overrides it.
+    jest
+      .mocked(resolveCanaryVersion)
+      .mockImplementation(
+        jest.requireActual('next/dist/lib/upgrade/resolve-canary-version')
+          .resolveCanaryVersion
+      )
     jest.mocked(Telemetry).mockImplementation(
       () =>
         ({
@@ -571,7 +582,7 @@ describe('agentic upgrade prompts', () => {
   })
 
   it.each([undefined, '1'])(
-    'reuses the current canary after checking npm with legacy guard %s',
+    'reuses the current CLI when it is the resolved canary with legacy guard %s',
     async (legacyGuard) => {
       delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
       if (legacyGuard === undefined) {
@@ -579,11 +590,10 @@ describe('agentic upgrade prompts', () => {
       } else {
         process.env.__NEXT_UPGRADE_USE_CURRENT_CLI = legacyGuard
       }
-      jest
-        .mocked(global.fetch)
-        .mockResolvedValue(
-          new Response(JSON.stringify({ version: cliVersion }))
-        )
+      // The CLI version is inlined at build time and is not a canary on
+      // release builds, so resolve the canary to it directly instead of
+      // through the registry check.
+      jest.mocked(resolveCanaryVersion).mockResolvedValue(cliVersion)
       jest.mocked(prepareUpgrade).mockResolvedValue({
         status: 'unaffected',
         reason: 'Already current.',
@@ -599,13 +609,9 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(global.fetch).toHaveBeenCalledTimes(1)
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://registry.npmjs.org/next/canary',
-        expect.objectContaining({
-          signal: expect.any(AbortSignal),
-          cache: 'no-store',
-        })
+      expect(resolveCanaryVersion).toHaveBeenCalledTimes(1)
+      expect(resolveCanaryVersion).toHaveBeenCalledWith(
+        expect.objectContaining({ directory: '/workspace/app' })
       )
       expect(crossSpawn).toHaveBeenCalledTimes(0)
       expect(prepareUpgrade).toHaveBeenCalledTimes(1)
@@ -637,6 +643,13 @@ describe('agentic upgrade prompts', () => {
       )
 
       expect(global.fetch).toHaveBeenCalledTimes(1)
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://registry.npmjs.org/next/canary',
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          cache: 'no-store',
+        })
+      )
       expect(crossSpawn).toHaveBeenCalledTimes(1)
       expect(crossSpawn).toHaveBeenCalledWith(
         'npx',
