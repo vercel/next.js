@@ -1754,6 +1754,32 @@ fn go_internal_shims(module_path: &str, alias: &str) -> Result<(String, Vec<(Str
     Ok((import, shims))
 }
 
+/// Two routes may share a shim file only if it re-exports the same package.
+fn insert_go_shim<'a>(
+    files: &mut BTreeMap<String, (&'a str, String)>,
+    path: String,
+    source: String,
+    route: &'a str,
+) -> Result<()> {
+    use std::collections::btree_map::Entry;
+
+    match files.entry(path) {
+        Entry::Vacant(entry) => {
+            entry.insert((route, source));
+        }
+        Entry::Occupied(entry) => {
+            let (owner, previous) = entry.get();
+            ensure!(
+                previous == &source,
+                "Go routes {owner} and {route} generate different shims at {}. Rename one of the \
+                 route directories.",
+                entry.key()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Session for Go compilation in this project. Framework inputs are translated here.
 async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
     let owner = project
@@ -2269,6 +2295,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     let mut aliased = vec![];
     let mut aliases = BTreeMap::new();
     let mut alias_owners: BTreeMap<String, &FileSystemPath> = BTreeMap::new();
+    let mut shim_files = BTreeMap::new();
     let mut duplicate_alias = false;
     for (path, package) in &packages {
         let directory = if package.directory == root {
@@ -2311,11 +2338,17 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         // The entrypoint lives outside every `internal` tree. Route packages inside one are
         // imported through generated re-exporting packages.
         let (import, shims) = go_internal_shims(&module_path, &alias)?;
-        generated.extend(
-            shims
-                .into_iter()
-                .map(|(path, source)| (RcStr::from(path), RcStr::from(source))),
-        );
+        for (file, source) in shims {
+            if let Err(error) = insert_go_shim(&mut shim_files, file, source, &package.route_id) {
+                GoRouteIssue {
+                    path: path.clone(),
+                    message: error.to_string().into(),
+                }
+                .resolved_cell()
+                .emit();
+                return Ok(failed(route_entries, None));
+            }
+        }
         if aliases
             .insert(RcStr::from(alias.as_str()), package.sources)
             .is_some()
@@ -2327,6 +2360,11 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     if duplicate_alias {
         return Ok(failed(route_entries, None));
     }
+    generated.extend(
+        shim_files
+            .into_iter()
+            .map(|(path, (_, source))| (RcStr::from(path), RcStr::from(source))),
+    );
     aliased.sort_by(|(_, a), (_, b)| a.route_id.cmp(&b.route_id));
     // Next.js authenticates requests to a `next start` worker and replaces client-supplied
     // x-matched-path and x-next-internal-* headers. Adapter servers receive requests from the
@@ -4412,6 +4450,24 @@ mod tests {
         let (import, shims) = go_internal_shims("example.com/m", alias).unwrap();
         assert_eq!(import, format!("_next_go_shim_{:08x}", hash(alias)));
         assert_eq!(shims.len(), 1);
+    }
+
+    #[test]
+    fn go_shim_collision_reports_both_routes_and_preserves_the_original() {
+        let path = "app/_next_go_shim/zz_next_route_shim.go";
+        let mut files = BTreeMap::new();
+        insert_go_shim(&mut files, path.into(), "first".into(), "/one").unwrap();
+        insert_go_shim(&mut files, path.into(), "first".into(), "/two").unwrap();
+        let error =
+            insert_go_shim(&mut files, path.into(), "different".into(), "/three").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Go routes /one and /three generate different shims at {path}. Rename one of the \
+                 route directories."
+            )
+        );
+        assert_eq!(files[path].1, "first");
     }
 
     #[test]
