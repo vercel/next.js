@@ -1885,7 +1885,7 @@ async fn analyze_go_package(
              imports this directory as a package. Rename the package in every .go file in this \
              directory, for example to `package {suggestion}`."
         );
-        return go_package_failure(path, *sources, session, message.into()).await;
+        return go_package_failure(*project, path, *sources, session, message.into()).await;
     }
     let config = if is_proxy
         && !analysis
@@ -1899,7 +1899,9 @@ async fn analyze_go_package(
     };
     let config = match config {
         Ok(config) => config,
-        Err(message) => return go_package_failure(path, *sources, session, message.into()).await,
+        Err(message) => {
+            return go_package_failure(*project, path, *sources, session, message.into()).await;
+        }
     };
 
     let (route_id, handler, dispatch) =
@@ -1915,6 +1917,7 @@ async fn analyze_go_package(
 }
 
 async fn go_package_failure(
+    project: Vc<Project>,
     path: &FileSystemPath,
     sources: Vc<GoSourceSet>,
     session: Vc<GoBuildSession>,
@@ -1922,7 +1925,14 @@ async fn go_package_failure(
 ) -> Result<GoPackageAnalysis> {
     // Keep the source inputs with the failure so validation can retry after an edit.
     let result = go_source_failure(sources, session, message).await?;
-    if let GoBuildOutcome::Failed(message) = &result.outcome {
+    if matches!(result.outcome, GoBuildOutcome::Retry) {
+        // Production builds do not retry at the request boundary. An empty output here
+        // would silently omit every route from the shared bundle.
+        ensure!(
+            *project.is_watch_enabled().await?,
+            "Go route inputs changed during analysis of {path}; run the build again"
+        );
+    } else if let GoBuildOutcome::Failed(message) = &result.outcome {
         GoRouteIssue {
             path: path.clone(),
             message: message.clone(),
