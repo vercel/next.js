@@ -155,6 +155,12 @@ type ImmediateTask = {
 }
 
 type Scheduler = FastTasks.Scheduler<ImmediateTask, State>
+const SchedulerImpl = FastTasks.defineScheduler<ImmediateTask, State>(
+  getNextTaskForScheduler,
+  executeImmediateTask,
+  onSchedulerEnd,
+  onSchedulerBail
+)
 
 function startCapturingImmediates(): Scheduler {
   debug?.('fast-set-immediate :: immediate capture was requested')
@@ -165,13 +171,7 @@ function startCapturingImmediates(): Scheduler {
     queue: IntrusiveQueue.create<ImmediateTask>(),
   }
 
-  const scheduler = FastTasks.startSchedulerInNativeTask(
-    state,
-    getNextTaskForScheduler,
-    executeImmediateTask,
-    onSchedulerEnd,
-    onSchedulerBail
-  )
+  const scheduler = SchedulerImpl.startSchedulerInNativeTask(state)
 
   wasEnabledAtLeastOnce = true
   state.isCapturing = true
