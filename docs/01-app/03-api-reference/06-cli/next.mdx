@@ -125,6 +125,10 @@ The following options are available for the `next start` command:
 | `-H` or `--hostname <hostname>`         | Specify a hostname on which to start the application (default: 0.0.0.0).                                        |
 | `--keepAliveTimeout <keepAliveTimeout>` | Specify the maximum amount of milliseconds to wait before closing the inactive connections.                     |
 | `--experimental-cpu-prof`               | Enables CPU profiling using V8's inspector. Profiles are saved to `.next-profiles/` on exit.                    |
+| `--experimental-https`                  | Starts the server with HTTPS. Requires `--experimental-https-key` and `--experimental-https-cert`.              |
+| `--experimental-https-key <path>`       | Path to a HTTPS key file.                                                                                       |
+| `--experimental-https-cert <path>`      | Path to a HTTPS certificate file.                                                                               |
+| `--experimental-https-ca <path>`        | Path to a HTTPS certificate authority file.                                                                     |
 
 ### `next info` options
 
@@ -374,6 +378,18 @@ next dev --experimental-https --experimental-https-key ./certificates/localhost-
 ```
 
 `next dev --experimental-https` is only intended for development and creates a locally trusted certificate with [`mkcert`](https://github.com/FiloSottile/mkcert). In production, use properly issued certificates from trusted authorities.
+
+### Using HTTPS with `next start`
+
+`next start` can serve the production build over HTTPS with the `--experimental-https` flag. Unlike `next dev`, `next start` does not generate a certificate, so you must provide a key and certificate with `--experimental-https-key` and `--experimental-https-cert`. Optionally, you can provide a custom CA certificate with `--experimental-https-ca` as well.
+
+```bash filename="Terminal"
+next start --experimental-https --experimental-https-key ./certificates/key.pem --experimental-https-cert ./certificates/cert.pem
+```
+
+`next start` exits with an error if `--experimental-https` is set and the key or certificate is missing, a file does not exist, or a file cannot be parsed. The `--experimental-https-key`, `--experimental-https-cert`, and `--experimental-https-ca` options are ignored unless `--experimental-https` is set.
+
+The certificate files are read once when the server starts. Restart the server after renewing a certificate.
 
 ### Configuring a timeout for downstream proxies
 

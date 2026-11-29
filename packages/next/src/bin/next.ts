@@ -570,6 +570,19 @@ program
     ).argParser(parseValidPositiveInteger)
   )
   .option(
+    '--experimental-https',
+    'Starts the server with HTTPS. Requires --experimental-https-key and --experimental-https-cert.'
+  )
+  .option('--experimental-https-key, <path>', 'Path to a HTTPS key file.')
+  .option(
+    '--experimental-https-cert, <path>',
+    'Path to a HTTPS certificate file.'
+  )
+  .option(
+    '--experimental-https-ca, <path>',
+    'Path to a HTTPS certificate authority file.'
+  )
+  .option(
     '--experimental-next-config-strip-types',
     'Use Node.js native TypeScript resolution for next.config.(ts|mts)'
   )

@@ -310,6 +310,128 @@ describe('CLI Usage', () => {
         }
       })
 
+      test('next start --experimental-https with provided key/cert', async () => {
+        await next.build()
+        const keyFile = path.resolve(
+          __dirname,
+          'certificates/localhost-key.pem'
+        )
+        const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
+        const port = await findPort()
+
+        let output = ''
+        const { child, exit } = await launchDevServer(
+          [
+            'start',
+            next.testDir,
+            '--experimental-https',
+            '--experimental-https-key',
+            keyFile,
+            '--experimental-https-cert',
+            certFile,
+            '--port',
+            String(port),
+          ],
+          {
+            onStdout(msg) {
+              output += stripAnsi(msg)
+            },
+            onStderr(msg) {
+              output += stripAnsi(msg)
+            },
+          }
+        )
+
+        try {
+          await retry(() => {
+            expect(output).toMatch(/https:\/\/localhost:(\d+)/)
+          })
+          expect(output).toContain(
+            'HTTPS in `next start` is an experimental feature'
+          )
+        } finally {
+          await killApp(child)
+          await exit.catch(() => {})
+        }
+      })
+
+      test('next start --experimental-https without key/cert fails', async () => {
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(
+          '`--experimental-https` in `next start` requires `--experimental-https-key` and `--experimental-https-cert`.'
+        )
+      })
+
+      test('next start --experimental-https with a missing key file fails', async () => {
+        const keyFile = path.resolve(__dirname, 'certificates/missing.pem')
+        const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+          '--experimental-https-key',
+          keyFile,
+          '--experimental-https-cert',
+          certFile,
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(`HTTPS file not found: ${keyFile}`)
+      })
+
+      test('next start --experimental-https with an invalid key fails', async () => {
+        const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+          '--experimental-https-key',
+          certFile,
+          '--experimental-https-cert',
+          certFile,
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain('Invalid HTTPS key, certificate or CA')
+      })
+
+      test('next start ignores --experimental-https-key/cert without --experimental-https', async () => {
+        await next.build()
+        const keyFile = path.resolve(__dirname, 'certificates/missing.pem')
+        const port = await findPort()
+
+        let output = ''
+        const { child, exit } = await launchDevServer(
+          [
+            'start',
+            next.testDir,
+            '--experimental-https-key',
+            keyFile,
+            '--experimental-https-cert',
+            keyFile,
+            '--port',
+            String(port),
+          ],
+          {
+            onStdout(msg) {
+              output += stripAnsi(msg)
+            },
+          }
+        )
+
+        try {
+          await retry(() => {
+            expect(output).toMatch(/http:\/\/localhost:(\d+)/)
+          })
+        } finally {
+          await killApp(child)
+          await exit.catch(() => {})
+        }
+      })
+
       test('should not start on a port out of range', async () => {
         const invalidPort = '300001'
         const { stderr } = await next.runCommand([
