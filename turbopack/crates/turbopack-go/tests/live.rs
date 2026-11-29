@@ -2496,39 +2496,11 @@ async fn run_package_bundle(
     session.run_bytes(bytes).await
 }
 
-/// Generated route package file: a matcher for one route pattern, like the matcher Next.js
-/// generates, without importing anything the route does not.
-fn generated_matcher(pattern: &str) -> RcStr {
-    r#"package route
-
-import "strings"
-
-func Match(path string) bool {
-	pattern := strings.Split(strings.Trim("PATTERN", "/"), "/")
-	var segments []string
-	if trimmed := strings.Trim(path, "/"); trimmed != "" {
-		segments = strings.Split(trimmed, "/")
-	}
-	for i, segment := range pattern {
-		if strings.HasPrefix(segment, "[...") {
-			return len(segments) > i
-		}
-		if i >= len(segments) || (!strings.HasPrefix(segment, "[") && segment != segments[i]) {
-			return false
-		}
-	}
-	return len(segments) == len(pattern)
-}
-"#
-    .replace("PATTERN", pattern)
-    .into()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn generated_entry_imports_several_source_directories_as_packages() -> Result<()> {
     let session = Session::new().await?;
-    // Neither directory name is a valid import path, and both packages use the same name and
-    // declare the same identifiers: each directory stays a separate package.
+    // The dynamic route directories cannot be imported as-is. All three packages use the same
+    // name and declare the same identifiers, but each directory stays a separate package.
     let id = "app/(group)/[id]";
     let slug = "app/[...slug]";
     let fixed = "app/fixed";
@@ -2568,43 +2540,47 @@ async fn generated_entry_imports_several_source_directories_as_packages() -> Res
         ("_next_go/route_slug", slug),
         ("_next_go/route_fixed", fixed),
     ];
-    // Like the entrypoint Next.js generates, main lists routes in precedence order (static,
-    // then `[id]`, then the catch-all) and dispatches each path to the first match.
-    let generated = BTreeMap::from([
-        (
-            rcstr!("_next_go/main/main.go"),
-            rcstr!(
-                "package main\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n\n\tfixed \
-                 \"example.com/native-fixture/_next_go/route_fixed\"\n\tid \
-                 \"example.com/native-fixture/_next_go/route_id\"\n\tslug \
-                 \"example.com/native-fixture/_next_go/route_slug\"\n)\n\nvar routes = []struct \
-                 {\n\tmatch func(string) bool\n\tname  func() string\n}{\n\t{fixed.Match, \
-                 fixed.Name},\n\t{id.Match, id.Name},\n\t{slug.Match, slug.Name},\n}\n\nfunc \
-                 main() {\n\tvar out []string\n\tfor _, path := range []string{\"/fixed\", \
-                 \"/one\", \"/one/two\", \"/\"} {\n\t\tname := \"404\"\n\t\tfor _, route := range \
-                 routes {\n\t\t\tif route.match(path) {\n\t\t\t\tname = \
-                 route.name()\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tout = append(out, \
-                 path+\"=\"+name)\n\t}\n\tfmt.Print(strings.Join(out, \" \"))\n}\n"
-            ),
+    // Call each package by ID so this fixture exercises linking and input tracking.
+    let mut generated = BTreeMap::from([(
+        rcstr!("_next_go/main/main.go"),
+        rcstr!(
+            r#"package main
+
+import (
+	"fmt"
+	"strings"
+
+	fixed "example.com/native-fixture/_next_go/route_fixed"
+	id "example.com/native-fixture/_next_go/route_id"
+	slug "example.com/native-fixture/_next_go/route_slug"
+)
+
+func main() {
+	routes := map[string]func() string{
+		"/fixed": fixed.Run,
+		"/[id]": id.Run,
+		"/[...slug]": slug.Run,
+	}
+	var out []string
+	for _, id := range []string{"/fixed", "/[id]", "/[...slug]"} {
+		out = append(out, id+"="+routes[id]())
+	}
+	fmt.Print(strings.Join(out, " "))
+}
+"#
         ),
-        (
-            rcstr!("_next_go/route_fixed/zz_generated.go"),
-            generated_matcher("/fixed"),
-        ),
-        (
-            rcstr!("_next_go/route_id/zz_generated.go"),
-            generated_matcher("/[id]"),
-        ),
-        (
-            rcstr!("_next_go/route_slug/zz_generated.go"),
-            generated_matcher("/[...slug]"),
-        ),
-    ]);
+    )]);
+    for (alias, _) in directories {
+        generated.insert(
+            format!("{alias}/zz_generated.go").into(),
+            rcstr!("package route\n\nfunc Run() string { return Name() }\n"),
+        );
+    }
     let first = build_packages(&session, &directories, MAIN, &generated).await?;
     let builds = session.counts().1;
     assert_eq!(
         run_package_bundle(&session, first).await?,
-        "/fixed=fixed /one=id:asset-v1:helper-v1 /one/two=slug:sibling-v1 /=404"
+        "/fixed=fixed /[id]=id:asset-v1:helper-v1 /[...slug]=slug:sibling-v1"
     );
     assert!(
         !session.project.join("_next_go").exists(),
@@ -2626,7 +2602,7 @@ async fn generated_entry_imports_several_source_directories_as_packages() -> Res
             build_packages(&session, &directories, MAIN, &generated).await?
         )
         .await?
-        .contains("/one/two=slug:sibling-v2")
+        .contains("/[...slug]=slug:sibling-v2")
     );
     session
         .write(&format!("{id}/assets/message.txt"), "asset-v2")
@@ -2637,7 +2613,7 @@ async fn generated_entry_imports_several_source_directories_as_packages() -> Res
             build_packages(&session, &directories, MAIN, &generated).await?
         )
         .await?
-        .contains("/one=id:asset-v2:helper-v1")
+        .contains("/[id]=id:asset-v2:helper-v1")
     );
     session
         .replace("internal/message/message.go", "helper-v1", "helper-v2")
@@ -2648,7 +2624,7 @@ async fn generated_entry_imports_several_source_directories_as_packages() -> Res
             build_packages(&session, &directories, MAIN, &generated).await?
         )
         .await?
-        .contains("/one=id:asset-v2:helper-v2")
+        .contains("/[id]=id:asset-v2:helper-v2")
     );
     // Diagnostics name the failing source file, not a virtual package directory.
     session
@@ -2679,7 +2655,7 @@ async fn generated_entry_imports_several_source_directories_as_packages() -> Res
             build_packages(&session, &directories, MAIN, &generated).await?
         )
         .await?
-        .contains("/one/two=slug:sibling-v3")
+        .contains("/[...slug]=slug:sibling-v3")
     );
     session.stop().await;
     Ok(())

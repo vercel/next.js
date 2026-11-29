@@ -15,13 +15,6 @@ func main() {
 	routes := map[string]http.HandlerFunc{
 		// __NEXT_GO_ROUTES__
 	}
-	// Refuse obsolete configurations rather than silently trusting a header
-	// the platform may not have replaced.
-	for _, key := range []string{"__NEXT_GO_ROUTE_HEADER", "__NEXT_GO_ROUTE"} {
-		if _, ok := os.LookupEnv(key); ok {
-			panic("route.go adapter server does not support " + key + "; set x-matched-path from the selected output on every request")
-		}
-	}
 	handler := nextGoMatchedPathHandler(routes)
 	port := os.Getenv("PORT")
 	number, err := strconv.Atoi(port)

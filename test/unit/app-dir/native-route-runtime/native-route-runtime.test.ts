@@ -185,6 +185,7 @@ describe('native route runtime', () => {
     const received: Array<{ route: string[]; url?: string }> = []
     const worker = http.createServer((req, res) => {
       expect(req.headers['x-next-internal-go-token']).toBe(token)
+      expect(req.headers['x-next-internal-test']).toBeUndefined()
       // Every x-matched-path field line in any letter case, as the UTF-8
       // text of its bytes.
       const route: string[] = []
@@ -194,9 +195,6 @@ describe('native route runtime', () => {
             Buffer.from(req.rawHeaders[i + 1], 'latin1').toString('utf8')
           )
         }
-        expect(req.rawHeaders[i].toLowerCase()).not.toBe(
-          'x-next-internal-go-route'
-        )
       }
       received.push({ route, url: req.url })
       res.end('ok')
@@ -279,7 +277,7 @@ describe('native route runtime', () => {
             // A client cannot choose the route.
             headers: {
               'x-matched-path': '/health, /health',
-              'x-next-internal-go-route': '/health',
+              'x-next-internal-test': 'client value',
             },
           }
         )

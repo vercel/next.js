@@ -1218,8 +1218,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
             options?: RequestInit
           ) => ReturnType<typeof fetchViaHTTP>,
           port: number
-        ) => Promise<T>,
-        extraEnv: Readonly<Record<string, string>> = {}
+        ) => Promise<T>
       ) {
         const directory = await fs.mkdtemp(join(tmpdir(), 'go-adapter-route-'))
         let child: ReturnType<typeof spawn> | undefined
@@ -1240,7 +1239,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
           const env: NodeJS.ProcessEnv = {
             ...process.env,
             PORT: String(port),
-            ...extraEnv,
           }
           delete env.__NEXT_GO_TOKEN
           child = spawn(executable, [], {
@@ -1431,16 +1429,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
         }
         expect((await fetchOutput('/adapter-base/native/%FF')).status).toBe(400)
       })
-      for (const [key, value] of [
-        ['__NEXT_GO_ROUTE', nativeOutput.id],
-        ['__NEXT_GO_ROUTE_HEADER', 'X-Authorized-Go-Output'],
-        ['__NEXT_GO_ROUTE_HEADER', ''],
-      ]) {
-        await expect(
-          withStandaloneRoute(nativeOutput, async () => {}, { [key]: value })
-        ).rejects.toThrow(`does not support ${key}`)
-      }
-
       // One process serves every Go output and selects
       // each request's output from x-matched-path, which the platform sets
       // from its routing decision and clients cannot set (Vercel's proxy drops
