@@ -441,9 +441,7 @@ impl FileSystemPath {
         self.fs().write(self.clone(), content)
     }
 
-    /// Writes a file composed from other tasks' cells. The result on disk is the same as writing
-    /// its bytes with [`FileSystemPath::write`], but a [`crate::DiskFileSystem`] persists only the
-    /// [`crate::CellRope`], since the referenced cells persist the bytes already.
+    /// Writes a file composed from other tasks' cells.
     pub fn write_composed(&self, content: Vc<ComposedFile>) -> Vc<()> {
         self.fs().write_composed(self.clone(), content)
     }
