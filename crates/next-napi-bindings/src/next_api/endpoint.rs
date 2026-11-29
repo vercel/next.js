@@ -11,8 +11,9 @@ use next_api::{
     operation::OptionEndpoint,
     paths::AssetPath,
     route::{
-        Endpoint, EndpointOutputPaths, endpoint_client_changed_operation,
+        Endpoint, EndpointOutputPaths, WrittenEndpoint, endpoint_client_changed_operation,
         endpoint_server_changed_operation, endpoint_write_to_disk_operation,
+        read_with_validated_endpoint,
     },
 };
 use tracing::Instrument;
@@ -58,15 +59,31 @@ pub struct NapiWrittenEndpoint {
     pub config: NapiEndpointConfig,
 }
 
-impl From<Option<EndpointOutputPaths>> for NapiWrittenEndpoint {
-    fn from(written_endpoint: Option<EndpointOutputPaths>) -> Self {
-        match written_endpoint {
-            Some(EndpointOutputPaths::NodeJs {
+impl From<Option<WrittenEndpoint>> for NapiWrittenEndpoint {
+    fn from(written_endpoint: Option<WrittenEndpoint>) -> Self {
+        let native_build_succeeded = written_endpoint
+            .as_ref()
+            .is_some_and(WrittenEndpoint::native_build_succeeded);
+        let Some(WrittenEndpoint { output_paths, .. }) = written_endpoint else {
+            return Self {
+                r#type: "none".to_string(),
+                ..Default::default()
+            };
+        };
+        match output_paths {
+            EndpointOutputPaths::Native { entry_path } => Self {
+                r#type: "native".to_string(),
+                // A failed build still has stable path metadata, but must never admit a
+                // request using a stale descriptor from a previous successful build.
+                entry_path: native_build_succeeded.then(|| entry_path.into_owned()),
+                ..Default::default()
+            },
+            EndpointOutputPaths::NodeJs {
                 server_entry_path,
                 server_hmr_entry_paths,
                 server_paths,
                 client_paths,
-            }) => Self {
+            } => Self {
                 r#type: "nodejs".to_string(),
                 entry_path: Some(server_entry_path.into_owned()),
                 server_hmr_entry_paths: server_hmr_entry_paths
@@ -77,16 +94,16 @@ impl From<Option<EndpointOutputPaths>> for NapiWrittenEndpoint {
                 server_paths: server_paths.into_iter().map(From::from).collect(),
                 ..Default::default()
             },
-            Some(EndpointOutputPaths::Edge {
+            EndpointOutputPaths::Edge {
                 server_paths,
                 client_paths,
-            }) => Self {
+            } => Self {
                 r#type: "edge".to_string(),
                 client_paths: client_paths.into_iter().map(From::from).collect(),
                 server_paths: server_paths.into_iter().map(From::from).collect(),
                 ..Default::default()
             },
-            Some(EndpointOutputPaths::NotFound) | None => Self {
+            EndpointOutputPaths::NotFound => Self {
                 r#type: "none".to_string(),
                 ..Default::default()
             },
@@ -133,7 +150,7 @@ async fn issue_filter_from_endpoint(
 
 #[turbo_tasks::value(serialization = "skip")]
 struct WrittenEndpointWithIssues {
-    written: Option<ReadRef<EndpointOutputPaths>>,
+    written: Option<ReadRef<WrittenEndpoint>>,
     issues: Arc<Vec<ReadRef<PlainIssue>>>,
     effects: Arc<Effects>,
 }
@@ -166,15 +183,19 @@ pub async fn endpoint_write_to_disk(
         .run(async move {
             let written_entrypoint_with_issues_op =
                 get_written_endpoint_with_issues_operation(endpoint_op);
-            let read = read_strongly_consistent_and_apply_effects(
-                written_entrypoint_with_issues_op,
-                |v| &v.effects,
+            let read = read_with_validated_endpoint(
+                || {
+                    read_strongly_consistent_and_apply_effects(
+                        written_entrypoint_with_issues_op,
+                        |v| &v.effects,
+                    )
+                },
+                |value| value.written.as_deref(),
             )
             .await?;
             let WrittenEndpointWithIssues {
                 written, issues, ..
             } = &*read;
-
             Ok((written.clone(), issues.clone()))
         })
         .or_else(|e| ctx.throw_turbopack_internal_result(&e.into()))
@@ -284,8 +305,10 @@ async fn endpoint_client_changed_with_issues_operation(
     endpoint_op: OperationVc<OptionEndpoint>,
 ) -> Result<Vc<Completion>> {
     let changed_op = endpoint_client_changed_operation(endpoint_op);
-    let Err(err) = changed_op.connect().await else {
-        return Ok(changed_op.connect());
+    // Collectibles are only stable after a strongly consistent read of their source.
+    let err = match changed_op.resolve().strongly_consistent().await {
+        Ok(changed) => return Ok(*changed),
+        Err(err) => err,
     };
     let filter = issue_filter_from_endpoint(endpoint_op).await;
     let issues = get_issues(changed_op, &filter).await?;

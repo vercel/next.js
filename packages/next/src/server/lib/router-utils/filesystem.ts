@@ -40,6 +40,7 @@ import { pathHasPrefix } from '../../../shared/lib/router/utils/path-has-prefix'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../native-proxy-matcher'
 import { PageNotFoundError } from '../../../shared/lib/utils'
 import {
   APP_PATH_ROUTES_MANIFEST,
@@ -154,6 +155,8 @@ export const buildCustomRoute = <T>(
     strict: true,
     removeUnnamedParams: true,
     regexModifier: (regex: string) => {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       if (!(item as any).internal) {
         regex = modifyRouteRegex(
           regex,
@@ -478,7 +481,9 @@ export async function setupFsCheck(opts: {
     for (const page of appRouteHandlers) {
       const pathname = appNormalizers.pathname.normalize(page)
       setRouteDefinition('appFile', pathname, {
-        kind: RouteKind.APP_ROUTE,
+        kind: appPathsManifest[page].endsWith('.native.json')
+          ? RouteKind.APP_ROUTE_GO
+          : RouteKind.APP_ROUTE,
         pathname,
         page,
         bundlePath: appNormalizers.bundlePath.normalize(page),
@@ -547,7 +552,11 @@ export async function setupFsCheck(opts: {
         middlewareManifest.middleware?.['/']?.matchers
       )
     } else if (functionsConfigManifest?.functions['/_middleware']) {
-      middlewareMatcher = getMiddlewareRouteMatcher(
+      const getMatcher =
+        functionsConfigManifest.functions['/_middleware'].runtime === 'go'
+          ? getGoProxyMatcher
+          : getMiddlewareRouteMatcher
+      middlewareMatcher = getMatcher(
         functionsConfigManifest.functions['/_middleware'].matchers ?? [
           { regexp: '.*', originalSource: '/:path*' },
         ]
@@ -677,6 +686,7 @@ export async function setupFsCheck(opts: {
 
     appFiles,
     pageFiles,
+    publicFolderItems,
     staticMetadataFiles,
     dynamicRoutes,
     nextDataRoutes,
