@@ -1,9 +1,13 @@
 import { InvariantError } from '../../../shared/lib/invariant-error'
 import {
-  DANGEROUSLY_runPendingImmediatesAfterCurrentTask,
+  cancelFastTask,
+  expectFastTaskToBeFinished,
   expectNoPendingImmediates,
-  scheduleAfterFastImmediates,
+  scheduleFastTask,
+  startTaskScheduler,
   unpatchedSetImmediate,
+  type FastTask as FastTaskHandle,
+  type Scheduler as FastTaskScheduler,
 } from '../../node-environment-extensions/fast-set-immediate.external'
 import type { SequentialTaskScheduler } from './types'
 
@@ -14,6 +18,8 @@ import type { SequentialTaskScheduler } from './types'
 //     "Next.js cannot guarantee that Cache Components will run as expected due to the current runtime's implementation of `setImmediate()` and `process.nextTick()`.\nPlease report a github issue here: https://github.com/vercel/next.js/issues/new/"
 //   )
 // }
+
+export const usesNativeTasks = false
 
 /**
  * Allows scheduling multiple tasks that are guaranteed to run in the same iteration of the event loop.
@@ -35,11 +41,11 @@ export const scheduleSequentialTasks: SequentialTaskScheduler = (
     if (tasks.length === 0) return
     if (signal?.aborted) return
 
-    const remainingCancels: ((() => void) | null)[] = []
+    const remainingTasks: (FastTaskHandle | null)[] = []
 
     const onEnd = () => {
       tasks.length = 0
-      remainingCancels.length = 0
+      remainingTasks.length = 0
 
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort)
@@ -49,10 +55,10 @@ export const scheduleSequentialTasks: SequentialTaskScheduler = (
     let onAbort: (() => void) | undefined
     if (signal) {
       onAbort = () => {
-        for (let i = 0; i < remainingCancels.length; i++) {
-          const cancel = remainingCancels[i]
-          if (cancel !== null) {
-            cancel()
+        for (let i = 0; i < remainingTasks.length; i++) {
+          const taskHandle = remainingTasks[i]
+          if (taskHandle !== null) {
+            cancelFastTask(taskHandle)
           }
         }
         onEnd()
@@ -60,8 +66,16 @@ export const scheduleSequentialTasks: SequentialTaskScheduler = (
       signal?.addEventListener('abort', onAbort, ONCE)
     }
 
-    const runCallback = (callback: () => void, taskIndex: number) => {
-      remainingCancels[taskIndex] = null
+    const runCallback = (
+      callback: () => void,
+      taskIndex: number,
+      scheduler: FastTaskScheduler,
+      prevTaskHandle: FastTaskHandle | null
+    ) => {
+      if (prevTaskHandle !== null) {
+        expectFastTaskToBeFinished(scheduler, prevTaskHandle)
+      }
+      remainingTasks[taskIndex] = null
       if (taskIndex === tasks.length - 1) {
         try {
           return callback()
@@ -73,15 +87,18 @@ export const scheduleSequentialTasks: SequentialTaskScheduler = (
     }
 
     unpatchedSetImmediate(() => {
-      DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+      const scheduler = startTaskScheduler()
 
+      let prevTaskHandle: FastTaskHandle | null = null
       for (let taskIndex = 0; taskIndex < tasks.length; taskIndex++) {
         const task = tasks[taskIndex]
 
-        const cancel = scheduleAfterFastImmediates(
-          runCallback.bind(null, task, taskIndex)
+        const taskHandle = scheduleFastTask(
+          scheduler,
+          runCallback.bind(null, task, taskIndex, scheduler, prevTaskHandle)
         )
-        remainingCancels.push(cancel)
+        remainingTasks.push(taskHandle)
+        prevTaskHandle = taskHandle
       }
     })
     unpatchedSetImmediate(expectNoPendingImmediates)

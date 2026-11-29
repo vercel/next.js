@@ -254,7 +254,7 @@ export function defineScheduler<TTask, TState>(
     scheduler.currentTask = taskItem
 
     if (taskItem !== null) {
-      debug?.(`${label} :: executing queued immediate`)
+      debug?.(`${label} :: executing queued task`)
 
       executeTaskItem(scheduler, taskItem)
 

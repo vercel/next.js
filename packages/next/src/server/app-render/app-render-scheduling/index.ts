@@ -11,3 +11,4 @@ const Impl =
 
 export const scheduleSequentialTasks: SequentialTaskScheduler =
   Impl.scheduleSequentialTasks
+export const usesNativeTasks = Impl.usesNativeTasks

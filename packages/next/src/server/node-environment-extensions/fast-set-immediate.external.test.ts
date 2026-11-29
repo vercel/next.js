@@ -3,18 +3,18 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import {
-  DANGEROUSLY_runPendingImmediatesAfterCurrentTask,
-  expectNoPendingImmediates,
+  expectNoPendingImmediates as _expectNoPendingImmediates,
   ImmediateTracker,
   runWithNativeImmediateTracking,
   unpatchedSetImmediate,
+  DANGEROUSLY_runPendingImmediatesAfterCurrentTask,
+  DANGEROUSLY_startCapturingImmediatesInScheduler,
 } from './fast-set-immediate.external'
 
 import * as TimerScheduler from '../app-render/app-render-scheduling/timer-scheduler'
 import * as ImmediateScheduler from '../app-render/app-render-scheduling/immediate-scheduler'
 import * as MessagePortScheduler from '../app-render/app-render-scheduling/message-port-scheduler'
-// import * as NextTickScheduler from '../app-render/app-render-scheduling/next-tick-scheduler'
-const NextTickScheduler = null
+import * as NextTickScheduler from '../app-render/app-render-scheduling/next-tick-scheduler'
 
 function createLogger() {
   const logs: string[] = []
@@ -41,9 +41,25 @@ describe.each([
   { description: 'Timer scheduler', scheduler: TimerScheduler },
   { description: 'Immediate scheduler', scheduler: ImmediateScheduler },
   { description: 'MessagePort scheduler', scheduler: MessagePortScheduler },
-  // { description: 'NextTick scheduler', scheduler: NextTickScheduler },
+  { description: 'NextTick scheduler', scheduler: NextTickScheduler },
 ])('$description', ({ scheduler }) => {
   const { scheduleSequentialTasks } = scheduler
+
+  function runPendingImmediatesAfterCurrentTask() {
+    if (scheduler === NextTickScheduler) {
+      DANGEROUSLY_startCapturingImmediatesInScheduler()
+    } else {
+      DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+    }
+  }
+
+  function expectNoPendingImmediates() {
+    if (scheduler === NextTickScheduler) {
+      // The scheduler keeps running
+    } else {
+      _expectNoPendingImmediates()
+    }
+  }
 
   it('runs immediates after each task', async () => {
     const { log, logs } = createLogger()
@@ -51,7 +67,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         setImmediate(() => {
@@ -89,7 +105,7 @@ describe.each([
         })
       },
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 2')
         setImmediate(() => {
@@ -145,7 +161,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         setImmediate(() => {
@@ -215,7 +231,7 @@ describe.each([
           done.resolve()
         })
 
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         setImmediate(() => {
           log('task 1 -> immediate 2 (fast)')
@@ -252,7 +268,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         process.nextTick(() => {
@@ -299,7 +315,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         setImmediate(() => {
@@ -351,7 +367,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         setImmediate(() => {
@@ -404,7 +420,7 @@ describe.each([
 
     scheduleSequentialTasks([
       () => {
-        DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+        runPendingImmediatesAfterCurrentTask()
 
         log('task 1')
         setImmediate(() => {
@@ -782,7 +798,7 @@ describe.each([
               setImmediate(() => events.push('native nested'))
             })
 
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
             setImmediate(() => {
               events.push('fast')
               setImmediate(() => events.push('fast nested'))
@@ -955,7 +971,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           promisifiedSetImmediate().then(() => {
@@ -993,7 +1009,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           timers.setImmediate(() => {
@@ -1032,7 +1048,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           timersPromises.setImmediate().then(() => {
@@ -1071,7 +1087,7 @@ describe.each([
 
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
 
             setImmediate(
               (...receivedArgs) => {
@@ -1095,7 +1111,7 @@ describe.each([
 
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
 
             try {
               // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1126,7 +1142,7 @@ describe.each([
 
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
 
             process.nextTick(
               (...receivedArgs: unknown[]) => {
@@ -1150,7 +1166,7 @@ describe.each([
 
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
 
             try {
               // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1188,7 +1204,7 @@ describe.each([
             await shared.promise
             log(`${name} resumed :: ${context.getStore()}`)
             if (name === 'A') {
-              DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+              runPendingImmediatesAfterCurrentTask()
             }
             setImmediate(() => {
               log(`${name} immediate :: ${context.getStore()}`)
@@ -1258,7 +1274,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
           Ctx.run('outer', () => {
             log(`task 1 :: ${Ctx.getStore()}`)
             setImmediate(() => {
@@ -1318,7 +1334,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           Ctx.run('hello', () => {
             log(`task 1 :: ${Ctx.getStore()}`)
@@ -1366,7 +1382,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           setImmediate(() => {
@@ -1407,7 +1423,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           setImmediate(() => {
@@ -1450,7 +1466,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           setImmediate(() => {
@@ -1497,7 +1513,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           setImmediate(() => {
@@ -1556,7 +1572,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
 
           log('task 1')
           setImmediate(() => {
@@ -1855,7 +1871,7 @@ describe.each([
       Ctx.run(contextValue, () => {
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
             log('task 1')
 
             setImmediate(() => {
@@ -1928,7 +1944,7 @@ describe.each([
       Ctx.run(contextValue, () => {
         scheduleSequentialTasks([
           () => {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            runPendingImmediatesAfterCurrentTask()
             log('task 1')
             setImmediate(() => {
               log('task 1 -> immediate 1')
@@ -1990,7 +2006,7 @@ describe.each([
 
       scheduleSequentialTasks([
         () => {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          runPendingImmediatesAfterCurrentTask()
           log('task 1')
           process.nextTick(() => {
             log('task 1 -> nextTick')
@@ -2103,7 +2119,7 @@ describe.each([
         Ctx.run(contextValue, () => {
           scheduleSequentialTasks([
             () => {
-              DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+              runPendingImmediatesAfterCurrentTask()
               log('task 1')
               setImmediate(() => {
                 return immediate('task 1 -> immediate 1', error, log)
@@ -2181,218 +2197,212 @@ describe.each([
 
   describe('error recovery', () => {
     // TODO(bail): fix these tests
-    ;(scheduler === NextTickScheduler ? describe.skip : describe)(
-      'when crashing, it bails out to native setImmediate and does not break subsequent calls',
-      () => {
-        const expectCorrectRunToWork = async () => {
-          const { log, logs } = createLogger()
-          const done = createPromiseWithResolvers<void>()
+    describe('when crashing, it bails out to native setImmediate and does not break subsequent calls', () => {
+      const expectCorrectRunToWork = async () => {
+        const { log, logs } = createLogger()
+        const done = createPromiseWithResolvers<void>()
 
-          scheduleSequentialTasks([
-            () => {
-              try {
-                DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
-              } catch (err) {
-                return done.reject(err)
-              }
+        scheduleSequentialTasks([
+          () => {
+            try {
+              runPendingImmediatesAfterCurrentTask()
+            } catch (err) {
+              return done.reject(err)
+            }
 
-              log('task 1')
+            log('task 1')
 
-              setImmediate(() => {
-                log('task 1 -> immediate 1')
-              })
-              setImmediate(() => {
-                log('task 1 -> immediate 2')
-              })
-            },
-            () => {
-              log('task 2')
-
-              try {
-                expectNoPendingImmediates()
-                done.resolve()
-              } catch (err) {
-                done.reject(err)
-              }
-            },
-          ])
-
-          await done.promise
-
-          expect(logs).toEqual([
-            'task 1',
-            'task 1 -> immediate 1',
-            'task 1 -> immediate 2',
-            'task 2',
-          ])
-        }
-
-        const schedulingCases = [
-          {
-            description: 'in sync code',
-            scheduleCrash: (cb: () => void) => {
-              cb()
-            },
+            setImmediate(() => {
+              log('task 1 -> immediate 1')
+            })
+            setImmediate(() => {
+              log('task 1 -> immediate 2')
+            })
           },
-          {
-            description: 'in nextTick',
-            scheduleCrash: (cb: () => void) => {
+          () => {
+            log('task 2')
+
+            try {
+              expectNoPendingImmediates()
+              done.resolve()
+            } catch (err) {
+              done.reject(err)
+            }
+          },
+        ])
+
+        await done.promise
+
+        expect(logs).toEqual([
+          'task 1',
+          'task 1 -> immediate 1',
+          'task 1 -> immediate 2',
+          'task 2',
+        ])
+      }
+
+      const schedulingCases = [
+        {
+          description: 'in sync code',
+          scheduleCrash: (cb: () => void) => {
+            cb()
+          },
+        },
+        {
+          description: 'in nextTick',
+          scheduleCrash: (cb: () => void) => {
+            process.nextTick(() => {
+              cb()
+            })
+          },
+        },
+        {
+          description: 'in microtask',
+          scheduleCrash: (cb: () => void) => {
+            queueMicrotask(() => {
+              cb()
+            })
+          },
+        },
+        {
+          description: 'after microtasks',
+          scheduleCrash: (cb: () => void) => {
+            queueMicrotask(() => {
               process.nextTick(() => {
                 cb()
               })
-            },
+            })
           },
-          {
-            description: 'in microtask',
-            scheduleCrash: (cb: () => void) => {
-              queueMicrotask(() => {
-                cb()
-              })
-            },
-          },
-          {
-            description: 'after microtasks',
-            scheduleCrash: (cb: () => void) => {
-              queueMicrotask(() => {
-                process.nextTick(() => {
-                  cb()
+        },
+      ]
+
+      describe('expectNoPendingImmediates in the same task as capture', () => {
+        it.each(schedulingCases)(
+          'after a crash - $description',
+          async ({ scheduleCrash }) => {
+            // This test includes a native setImmediate, so we want to avoid
+            // flakiness due to timer/immediate interleaving
+            // In the first run, we trigger a crash
+
+            const { log, logs } = createLogger()
+            const dones = [
+              createPromiseWithResolvers<void>(),
+              createPromiseWithResolvers<void>(),
+              createPromiseWithResolvers<void>(),
+            ]
+
+            scheduleSequentialTasks([
+              () => {
+                log('task 1')
+                // NOTE: native immediate
+                setImmediate(() => {
+                  log('task 1 -> native immediate')
+                  dones[0].resolve()
                 })
-              })
-            },
-          },
-        ]
+              },
+              () => {
+                log('task 2')
+                runPendingImmediatesAfterCurrentTask()
 
-        describe('expectNoPendingImmediates in the same task as capture', () => {
-          const invalidCall = () => {
-            expectNoPendingImmediates()
+                setImmediate(() => {
+                  log('task 2 -> patched immediate 1')
+                  dones[1].resolve()
+                })
+
+                setImmediate(() => {
+                  log('task 2 -> patched immediate 2')
+                  dones[2].resolve()
+                })
+
+                scheduleCrash(() => {
+                  expect(() => _expectNoPendingImmediates()).toThrow()
+                })
+              },
+            ])
+
+            await Promise.all(dones.map((d) => d.promise))
+
+            expect(logs).toEqual([
+              'task 1',
+              // The queued immediates should be rescheduled using native `setImmediate`,
+              // so we should observe them happening after the native one we scheduled earlier
+              'task 2',
+              'task 1 -> native immediate',
+              'task 2 -> patched immediate 1',
+              'task 2 -> patched immediate 2',
+            ])
+
+            // The next run should work correctly
+            await expectCorrectRunToWork()
           }
-          it.each(schedulingCases)(
-            'after a crash - $description',
-            async ({ scheduleCrash }) => {
-              // This test includes a native setImmediate, so we want to avoid
-              // flakiness due to timer/immediate interleaving
-              // In the first run, we trigger a crash
+        )
 
-              const { log, logs } = createLogger()
-              const dones = [
-                createPromiseWithResolvers<void>(),
-                createPromiseWithResolvers<void>(),
-                createPromiseWithResolvers<void>(),
-              ]
+        it.each(schedulingCases)(
+          'after a crash in a patched immediate - $description',
+          async ({ scheduleCrash }) => {
+            // This test includes a native setImmediate, so we want to avoid
+            // flakiness due to timer/immediate interleaving
+            // In the first run, we trigger a crash
 
-              scheduleSequentialTasks([
-                () => {
-                  log('task 1')
-                  // NOTE: native immediate
-                  setImmediate(() => {
-                    log('task 1 -> native immediate')
-                    dones[0].resolve()
-                  })
-                },
-                () => {
-                  log('task 2')
-                  DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            const { log, logs } = createLogger()
+            const dones = [
+              createPromiseWithResolvers<void>(),
+              createPromiseWithResolvers<void>(),
+              createPromiseWithResolvers<void>(),
+            ]
 
-                  setImmediate(() => {
-                    log('task 2 -> patched immediate 1')
-                    dones[1].resolve()
-                  })
+            scheduleSequentialTasks([
+              () => {
+                log('task 1')
+                // NOTE: native immediate
+                setImmediate(() => {
+                  log('task 1 -> native immediate 1')
+                  dones[0].resolve()
+                })
+              },
+              () => {
+                log('task 2')
+                runPendingImmediatesAfterCurrentTask()
 
-                  setImmediate(() => {
-                    log('task 2 -> patched immediate 2')
-                    dones[2].resolve()
-                  })
+                setImmediate(() => {
+                  log('task 2 -> patched immediate 1')
+                  dones[1].resolve()
+                })
 
+                setImmediate(() => {
+                  log('task 2 -> patched immediate 2')
                   scheduleCrash(() => {
-                    expect(() => invalidCall()).toThrow()
+                    expect(() => _expectNoPendingImmediates()).toThrow()
                   })
-                },
-              ])
+                })
 
-              await Promise.all(dones.map((d) => d.promise))
+                setImmediate(() => {
+                  log('task 2 -> patched immediate 3')
+                  dones[2].resolve()
+                })
+              },
+            ])
 
-              expect(logs).toEqual([
-                'task 1',
-                // The queued immediates should be rescheduled using native `setImmediate`,
-                // so we should observe them happening after the native one we scheduled earlier
-                'task 2',
-                'task 1 -> native immediate',
-                'task 2 -> patched immediate 1',
-                'task 2 -> patched immediate 2',
-              ])
+            await Promise.all(dones.map((d) => d.promise))
 
-              // The next run should work correctly
-              await expectCorrectRunToWork()
-            }
-          )
+            expect(logs).toEqual([
+              'task 1',
+              'task 2',
+              'task 2 -> patched immediate 1',
+              'task 2 -> patched immediate 2',
+              // We trigger a crash inside 'patched immediate 2'.
+              // The remaining queued immediate should be rescheduled using native `setImmediate`,
+              // so we should observe it happening after the native one we scheduled earlier.
+              'task 1 -> native immediate 1',
+              'task 2 -> patched immediate 3',
+            ])
 
-          it.each(schedulingCases)(
-            'after a crash in a patched immediate - $description',
-            async ({ scheduleCrash }) => {
-              // This test includes a native setImmediate, so we want to avoid
-              // flakiness due to timer/immediate interleaving
-              // In the first run, we trigger a crash
-
-              const { log, logs } = createLogger()
-              const dones = [
-                createPromiseWithResolvers<void>(),
-                createPromiseWithResolvers<void>(),
-                createPromiseWithResolvers<void>(),
-              ]
-
-              scheduleSequentialTasks([
-                () => {
-                  log('task 1')
-                  // NOTE: native immediate
-                  setImmediate(() => {
-                    log('task 1 -> native immediate 1')
-                    dones[0].resolve()
-                  })
-                },
-                () => {
-                  log('task 2')
-                  DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
-
-                  setImmediate(() => {
-                    log('task 2 -> patched immediate 1')
-                    dones[1].resolve()
-                  })
-
-                  setImmediate(() => {
-                    log('task 2 -> patched immediate 2')
-                    scheduleCrash(() => {
-                      expect(() => expectNoPendingImmediates()).toThrow()
-                    })
-                  })
-
-                  setImmediate(() => {
-                    log('task 2 -> patched immediate 3')
-                    dones[2].resolve()
-                  })
-                },
-              ])
-
-              await Promise.all(dones.map((d) => d.promise))
-
-              expect(logs).toEqual([
-                'task 1',
-                'task 2',
-                'task 2 -> patched immediate 1',
-                'task 2 -> patched immediate 2',
-                // We trigger a crash inside 'patched immediate 2'.
-                // The remaining queued immediate should be rescheduled using native `setImmediate`,
-                // so we should observe it happening after the native one we scheduled earlier.
-                'task 1 -> native immediate 1',
-                'task 2 -> patched immediate 3',
-              ])
-
-              // The next run should work correctly
-              await expectCorrectRunToWork()
-            }
-          )
-        })
-      }
-    )
+            // The next run should work correctly
+            await expectCorrectRunToWork()
+          }
+        )
+      })
+    })
   })
 })
 

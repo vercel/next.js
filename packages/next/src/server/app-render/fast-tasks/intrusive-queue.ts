@@ -1,32 +1,35 @@
 import { InvariantError } from '../../../shared/lib/invariant-error'
 
-type HasIntrusiveNodePointers<TSelf> = {
+type HasIntrusiveNodePointers<TSelf, TQueue> = {
+  _owner: TQueue | null
   _prev: TSelf | null
   _next: TSelf | null
 }
 
 const ENABLE_ASSERTIONS = process.env.NODE_ENV === 'test'
 
-export type Queue<Node extends HasIntrusiveNodePointers<Node>> = {
+export type Queue<Node extends HasIntrusiveNodePointers<Node, Queue<Node>>> = {
   first: Node | null
   last: Node | null
 }
 
 export function create<
-  Node extends HasIntrusiveNodePointers<Node>,
+  Node extends HasIntrusiveNodePointers<Node, Queue<Node>>,
 >(): Queue<Node> {
   return { first: null, last: null }
 }
 
-export function push<Node extends HasIntrusiveNodePointers<Node>>(
+export function push<Node extends HasIntrusiveNodePointers<Node, Queue<Node>>>(
   queue: Queue<Node>,
   node: Node
 ) {
   if (ENABLE_ASSERTIONS) assertEnds(queue)
 
-  if (node._prev !== null || node._next !== null) {
+  if (node._prev !== null || node._next !== null || node._owner !== null) {
     throw new InvariantError('Expected node to be detached when adding')
   }
+
+  node._owner = queue
 
   if (queue.first === null || queue.last === null) {
     // Empty queue. The ne wnode becomes `first`/`last`.
@@ -40,9 +43,9 @@ export function push<Node extends HasIntrusiveNodePointers<Node>>(
   return node
 }
 
-export function takeNext<Node extends HasIntrusiveNodePointers<Node>>(
-  queue: Queue<Node>
-): Node | null {
+export function takeNext<
+  Node extends HasIntrusiveNodePointers<Node, Queue<Node>>,
+>(queue: Queue<Node>): Node | null {
   if (ENABLE_ASSERTIONS) assertEnds(queue)
 
   const first = queue.first
@@ -53,6 +56,7 @@ export function takeNext<Node extends HasIntrusiveNodePointers<Node>>(
   // Detach the first node.
   const next = first._next
   first._next = null
+  first._owner = null
 
   if (next !== null) {
     // There's another node after `first`. Make it the new `first`.
@@ -66,20 +70,31 @@ export function takeNext<Node extends HasIntrusiveNodePointers<Node>>(
   return first
 }
 
-export function remove<Node extends HasIntrusiveNodePointers<Node>>(
-  queue: Queue<Node>,
-  node: Node
-): boolean {
+export function remove<
+  Node extends HasIntrusiveNodePointers<Node, Queue<Node>>,
+>(queue: Queue<Node>, node: Node): boolean {
   if (ENABLE_ASSERTIONS) assertEnds(queue)
 
+  const owner = node._owner
+  if (owner === null) {
+    // Already detached.
+    return false
+  }
+  if (owner !== queue) {
+    throw new InvariantError(
+      "Cannot remove a node from a queue it doesn't belong to"
+    )
+  }
+
   if (queue.first === null || queue.last === null) {
-    throw new InvariantError('Cannot remove a node from an empty queue')
+    return false
   }
 
   const prev = node._prev
   const next = node._next
 
-  // Detach the node from its neighbors.
+  // Detach the node from the queue and its neighbors.
+  node._owner = null
   if (prev !== null) node._prev = prev._next = null
   if (next !== null) node._next = next._prev = null
 
@@ -103,7 +118,7 @@ export function remove<Node extends HasIntrusiveNodePointers<Node>>(
   return true
 }
 
-export function clear<Node extends HasIntrusiveNodePointers<Node>>(
+export function clear<Node extends HasIntrusiveNodePointers<Node, Queue<Node>>>(
   queue: Queue<Node>
 ) {
   if (ENABLE_ASSERTIONS) assertEnds(queue)
@@ -117,12 +132,20 @@ export function clear<Node extends HasIntrusiveNodePointers<Node>>(
 
   while (node !== null) {
     const next: Node | null = node._next
-    node._prev = node._next = null
+    node._prev = node._next = node._owner = null
     node = next
   }
 }
 
-function assertEnds<Node extends HasIntrusiveNodePointers<Node>>(
+export function isEmpty<
+  Node extends HasIntrusiveNodePointers<Node, Queue<Node>>,
+>(queue: Queue<Node>) {
+  if (ENABLE_ASSERTIONS) assertEnds(queue)
+
+  return queue.first === null
+}
+
+function assertEnds<Node extends HasIntrusiveNodePointers<Node, Queue<Node>>>(
   queue: Queue<Node>
 ) {
   const { first, last } = queue
@@ -144,7 +167,7 @@ function assertEnds<Node extends HasIntrusiveNodePointers<Node>>(
   }
 }
 
-function connectNodes<Node extends HasIntrusiveNodePointers<Node>>(
+function connectNodes<Node extends HasIntrusiveNodePointers<Node, Queue<Node>>>(
   one: Node,
   two: Node
 ) {
