@@ -40,8 +40,8 @@ use turbo_tasks_fs::{
 
 pub use crate::{
     analysis::{
-        GoBrowserEntry, GoDeclaration, GoDeclarations, GoImport, GoValue, GoValueElement,
-        go_declarations, go_declarations_with_assets,
+        GoBrowserEntry, GoDeclaration, GoDeclarations, GoImport, GoSourcePosition, GoValue,
+        GoValueElement, go_declarations, go_declarations_with_assets,
     },
     paths::{paths_refer_to_same_file, validate_source_path},
     session::{GoSessionPool, GoTarget, GoToolchainOptions},

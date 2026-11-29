@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 use turbo_rcstr::RcStr;
-use turbopack_go::{GoDeclaration, GoImport, GoValue as Node, GoValueElement as Element};
+use turbopack_go::{
+    GoDeclaration, GoImport, GoSourcePosition, GoValue as Node, GoValueElement as Element,
+};
 
 /// The SDK ships in the installed `next` package; go.mod maps this path there.
 const SDK_PATH: &str = "next/go/proxy";
@@ -15,6 +17,7 @@ const SDK_PACKAGE: &str = "proxy";
 /// named type such as `time.Duration`, where `30` means 30 nanoseconds rather than seconds.
 const INTEGER_TYPES: &[&str] = &[
     "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+    "uintptr", "byte", "rune",
 ];
 
 type Fields<'a, 'imports> = &'a [(
@@ -105,7 +108,9 @@ impl<'imports> Reader<'imports> {
 
     /// A `[]proxy.<name>` literal whose items are `proxy.<name>` (or type-elided) literals.
     fn list(&self, node: &Node, name: &str, fields: Fields<'_, 'imports>) -> Result<Value, String> {
-        let error = |pos: &str, message: &str| Err(format!("{pos}: Config requires {message}"));
+        let error = |pos: &GoSourcePosition, message: &str| {
+            Err(format!("{pos}: Config requires {message}"))
+        };
         let Node::Composite {
             type_name: Some(type_name),
             elements,
@@ -239,29 +244,36 @@ mod tests {
 
     const IMPORT: &[(&str, &str)] = &[("framework", "next/go/proxy")];
 
+    fn pos(line: u32, column: u32) -> GoSourcePosition {
+        GoSourcePosition {
+            file: "p.go".into(),
+            offset: 0,
+            line,
+            column,
+        }
+    }
+
     fn string(value: &str) -> Node {
         Node::String {
-            pos: "p.go:1:1".into(),
+            pos: pos(1, 1),
             value: value.into(),
         }
     }
 
     fn int(value: i64) -> Node {
         Node::Int {
-            pos: "p.go:1:1".into(),
+            pos: pos(1, 1),
             value,
         }
     }
 
     fn unsupported() -> Node {
-        Node::Unsupported {
-            pos: "p.go:9:9".into(),
-        }
+        Node::Unsupported { pos: pos(9, 9) }
     }
 
     fn composite(type_name: Option<&str>, elements: &[(Option<&str>, Node)]) -> Node {
         Node::Composite {
-            pos: "p.go:1:1".into(),
+            pos: pos(1, 1),
             type_name: type_name.map(Into::into),
             elements: elements
                 .iter()
@@ -283,7 +295,7 @@ mod tests {
                 (
                     RcStr::from(*name),
                     GoDeclaration {
-                        pos: "p.go:1:5".into(),
+                        pos: pos(1, 5),
                         constant: *constant,
                         type_name: None,
                         imports: imports
@@ -346,6 +358,7 @@ mod tests {
                 "positive integer literal",
             ),
             (("MaxDuration", true, int(0)), "positive integer literal"),
+            (("MaxDuration", true, int(-5)), "positive integer literal"),
             (
                 ("MaxDuration", true, int(1 << 40)),
                 "positive integer literal",
@@ -365,7 +378,7 @@ mod tests {
     #[test]
     fn checks_the_declared_max_duration_type() {
         // An integer type keeps the literal's value in seconds.
-        for type_name in ["int", "int64", "uint32"] {
+        for type_name in ["int", "int64", "uint32", "byte", "rune", "uintptr"] {
             assert_eq!(
                 typed_route(type_name, int(30)),
                 Ok(json!({ "maxDuration": 30 }))
@@ -405,7 +418,7 @@ mod tests {
                         (
                             Some("Locale"),
                             Node::Bool {
-                                pos: "p.go:1:1".into(),
+                                pos: pos(1, 1),
                                 value: false,
                             },
                         ),

@@ -17,8 +17,8 @@ use turbo_tasks_fs::{
 };
 use turbopack_go::{
     GoBuildContext, GoBuildOptions, GoBuildOutcome, GoBuildSession, GoBundleResult, GoDeclarations,
-    GoSessionPool, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions, GoValue,
-    filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
+    GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions,
+    GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
     go_bundle_with_generated_files, go_declarations, go_declarations_with_assets,
     go_package_bundle_from_sources, go_source_set, read_with_validated_inputs,
 };
@@ -1845,11 +1845,13 @@ async fn go_mod_without_module_path_is_reported() -> Result<()> {
 async fn selected_declarations_follow_package_file_selection() -> Result<()> {
     let session = Session::new().await?;
     let directory = "app/[id]";
+    let source = "package route\nconst MaxDuration int64 = 30\nconst Negative = -5\nconst \
+                  Positive = +5\nconst Minimum = -9223372036854775808\nconst Hex = -0x2a\nconst \
+                  Underscore = -1_000\nconst Overflow = -9223372036854775809\nconst \
+                  PositiveOverflow = +9223372036854775808\nconst Computed = -(1 + 2)\nfunc GET() \
+                  {}\n";
     for (name, source) in [
-        (
-            "route.go",
-            "package route\nconst MaxDuration int64 = 30\nfunc GET() {}\n",
-        ),
+        ("route.go", source),
         (
             "gen.go",
             "//go:build ignore\n\npackage main\nfunc main() {}\n",
@@ -1902,6 +1904,43 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
         declarations.values["MaxDuration"].type_name.as_deref(),
         Some("int64")
     );
+    let negative = &declarations.values["Negative"];
+    assert_eq!(
+        negative.pos,
+        GoSourcePosition {
+            file: rcstr!("app/[id]/route.go"),
+            offset: source.find("Negative").unwrap() as u32,
+            line: 3,
+            column: 7,
+        }
+    );
+    assert_eq!(
+        negative.value.pos(),
+        &GoSourcePosition {
+            file: rcstr!("app/[id]/route.go"),
+            offset: source.find("-5").unwrap() as u32,
+            line: 3,
+            column: 18,
+        }
+    );
+    for (name, expected) in [
+        ("Negative", -5),
+        ("Positive", 5),
+        ("Minimum", i64::MIN),
+        ("Hex", -42),
+        ("Underscore", -1000),
+    ] {
+        assert!(
+            matches!(declarations.values[name].value, GoValue::Int { value, .. } if value == expected),
+            "{name} should be {expected}"
+        );
+    }
+    for name in ["Overflow", "PositiveOverflow", "Computed"] {
+        assert!(matches!(
+            declarations.values[name].value,
+            GoValue::Unsupported { .. }
+        ));
+    }
     let build = |sources, package: &str| {
         let options = options.clone();
         let generated = BTreeMap::from([
@@ -2047,7 +2086,12 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
     assert_eq!(
         declarations.values["Version"].value,
         GoValue::String {
-            pos: format!("{directory}/handler.go:2:17").into(),
+            pos: GoSourcePosition {
+                file: format!("{directory}/handler.go").into(),
+                offset: 29,
+                line: 2,
+                column: 17,
+            },
             value: rcstr!("v1"),
         }
     );
