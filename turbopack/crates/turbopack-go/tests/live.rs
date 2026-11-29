@@ -1168,11 +1168,14 @@ impl Drop for CancelOnDrop {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn edits_during_discovery_and_compilation_retry_before_publication() -> Result<()> {
-    use std::time::{Duration, Instant};
-    let tool = std::env::var("TURBOPACK_GO").unwrap_or_else(|_| "go".into());
-    let host = GoBuildContext::host(Path::new(&tool), None, "").await?;
+fn controlled_go_sidecar(wrapper: &Path, name: &str) -> PathBuf {
+    let mut path = wrapper.as_os_str().to_owned();
+    path.push(format!(".{name}"));
+    path.into()
+}
+
+/// Build the same compiler barrier for the single- and multi-package race tests.
+async fn controlled_go(host: &GoBuildContext) -> Result<(tempfile::TempDir, PathBuf)> {
     let tools = tempfile::tempdir()?;
     let wrapper = tools
         .path()
@@ -1198,13 +1201,16 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    std::fs::write(
-        tools.path().join(format!(
-            "controlled-go{}.go-path",
-            std::env::consts::EXE_SUFFIX
-        )),
-        host.go.as_str(),
-    )?;
+    std::fs::write(controlled_go_sidecar(&wrapper, "go-path"), host.go.as_str())?;
+    Ok((tools, wrapper))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_during_discovery_and_compilation_retry_before_publication() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let tool = std::env::var("TURBOPACK_GO").unwrap_or_else(|_| "go".into());
+    let host = GoBuildContext::host(Path::new(&tool), None, "").await?;
+    let (_tools, wrapper) = controlled_go(&host).await?;
     let changes = [
         RaceChange::Body,
         RaceChange::Graph,
@@ -1226,10 +1232,7 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
             std::fs::write(root.join("stall"), "")?;
             std::fs::write(root.join("action"), action)?;
             std::fs::write(
-                tools.path().join(format!(
-                    "controlled-go{}.control-path",
-                    std::env::consts::EXE_SUFFIX
-                )),
+                controlled_go_sidecar(&wrapper, "control-path"),
                 root.to_str().unwrap(),
             )?;
             session.go_context.go = wrapper.to_string_lossy().into_owned().into();
@@ -2420,6 +2423,37 @@ fn selected_packages_bundle(
 /// Directory of the generated `main` package in multi-package tests.
 const MAIN: &str = "_next_go/main";
 
+/// Read one attempt against the current source sets.
+async fn read_package_build(
+    root: &FileSystemPath,
+    options: &GoBuildOptions,
+    directories: &[(RcStr, RcStr)],
+    entrypoint: &RcStr,
+    generated: &BTreeMap<RcStr, RcStr>,
+) -> Result<turbo_tasks::ReadRef<GoBundleResult>> {
+    let mut packages = BTreeMap::new();
+    for (alias, directory) in directories {
+        let sources = selected_sources(
+            root.clone(),
+            root.join(directory)?,
+            GoSourceSelection::Directory,
+            options.clone(),
+        )
+        .resolve()
+        .strongly_consistent()
+        .await?;
+        packages.insert(alias.clone(), sources);
+    }
+    selected_packages_bundle(
+        packages,
+        options.clone(),
+        entrypoint.clone(),
+        generated.clone(),
+    )
+    .read_strongly_consistent()
+    .await
+}
+
 /// Select every directory and compile them as packages of one executable, keyed by alias.
 async fn build_packages(
     session: &Session,
@@ -2432,7 +2466,7 @@ async fn build_packages(
         path: rcstr!(""),
     };
     let options = session.go_context.options.clone();
-    let directories: Vec<(RcStr, RcStr)> = directories
+    let directories: Vec<_> = directories
         .iter()
         .map(|(alias, directory)| (RcStr::from(*alias), RcStr::from(*directory)))
         .collect();
@@ -2442,31 +2476,7 @@ async fn build_packages(
         .tt
         .run_once(async move {
             read_with_validated_inputs(
-                || {
-                    let root = root.clone();
-                    let options = options.clone();
-                    let directories = directories.clone();
-                    let generated = generated.clone();
-                    let entrypoint = entrypoint.clone();
-                    async move {
-                        let mut packages = BTreeMap::new();
-                        for (alias, directory) in directories {
-                            let sources = selected_sources(
-                                root.clone(),
-                                root.join(&directory)?,
-                                GoSourceSelection::Directory,
-                                options.clone(),
-                            )
-                            .resolve()
-                            .strongly_consistent()
-                            .await?;
-                            packages.insert(alias, sources);
-                        }
-                        selected_packages_bundle(packages, options, entrypoint, generated)
-                            .read_strongly_consistent()
-                            .await
-                    }
-                },
+                || read_package_build(&root, &options, &directories, &entrypoint, &generated),
                 |value| Some(&**value),
             )
             .await
@@ -2494,6 +2504,96 @@ async fn run_package_bundle(
         })
         .await?;
     session.run_bytes(bytes).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multi_package_build_retries_when_one_source_set_changes() -> Result<()> {
+    use std::time::Duration;
+
+    let mut session = Session::new().await?;
+    let directories = [
+        ("_next_go/first", "app/first"),
+        ("_next_go/second", "app/second"),
+    ];
+    session
+        .write(
+            "app/first/route.go",
+            "package route\nfunc Name() string { return \"first\" }\n",
+        )
+        .await?;
+    session
+        .write(
+            "app/second/route.go",
+            "package route\nfunc Name() string { return \"second\" }\n",
+        )
+        .await?;
+    // Go ignores files whose names start with an underscore. Only the second source set
+    // observes these bytes, so compiler input validation alone cannot catch this edit.
+    let analysis_input = "app/second/_analysis.go";
+    session
+        .write(analysis_input, "package route\nconst Version = 1\n")
+        .await?;
+    let generated = BTreeMap::from([(
+        rcstr!("_next_go/main/main.go"),
+        rcstr!(
+            "package main\nimport (\n \"fmt\"\n first \
+             \"example.com/native-fixture/_next_go/first\"\n second \
+             \"example.com/native-fixture/_next_go/second\"\n)\nfunc main() { \
+             fmt.Print(first.Name(), \":\", second.Name()) }\n"
+        ),
+    )]);
+    let (_tools, wrapper) = controlled_go(&session.go_context).await?;
+    let control = session.temp.path();
+    std::fs::write(
+        controlled_go_sidecar(&wrapper, "control-path"),
+        control.to_str().unwrap(),
+    )?;
+    std::fs::write(control.join("stall"), "")?;
+    session.go_context.go = wrapper.to_string_lossy().into_owned().into();
+
+    let build =
+        session.tt.run_once({
+            let root = FileSystemPath {
+                fs: ResolvedVc::upcast(session.fs),
+                path: rcstr!(""),
+            };
+            let options = session.go_context.options.clone();
+            let generated = generated.clone();
+            let directories =
+                directories.map(|(alias, directory)| (alias.into(), directory.into()));
+            async move {
+                read_package_build(&root, &options, &directories, &MAIN.into(), &generated).await
+            }
+        });
+    let edit = async {
+        // The wrapper holds the first successful go build before Turbopack can publish it.
+        while !control.join("ready").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Bypass Session::write so the result must detect the change without invalidation.
+        std::fs::write(
+            session.project.join(analysis_input),
+            "package route\nconst Version = 200\n",
+        )?;
+        std::fs::write(control.join("resume"), "")?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::try_join!(build, edit)
+    })
+    .await
+    .context("waiting for the multi-package build and concurrent edit")??;
+    assert!(
+        matches!(result.outcome, GoBuildOutcome::Retry),
+        "{:?}",
+        result.outcome
+    );
+
+    let fresh = build_packages(&session, &directories, MAIN, &generated).await?;
+    assert_eq!(run_package_bundle(&session, fresh).await?, "first:second");
+
+    session.stop().await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
