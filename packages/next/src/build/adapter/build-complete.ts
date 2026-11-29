@@ -1355,7 +1355,7 @@ export async function handleBuildComplete({
 
       if (appPageKeys) {
         // Adapter builds compile every Go route into one executable that the
-        // adapter binds to an output id per process or per request, never by
+        // adapter invokes with the selected output id on each request, never by
         // path. Every Go APP_ROUTE output shares its filePath,
         // and its traced assets are merged so each output lists the same ones.
         const goRouteOutputs: AdapterOutput['APP_ROUTE'][] = []
@@ -1423,7 +1423,7 @@ export async function handleBuildComplete({
             }
             // The shared executable selects a handler by the route ID that
             // the compiler wrote into the descriptor. It must be the output ID
-            // that adapters bind or send, or the route could never be selected.
+            // that adapters send, or the route could never be selected.
             if (descriptor.route !== normalizedPage) {
               throw new InvariantError(
                 `Native route ${page} has route ID ${JSON.stringify(descriptor.route)}, expected ${JSON.stringify(normalizedPage)}`

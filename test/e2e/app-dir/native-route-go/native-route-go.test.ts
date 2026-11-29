@@ -1212,8 +1212,13 @@ func GET(w http.ResponseWriter, r *http.Request) {
 
       async function withStandaloneRoute<T>(
         output: AdapterOutput['APP_ROUTE'],
-        run: (port: number) => Promise<T>,
-        routeId: string | null = output.id,
+        run: (
+          fetchOutput: (
+            path: string,
+            options?: RequestInit
+          ) => ReturnType<typeof fetchViaHTTP>,
+          port: number
+        ) => Promise<T>,
         extraEnv: Readonly<Record<string, string>> = {}
       ) {
         const directory = await fs.mkdtemp(join(tmpdir(), 'go-adapter-route-'))
@@ -1235,7 +1240,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
           const env: NodeJS.ProcessEnv = {
             ...process.env,
             PORT: String(port),
-            __NEXT_GO_ROUTE: routeId ?? undefined,
             ...extraEnv,
           }
           delete env.__NEXT_GO_TOKEN
@@ -1267,7 +1271,17 @@ func GET(w http.ResponseWriter, r *http.Request) {
             )
             expect(response.status).toBe(404)
           })
-          return await run(port)
+          return await run((path, options) => {
+            const headers = new Headers(options?.headers)
+            headers.set(
+              'x-matched-path',
+              Buffer.from(output.id).toString('latin1')
+            )
+            return fetchViaHTTP(`http://127.0.0.1:${port}`, path, undefined, {
+              ...options,
+              headers,
+            })
+          }, port)
         } finally {
           if (child) {
             child.kill()
@@ -1277,11 +1291,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
         }
       }
 
-      await withStandaloneRoute(nativeOutput, async (port) => {
-        const response = await fetchViaHTTP(
-          `http://127.0.0.1:${port}`,
+      await withStandaloneRoute(nativeOutput, async (fetchOutput, port) => {
+        const response = await fetchOutput(
           '/adapter-base/native/a%20b?key=one&key=two',
-          undefined,
           {
             method: 'POST',
             body: 'adapter request body',
@@ -1305,31 +1317,24 @@ func GET(w http.ResponseWriter, r *http.Request) {
         })
         expect(response.headers.get('set-cookie')).toContain('first=1')
         expect(response.headers.get('set-cookie')).toContain('second=2')
-        await expectParameterParity('/adapter-base/native/[id]', (path) =>
-          fetchViaHTTP(`http://127.0.0.1:${port}`, path)
-        )
-        const options = await fetchViaHTTP(
-          `http://127.0.0.1:${port}`,
-          '/adapter-base/native/options',
-          undefined,
-          { method: 'OPTIONS' }
-        )
+        await expectParameterParity('/adapter-base/native/[id]', fetchOutput)
+        const options = await fetchOutput('/adapter-base/native/options', {
+          method: 'OPTIONS',
+        })
         expect(options.status).toBe(204)
         expect(options.headers.get('allow')).toBe('GET, HEAD, OPTIONS, POST')
         // The emitted adapter must also ignore DELETE from helper.go.
         expect(
           (
-            await fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              '/adapter-base/native/method',
-              undefined,
-              { method: 'DELETE' }
-            )
+            await fetchOutput('/adapter-base/native/method', {
+              method: 'DELETE',
+            })
           ).status
         ).toBe(405)
         await new Promise<void>((resolve, reject) => {
           const req = request(
             `http://127.0.0.1:${port}/adapter-base/native/stream?stream=1`,
+            { headers: { 'x-matched-path': nativeOutput.id } },
             (res) => {
               res.once('data', (chunk) => {
                 try {
@@ -1394,11 +1399,8 @@ func GET(w http.ResponseWriter, r *http.Request) {
       ] as const) {
         await withStandaloneRoute(
           goOutputs.find((output) => output.id === id)!,
-          async (port) => {
-            const response = await fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              path
-            )
+          async (fetchOutput) => {
+            const response = await fetchOutput(path)
             expect(response.status).toBeLessThan(300)
             const body = await response.json()
             if (Array.isArray(expected)) {
@@ -1409,7 +1411,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
           }
         )
       }
-      await withStandaloneRoute(nativeOutput, async (port) => {
+      await withStandaloneRoute(nativeOutput, async (fetchOutput) => {
         // Other handlers are compiled into the executable but cannot be selected
         // by the request path or by client-supplied routing metadata.
         for (const path of [
@@ -1421,38 +1423,25 @@ func GET(w http.ResponseWriter, r *http.Request) {
         ]) {
           expect(
             (
-              await fetchViaHTTP(`http://127.0.0.1:${port}`, path, undefined, {
+              await fetchOutput(path, {
                 headers: { 'x-matched-path': '/catch/static' },
               })
             ).status
           ).toBe(404)
         }
-        expect(
-          (
-            await fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              '/adapter-base/native/%FF'
-            )
-          ).status
-        ).toBe(400)
+        expect((await fetchOutput('/adapter-base/native/%FF')).status).toBe(400)
       })
-      await expect(
-        withStandaloneRoute(nativeOutput, async () => {}, '/not-a-go-output')
-      ).rejects.toThrow(
-        'requires __NEXT_GO_ROUTE to be the output.id of a Go output'
-      )
-      for (const [routeId, legacyHeader] of [
-        [null, 'X-Authorized-Go-Output'],
-        [nativeOutput.id, ''],
-      ] as const) {
+      for (const [key, value] of [
+        ['__NEXT_GO_ROUTE', nativeOutput.id],
+        ['__NEXT_GO_ROUTE_HEADER', 'X-Authorized-Go-Output'],
+        ['__NEXT_GO_ROUTE_HEADER', ''],
+      ]) {
         await expect(
-          withStandaloneRoute(nativeOutput, async () => {}, routeId, {
-            __NEXT_GO_ROUTE_HEADER: legacyHeader,
-          })
-        ).rejects.toThrow('does not support __NEXT_GO_ROUTE_HEADER')
+          withStandaloneRoute(nativeOutput, async () => {}, { [key]: value })
+        ).rejects.toThrow(`does not support ${key}`)
       }
 
-      // Without configuration, one process serves every Go output and selects
+      // One process serves every Go output and selects
       // each request's output from x-matched-path, which the platform sets
       // from its routing decision and clients cannot set (Vercel's proxy drops
       // client values). It is read as the Next.js server reads it: the
@@ -1460,7 +1449,8 @@ func GET(w http.ResponseWriter, r *http.Request) {
       // /index read as /.
       await withStandaloneRoute(
         nativeOutput,
-        async (port) => {
+        // Send raw header values to exercise the executable directly.
+        async (_fetchOutput, port) => {
           const invoke = (path: string, matched?: string | readonly string[]) =>
             fetchViaHTTP(`http://127.0.0.1:${port}`, path, undefined, {
               headers: {
@@ -1576,8 +1566,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
               )
             ).status
           ).toBe(404)
-        },
-        null
+        }
       )
 
       // Model an adapter that requires authorization for the static output and
@@ -1606,15 +1595,10 @@ func GET(w http.ResponseWriter, r *http.Request) {
         if (output.id === '/catch/static') return { status: 403, body: null }
         expect(output.id).toBe('/catch/[id]')
         expect(resolved.invocationTarget?.pathname).toBe(path)
-        return withStandaloneRoute(output, async (port) => {
-          const response = await fetchViaHTTP(
-            `http://127.0.0.1:${port}`,
-            path,
-            undefined,
-            {
-              headers: { 'x-matched-path': '/catch/static' },
-            }
-          )
+        return withStandaloneRoute(output, async (fetchOutput) => {
+          const response = await fetchOutput(path, {
+            headers: { 'x-matched-path': '/catch/static' },
+          })
           return { status: response.status, body: await response.json() }
         })
       }
@@ -1632,16 +1616,15 @@ func GET(w http.ResponseWriter, r *http.Request) {
           id: 'static',
         })
       }
-      // A long catch-all path is parsed only for its bound handler, regardless
+      // A long catch-all path is parsed only for the selected handler, regardless
       // of how many other route packages are present in the executable.
       await withStandaloneRoute(
         goOutputs.find((output) => output.id === '/catch/[...slug]')!,
-        async (port) => {
+        async (fetchOutput) => {
           const segments = Array.from({ length: 1024 }, (_, index) =>
             String(index)
           )
-          const response = await fetchViaHTTP(
-            `http://127.0.0.1:${port}`,
+          const response = await fetchOutput(
             `/adapter-base/catch/${segments.join('/')}`
           )
           expect(response.status).toBe(200)
@@ -1652,14 +1635,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
         goOutputs.find(
           (output) => output.pathname === '/adapter-base/methods'
         )!,
-        async (port) => {
+        async (fetchOutput) => {
           await expectAutomaticMethods((method) =>
-            fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              '/adapter-base/methods',
-              undefined,
-              { method }
-            )
+            fetchOutput('/adapter-base/methods', { method })
           )
         }
       )
@@ -1667,14 +1645,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
         goOutputs.find(
           (output) => output.pathname === '/adapter-base/explicit-methods'
         )!,
-        async (port) => {
+        async (fetchOutput) => {
           await expectExplicitMethods((method) =>
-            fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              '/adapter-base/explicit-methods',
-              undefined,
-              { method }
-            )
+            fetchOutput('/adapter-base/explicit-methods', { method })
           )
         }
       )
@@ -1682,9 +1655,8 @@ func GET(w http.ResponseWriter, r *http.Request) {
         goOutputs.find(
           (output) => output.pathname === '/adapter-base/catch/[...slug]'
         )!,
-        async (port) => {
-          const response = await fetchViaHTTP(
-            `http://127.0.0.1:${port}`,
+        async (fetchOutput) => {
+          const response = await fetchOutput(
             '/adapter-base/catch/one/two%20three'
           )
           expect(response.status).toBe(200)
@@ -1693,15 +1665,13 @@ func GET(w http.ResponseWriter, r *http.Request) {
       )
 
       // Adapters forward the final rewritten URL, including its query and basePath.
-      await withStandaloneRoute(nativeOutput, async (port) => {
+      await withStandaloneRoute(nativeOutput, async (fetchOutput) => {
         const destination =
           '/adapter-base/native/a%2Fb?key=%2f&key=one+two&nxtPid=caller'
-        const response = await fetchViaHTTP(
-          `http://127.0.0.1:${port}`,
-          destination,
-          undefined,
-          { method: 'POST', body: 'rewritten body' }
-        )
+        const response = await fetchOutput(destination, {
+          method: 'POST',
+          body: 'rewritten body',
+        })
         expect(response.status).toBe(201)
         expect(await response.json()).toMatchObject({
           id: 'a/b',
@@ -1710,23 +1680,21 @@ func GET(w http.ResponseWriter, r *http.Request) {
           query: 'key=%2f&key=one+two&nxtPid=caller',
           body: 'rewritten body',
         })
-        expect(
-          (await fetchViaHTTP(`http://127.0.0.1:${port}`, '/alias')).status
-        ).toBe(404)
+        expect((await fetchOutput('/alias')).status).toBe(404)
       })
       await withStandaloneRoute(
         goOutputs.find(
           (output) => output.pathname === '/adapter-base/catch/[...slug]'
         )!,
-        async (port) => {
-          const response = await fetchViaHTTP(
-            `http://127.0.0.1:${port}`,
+        async (fetchOutput) => {
+          const response = await fetchOutput(
             '/adapter-base/catch/one%2Ftwo/three%20four'
           )
           expect(response.status).toBe(200)
           expect(await response.json()).toEqual(['one/two', 'three four'])
-          await expectParameterParity('/adapter-base/catch/[...slug]', (path) =>
-            fetchViaHTTP(`http://127.0.0.1:${port}`, path)
+          await expectParameterParity(
+            '/adapter-base/catch/[...slug]',
+            fetchOutput
           )
         }
       )
@@ -1735,10 +1703,10 @@ func GET(w http.ResponseWriter, r *http.Request) {
           (output) =>
             output.pathname === '/adapter-base/adapter-optional/[[...slug]]'
         )!,
-        async (port) => {
+        async (fetchOutput) => {
           await expectParameterParity(
             '/adapter-base/adapter-optional/[[...slug]]',
-            (path) => fetchViaHTTP(`http://127.0.0.1:${port}`, path)
+            fetchOutput
           )
           for (const [path, params] of [
             ['/adapter-base/adapter-optional', null],
@@ -1747,10 +1715,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
               ['one/two', 'three four'],
             ],
           ] as const) {
-            const response = await fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              `${path}?key=%252f`
-            )
+            const response = await fetchOutput(`${path}?key=%252f`)
             expect(response.status).toBe(200)
             expect(await response.json()).toMatchObject({
               params,
@@ -1770,12 +1735,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
       ]) {
         await withStandaloneRoute(
           goOutputs.find((output) => output.pathname === pathname)!,
-          async (port) => {
+          async (fetchOutput) => {
             const destination = `${escapedPath}?key=%2f&key=one+two`
-            const response = await fetchViaHTTP(
-              `http://127.0.0.1:${port}`,
-              destination
-            )
+            const response = await fetchOutput(destination)
             expect(response.status).toBe(200)
             expect(await response.json()).toMatchObject({
               path: escapedPath,

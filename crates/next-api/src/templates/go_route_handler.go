@@ -13,7 +13,7 @@ import (
 // Each route package contains only its own route pattern. Production
 // executables contain every route package and select one by its route ID, which
 // the platform, or Next.js under next start, sends in x-matched-path after
-// routing. Adapters can also bind one route at startup.
+// routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
 
 type nextGoParamsKey struct{}

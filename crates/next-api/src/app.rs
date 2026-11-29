@@ -2043,9 +2043,8 @@ async fn go_dev_route_warnings(
 /// executable. Issues are attributed to the route files.
 ///
 /// The executable never selects a route by path. With an adapter, each request selects its output
-/// from the platform's `x-matched-path` header, normalized as the Next.js server reads it, unless
-/// the adapter pins one output with `__NEXT_GO_ROUTE` (`go_routes_adapter_main.go`,
-/// `go_routes_select.go`). With `next start`, Next.js routes the request, replaces
+/// from the platform's `x-matched-path` header, normalized as the Next.js server reads it
+/// (`go_routes_select.go`). With `next start`, Next.js routes the request, replaces
 /// any client-sent `x-matched-path` with the selected route's exact ID, and authenticates it with
 /// the worker's token (`go_routes_main.go`).
 #[turbo_tasks::function]
