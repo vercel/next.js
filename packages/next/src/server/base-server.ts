@@ -2173,10 +2173,15 @@ export default abstract class Server<
       this.instrumentation = await this.loadInstrumentationModule()
     }
     if (this.preparedPromise === null) {
-      this.preparedPromise = this.prepareImpl().then(() => {
-        this.prepared = true
-        this.preparedPromise = null
-      })
+      this.preparedPromise = this.prepareImpl()
+        .then(() => {
+          this.prepared = true
+          this.preparedPromise = null
+        })
+        .catch((err) => {
+          this.preparedPromise = null
+          throw err
+        })
     }
     return this.preparedPromise
   }
