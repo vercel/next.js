@@ -1,7 +1,4 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, Weak},
-};
+use std::{path::PathBuf, sync::Weak};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -56,7 +53,7 @@ async fn create_pool_with_queue(
         concurrency,
         false,
     );
-    let idle_processes = Arc::downgrade(&pool.idle_processes);
+    let idle_processes = pool.idle_processes.downgrade();
     Ok((pool.into_evaluate_pool(), idle_processes))
 }
 

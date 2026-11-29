@@ -1,7 +1,9 @@
 use std::{
     collections::VecDeque,
     future::Future,
+    hash::{Hash, Hasher},
     mem::take,
+    ops::Deref,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::Arc,
@@ -13,7 +15,7 @@ use bytes::Bytes;
 use futures::join;
 use owo_colors::OwoColorize;
 use parking_lot::Mutex;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::{
     io::{
         AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Stderr,
@@ -574,52 +576,89 @@ impl NodeJsPoolProcess {
     }
 }
 
-type IdleProcessQueue = Arc<HeapQueue<NodeJsPoolProcess>>;
+/// A pool's queue of idle processes. Compared and hashed by address, so that [`ACTIVE_POOLS`] can
+/// hold the queues in a set.
+#[derive(Clone)]
+struct IdleProcessQueue(Arc<HeapQueue<NodeJsPoolProcess>>);
+
+impl IdleProcessQueue {
+    fn new() -> Self {
+        Self(Arc::new(HeapQueue::new()))
+    }
+
+    /// A reference that doesn't keep the queue alive.
+    #[cfg(test)]
+    fn downgrade(&self) -> std::sync::Weak<HeapQueue<NodeJsPoolProcess>> {
+        Arc::downgrade(&self.0)
+    }
+}
+
+impl Deref for IdleProcessQueue {
+    type Target = HeapQueue<NodeJsPoolProcess>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for IdleProcessQueue {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for IdleProcessQueue {}
+
+impl Hash for IdleProcessQueue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
 
 /// The idle process queues of all live [`ChildProcessPool`]s of the whole application.
 /// This is used to scale down processes globally.
 ///
-/// A pool registers its queue when it is created, and its [`ClosePoolOnDrop`] guard unregisters it
-/// when the pool is dropped. Keyed by [`queue_key`].
-static ACTIVE_POOLS: Mutex<FxHashMap<usize, IdleProcessQueue>> =
-    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
-
-/// Identifies a queue by its address. The address stays unique while the queue is registered,
-/// because [`ACTIVE_POOLS`] holds a reference to it.
-fn queue_key(queue: &IdleProcessQueue) -> usize {
-    Arc::as_ptr(queue) as usize
-}
+/// A pool registers its queue when it is created, and its [`IdleProcessQueueHandle`] unregisters it
+/// when the pool is dropped.
+static ACTIVE_POOLS: Mutex<FxHashSet<IdleProcessQueue>> =
+    Mutex::new(FxHashSet::with_hasher(FxBuildHasher));
 
 /// The idle process queues of all live pools. Collected so that `ACTIVE_POOLS` isn't locked while
 /// the queues are scaled down.
 fn active_pools() -> Vec<IdleProcessQueue> {
-    ACTIVE_POOLS.lock().values().cloned().collect()
+    ACTIVE_POOLS.lock().iter().cloned().collect()
 }
 
-/// Publishes a pool's idle process queue in [`ACTIVE_POOLS`] for as long as the pool is alive.
+/// Owns a pool's idle process queue, and publishes it in [`ACTIVE_POOLS`] for as long as the pool
+/// is alive. Derefs to the queue.
 ///
 /// The pool is owned by its `EvaluatePool` cell. When the cell is dropped (e.g. replaced after an
 /// invalidation, evicted, or dropped when turbo-tasks shuts down), this unregisters the queue and
 /// closes it: its idle processes are killed, and processes that in-flight operations or pre-warming
 /// return to it later are killed instead of being kept.
-struct ClosePoolOnDrop {
-    idle_processes: IdleProcessQueue,
-}
+struct IdleProcessQueueHandle(IdleProcessQueue);
 
-impl ClosePoolOnDrop {
-    fn new(idle_processes: IdleProcessQueue) -> Self {
-        ACTIVE_POOLS
-            .lock()
-            .insert(queue_key(&idle_processes), idle_processes.clone());
-        Self { idle_processes }
+impl IdleProcessQueueHandle {
+    fn new() -> Self {
+        let queue = IdleProcessQueue::new();
+        ACTIVE_POOLS.lock().insert(queue.clone());
+        Self(queue)
     }
 }
 
-impl Drop for ClosePoolOnDrop {
+impl Deref for IdleProcessQueueHandle {
+    type Target = IdleProcessQueue;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for IdleProcessQueueHandle {
     fn drop(&mut self) {
-        ACTIVE_POOLS.lock().remove(&queue_key(&self.idle_processes));
+        ACTIVE_POOLS.lock().remove(&self.0);
         // Close the queue after releasing `ACTIVE_POOLS`: dropping the idle processes kills them.
-        self.idle_processes.close();
+        self.0.close();
     }
 }
 
@@ -679,11 +718,9 @@ struct ChildProcessPool {
     assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
     assets_root: FileSystemPath,
     project_dir: FileSystemPath,
+    /// This pool's idle processes, registered in [`ACTIVE_POOLS`] until the pool is dropped.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    idle_processes: IdleProcessQueue,
-    /// Keeps `idle_processes` registered in [`ACTIVE_POOLS`] until the pool is dropped.
-    #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    _close_on_drop: ClosePoolOnDrop,
+    idle_processes: IdleProcessQueueHandle,
     /// Semaphore to limit the number of concurrent operations in general
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
@@ -736,7 +773,6 @@ impl ChildProcessPool {
         concurrency: usize,
         debug: bool,
     ) -> Self {
-        let idle_processes = Arc::new(HeapQueue::new());
         Self {
             cwd,
             entrypoint,
@@ -746,8 +782,7 @@ impl ChildProcessPool {
             project_dir,
             concurrency_semaphore: Arc::new(Semaphore::new(if debug { 1 } else { concurrency })),
             bootup_semaphore: Arc::new(Semaphore::new(1)),
-            _close_on_drop: ClosePoolOnDrop::new(idle_processes.clone()),
-            idle_processes,
+            idle_processes: IdleProcessQueueHandle::new(),
             shared_stdout: Arc::new(Mutex::new(FxIndexSet::default())),
             shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
             debug,
@@ -829,7 +864,7 @@ impl EvaluateOperation for ChildProcessPool {
             ChildProcessOperation {
                 process: Some(process),
                 permits,
-                idle_processes: self.idle_processes.clone(),
+                idle_processes: IdleProcessQueue::clone(&self.idle_processes),
                 start: Instant::now(),
                 stats: self.stats.clone(),
                 allow_process_reuse: true,
@@ -852,7 +887,7 @@ impl EvaluateOperation for ChildProcessPool {
     fn pre_warm(&self) {
         let args = self.process_args();
         let bootup_semaphore = self.bootup_semaphore.clone();
-        let idle_processes = self.idle_processes.clone();
+        let idle_processes = IdleProcessQueue::clone(&self.idle_processes);
         let stats = self.stats.clone();
 
         tokio::spawn(async move {

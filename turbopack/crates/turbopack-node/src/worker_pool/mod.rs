@@ -31,7 +31,7 @@ use crate::{
         },
         worker_thread::create_worker,
     },
-    worker_pool_state::{PoolRegistration, PoolState},
+    worker_pool_state::PoolRegistration,
 };
 
 mod operation;
@@ -52,12 +52,10 @@ struct WorkerThreadPool {
     assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
     assets_root: FileSystemPath,
     project_dir: FileSystemPath,
+    /// This pool's state, registered in [`WORKER_POOLS`] until the pool is dropped. Derefs to the
+    /// state. Each pool has its own state, even if another pool has the same `worker_options`.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    state: Arc<PoolState>,
-    /// Keeps `state` registered in [`WORKER_POOLS`] until the pool is dropped. Each pool has its
-    /// own state, even if another pool has the same `worker_options`.
-    #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    _registration: PoolRegistration<Arc<WorkerOptions>>,
+    state: PoolRegistration<Arc<WorkerOptions>>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
@@ -79,8 +77,7 @@ impl WorkerThreadPool {
         let cwd: RcStr = cwd.to_string_lossy().into();
         let filename: RcStr = entrypoint.to_string_lossy().into();
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
-        let registration = WORKER_POOLS.register(worker_options.clone(), terminate_pool_worker);
-        let state = registration.state().clone();
+        let state = WORKER_POOLS.register(worker_options.clone(), terminate_pool_worker);
         EvaluatePool::new(
             Box::new(Self {
                 worker_options,
@@ -89,7 +86,6 @@ impl WorkerThreadPool {
                 assets_root: assets_root.clone(),
                 project_dir: project_dir.clone(),
                 state,
-                _registration: registration,
                 concurrency_semaphore: Arc::new(Semaphore::new(if debug {
                     1
                 } else {
@@ -231,7 +227,7 @@ impl EvaluateOperation for WorkerThreadPool {
 
             let (worker_id, permits) = self.acquire_worker().await?;
 
-            let state = self.state.clone();
+            let state = Arc::clone(&self.state);
             let worker_options_for_drop = worker_options.clone();
 
             // Pre-allocate channels for this task to avoid HashMap lookups during communication

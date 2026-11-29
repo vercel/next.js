@@ -4,10 +4,14 @@
 //! Terminating a worker is left to the caller: the functions here only return the ids of the
 //! workers that need to be terminated.
 
-use std::sync::Arc;
+use std::{
+    hash::{Hash, Hasher},
+    ops::Deref,
+    sync::Arc,
+};
 
 use parking_lot::Mutex;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use tokio::sync::oneshot;
 
 use crate::pool_stats::NodeJsPoolStats;
@@ -112,22 +116,39 @@ impl PoolState {
 /// Terminates the worker with the given id, which belongs to a pool with the given key.
 pub(crate) type TerminateWorker<K> = fn(&K, u32);
 
-/// The states of all live worker-thread pools, so that they can be scaled down globally.
-pub(crate) struct PoolRegistry<K> {
-    /// Keyed by [`state_key`].
-    pools: Mutex<FxHashMap<usize, (K, Arc<PoolState>)>>,
+/// A live pool in a [`PoolRegistry`]: its key and its state.
+///
+/// Compared and hashed by the address of the state, which identifies the pool: pools with the same
+/// key have separate states.
+#[derive(Clone)]
+struct RegisteredPool<K> {
+    key: K,
+    state: Arc<PoolState>,
 }
 
-/// Identifies a pool's state by its address. The address stays unique while the pool is
-/// registered, because its [`PoolRegistry`] holds a reference to the state.
-fn state_key(state: &Arc<PoolState>) -> usize {
-    Arc::as_ptr(state) as usize
+impl<K> PartialEq for RegisteredPool<K> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+}
+
+impl<K> Eq for RegisteredPool<K> {}
+
+impl<K> Hash for RegisteredPool<K> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.state).hash(state);
+    }
+}
+
+/// The states of all live worker-thread pools, so that they can be scaled down globally.
+pub(crate) struct PoolRegistry<K> {
+    pools: Mutex<FxHashSet<RegisteredPool<K>>>,
 }
 
 impl<K: Clone + Send + Sync + 'static> PoolRegistry<K> {
     pub(crate) const fn new() -> Self {
         Self {
-            pools: Mutex::new(FxHashMap::with_hasher(FxBuildHasher)),
+            pools: Mutex::new(FxHashSet::with_hasher(FxBuildHasher)),
         }
     }
 
@@ -137,14 +158,14 @@ impl<K: Clone + Send + Sync + 'static> PoolRegistry<K> {
         key: K,
         terminate: TerminateWorker<K>,
     ) -> PoolRegistration<K> {
-        let state = Arc::new(PoolState::new());
-        self.pools
-            .lock()
-            .insert(state_key(&state), (key.clone(), state.clone()));
+        let pool = RegisteredPool {
+            key,
+            state: Arc::new(PoolState::new()),
+        };
+        self.pools.lock().insert(pool.clone());
         PoolRegistration {
             registry: self,
-            key,
-            state,
+            pool,
             terminate,
         }
     }
@@ -154,10 +175,10 @@ impl<K: Clone + Send + Sync + 'static> PoolRegistry<K> {
     #[must_use]
     pub(crate) fn reduce_to(&self, max_idle: usize) -> Vec<(K, u32)> {
         // Release the registry lock before locking the pools' states.
-        let pools: Vec<_> = self.pools.lock().values().cloned().collect();
+        let pools: Vec<_> = self.pools.lock().iter().cloned().collect();
         pools
             .into_iter()
-            .flat_map(|(key, state)| {
+            .flat_map(|RegisteredPool { key, state }| {
                 state
                     .reduce_to(max_idle)
                     .into_iter()
@@ -168,7 +189,10 @@ impl<K: Clone + Send + Sync + 'static> PoolRegistry<K> {
 
     #[cfg(test)]
     fn contains(&self, state: &Arc<PoolState>) -> bool {
-        self.pools.lock().contains_key(&state_key(state))
+        self.pools
+            .lock()
+            .iter()
+            .any(|pool| Arc::ptr_eq(&pool.state, state))
     }
 }
 
@@ -178,24 +202,27 @@ impl<K: Clone + Send + Sync + 'static> PoolRegistry<K> {
 /// invalidation, evicted, or dropped when turbo-tasks shuts down), this unregisters the state and
 /// closes it: its idle workers are terminated, and so are workers that in-flight operations return
 /// later.
+///
+/// Derefs to the pool's state.
 pub(crate) struct PoolRegistration<K: Clone + Send + Sync + 'static> {
     registry: &'static PoolRegistry<K>,
-    key: K,
-    state: Arc<PoolState>,
+    pool: RegisteredPool<K>,
     terminate: TerminateWorker<K>,
 }
 
-impl<K: Clone + Send + Sync + 'static> PoolRegistration<K> {
-    pub(crate) fn state(&self) -> &Arc<PoolState> {
-        &self.state
+impl<K: Clone + Send + Sync + 'static> Deref for PoolRegistration<K> {
+    type Target = Arc<PoolState>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.pool.state
     }
 }
 
 impl<K: Clone + Send + Sync + 'static> Drop for PoolRegistration<K> {
     fn drop(&mut self) {
-        self.registry.pools.lock().remove(&state_key(&self.state));
-        for worker_id in self.state.close() {
-            (self.terminate)(&self.key, worker_id);
+        self.registry.pools.lock().remove(&self.pool);
+        for worker_id in self.pool.state.close() {
+            (self.terminate)(&self.pool.key, worker_id);
         }
     }
 }
@@ -233,7 +260,7 @@ mod tests {
     fn drop_unregisters_and_terminates_idle_workers() {
         let registry = leak_registry();
         let registration = registry.register(1, record_termination);
-        let state = registration.state().clone();
+        let state = Arc::clone(&registration);
         assert!(registry.contains(&state));
 
         assert_eq!(state.return_worker(10), None);
@@ -250,7 +277,7 @@ mod tests {
     fn return_after_drop_terminates_worker() {
         let registry = leak_registry();
         let registration = registry.register(2, record_termination);
-        let state = registration.state().clone();
+        let state = Arc::clone(&registration);
 
         drop(registration);
         // An operation that was still running when the pool was dropped returns its worker.
@@ -263,7 +290,7 @@ mod tests {
     fn return_hands_worker_to_waiter() {
         let registry = leak_registry();
         let registration = registry.register(3, record_termination);
-        let state = registration.state();
+        let state: &Arc<PoolState> = &registration;
 
         let (canceled_tx, canceled_rx) = oneshot::channel();
         let (tx, mut rx) = oneshot::channel();
@@ -281,8 +308,8 @@ mod tests {
         let registry = leak_registry();
         let registration_a = registry.register(4, record_termination);
         let registration_b = registry.register(5, record_termination);
-        let state_a = registration_a.state().clone();
-        let state_b = registration_b.state().clone();
+        let state_a = Arc::clone(&registration_a);
+        let state_b = Arc::clone(&registration_b);
         assert_eq!(state_a.return_worker(40), None);
         assert_eq!(state_b.return_worker(50), None);
 
@@ -300,15 +327,15 @@ mod tests {
         let registration_a = registry.register(6, record_termination);
         let registration_b = registry.register(7, record_termination);
         for worker_id in [60, 61, 62] {
-            assert_eq!(registration_a.state().return_worker(worker_id), None);
+            assert_eq!(registration_a.return_worker(worker_id), None);
         }
-        assert_eq!(registration_b.state().return_worker(70), None);
+        assert_eq!(registration_b.return_worker(70), None);
 
         let mut removed = registry.reduce_to(1);
         removed.sort_unstable();
         assert_eq!(removed, vec![(6, 61), (6, 62)]);
-        assert_eq!(registration_a.state().idle_workers(), vec![60]);
-        assert_eq!(registration_b.state().idle_workers(), vec![70]);
+        assert_eq!(registration_a.idle_workers(), vec![60]);
+        assert_eq!(registration_b.idle_workers(), vec![70]);
 
         let mut removed = registry.reduce_to(0);
         removed.sort_unstable();
