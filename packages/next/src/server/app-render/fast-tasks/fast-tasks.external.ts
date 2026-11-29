@@ -1,17 +1,16 @@
 import { InvariantError } from '../../../shared/lib/invariant-error'
-// import { bindSnapshot } from '../async-local-storage'
-// import type { Queue } from './queue-interface'
 
-export type Scheduler<TData, TState> = {
+export type Scheduler<TTask, TState> = {
   state: ExecutionState
-  currentTask: TaskItem<TData> | null
+  currentTask: TTask | null
 
   ownerState: TState
-  getNextTask: (ownerState: TState) => TaskItem<TData> | null
+  getNextTask: (ownerState: TState) => TTask | null
+  executeTask: (ownerState: TState, task: TTask) => void
   onEnd: (ownerState: TState) => OnEnd
   onBail: (
     ownerState: TState,
-    currentTask: TaskItem<TData> | null,
+    currentTask: TTask | null,
     error: unknown
   ) => void
 }
@@ -28,22 +27,6 @@ enum ExecutionState {
   Working = 2,
   Finished = 3,
   Abandoned = 4,
-}
-
-export type TaskItem<T> = {
-  // taskId: TaskId
-  callback: (data: T) => void
-  data: T
-}
-
-export function createTaskItem<T>(
-  callback: TaskItem<T>['callback'],
-  data: TaskItem<T>['data']
-): TaskItem<T> {
-  return {
-    callback,
-    data,
-  }
 }
 
 const ORIGINAL_NEXT_TICK_KEY = Symbol.for('next.fast-tasks.nextTick')
@@ -89,12 +72,13 @@ function install() {
   }
 }
 
-export function startSchedulerInNativeTask<TData, TState>(
+export function startSchedulerInNativeTask<TTask, TState>(
   ownerState: TState,
-  getNextTask: Scheduler<TData, TState>['getNextTask'],
-  onEnd: Scheduler<TData, TState>['onEnd'],
-  onBail: Scheduler<TData, TState>['onBail']
-): Scheduler<TData, TState> {
+  getNextTask: Scheduler<TTask, TState>['getNextTask'],
+  executeTask: Scheduler<TTask, TState>['executeTask'],
+  onEnd: Scheduler<TTask, TState>['onEnd'],
+  onBail: Scheduler<TTask, TState>['onBail']
+): Scheduler<TTask, TState> {
   if (process.env.NEXT_RUNTIME === 'edge') {
     throw new InvariantError(
       'startSchedulerInNativeTask cannot be called in the edge runtime'
@@ -108,11 +92,12 @@ export function startSchedulerInNativeTask<TData, TState>(
       )
     }
 
-    const scheduler: Scheduler<TData, TState> = {
+    const scheduler: Scheduler<TTask, TState> = {
       state: ExecutionState.Waiting,
       currentTask: null,
       ownerState,
       getNextTask,
+      executeTask,
       onEnd,
       onBail,
     }
@@ -183,8 +168,8 @@ function getScheduleAttemptId() {
  * @param scheduler The current scheduler, which must be waiting.
  * @throws {InvariantError} If the scheduler is not waiting.
  */
-function scheduleWorkAfterNextTicksAndMicrotasks<TData, TState>(
-  scheduler: Scheduler<TData, TState>
+function scheduleWorkAfterNextTicksAndMicrotasks<TTask, TState>(
+  scheduler: Scheduler<TTask, TState>
 ) {
   const attemptId = getScheduleAttemptId()
   debug?.(`scheduler :: scheduling work attempt: ${attemptId}`)
@@ -260,7 +245,7 @@ function scheduleWorkAfterNextTicksAndMicrotasks<TData, TState>(
 
         // typescript can't tell that the state might've been mutated
         // and the narrowing from above is no longer valid
-        const schedulerAfterWork = scheduler as Scheduler<TData, TState>
+        const schedulerAfterWork = scheduler as Scheduler<TTask, TState>
         if (schedulerAfterWork.state === ExecutionState.Abandoned) {
           throw err
         }
@@ -281,9 +266,9 @@ function scheduleWorkAfterNextTicksAndMicrotasks<TData, TState>(
   })
 }
 
-/** Execute one immediate, and schedule a check for more (in case there's others in the queue) */
-function performWork<TData, TState>(
-  scheduler: Scheduler<TData, TState>,
+/** Execute one task, and schedule a check for more (in case there's others in the queue) */
+function performWork<TTask, TState>(
+  scheduler: Scheduler<TTask, TState>,
   attemptId: number
 ) {
   if (scheduler.state === ExecutionState.Abandoned) {
@@ -304,14 +289,11 @@ function performWork<TData, TState>(
   scheduler.state = ExecutionState.Working
   const taskItem = scheduler.getNextTask(scheduler.ownerState)
   scheduler.currentTask = taskItem
+
   if (taskItem !== null) {
     debug?.(`${label} :: executing queued immediate`)
-    const { callback, data } = taskItem
 
-    taskItem.callback = null!
-    taskItem.data = null!
-
-    executeCallback(callback, data)
+    executeTaskItem(scheduler, taskItem)
 
     // Schedule the loop again in case there's more immediates after this one.
     // Note that we can't just check if the queue is empty now, because new immediates
@@ -332,7 +314,10 @@ function performWork<TData, TState>(
   debug?.(`${label} :: done`)
 }
 
-function executeCallback<T>(callback: (data: T) => void, data: T) {
+function executeTaskItem<TTask, TState>(
+  scheduler: Scheduler<TTask, TState>,
+  taskItem: TTask
+) {
   // Execute the task.
 
   // If a sync error was thrown in the task, we want to trigger a `uncaughtException`.
@@ -371,8 +356,9 @@ function executeCallback<T>(callback: (data: T) => void, data: T) {
     }
   })
 
+  const { executeTask, ownerState } = scheduler
   try {
-    callback(data)
+    executeTask(ownerState, taskItem)
   } catch (err) {
     // We'll rethrow the error in the microtask above.
     // TODO(bail): maybe we should check for bails here?
@@ -381,7 +367,7 @@ function executeCallback<T>(callback: (data: T) => void, data: T) {
   }
 }
 
-function finishScheduling<TData, TState>(scheduler: Scheduler<TData, TState>) {
+function finishScheduling<TTask, TState>(scheduler: Scheduler<TTask, TState>) {
   if (scheduler.state === ExecutionState.Abandoned) {
     return
   }
@@ -402,8 +388,8 @@ function finishScheduling<TData, TState>(scheduler: Scheduler<TData, TState>) {
   }
 }
 
-export function bail<TData, TState>(
-  scheduler: Scheduler<TData, TState>,
+export function bail<TTask, TState>(
+  scheduler: Scheduler<TTask, TState>,
   error: Error
 ): never {
   debug?.('scheduler :: bailing', error, scheduler)

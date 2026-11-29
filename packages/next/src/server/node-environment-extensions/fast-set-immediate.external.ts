@@ -5,7 +5,7 @@ import {
   getOrCreateGlobalAsyncLocalStorage,
 } from '../app-render/async-local-storage'
 import * as FastTasks from '../app-render/fast-tasks/fast-tasks.external'
-import { ArrayQueue, type QueueItem } from '../app-render/fast-tasks/task-queue'
+import * as IntrusiveQueue from '../app-render/fast-tasks/intrusive-queue'
 
 type FastSetImmediateOriginals = {
   setImmediate: typeof globalThis.setImmediate
@@ -142,30 +142,19 @@ const StateTag = Symbol.for('next.fast-set-immediate.StateTag')
 type State = {
   [StateTag]: true
   isCapturing: boolean
-  queue: ArrayQueue<FastTasks.TaskItem<ImmediateTaskData>>
+  queue: IntrusiveQueue.Queue<ImmediateTask>
 }
 
-type ImmediateTaskData = {
+type ImmediateTask = {
+  _prev: ImmediateTask | null
+  _next: ImmediateTask | null
+
   callback: (...args: any[]) => any
   args: any[] | null
   immediateObject: NextImmediate
 }
 
-type TaskHandle = QueueItem<FastTasks.TaskItem<ImmediateTaskData>>
-
-type Scheduler = FastTasks.Scheduler<ImmediateTaskData, State>
-
-function runImmediateCallback(data: ImmediateTaskData) {
-  const { callback, args, immediateObject } = data
-
-  detachFromImmediateTask(immediateObject)
-
-  if (args !== null) {
-    callback.apply(null, args)
-  } else {
-    callback()
-  }
-}
+type Scheduler = FastTasks.Scheduler<ImmediateTask, State>
 
 function startCapturingImmediates(): Scheduler {
   debug?.('fast-set-immediate :: immediate capture was requested')
@@ -173,12 +162,13 @@ function startCapturingImmediates(): Scheduler {
   const state: State = {
     [StateTag]: true,
     isCapturing: false,
-    queue: new ArrayQueue<FastTasks.TaskItem<ImmediateTaskData>>(),
+    queue: IntrusiveQueue.create<ImmediateTask>(),
   }
 
   const scheduler = FastTasks.startSchedulerInNativeTask(
     state,
     getNextTaskForScheduler,
+    executeImmediateTask,
     onSchedulerEnd,
     onSchedulerBail
   )
@@ -191,27 +181,48 @@ function startCapturingImmediates(): Scheduler {
 
 function scheduleImmediateTask(
   scheduler: Scheduler,
-  task: (data: ImmediateTaskData) => void,
-  data: ImmediateTaskData
-): TaskHandle {
+  immediateTask: ImmediateTask
+) {
   const { queue } = scheduler.ownerState
-  const taskItem = FastTasks.createTaskItem(task, data)
-  return queue.push(taskItem)
+  IntrusiveQueue.push(queue, immediateTask)
 }
 
 function cancelImmediateTask(
   scheduler: Scheduler,
-  taskHandle: TaskHandle
-): boolean {
+  immediateTask: ImmediateTask
+) {
   const { queue } = scheduler.ownerState
-  return queue.remove(taskHandle)
+  IntrusiveQueue.remove(queue, immediateTask)
 }
 
-function getNextTaskForScheduler(
-  state: State
-): FastTasks.TaskItem<ImmediateTaskData> | null {
-  return state.queue.takeNext()
+function getNextTaskForScheduler(state: State): ImmediateTask | null {
+  const { queue } = state
+  const node = IntrusiveQueue.takeNext(queue)
+  if (node === null) {
+    return null
+  }
+  return node
 }
+
+function executeImmediateTask(_state: State, immediateTask: ImmediateTask) {
+  const { callback, args, immediateObject } = immediateTask
+
+  detachFromImmediateTask(immediateObject)
+
+  // Avoid holding references to anything in the task
+  immediateTask.immediateObject = null!
+  immediateTask.callback = noop
+  immediateTask.args = null
+  // _prev and _next were cleared when this task was popped from the queue
+
+  if (args !== null) {
+    callback.apply(null, args)
+  } else {
+    callback()
+  }
+}
+
+function noop() {}
 
 function onSchedulerEnd(state: State): FastTasks.OnEnd {
   state.isCapturing = false
@@ -220,18 +231,19 @@ function onSchedulerEnd(state: State): FastTasks.OnEnd {
 
 function onSchedulerBail(
   state: State,
-  _currentTask: FastTasks.TaskItem<ImmediateTaskData> | null,
+  _currentTask: ImmediateTask | null,
   _error: unknown
 ) {
   state.isCapturing = false
 
-  for (const queueItem of state.queue.items) {
-    if (queueItem.isCleared) {
-      continue
+  const { queue } = state
+  while (true) {
+    const node = IntrusiveQueue.takeNext(queue)
+    if (node === null) {
+      break
     }
-    scheduleQueuedImmediateAsNativeImmediate(queueItem.data.data)
+    scheduleQueuedImmediateAsNativeImmediate(node)
   }
-  state.queue.clear()
 }
 
 function bail(scheduler: Scheduler, error: Error) {
@@ -275,9 +287,9 @@ export function expectNoPendingImmediates() {
 }
 
 function scheduleQueuedImmediateAsNativeImmediate(
-  immediateTaskData: ImmediateTaskData
+  immediateTask: ImmediateTask
 ) {
-  const { callback, args, immediateObject } = immediateTaskData
+  const { callback, args, immediateObject } = immediateTask
 
   const hasRef = immediateObject[INTERNALS].hasRef
 
@@ -366,8 +378,8 @@ export class ImmediateTracker {
       //
       // 1. We queue immediate `A`, then sentinel `S`: `[A, S]`.
       // 2. `A` throws and interrupts Node's immediate-processing loop,
-      //    leaving `S` first in Node's outstanding queue.
-      // 3. An uncaughtException handler handles the error, so Node continues.
+      //    leaving `S` first in Node's outstanding IntrusiveQueue.
+      // queue, 3. An uncaughtException handler handles the error, so Node continues.
       // 4. Node calls `timers.setImmediate(noop)` for another immediate cycle.
       // 5. Our patch runs before async-context cleanup and sees `A`'s tracker.
       // 6. The tracker finds `S` still pending.
@@ -455,19 +467,17 @@ function patchedSetImmediate(): NodeJS.Immediate {
   const callbackWithAsyncContext = bindSnapshot(callback)
 
   const immediateObject = new NextImmediate()
-  const data: ImmediateTaskData = {
+
+  const immediateTask: ImmediateTask = {
+    _prev: null,
+    _next: null,
     callback: callbackWithAsyncContext,
     args,
     immediateObject,
   }
+  scheduleImmediateTask(scheduler, immediateTask)
 
-  const taskHandle = scheduleImmediateTask(
-    scheduler,
-    runImmediateCallback,
-    data
-  )
-
-  attachToImmediateTask(immediateObject, scheduler, taskHandle)
+  attachToImmediateTask(immediateObject, scheduler, immediateTask)
 
   return immediateObject
 }
@@ -543,30 +553,30 @@ type NextImmediateInternals =
       /** Stored to reflect `ref()`/`unref()` calls, but has no effect otherwise */
       hasRef: boolean
       scheduler: Scheduler | null
-      taskHandle: TaskHandle | null
+      immediateTask: ImmediateTask | null
       nativeImmediate: null
     }
   | {
       hasRef: null
       scheduler: null
-      taskHandle: null
+      immediateTask: null
       nativeImmediate: NodeJS.Immediate
     }
 
 function attachToImmediateTask(
   immediateObject: NextImmediate,
   scheduler: Scheduler,
-  taskHandle: TaskHandle
+  immediateTask: ImmediateTask
 ) {
   const internals = immediateObject[INTERNALS]
   internals.scheduler = scheduler
-  internals.taskHandle = taskHandle
+  internals.immediateTask = immediateTask
 }
 
 function detachFromImmediateTask(immediateObject: NextImmediate) {
   const internals = immediateObject[INTERNALS]
   internals.scheduler = null
-  internals.taskHandle = null
+  internals.immediateTask = null
 }
 
 function proxyQueuedImmediateToNativeImmediate(
@@ -576,7 +586,7 @@ function proxyQueuedImmediateToNativeImmediate(
   const internals = immediateObject[INTERNALS]
   internals.hasRef = null
   internals.scheduler = null
-  internals.taskHandle = null
+  internals.immediateTask = null
   internals.nativeImmediate = nativeImmediate
 }
 
@@ -587,13 +597,13 @@ interface NativeImmediate extends NodeJS.Immediate {}
 class NextImmediate implements NativeImmediate {
   [INTERNALS]: NextImmediateInternals = {
     scheduler: null,
-    taskHandle: null,
+    immediateTask: null,
     hasRef: true,
     nativeImmediate: null,
   }
   hasRef() {
     const internals = this[INTERNALS]
-    if (internals.taskHandle) {
+    if (internals.immediateTask) {
       return internals.hasRef
     } else if (internals.nativeImmediate) {
       return internals.nativeImmediate.hasRef()
@@ -604,7 +614,7 @@ class NextImmediate implements NativeImmediate {
   }
   ref() {
     const internals = this[INTERNALS]
-    if (internals.taskHandle) {
+    if (internals.immediateTask) {
       internals.hasRef = true
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate.ref()
@@ -613,7 +623,7 @@ class NextImmediate implements NativeImmediate {
   }
   unref() {
     const internals = this[INTERNALS]
-    if (internals.taskHandle) {
+    if (internals.immediateTask) {
       internals.hasRef = false
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate.unref()
@@ -631,12 +641,12 @@ class NextImmediate implements NativeImmediate {
   [Symbol.dispose]() {
     // This is equivalent to `clearImmediate`.
     const internals = this[INTERNALS]
-    if (internals.scheduler && internals.taskHandle) {
+    if (internals.scheduler && internals.immediateTask) {
       // this is still queued. drop it.
-      const { scheduler: execution, taskHandle: queueItem } = internals
+      const { scheduler, immediateTask } = internals
       internals.scheduler = null
-      internals.taskHandle = null
-      cancelImmediateTask(execution, queueItem)
+      internals.immediateTask = null
+      cancelImmediateTask(scheduler, immediateTask)
     } else if (internals.nativeImmediate) {
       internals.nativeImmediate[Symbol.dispose]()
     }
