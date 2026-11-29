@@ -79,7 +79,7 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
 use turbopack_go::{
-    GoBuildOutcome, GoBuildSession, GoSessionPool, GoSourceSelection, GoSourceSet,
+    GoBuildOutcome, GoBuildSession, GoDeclarations, GoSessionPool, GoSourceSelection, GoSourceSet,
     GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
     go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
 };
@@ -1854,26 +1854,13 @@ async fn analyze_go_package(
         } else {
             ("route.go", "route")
         };
-        let message: RcStr = format!(
+        let message = format!(
             "{file} must not use `package main`. Next.js generates the program entrypoint and \
              imports this directory as a package. Rename the package in every .go file in this \
              directory, for example to `package {suggestion}`."
-        )
-        .into();
-        GoRouteIssue {
-            path: path.clone(),
-            message: message.clone(),
-        }
-        .resolved_cell()
-        .emit();
-        let build = (*go_source_failure(*sources, session, message).await?).clone();
-        return Ok(GoPackageAnalysis::Failed(Some(build)));
+        );
+        return go_package_failure(path, *sources, session, message.into()).await;
     }
-    // Files that disagree are reported by the compiler.
-    let package = analysis
-        .selected_packages
-        .first()
-        .map_or("route", |name| name.as_str());
     let config = if is_proxy
         && !analysis
             .selected_functions
@@ -1886,25 +1873,50 @@ async fn analyze_go_package(
     };
     let config = match config {
         Ok(config) => config,
-        Err(message) => {
-            // The failure depends on the entry's source, so keep the selection's inputs
-            // for request-side validation: a request right after the fix must not get
-            // this stale failure.
-            let result = go_source_failure(*sources, session, message.into()).await?;
-            if matches!(result.outcome, GoBuildOutcome::Retry) {
-                bail!("Go route inputs changed during analysis; retry the request")
-            }
-            if let GoBuildOutcome::Failed(message) = &result.outcome {
-                GoRouteIssue {
-                    path: path.clone(),
-                    message: message.clone(),
-                }
-                .resolved_cell()
-                .emit();
-            }
-            return Ok(GoPackageAnalysis::Failed(Some((*result).clone())));
-        }
+        Err(message) => return go_package_failure(path, *sources, session, message.into()).await,
     };
+
+    let (route_id, handler, dispatch) =
+        generate_go_package_sources(project.next_config(), kind, &analysis).await?;
+    Ok(GoPackageAnalysis::Ready(GoPackage {
+        sources,
+        directory,
+        route_id,
+        config,
+        handler,
+        dispatch,
+    }))
+}
+
+async fn go_package_failure(
+    path: &FileSystemPath,
+    sources: Vc<GoSourceSet>,
+    session: Vc<GoBuildSession>,
+    message: RcStr,
+) -> Result<GoPackageAnalysis> {
+    // Keep the source inputs with the failure so validation can retry after an edit.
+    let result = go_source_failure(sources, session, message).await?;
+    if let GoBuildOutcome::Failed(message) = &result.outcome {
+        GoRouteIssue {
+            path: path.clone(),
+            message: message.clone(),
+        }
+        .resolved_cell()
+        .emit();
+    }
+    Ok(GoPackageAnalysis::Failed(Some((*result).clone())))
+}
+
+async fn generate_go_package_sources(
+    next_config: Vc<NextConfig>,
+    kind: &GoEndpointKind,
+    analysis: &GoDeclarations,
+) -> Result<(String, String, String)> {
+    // Files that disagree on the package name are reported by the compiler.
+    let package = analysis
+        .selected_packages
+        .first()
+        .map_or("route", |name| name.as_str());
     let methods = analysis.selected_functions.iter().filter(|name| {
         matches!(
             name.as_str(),
@@ -1918,36 +1930,28 @@ async fn analyze_go_package(
     let dispatch = include_str!("templates/go_route_dispatch.go")
         .replace("__NEXT_GO_PACKAGE__", package)
         .replace("\t// __NEXT_GO_ROUTE_METHODS__", &declarations);
-    let (route_id, route_pattern) = match kind {
+    let base_path = next_config.base_path().await?;
+    let base_path = base_path.as_deref().unwrap_or("");
+    let (route_id, handler) = match kind {
         GoEndpointKind::Route { page } => {
-            let base_path = project.next_config().base_path().await?;
             let id = AppPath::from(page.clone()).to_string();
-            let pattern = format!("{}{id}", base_path.as_deref().unwrap_or(""));
-            (id, pattern)
+            let pattern = format!("{base_path}{id}");
+            let handler = include_str!("templates/go_route_handler.go").replace(
+                "\"__NEXT_GO_ROUTE_PATTERN__\"",
+                &serde_json::to_string(&pattern)?,
+            );
+            (id, handler)
         }
-        GoEndpointKind::Proxy => (String::new(), String::new()),
+        GoEndpointKind::Proxy => (
+            String::new(),
+            go_proxy_handler_source(*next_config.skip_proxy_url_normalize().await?, base_path)?,
+        ),
     };
-    let handler = if is_proxy {
-        let base_path = project.next_config().base_path().await?;
-        go_proxy_handler_source(
-            *project.next_config().skip_proxy_url_normalize().await?,
-            base_path.as_deref().unwrap_or(""),
-        )?
-    } else {
-        include_str!("templates/go_route_handler.go").replace(
-            "\"__NEXT_GO_ROUTE_PATTERN__\"",
-            &serde_json::to_string(&route_pattern)?,
-        )
-    }
-    .replace("__NEXT_GO_PACKAGE__", package);
-    Ok(GoPackageAnalysis::Ready(GoPackage {
-        sources,
-        directory,
+    Ok((
         route_id,
-        config,
-        handler,
+        handler.replace("__NEXT_GO_PACKAGE__", package),
         dispatch,
-    }))
+    ))
 }
 
 /// Whether a Go diagnostic names a file directly inside `directory`, given as an absolute path
