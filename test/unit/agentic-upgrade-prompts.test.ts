@@ -608,7 +608,18 @@ describe('agentic upgrade prompts', () => {
         })
       )
       expect(crossSpawn).toHaveBeenCalledTimes(0)
-      expect(prepareUpgrade).toHaveBeenCalledTimes(1)
+      if (/-canary\.\d+$/.test(cliVersion)) {
+        expect(prepareUpgrade).toHaveBeenCalledTimes(1)
+      } else {
+        // Release builds (e.g. `-rc.N` or stable) can never be the current
+        // canary, so the registry answer is rejected instead of reused.
+        expect(Log.error).toHaveBeenCalledWith(
+          'Could not prepare the upgrade:',
+          'Could not fetch the latest Next.js canary from npm.'
+        )
+        expect(process.exitCode).toBe(1)
+        expect(prepareUpgrade).toHaveBeenCalledTimes(0)
+      }
     }
   )
 
