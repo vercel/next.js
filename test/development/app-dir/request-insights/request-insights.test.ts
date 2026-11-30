@@ -1980,6 +1980,27 @@ describe('request insights', () => {
     expect(text.result.stdout).not.toContain('/instant')
   })
 
+  it('includes pending requests in overlaps', async () => {
+    const now = Date.now()
+    const complete = {
+      ...createRequest(1),
+      startTime: now - 100,
+      durationMs: 50,
+    }
+    const pending = {
+      ...createRequest(2),
+      startTime: now - 75,
+      status: 'pending' as const,
+    }
+    const body = { requests: [complete, pending] }
+
+    const byComplete = await runWithResponse(body, ['get', complete.requestId])
+    expect(byComplete.result.stdout).toContain('request-2 /route-2')
+
+    const byPending = await runWithResponse(body, ['get', pending.requestId])
+    expect(byPending.result.stdout).toContain('request-1 /route-1')
+  })
+
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(
     'rejects invalid dev server URL %s',
     async (url) => {

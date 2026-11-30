@@ -493,11 +493,18 @@ function getOverlappingRequests(
   request: RequestInsight,
   requests: RequestInsight[]
 ): Array<{ request: RequestInsight; durationMs: number }> {
-  const requestEnd = request.startTime + (request.durationMs ?? 0)
+  const now = Date.now()
+  const requestEnd =
+    request.status === 'pending'
+      ? now
+      : request.startTime + (request.durationMs ?? 0)
   return requests
     .filter((candidate) => candidate.requestId !== request.requestId)
     .map((candidate) => {
-      const candidateEnd = candidate.startTime + (candidate.durationMs ?? 0)
+      const candidateEnd =
+        candidate.status === 'pending'
+          ? now
+          : candidate.startTime + (candidate.durationMs ?? 0)
       return {
         request: candidate,
         durationMs:
