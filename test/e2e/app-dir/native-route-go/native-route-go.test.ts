@@ -1416,8 +1416,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
         )
       }
       await withStandaloneRoute(nativeOutput, async (fetchOutput) => {
-        // Other handlers are compiled into the executable but cannot be selected
-        // by the request path or by client-supplied routing metadata.
+        // A dynamic handler still needs its destination pathname to get params.
         for (const path of [
           '/adapter-base',
           '/adapter-base/catch/static',
@@ -1425,13 +1424,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
           '/adapter-base/native/one/two',
           '/adapter-base/js',
         ]) {
-          expect(
-            (
-              await fetchOutput(path, {
-                headers: { 'x-matched-path': '/catch/static' },
-              })
-            ).status
-          ).toBe(404)
+          expect((await fetchOutput(path)).status).toBe(404)
         }
         expect((await fetchOutput('/adapter-base/native/%FF')).status).toBe(400)
       })
@@ -1490,6 +1483,17 @@ func GET(w http.ResponseWriter, r *http.Request) {
               '/adapter-base/catch/%73tatic',
               { route: 'app/catch/[id]', id: 'static' },
             ],
+            // A rewrite can forward the original pathname, even if it names
+            // a different Go handler, together with the resolved query.
+            [
+              '/adapter-static',
+              '/adapter-base/native/original?via=rewrite',
+              {
+                path: '/adapter-base/native/original',
+                requestURI: '/adapter-base/native/original?via=rewrite',
+                query: 'via=rewrite',
+              },
+            ],
             ['/catch/[...slug]', '/adapter-base/catch/one/two', ['one', 'two']],
             ['/', '/adapter-base', { route: 'app' }],
             ['/index', '/adapter-base', { route: 'app' }],
@@ -1540,8 +1544,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
             ['/catch/static#x', '/adapter-base/catch/static'],
             ['/catch/%255Bid%255D', '/adapter-base/catch/one'],
             ['/not-a-go-output', '/adapter-base/catch/static'],
-            // The selected handler still requires its own pathname.
-            ['/catch/static', '/adapter-base/catch/one'],
           ] as const) {
             expect((await invoke(path, matched)).status).toBe(404)
           }

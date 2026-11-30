@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -88,13 +89,18 @@ func nextGoMatchParams(path string) (map[string][]string, bool, error) {
 }
 
 // NextInternalGoHandler is called by the entrypoint that Next.js generates. It is
-// not part of the route API. Routes ignore x-next-internal-* metadata, so they do
-// not use trustInternalHeaders.
-func NextInternalGoHandler(trustInternalHeaders bool) http.HandlerFunc {
-	return nextGoHandler()
+// not part of the route API.
+func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
+	// The adapter already selected the handler. Like route.ts, a static Go route
+	// can handle a rewrite even if the adapter forwards the original pathname.
+	// Dynamic handlers still need the destination pathname to resolve params.
+	requiresPathMatch := fromNextServer || slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
+		return strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]")
+	})
+	return nextGoHandler(requiresPathMatch)
 }
 
-func nextGoHandler() http.HandlerFunc {
+func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
 		params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
@@ -102,7 +108,7 @@ func nextGoHandler() http.HandlerFunc {
 			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
 			return
 		}
-		if !matched {
+		if requiresPathMatch && !matched {
 			http.NotFound(w, r)
 			return
 		}
