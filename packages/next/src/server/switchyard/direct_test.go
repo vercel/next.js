@@ -73,6 +73,7 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 func (fx *directFixture) announce(address string, pages ...string) {
 	for _, page := range pages {
 		fx.switchyard.apply(controlMessage{Event: "worker", Page: page,
+			Route:   strings.TrimSuffix(page, "/route"),
 			Address: address, TokenHeader: "x-next-internal-go-token", Token: "secret"})
 	}
 }
@@ -101,7 +102,8 @@ func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 		t.Errorf("target %q host %q", r.RequestURI, r.Host)
 	}
 	for name, want := range map[string]string{
-		"X-Custom": "kept", "X-Matched-Path": "", "X-Forwarded-Host": "example.com",
+		// The route ID Node names, not the client's value.
+		"X-Custom": "kept", "X-Matched-Path": "/api/echo", "X-Forwarded-Host": "example.com",
 		"X-Forwarded-Proto": "http", "X-Forwarded-For": "127.0.0.1", "Connection": "keep-alive",
 	} {
 		if got := r.Header.Get(name); got != want {
