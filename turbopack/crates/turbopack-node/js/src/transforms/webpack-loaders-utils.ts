@@ -141,10 +141,25 @@ function compatibilitySubset<T extends object>(
 ) {
   return new Proxy(Object.freeze(properties), {
     get(target, property, receiver) {
-      if (Object.hasOwn(target, property)) {
+      // Generic object protocol reads (symbols, Object.prototype methods) are
+      // not webpack APIs, so let logging, string conversion and hasOwnProperty
+      // work as they would on a plain object.
+      if (
+        Object.hasOwn(target, property) ||
+        typeof property === 'symbol' ||
+        property in Object.prototype
+      ) {
         return Reflect.get(target, property, receiver)
       }
-      if (property === optionalProbe) return undefined
+      // Keep `await` and JSON.stringify from treating the facade as a thenable
+      // or serializable value.
+      if (
+        property === optionalProbe ||
+        property === 'then' ||
+        property === 'toJSON'
+      ) {
+        return undefined
+      }
       throw new Error(
         `Turbopack does not support ${name}.${String(property)} in webpack loaders`
       )

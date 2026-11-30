@@ -99,6 +99,18 @@ describe('loader compilation compatibility boundary', () => {
     expect('options' in facade).toBe(false)
   })
 
+  it('supports generic object protocol reads', async () => {
+    expect(Object.prototype.toString.call(facade)).toBe('[object Object]')
+    expect(`${facade.outputOptions}`).toBe('[object Object]')
+    expect(facade.hasOwnProperty('hooks')).toBe(false)
+    expect(JSON.parse(JSON.stringify(facade.outputOptions))).toEqual({
+      hashFunction: 'xxhash64',
+      hashDigest: 'hex',
+      hashDigestLength: 16,
+    })
+    expect(await facade).toBe(facade)
+  })
+
   it.each(['hooks', 'compiler', 'modules', 'assets', 'getLogger', 'emitAsset'])(
     'throws explicitly when a loader reads %s',
     (property) => {
