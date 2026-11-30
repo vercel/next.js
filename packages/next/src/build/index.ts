@@ -1220,17 +1220,16 @@ export default async function build(
 
       // Without `experimental.allowDevelopmentBuild` (which `--debug-prerender`
       // also enables), the bundles inline `process.env.NODE_ENV` as
-      // 'production'. Any other runtime value makes modules that read it at
-      // runtime disagree with the bundles. With 'development' this loads
+      // 'production'. A runtime value of 'development' makes modules that pick
+      // an implementation at runtime (e.g. `module.compiled.js`) load
       // development builds next to the production ones (e.g. two copies of
       // React), which fails during prerendering. Changing the value here can't
       // fix it: `next.config` was already evaluated with it, and workers would
       // evaluate it again with a different value. Fail before compiling.
+      // Other non-standard values only get the generic warning from the CLI.
       const nodeEnv = process.env.NODE_ENV
       if (
-        nodeEnv &&
-        nodeEnv !== 'production' &&
-        nodeEnv !== 'test' &&
+        nodeEnv === 'development' &&
         !config.experimental.allowDevelopmentBuild
       ) {
         const err = new Error(

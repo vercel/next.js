@@ -154,8 +154,7 @@ export function getDefineEnv({
         ? 'Rspack'
         : 'Webpack',
     // Unless development builds are explicitly allowed, `next build` fails
-    // early when the runtime `process.env.NODE_ENV` is set to anything other
-    // than 'production' or 'test'.
+    // early when the runtime `process.env.NODE_ENV` is 'development'.
     'process.env.NODE_ENV':
       dev || config.experimental.allowDevelopmentBuild
         ? 'development'

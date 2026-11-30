@@ -46,13 +46,19 @@ describe('build-node-env-development', () => {
     await expectNoPrerenderedOutput()
   })
 
-  it('should fail before compiling with a non-standard NODE_ENV', async () => {
+  it('should keep building with another non-standard NODE_ENV', async () => {
     const { exitCode, cliOutput } = await buildWithNodeEnv('abc')
 
-    expect(cliOutput).toContain(errorText('abc'))
-    expect(cliOutput).not.toContain('Build error occurred')
-    expect(exitCode).not.toBe(0)
-    await expectNoPrerenderedOutput()
+    expect(cliOutput).toContain(
+      'You are using a non-standard "NODE_ENV" value in your environment'
+    )
+    expect(cliOutput).not.toContain(errorText('abc'))
+    expect(exitCode).toBe(0)
+    const html = await fs.readFile(
+      path.join(next.testDir, next.distDir, 'server/app/index.html'),
+      'utf8'
+    )
+    expect(html).toContain('hello world')
   })
 
   it('should allow NODE_ENV=development with --debug-prerender', async () => {

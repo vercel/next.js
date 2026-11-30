@@ -22,7 +22,7 @@ Setting a non-standard `NODE_ENV` value may cause dependencies to behave unexpec
 
 ### `NODE_ENV` during `next build`
 
-`next build` creates a production build by default: the compiled code assumes `NODE_ENV=production`, so the code that runs during the build (for example, while prerendering pages) must use the same value. If `NODE_ENV` is set to anything other than `production` or `test` when you run `next build`, the build fails before compiling.
+`next build` creates a production build by default: the compiled code assumes `NODE_ENV=production`, so the code that runs during the build (for example, while prerendering pages) must agree with it. If `NODE_ENV` is set to `development` when you run `next build`, the build fails before compiling. Other non-standard values only show the warning above.
 
 To fix it, remove `NODE_ENV` from your environment (for example your shell profile, Dockerfile or CI settings) and from your `.env*` files. Next.js sets the correct value for you.
 
