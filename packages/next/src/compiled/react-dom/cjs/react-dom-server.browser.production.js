@@ -622,6 +622,16 @@ function createRenderState(
         bootstrapChunks.push(endAsyncScript);
   return onHeaders;
 }
+function resumeRenderState(resumableState, nonce) {
+  return createRenderState(
+    resumableState,
+    nonce,
+    resumableState.externalRuntimeConfig,
+    void 0,
+    void 0,
+    void 0
+  );
+}
 function createResumableState(
   identifierPrefix,
   externalRuntimeConfig,
@@ -633,6 +643,7 @@ function createResumableState(
     idPrefix: void 0 === identifierPrefix ? "" : identifierPrefix,
     nextFormID: 0,
     streamingFormat: 0,
+    externalRuntimeConfig: externalRuntimeConfig,
     bootstrapScriptContent: bootstrapScriptContent,
     bootstrapScripts: bootstrapScripts,
     bootstrapModules: bootstrapModules,
@@ -3928,7 +3939,8 @@ var HooksDispatcher = {
     },
     cacheSignal: function () {
       throw Error(formatProdErrorMessage(248));
-    }
+    },
+    units: null
   },
   prefix,
   suffix;
@@ -4264,6 +4276,7 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
+  this.requestContext = null;
 }
 function createRequest(
   children,
@@ -4473,10 +4486,10 @@ function pingTask(request, task) {
     ((request.flushScheduled = null !== request.destination),
     null !== request.trackedPostpones || 10 === request.status
       ? scheduleMicrotask(function () {
-          return performWork(request);
+          return runInRequestContext(request, performWork, null);
         })
       : scheduleWork(function () {
-          return performWork(request);
+          return runInRequestContext(request, performWork, null);
         }));
 }
 function createSuspenseBoundary(
@@ -7516,13 +7529,22 @@ function flushCompletedQueues(request, destination) {
 function startWork(request) {
   request.flushScheduled = null !== request.destination;
   scheduleMicrotask(function () {
-    return performWork(request);
+    return runInRequestContext(request, performWork, null);
   });
   scheduleWork(function () {
     10 === request.status && (request.status = 11);
     null === request.trackedPostpones &&
-      safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
+      runInRequestContext(request, enqueueEarlyPreloadsAfterInitialWork, null);
   });
+}
+function runInRequestContext(request, callback, arg) {
+  var requestContext = request.requestContext;
+  null !== requestContext
+    ? requestContext(callback, request, arg)
+    : callback(request, arg);
+}
+function enqueueEarlyPreloadsAfterInitialWork(request) {
+  safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
 }
 function enqueueFlush(request) {
   !1 === request.flushScheduled &&
@@ -7530,11 +7552,14 @@ function enqueueFlush(request) {
     null !== request.destination &&
     ((request.flushScheduled = !0),
     scheduleWork(function () {
-      var destination = request.destination;
-      destination
-        ? flushCompletedQueues(request, destination)
-        : (request.flushScheduled = !1);
+      return runInRequestContext(request, performScheduledFlush, null);
     }));
+}
+function performScheduledFlush(request) {
+  var destination = request.destination;
+  destination
+    ? flushCompletedQueues(request, destination)
+    : (request.flushScheduled = !1);
 }
 function startFlowing(request, destination) {
   if (12 === request.status)
@@ -7608,7 +7633,7 @@ function abort(request, reason) {
       return abortTask(task, request);
     });
     scheduleWork(function () {
-      return finishAbort(request, abortableTasks);
+      return runInRequestContext(request, finishAbort, abortableTasks);
     });
   }
 }
@@ -7674,12 +7699,12 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-canary-dc9aed36-20261027" !== isomorphicReactPackageVersion)
+  if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
     throw Error(
       formatProdErrorMessage(
         527,
         isomorphicReactPackageVersion,
-        "19.3.0-canary-dc9aed36-20261027"
+        "19.3.0-canary-a1612768-20261130"
       )
     );
 }
@@ -7816,13 +7841,9 @@ exports.resume = function (children, postponedState, options) {
       request = resumeRequest(
         children,
         postponedState,
-        createRenderState(
+        resumeRenderState(
           postponedState.resumableState,
-          options ? options.nonce : void 0,
-          void 0,
-          void 0,
-          void 0,
-          void 0
+          options ? options.nonce : void 0
         ),
         options ? options.onError : void 0,
         options ? options.onBrowserBailout : void 0,
@@ -7859,14 +7880,7 @@ exports.resumeAndPrerender = function (children, postponedState, options) {
     var request = resumeAndPrerenderRequest(
       children,
       postponedState,
-      createRenderState(
-        postponedState.resumableState,
-        void 0,
-        void 0,
-        void 0,
-        void 0,
-        void 0
-      ),
+      resumeRenderState(postponedState.resumableState, void 0),
       options ? options.onError : void 0,
       options ? options.onBrowserBailout : void 0,
       function () {
@@ -7894,4 +7908,4 @@ exports.resumeAndPrerender = function (children, postponedState, options) {
     startWork(request);
   });
 };
-exports.version = "19.3.0-canary-dc9aed36-20261027";
+exports.version = "19.3.0-canary-a1612768-20261130";

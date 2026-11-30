@@ -22,7 +22,7 @@ import { bold, yellow } from '../lib/picocolors'
 import { makeRe } from 'next/dist/compiled/picomatch'
 import { existsSync, promises as fs } from 'fs'
 import os from 'os'
-import { getNextBuildDebuggerPortOffset, Worker } from '../lib/worker'
+import { Worker } from '../lib/worker/index'
 import { defaultConfig, getNextConfigRuntime } from '../server/config-shared'
 import devalue from 'next/dist/compiled/devalue'
 import findUp from 'next/dist/compiled/find-up'
@@ -125,6 +125,8 @@ import { discoverRoutes, createPagesMapping } from './route-discovery'
 import { sortByPageExts } from './sort-by-page-exts'
 import { getConventionFileBaseName } from './get-convention-file-base-name'
 import { getStaticInfoIncludingLayouts } from './get-static-info-including-layouts'
+import { readGoProxyConfig, readGoRouteConfig } from './analysis/go-config'
+import { ensureGoSdk, goSdkOptions } from '../lib/go-sdk'
 import { PAGE_TYPES } from '../lib/page-types'
 import { generateBuildId } from './generate-build-id'
 import { isWriteable } from './is-writeable'
@@ -132,7 +134,6 @@ import * as Log from './output/log'
 import createSpinner, { finishSpinner } from './spinner'
 import { trace, flushAllTraces, setGlobal, type Span } from '../trace'
 import { readAnalyzeRoutes, writeAnalyzeSnapshot } from './analyze/snapshot'
-import { writeRouteBundleStats } from './route-bundle-stats'
 import {
   detectConflictingPaths,
   printPrerenderMatchers,
@@ -147,6 +148,7 @@ import {
   pageToRoute,
 } from './utils'
 import type { DynamicManifestRoute, PageInfo, PageInfos } from './utils'
+import { INSTRUMENTATION_INJECT_STUB_PATH } from './next-dir-paths'
 import type {
   FallbackRouteParam,
   PrerenderRouteMatcher,
@@ -192,6 +194,7 @@ import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { createClientRouterFilter } from '../lib/create-client-router-filter'
 import { startTypeChecking } from './type-check'
+import { removeStaleDevTypes } from '../lib/typescript/remove-stale-dev-types'
 import { generateInterceptionRoutesRewrites } from '../lib/generate-interception-routes-rewrites'
 
 import { buildDataRoute } from '../server/lib/router-utils/build-data-route'
@@ -258,7 +261,7 @@ type Fallback = null | boolean | string
 
 export type PrerenderRouteType = 'route' | 'fallback' | 'shell' | 'page'
 export type PrerenderResponse = 'empty' | 'initial' | 'complete'
-export type PrerenderCompute = 'blocking' | 'resuming' | 'static'
+export type PrerenderCompute = 'blocking' | 'dynamic' | 'resuming' | 'static'
 
 /**
  * Classification for the primary response in a prerender group.
@@ -270,7 +273,10 @@ interface PrerenderManifestClassification {
   /** The completeness of the prerendered response. */
   response?: PrerenderResponse
 
-  /** The per-request compute needed to serve this prerender. */
+  /**
+   * The request-time compute mode for this output. Blocking outputs wait for
+   * generation or revalidation when no usable cached prerender is available.
+   */
   compute?: PrerenderCompute
 
   /** The byte size of this route's prerendered HTML. */
@@ -308,8 +314,9 @@ export interface PrerenderManifestRoute
   initialExpireSeconds: number | undefined
 
   /**
-   * The prefetch data route associated with this page. If not defined, this
-   * page does not support prefetching.
+   * The build sets this to `dataRoute` for a PPR page with a complete static
+   * RSC payload. These prerenders have no postponed work or unresolved fallback
+   * params. Its absence does not disable segment or runtime prefetching.
    */
   prefetchDataRoute: string | null | undefined
 
@@ -504,7 +511,7 @@ function getPprAppPageClassification(
         : 'complete',
     compute: result.hasPostponed
       ? result.hasEmptyStaticShell
-        ? 'blocking'
+        ? 'dynamic'
         : 'resuming'
       : 'static',
     htmlSize: result.htmlSize,
@@ -763,7 +770,6 @@ export interface FunctionsConfigManifest {
     string,
     {
       maxDuration?: number | undefined
-      runtime?: 'nodejs'
       regions?: string[] | string
       matchers?: Array<{
         regexp: string
@@ -771,7 +777,10 @@ export interface FunctionsConfigManifest {
         has?: Rewrite['has']
         missing?: Rewrite['has']
       }>
-    }
+    } & (
+      | { runtime?: 'nodejs'; nativeEntry?: never }
+      | { runtime: 'go'; nativeEntry: string }
+    )
   >
 }
 
@@ -820,6 +829,8 @@ async function writeImagesManifest(
 ): Promise<void> {
   const images = { ...config.images }
   const { deviceSizes, imageSizes } = images
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(images as any).sizes = [...deviceSizes, ...imageSizes]
 
   // By default, remotePatterns will allow no remote images ([])
@@ -856,7 +867,7 @@ async function writeStandaloneDirectory(
   outputFileTracingRoot: string,
   requiredServerFiles: RequiredServerFilesManifest,
   middlewareManifest: MiddlewareManifest,
-  hasNodeMiddleware: boolean,
+  middlewareConfig: FunctionsConfigManifest['functions'][string] | undefined,
   hasInstrumentationHook: boolean,
   staticPages: Set<string>,
   loadedEnvFiles: LoadedEnvFiles,
@@ -874,7 +885,7 @@ async function writeStandaloneDirectory(
         outputFileTracingRoot,
         requiredServerFiles.config,
         middlewareManifest,
-        hasNodeMiddleware,
+        middlewareConfig,
         hasInstrumentationHook,
         staticPages
       )
@@ -905,18 +916,22 @@ async function writeStandaloneDirectory(
         await fs.copyFile(filePath, outputPath)
       }
 
-      if (hasNodeMiddleware) {
+      if (middlewareConfig) {
+        const middlewareEntry =
+          middlewareConfig.runtime === 'go'
+            ? middlewareConfig.nativeEntry
+            : 'middleware.js'
         const middlewareOutput = path.join(
           distDir,
           STANDALONE_DIRECTORY,
           path.relative(outputFileTracingRoot, distDir),
           SERVER_DIRECTORY,
-          'middleware.js'
+          middlewareEntry
         )
 
         await fs.mkdir(path.dirname(middlewareOutput), { recursive: true })
         await fs.copyFile(
-          path.join(distDir, SERVER_DIRECTORY, 'middleware.js'),
+          path.join(distDir, SERVER_DIRECTORY, middlewareEntry),
           middlewareOutput
         )
       }
@@ -1027,8 +1042,8 @@ export function createStaticWorker(
 ): StaticWorker {
   const { numberOfWorkers, debuggerPortOffset, progress } = options
   return new Worker(staticWorkerPath, {
-    logger: Log,
-    numWorkers: numberOfWorkers,
+    workerName: 'Next.js static worker',
+    maxWorkers: numberOfWorkers,
     onActivity: () => {
       progress?.run()
     },
@@ -1055,6 +1070,10 @@ export function createStaticWorker(
           config.supportsImmutableAssets || !config.deploymentId
             ? ''
             : `?dpl=${config.deploymentId}`,
+        // Page-data collection loads precompiled app-render bundles, which select
+        // the scheduler at module initialization, before prerendering starts.
+        __NEXT_SEQUENTIAL_TASK_SCHEDULING:
+          config.experimental.sequentialTaskScheduling ?? 'unstable_timer',
       },
     },
   }) as StaticWorker
@@ -1148,7 +1167,11 @@ export default async function build(
     deferredTurbopackWarnings = undefined
   }
 
-  // A failing static generation worker exits the process directly (`prerenderEarlyExit`), skipping the flush points below.
+  // A prerender early exit fails the build with a `NEXT_EXPORT_ERROR` that the
+  // CLI prints after `build()` returns and then exits. For that case the
+  // warnings are left to this exit hook so they follow the error message, as
+  // they did when the failing worker printed it and exited the process itself.
+  let deferWarningsToExit = false
   process.once('exit', () => flushTurbopackWarnings())
 
   try {
@@ -1363,14 +1386,12 @@ export default async function build(
         )
       }
 
-      if (config.experimental.lockDistDir) {
-        // This leaks the lock file descriptor. That's okay, it'll be cleaned up by the OS upon
-        // process exit.
-        await Lockfile.acquireWithRetriesOrExit(
-          path.join(distDir, 'lock'),
-          'next build'
-        )
-      }
+      // This leaks the lock file descriptor. That's okay, it'll be cleaned up by the OS upon
+      // process exit.
+      await Lockfile.acquireWithRetriesOrExit(
+        path.join(distDir, 'lock'),
+        'next build'
+      )
 
       if (config.cleanDistDir && !isGenerateMode) {
         await nextBuildSpan
@@ -1469,8 +1490,13 @@ export default async function build(
         `^${MIDDLEWARE_FILENAME}\\.(?:${config.pageExtensions.join('|')})$`
       )
 
+      // proxy.go is only a convention file when Go routes are enabled, so an
+      // unrelated Go file in the project root does not affect other apps.
       const proxyDetectionRegExp = new RegExp(
-        `^${PROXY_FILENAME}\\.(?:${config.pageExtensions.join('|')})$`
+        `^${PROXY_FILENAME}\\.(?:${[
+          ...config.pageExtensions,
+          ...(config.experimental.goRoutes ? ['go'] : []),
+        ].join('|')})$`
       )
 
       const instrumentationHookDetectionRegExp = new RegExp(
@@ -1507,6 +1533,15 @@ export default async function build(
           middlewareFilePath = rootPath
         }
         if (isAtConventionLevel && fileBaseName === PROXY_FILENAME) {
+          // A Go proxy cannot be combined with a JavaScript one. Multiple
+          // JavaScript Proxy files keep resolving to the last one.
+          if (
+            proxyFilePath &&
+            (proxyFilePath.endsWith('.go') || rootPath.endsWith('.go'))
+          )
+            throw new Error(
+              `Multiple Proxy files detected: ".${normalizePathSep(proxyFilePath)}" and ".${normalizePathSep(rootPath)}". Remove one of these files; Next.js supports a single Proxy file.`
+            )
           proxyFilePath = rootPath
         }
         if (
@@ -1535,7 +1570,10 @@ export default async function build(
         )
       }
 
-      const hasInstrumentationHook = Boolean(instrumentationHookFilePath)
+      const hasInstrumentationInject =
+        (config.instrumentationInject?.length ?? 0) > 0
+      const hasInstrumentationHook =
+        Boolean(instrumentationHookFilePath) || hasInstrumentationInject
       const hasMiddlewareFile = Boolean(middlewareFilePath)
       const hasProxyFile = Boolean(proxyFilePath)
 
@@ -1577,13 +1615,28 @@ export default async function build(
           createPagesMapping({
             isDev: false,
             pageExtensions: config.pageExtensions,
-            pagePaths: rootPaths,
+            // The stub loads the project's instrumentation file, so don't
+            // create a separate entry for it when instrumentation is injected.
+            pagePaths: hasInstrumentationInject
+              ? rootPaths.filter(
+                  (rootPath) =>
+                    !instrumentationHookDetectionRegExp.test(
+                      path.basename(rootPath)
+                    )
+                )
+              : rootPaths,
             pagesType: PAGE_TYPES.ROOT,
             pagesDir,
             appDir,
             appDirOnly,
           })
         )
+      if (hasInstrumentationInject) {
+        // The stub chains the project's instrumentation file after the
+        // injected entries, so it replaces that file as the entry.
+        NextBuildContext.mappedRootPaths[`/${INSTRUMENTATION_HOOK_FILENAME}`] =
+          INSTRUMENTATION_INJECT_STUB_PATH
+      }
 
       const {
         pageRoutes,
@@ -1683,6 +1736,15 @@ export default async function build(
             routeTypesManifest,
             path.join(distDir, 'types', 'root-params.d.ts')
           )
+
+          // The TypeScript CLI type check includes every file in tsconfig,
+          // so types left behind by a stopped `next dev` would fail it after
+          // routes are moved or deleted. `next dev` writes below the
+          // configured `distDir`, which can differ from the build output with
+          // `output: 'export'`.
+          await removeStaleDevTypes({
+            distDirRoot: path.join(dir, config.distDirRoot),
+          })
         })
 
       // Turbopack already handles conflicting app and page routes.
@@ -1820,10 +1882,13 @@ export default async function build(
 
       // Ensure commonjs handling is used for files in the distDir (generally .next)
       // Files outside of the distDir can be "type": "module"
-      await writeFileUtf8(
-        path.join(distDir, 'package.json'),
-        '{"type": "commonjs"}'
-      )
+      // Turbopack writes this file itself when creating the project.
+      if (bundler !== Bundler.Turbopack) {
+        await writeFileUtf8(
+          path.join(distDir, 'package.json'),
+          '{"type": "commonjs"}'
+        )
+      }
 
       // These are written to distDir, so they need to come after creating and cleaning distDr.
       await recordFrameworkVersion(process.env.__NEXT_VERSION as string)
@@ -1885,6 +1950,9 @@ export default async function build(
       let shutdownPromise = Promise.resolve()
       if (!isGenerateMode) {
         if (bundler === Bundler.Turbopack) {
+          if (config.experimental.goRoutes) {
+            await ensureGoSdk(goSdkOptions(dir, distDir, config))
+          }
           const {
             duration: compilerDuration,
             shutdownPromise: p,
@@ -1929,9 +1997,8 @@ export default async function build(
                 const buildTraceWorker = new Worker(
                   require.resolve('./collect-build-traces'),
                   {
-                    debuggerPortOffset: -1,
-                    isolatedMemory: false,
-                    numWorkers: 1,
+                    workerName: 'Next.js build trace worker',
+                    maxWorkers: 1,
                     exposedMethods: ['collectBuildTraces'],
                     forkOptions: process.env.NEXT_CPU_PROF
                       ? {
@@ -2280,6 +2347,8 @@ export default async function build(
       const buildManifest = await readManifest<BuildManifest>(buildManifestPath)
 
       const appPathRoutes: Record<string, string> = {}
+      const nativeAppPaths = new Set<string>()
+      const nativeAppEntries = new Map<string, string>()
 
       if (appDir) {
         const appPathsManifest = await readManifest<Record<string, string>>(
@@ -2296,6 +2365,13 @@ export default async function build(
 
         const appPathsByPathname = new Map<string, string[]>()
         for (const key in appPathsManifest) {
+          if (
+            config.experimental.goRoutes &&
+            appPathsManifest[key].endsWith('.native.json')
+          ) {
+            nativeAppPaths.add(key)
+            nativeAppEntries.set(key, appPathsManifest[key])
+          }
           const pathname = normalizeAppPath(key)
           const routeAppPaths = appPathsByPathname.get(pathname)
           if (routeAppPaths) {
@@ -2336,9 +2412,9 @@ export default async function build(
 
       staticWorker = createStaticWorker(config, {
         numberOfWorkers,
-        debuggerPortOffset: getNextBuildDebuggerPortOffset({
-          kind: 'export-page',
-        }),
+        // Port offset 0: export-page workers get the first debugger port after
+        // the parent process (base + 1 + 0).
+        debuggerPortOffset: 0,
       })
 
       const analysisBegin = process.hrtime()
@@ -2431,6 +2507,21 @@ export default async function build(
               sriEnabled,
             })
           : Promise.resolve([])
+
+        // These checks are started early and only awaited after the per-page
+        // checks below. If those throw first, the build shuts the static worker
+        // down, which rejects any of these calls that are still queued. Mark
+        // them as handled so that rejection can't surface as an
+        // `unhandledRejection` and hide the error that actually failed the
+        // build. Awaiting them later still observes the original outcome.
+        for (const promise of [
+          errorPageHasCustomGetInitialProps,
+          errorPageStaticResult,
+          customAppGetInitialPropsPromise,
+          namedExportsPromise,
+        ]) {
+          promise.catch(() => {})
+        }
 
         // eslint-disable-next-line @typescript-eslint/no-shadow
         let isNextImageImported: boolean | undefined
@@ -2568,21 +2659,37 @@ export default async function build(
                   errorFromUnsupportedSegmentConfig()
                 }
 
+                // Go routes carry their static config in the native descriptor
+                // Turbopack emitted, instead of in source-level static info.
+                const nativeEntry = nativeAppEntries.get(
+                  originalAppPath || page
+                )
+                const goConfig = nativeEntry
+                  ? await readGoRouteConfig(
+                      path.join(distDir, SERVER_DIRECTORY, nativeEntry),
+                      pageFilePath
+                    )
+                  : undefined
+                const maxDuration = goConfig
+                  ? goConfig.maxDuration
+                  : staticInfo?.maxDuration
+                const preferredRegion = staticInfo?.preferredRegion
+
                 // If there's any thing that would contribute to the functions
                 // configuration, we need to add it to the manifest.
                 if (
                   typeof staticInfo?.runtime !== 'undefined' ||
-                  typeof staticInfo?.maxDuration !== 'undefined' ||
-                  typeof staticInfo?.preferredRegion !== 'undefined'
+                  typeof maxDuration !== 'undefined' ||
+                  typeof preferredRegion !== 'undefined'
                 ) {
-                  const regions = staticInfo?.preferredRegion
-                    ? typeof staticInfo.preferredRegion === 'string'
-                      ? [staticInfo.preferredRegion]
-                      : staticInfo.preferredRegion
+                  const regions = preferredRegion
+                    ? typeof preferredRegion === 'string'
+                      ? [preferredRegion]
+                      : preferredRegion
                     : undefined
 
                   functionsConfigManifest.functions[page] = {
-                    maxDuration: staticInfo?.maxDuration,
+                    maxDuration,
                     ...(regions && { regions }),
                   }
                 }
@@ -2619,6 +2726,9 @@ export default async function build(
                             dir,
                             page,
                             originalAppPath,
+                            isNativeRoute: nativeAppPaths.has(
+                              originalAppPath || page
+                            ),
                             distDir,
                             configFileName,
                             httpAgentOptions: config.httpAgentOptions,
@@ -2946,7 +3056,6 @@ export default async function build(
       const middlewareFile = normalizePathSep(
         proxyFilePath || middlewareFilePath || ''
       )
-      let hasNodeMiddleware = false
 
       if (middlewareFile) {
         // Is format of `(/src)/(proxy|middleware).<ext>`, so split by
@@ -2969,15 +3078,29 @@ export default async function build(
         }
 
         if (staticInfo.runtime === 'nodejs' || isProxyFile(page)) {
-          hasNodeMiddleware = true
+          // Go proxies carry their static config in the native descriptor
+          // Turbopack emitted, instead of in source-level static info.
+          const goConfig = middlewareFile.endsWith('.go')
+            ? await readGoProxyConfig(
+                path.join(distDir, SERVER_DIRECTORY, 'middleware.native.json'),
+                path.join(dir, middlewareFile),
+                config
+              )
+            : undefined
           functionsConfigManifest.functions['/_middleware'] = {
-            runtime: 'nodejs',
-            matchers: staticInfo.middleware?.matchers ?? [
-              {
-                regexp: '^.*$',
-                originalSource: '/:path*',
-              },
-            ],
+            ...(goConfig
+              ? {
+                  runtime: 'go' as const,
+                  nativeEntry: 'middleware.native.json',
+                }
+              : { runtime: 'nodejs' as const }),
+            matchers: goConfig?.matchers ??
+              staticInfo.middleware?.matchers ?? [
+                {
+                  regexp: '^.*$',
+                  originalSource: '/:path*',
+                },
+              ],
           }
 
           if (bundler === Bundler.Turbopack) {
@@ -3093,6 +3216,10 @@ export default async function build(
         {
           featureName: 'experimental/cacheComponents',
           invocationCount: config.cacheComponents ? 1 : 0,
+        },
+        {
+          featureName: 'experimental/goRoutes',
+          invocationCount: config.experimental.goRoutes ? 1 : 0,
         },
         {
           featureName: 'experimental/optimizeCss',
@@ -4028,6 +4155,13 @@ export default async function build(
                   fallbackMode === FallbackMode.PRERENDER
                     ? collectMeta(metadata)
                     : {}
+                const isExplicitlyBlocking =
+                  fallbackMode === FallbackMode.BLOCKING_STATIC_RENDER &&
+                  route.fallbackRouteParams.some(
+                    ({ paramName }) =>
+                      paramMatchingByRoute.get(originalAppPath)?.[paramName] ===
+                      'blocking'
+                  )
                 let classification: PrerenderManifestClassification = {}
                 if (!isAppRouteHandler) {
                   if (typeof fallback === 'string' && isRoutePPREnabled) {
@@ -4045,7 +4179,14 @@ export default async function build(
                     classification = {
                       routeType: 'page',
                       response: 'empty',
-                      compute: 'blocking',
+                      // Static navigation guarantees static server output.
+                      // Other PPR routes can render dynamically unless the
+                      // parameter policy explicitly requires a prerender first.
+                      compute: isEnsureStaticPage
+                        ? 'static'
+                        : isRoutePPREnabled && !isExplicitlyBlocking
+                          ? 'dynamic'
+                          : 'blocking',
                     }
                   }
                 }
@@ -4078,16 +4219,7 @@ export default async function build(
                   ),
                   dataRoute,
                   fallback,
-                  isExplicitlyBlocking:
-                    fallbackMode === FallbackMode.BLOCKING_STATIC_RENDER &&
-                    route.fallbackRouteParams.some(
-                      ({ paramName }) =>
-                        paramMatchingByRoute.get(originalAppPath)?.[
-                          paramName
-                        ] === 'blocking'
-                    )
-                      ? true
-                      : undefined,
+                  isExplicitlyBlocking: isExplicitlyBlocking || undefined,
                   fallbackRevalidate: fallbackCacheControl?.revalidate,
                   fallbackExpire: fallbackCacheControl?.expire,
                   fallbackStatus: meta.status,
@@ -4486,7 +4618,7 @@ export default async function build(
       // When output: export we want to end the worker later as it's still used for writeFullyStaticExport
       if (config.output !== 'export') {
         // ensure the worker is not left hanging
-        staticWorker?.end()
+        await staticWorker?.shutdown()
         staticWorker = undefined! // Reset staticWorker to make sure it does not end in `finally`
       }
 
@@ -4718,7 +4850,7 @@ export default async function build(
       if (config.output === 'export') {
         // TODO: When writeFullyStaticExport doesn't fail when staticWorker is passed moved this after writeFullyStaticExport.
         // End the worker here when it's output: export.
-        staticWorker.end()
+        await staticWorker.shutdown()
         staticWorker = undefined! // Reset staticWorker to make sure it does not end in `finally`
 
         await nextBuildSpan
@@ -4758,7 +4890,6 @@ export default async function build(
               nextVersion: process.env.__NEXT_VERSION as string,
               repoRoot: config.repoRoot,
               outputFileTracingRoot,
-              hasNodeMiddleware,
               hasInstrumentationHook,
               previewProps,
               adapterPath,
@@ -4787,7 +4918,7 @@ export default async function build(
               outputFileTracingRoot,
               requiredServerFilesManifest,
               middlewareManifest,
-              hasNodeMiddleware,
+              functionsConfigManifest.functions['/_middleware'],
               hasInstrumentationHook,
               staticPages,
               loadedEnvFiles,
@@ -4826,14 +4957,6 @@ export default async function build(
         printPrerenderMatchers(prerenderManifest, routesManifest.dynamicRoutes)
       }
 
-      if (bundler === Bundler.Turbopack) {
-        await nextBuildSpan
-          .traceChild('write-route-bundle-stats')
-          .traceAsyncFn(() =>
-            writeRouteBundleStats(pageKeys, buildManifest, distDir, dir)
-          )
-      }
-
       await nextBuildSpan
         .traceChild('telemetry-flush')
         .traceAsyncFn(() => telemetry.flush())
@@ -4866,6 +4989,14 @@ export default async function build(
       await pendingUpgradeNudge
     })
   } catch (e) {
+    if (
+      isError(e) &&
+      e.code === 'NEXT_EXPORT_ERROR' &&
+      (e as { isPrerenderEarlyExit?: boolean }).isPrerenderEarlyExit
+    ) {
+      deferWarningsToExit = true
+    }
+
     // A build can fail before the success path awaits this check. Surface an
     // independent nudge failure so its retry receipt never hides the full
     // reminder on the next build.
@@ -4897,13 +5028,15 @@ export default async function build(
   } finally {
     // @ts-expect-error Existence of staticWorker is checked here intentionally.
     if (staticWorker) {
-      staticWorker.end()
+      await staticWorker.shutdown()
     }
     // Ensure we wait for lockfile patching if present
     await lockfilePatchPromise.cur
 
     // Backstop for builds that never reach the post-static-generation flush.
-    flushTurbopackWarnings()
+    if (!deferWarningsToExit) {
+      flushTurbopackWarnings()
+    }
 
     // Flush telemetry before finishing (waits for async operations like setTimeout in debug mode)
     const telemetry: Telemetry | undefined = traceGlobals.get('telemetry')
