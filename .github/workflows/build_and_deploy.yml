@@ -183,6 +183,8 @@ jobs:
           pnpm install --no-frozen-lockfile
 
       - run: pnpm run build
+        env:
+          NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
 
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5

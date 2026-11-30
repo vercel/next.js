@@ -6,13 +6,14 @@ const { docsPath, routerOf } = require('next/taskfile-docs')
 
 // The converter loads an ESM-only MDX parser that Jest cannot import, so it
 // runs in plain Node through a small script.
-function run(input: unknown) {
+function run(input: unknown, mediaHost = 'media.example.test') {
   return JSON.parse(
     execFileSync(
       process.execPath,
       [join(__dirname, 'bundled-docs-markdown-convert.js')],
       {
         input: JSON.stringify(input),
+        env: { ...process.env, NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: mediaHost },
         encoding: 'utf8',
         maxBuffer: 256 * 1024 * 1024,
       }
@@ -480,10 +481,28 @@ describe('bundled docs as Markdown', () => {
         'return <time>{Date.now()}</time>',
         '```',
         '',
-        '[Analyzer walkthrough](https://h8DxKfmAPhn8O0p3.public.blob.vercel-storage.com/videos/analyzer.mp4)',
+        '[Analyzer walkthrough](https://media.example.test/videos/analyzer.mp4)',
         '',
-        '![App Folder Structure](https://h8DxKfmAPhn8O0p3.public.blob.vercel-storage.com/docs/light/app.png)',
+        '![App Folder Structure](https://media.example.test/docs/light/app.png)',
       ].join('\n')
+    )
+  })
+
+  it('keeps media descriptions and external URLs without a configured store', () => {
+    const source = [
+      '<Image alt="Folder diagram" srcLight="/docs/light/app.png" />',
+      '<Video caption="Walkthrough" src="/videos/analyzer.mp4" />',
+      '<Image alt="External" src="https://assets.example.test/photo.png" />',
+      '<Video caption="External video" src="https://assets.example.test/clip.mp4" />',
+    ].join('\n\n')
+
+    expect(run({ source, relativePath: '01-app/media.mdx' }, '')).toBe(
+      [
+        '_Folder diagram_',
+        'Walkthrough',
+        '![External](https://assets.example.test/photo.png)',
+        '[External video](https://assets.example.test/clip.mp4)',
+      ].join('\n\n')
     )
   })
 

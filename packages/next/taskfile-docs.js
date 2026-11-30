@@ -98,28 +98,27 @@ function fixCard(node) {
   return lines.join('\n')
 }
 
-// Docs images and videos are written as root-relative paths (`/docs/light/…`)
-// that only the website's own components resolve. This is where nextjs.org
-// serves them from, and what its Markdown output points at.
-const MEDIA_BASE = 'https://h8DxKfmAPhn8O0p3.public.blob.vercel-storage.com'
-
-/** A root-relative media path as a URL that opens; anything else as written. */
-const media = (src) =>
-  src.startsWith('/') && !src.startsWith('//') ? MEDIA_BASE + src : src
+// The docs site serves root-relative media from its public Blob store.
+// Without a configured store, keep the description instead of a broken link.
+function mediaUrl(src) {
+  if (!src || !src.startsWith('/') || src.startsWith('//')) return src
+  const host = process.env.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE
+  return host ? `https://${host}${src}` : null
+}
 
 /** An `<Image>` as a Markdown image that opens, with its alt text. */
 function image(node) {
   const alt = attribute(node, 'alt') ?? ''
-  const src = attribute(node, 'srcLight') ?? attribute(node, 'src')
-  if (src) return `![${alt}](${media(src)})`
+  const src = mediaUrl(attribute(node, 'srcLight') ?? attribute(node, 'src'))
+  if (src) return `![${alt}](${src})`
   return alt ? `_${alt}_` : ''
 }
 
 /** A `<Video>` as a link to it, labelled with its caption. */
 function video(node) {
-  const src = attribute(node, 'src')
+  const src = mediaUrl(attribute(node, 'src'))
   const caption = attribute(node, 'caption')
-  return src && caption ? `[${caption}](${media(src)})` : ''
+  return src && caption ? `[${caption}](${src})` : (caption ?? '')
 }
 
 /** A note to docs authors, written as an MDX comment. */
