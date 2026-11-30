@@ -387,7 +387,8 @@
       "test/production/app-dir/unstable-cache-foreground-revalidate/unstable-cache-foreground-revalidate.test.ts",
       "test/production/standalone-mode/required-server-files/required-server-files-ppr.test.ts",
       "test/e2e/app-dir/parallel-routes-root-param-dynamic-child/parallel-routes-root-param-dynamic-child.test.ts",
-      "test/e2e/app-dir/io/io.test.ts"
+      "test/e2e/app-dir/io/io.test.ts",
+      "test/e2e/app-dir/actions-edge-mixed/actions-edge-mixed.test.ts"
     ]
   }
 }
