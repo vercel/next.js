@@ -1268,6 +1268,9 @@ importers:
       eslint:
         specifier: 9.37.0
         version: 9.37.0(jiti@2.6.1)(supports-color@9.4.0)
+      typescript-eslint:
+        specifier: 8.71.0
+        version: 8.71.0(eslint@9.37.0(jiti@2.6.1)(supports-color@9.4.0))(supports-color@9.4.0)(typescript@6.0.2)
 
   packages/font:
     devDependencies:
