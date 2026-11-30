@@ -46,9 +46,8 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // TODO fix failures
 #[rstest]
 #[case::amd_disable("amd-disable")]
-// nft's reference output includes the `argon2` package's `package.json` and its native `.node`
-// binaries (`build/Release`, `lib/binding/napi-v3`, `prebuilds/linux-x64`), but Turbopack only
-// traces the package's `argon2.cjs` main file.
+// This fixture only tests nft's hardcoded `argon2` special case, which emits the package's native
+// binary directories when `argon2/argon2.cjs` is traced. The stub `argon2.cjs` doesn't load them.
 // #[case::argon2_cjs("argon2-cjs")]
 #[case::array_emission("array-emission")]
 #[case::array_holes("array-holes")]
@@ -146,9 +145,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::import_meta_resolve("import-meta-resolve")]
 // #[case::import_meta_tpl_cnd("import-meta-tpl-cnd")]
 #[case::import_meta_url("import-meta-url")]
-// `new URL('./dict/dict.txt', import.meta.url.replace(...))` traces `dict/dict.txt`, but the trace
-// also includes this case's `output.js`.
-// #[case::import_meta_url_replace("import-meta-url-replace")]
+#[case::import_meta_url_replace("import-meta-url-replace")]
 #[case::imports("imports")]
 #[case::imports_hash_slash("imports-hash-slash")]
 #[case::imports_module_sync("imports-module-sync")]
@@ -157,9 +154,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::jsonc_parser_wrapper("jsonc-parser-wrapper")]
 // `require(false || (process.env.USE_A ? './a' : './b'))` traces neither `a.js` nor `b.js`.
 // #[case::logical_conditional("logical-conditional")]
-// `fs.readFileSync(path.join(process.cwd(), filePath || 'file.json'))` additionally traces this
-// case's `output.js` and every file of the sibling `logical-fallback-wildcard` case.
-// #[case::logical_fallback("logical-fallback")]
+#[case::logical_fallback("logical-fallback")]
 #[case::logical_fallback_wildcard("logical-fallback-wildcard")]
 // #[case::jsx_input("jsx-input")]
 // #[case::microtime_node_gyp("microtime-node-gyp")]
