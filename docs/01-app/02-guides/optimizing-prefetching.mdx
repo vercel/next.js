@@ -313,7 +313,7 @@ export async function getLatestMessage(threadId: string) {
 
 The per-link prefetch includes the cached subject and the message fallback. The cached message body loads when the user opens the thread, then remains available for later visits.
 
-To also load the message body for a thread the user is about to open, upgrade its link on hover with `prefetch={active ? 'navigation' : true}`, following the [hover-triggered prefetch](/docs/app/guides/prefetching#hover-triggered-prefetch) pattern. Each upgraded prefetch is a server render for one user and one link. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
+To also load the message body for a thread the user is about to open, upgrade its link on hover with `prefetch={active ? 'navigation' : true}`, following the [hover-triggered prefetch](/docs/app/guides/prefetching#hover-triggered-prefetch) pattern. When the thread depends on request data, such as a thread ID that was not prerendered, each upgraded prefetch is a server render for one user and one link. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
 
 Leaving the subtree uncached would also keep it out of prefetches, but it would lose its cache lifetime on navigation too. For `use cache` content, a [`stale`](/docs/app/api-reference/functions/cacheLife#stale) time of five minutes or more lets the client-side router reuse it after the first navigation. Below that, each navigation fetches it again.
 

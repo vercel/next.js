@@ -157,7 +157,7 @@ export function HoverPrefetchLink({
 
 With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), use `prefetch={active ? true : 'auto'}` instead. The `'auto'` value keeps the shared App Shell prefetched before the user shows intent, while `true` resolves cached URL-specific content before navigation after they do. Using `false` before intent disables the App Shell prefetch.
 
-If the route defers content with [`navigation()`](/docs/app/api-reference/functions/navigation), use `'navigation'` in place of `true` to also load that content once the user shows intent. Each of these prefetches is a server render for one user and one link.
+If the route defers content with [`navigation()`](/docs/app/api-reference/functions/navigation), use `'navigation'` in place of `true` to also load that content once the user shows intent. When that content reads request data, such as cookies, each of these prefetches is a server render for one user and one link.
 
 ### Extending or ejecting link
 
