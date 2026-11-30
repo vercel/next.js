@@ -205,14 +205,10 @@ const transform = (
               if (options.startsWith('{') && options.endsWith('}')) {
                 try {
                   // Match the formatting metadata added by webpack's JSON parser.
-                  const formatting =
-                    options.match(/^\{\}$/) ||
-                    options.match(/^\s*\{((?:\r?\n)+)([\s\t]*)/)
-                  const [, newline = '\n', indent = '  '] = formatting || [
-                    '',
-                    '',
-                    '',
-                  ]
+                  const [, newline = '\n', indent = '  '] =
+                    options === '{}'
+                      ? []
+                      : /^\{((?:\r?\n)+)([\s\t]*)/.exec(options) || ['', '', '']
                   options = JSON.parse(options)
                   options[Symbol.for('newline')] = newline
                   options[Symbol.for('indent')] = indent
@@ -225,9 +221,7 @@ const transform = (
                 options = parseQuery(options, '&', '=', { maxKeys: 0 })
               }
             }
-            if (options === null || options === undefined) {
-              options = {}
-            }
+            options ??= {}
             if (schema) {
               const {
                 validate,
