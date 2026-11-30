@@ -1,4 +1,4 @@
-// Runs the docs converter in plain Node for bundled-docs-markdown.test.ts. The
+// Runs the docs converter in plain Node for bundled-docs-markdown.test.js. The
 // converter loads an ESM-only MDX parser, which Jest's module system cannot
 // import, so the test calls this script and reads its JSON output.
 //
@@ -37,16 +37,18 @@ async function main() {
 
   const sources = new Map()
   const docsFiles = glob.sync('**/*.mdx', { cwd: docsRoot })
-  for (const file of glob.sync('**/*.mdx', { cwd: docsRoot })) {
+  for (const file of docsFiles) {
     sources.set(docsPath(file), readFileSync(join(docsRoot, file), 'utf8'))
   }
   const readSource = (path) =>
     sources.get(path) ?? sources.get(`${path}/index`) ?? null
   const pages = [
-    ...glob
-      .sync('**/*.mdx', { cwd: docsRoot })
-      .map((file) => ({ root: docsRoot, file, name: `docs/${file}` })),
-    ...glob.sync('*.mdx', { cwd: errorsRoot }).map((file) => ({
+    ...docsFiles.map((file) => ({
+      root: docsRoot,
+      file,
+      name: `docs/${file}`,
+    })),
+    ...glob.sync('**/*.mdx', { cwd: errorsRoot }).map((file) => ({
       root: errorsRoot,
       file: `messages/${file}`,
       name: `errors/${file}`,
@@ -64,16 +66,25 @@ async function main() {
       name,
       file,
       source,
-      output: toMarkdown(source, {
-        relativePath: file,
-        readSource,
-        children:
-          root === docsRoot
-            ? childPages(file, docsFiles, (child) =>
-                readFileSync(join(docsRoot, child), 'utf8')
-              )
-            : [],
-      }),
+      // The docs PR job checks the files produced by the real copy_docs task.
+      output: process.env.NEXT_TEST_BUNDLED_DOCS_DIR
+        ? readFileSync(
+            join(
+              process.env.NEXT_TEST_BUNDLED_DOCS_DIR,
+              file.replace(/\.mdx$/, '.md')
+            ),
+            'utf8'
+          )
+        : toMarkdown(source, {
+            relativePath: file,
+            readSource,
+            children:
+              root === docsRoot
+                ? childPages(file, docsFiles, (child) =>
+                    readFileSync(join(docsRoot, child), 'utf8')
+                  )
+                : [],
+          }),
       // Whether a page that shares content found the page it names.
       sharedFound: shared ? readSource(shared[1]) !== null : null,
     }

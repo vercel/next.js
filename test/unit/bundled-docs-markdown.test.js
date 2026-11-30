@@ -1,12 +1,12 @@
-import { join } from 'path'
+const { join } = require('path')
 
-import { execFileSync } from 'child_process'
+const { execFileSync } = require('child_process')
 
-const { docsPath, routerOf } = require('next/taskfile-docs')
+const { docsPath, routerOf } = require('../../packages/next/taskfile-docs')
 
 // The converter loads an ESM-only MDX parser that Jest cannot import, so it
 // runs in plain Node through a small script.
-function run(input: unknown, mediaHost = 'media.example.test') {
+function run(input, mediaHost = 'media.example.test') {
   return JSON.parse(
     execFileSync(
       process.execPath,
@@ -20,24 +20,13 @@ function run(input: unknown, mediaHost = 'media.example.test') {
     )
   )
 }
-const toMarkdown = (
-  source: string,
-  {
-    relativePath,
-    shared,
-    files,
-  }: {
-    relativePath: string
-    shared?: Record<string, string>
-    files?: Record<string, string>
-  }
-): string => run({ source, relativePath, shared, files })
+const toMarkdown = (source, options) => run({ source, ...options })
 
 /** The lines of a Markdown file that are not inside a code block, with the fence lines. */
-function prose(markdown: string) {
-  const lines: string[] = []
-  const fences: string[] = []
-  let fence: string | null = null
+function prose(markdown) {
+  const lines = []
+  const fences = []
+  let fence = null
   for (const line of markdown.split('\n')) {
     const match = line.match(/^\s*(`{3,}|~{3,})(.*)$/)
     if (fence) {
@@ -134,6 +123,37 @@ describe('bundled docs as Markdown', () => {
       ].join('\n')
     )
   })
+
+  it.each(['> ', '> > '])(
+    'preserves the quote depth of router-specific blocks with prefix %j',
+    (quote) => {
+      const source = [
+        quote + 'Shared note.',
+        quote + '<AppOnly>',
+        quote + 'Use the App Router.',
+        quote + '</AppOnly>',
+        quote + '<PagesOnly>',
+        quote + 'Use the Pages Router.',
+        quote + '</PagesOnly>',
+        '',
+        'Outside the quote.',
+      ].join('\n')
+
+      for (const [path, label] of [
+        ['01-app', 'App'],
+        ['02-pages', 'Pages'],
+      ]) {
+        expect(toMarkdown(source, { relativePath: path + '/guide.mdx' })).toBe(
+          [
+            quote + 'Shared note.',
+            quote + `Use the ${label} Router.`,
+            '',
+            'Outside the quote.',
+          ].join('\n')
+        )
+      }
+    }
+  )
 
   it('handles the shapes that defeat pattern matching', () => {
     const source = [
@@ -233,7 +253,7 @@ describe('bundled docs as Markdown', () => {
   })
 
   it('drops each JavaScript twin when two TypeScript samples come before their twins', () => {
-    const sample = (lang: string, file: string, body: string) =>
+    const sample = (lang, file, body) =>
       [`\`\`\`${lang} filename="${file}" switcher`, body, '```'].join('\n')
     const source = [
       sample('tsx', 'app/page.tsx', 'const page = 1'),
@@ -290,7 +310,7 @@ describe('bundled docs as Markdown', () => {
   })
 
   it('lists the pages under a section page that has no body', () => {
-    const page = (title: string, description?: string) =>
+    const page = (title, description) =>
       [
         '---',
         `title: ${title}`,
@@ -304,6 +324,7 @@ describe('bundled docs as Markdown', () => {
       '01-app/02-guides/10-forms.mdx': page('Forms', '"Build forms."'),
       '01-app/02-guides/2-caching.mdx': page('Caching', 'Cache data.'),
       '01-app/02-guides/testing/index.mdx': page('Testing'),
+      '01-app/02-guides/draft.mdx': '---\ntitle: Draft\nversion: draft\n---\n',
       '01-app/02-guides/testing/playwright.mdx': page('Playwright'),
       '01-app/03-api-reference/index.mdx': page('API Reference'),
     }
@@ -322,13 +343,37 @@ describe('bundled docs as Markdown', () => {
         '',
       ].join('\n')
     )
-    // A section page with its own content keeps it, without a list.
+    // An introduction does not replace the child list.
     expect(
       toMarkdown(index + '\nIntro.\n', {
         relativePath: '01-app/02-guides/index.mdx',
         files,
       })
-    ).toBe(index + '\nIntro.\n')
+    ).toContain('Intro.\n\n- [Caching](/docs/app/guides/caching)')
+  })
+
+  it('uses explicit related links instead of automatic children, in the order the author chose', () => {
+    const source = [
+      '---',
+      'title: Guides',
+      'related:',
+      '  title: Read next',
+      '  links: [app/forms, app/cache]',
+      '---',
+      '',
+      'Introduction.',
+    ].join('\n')
+    const output = toMarkdown(source, {
+      relativePath: '01-app/02-guides/index.mdx',
+      shared: {
+        'app/forms': '---\ntitle: Building forms\nnav_title: Forms\n---\n',
+        'app/cache': '---\ntitle: Caching\n---\n',
+      },
+      files: { '01-app/02-guides/other.mdx': '---\ntitle: Other\n---\n' },
+    })
+    expect(output.split('Introduction.')[1].trim()).toBe(
+      '## Read next\n\n- [Forms](/docs/app/forms)\n- [Caching](/docs/app/cache)'
+    )
   })
 
   it('converts what sits inside a styled wrapper without eating text', () => {
@@ -601,19 +646,61 @@ describe('bundled docs as Markdown', () => {
 
   // Every page the package ships, converted the way the build converts it.
   describe('every docs and error page', () => {
-    let pages: {
-      name: string
-      file: string
-      source: string
-      output: string
-      sharedFound: boolean | null
-    }[] = []
+    let pages
     beforeAll(() => {
       pages = run({ corpus: true })
     })
 
+    it('preserves the navigation destinations from the same source tree', () => {
+      const { load, JSON_SCHEMA } = require('js-yaml')
+      const { posix } = require('path')
+      const docs = pages.filter((page) => page.name.startsWith('docs/'))
+      const missing = []
+      const frontmatter = (source) => {
+        const [, yaml] = source.match(/^---\r?\n([\s\S]*?)\r?\n---/) ?? []
+        return load(yaml ?? '', { schema: JSON_SCHEMA }) ?? {}
+      }
+      const published = docs.filter(
+        (page) =>
+          String(frontmatter(page.source).version).trim().toLowerCase() !==
+          'draft'
+      )
+      for (const { name, file, source, output } of docs) {
+        const { related } = frontmatter(source)
+        const path = file.replaceAll('\\', '/')
+        const dir = posix.dirname(path)
+        const expected = related
+          ? (related.links ?? [])
+          : posix.basename(path) === 'index.mdx'
+            ? published
+                .filter((page) => {
+                  const child = page.file.replaceAll('\\', '/')
+                  return (
+                    child !== path &&
+                    posix.dirname(child.replace(/\/index\.mdx$/, '.mdx')) ===
+                      dir
+                  )
+                })
+                .map((page) => docsPath(page.file).replace(/\/index$/, ''))
+            : []
+        // Only count rendered navigation items, not frontmatter or example code.
+        const body = output.replace(/^---[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+        const destinations = new Set(
+          prose(body).lines.flatMap((line) => {
+            const link = line.match(/^- \[.*\]\((\/docs\/[^)]+)\)/)
+            return link ? [link[1]] : []
+          })
+        )
+        for (const slug of expected) {
+          if (!destinations.has('/docs/' + slug))
+            missing.push(name + ': /docs/' + slug)
+        }
+      }
+      expect(missing).toEqual([])
+    })
+
     it('has no website markup left outside code', () => {
-      const left: string[] = []
+      const left = []
       for (const page of pages) {
         const { lines, fences } = prose(page.output)
         for (const line of lines) {
@@ -641,7 +728,7 @@ describe('bundled docs as Markdown', () => {
     it('keeps every sentence of a page with no router-specific content', () => {
       // A cut at the wrong offset eats the text after it. Every plain
       // sentence the source has on a line of its own must still be there.
-      const lost: string[] = []
+      const lost = []
       for (const page of pages) {
         if (
           /<\/?(AppOnly|PagesOnly)\b/.test(page.source) ||
@@ -677,10 +764,10 @@ describe('bundled docs as Markdown', () => {
     it('keeps no JavaScript sample that repeats a TypeScript one', () => {
       // A paired JavaScript sample survives only where the page has no
       // TypeScript one to pair it with.
-      const kept: string[] = []
-      const isJs = (fence: string) => /^\s*`+jsx?\b/.test(fence)
-      const isTs = (fence: string) => /^\s*`+tsx?\b/.test(fence)
-      const paired = (fence: string) => /\sswitcher(\s|$)/.test(fence)
+      const kept = []
+      const isJs = (fence) => /^\s*`+jsx?\b/.test(fence)
+      const isTs = (fence) => /^\s*`+tsx?\b/.test(fence)
+      const paired = (fence) => /\sswitcher(\s|$)/.test(fence)
       for (const page of pages) {
         if (page.source.includes('\nsource:')) continue
         const source = prose(page.source).fences.filter(paired)
@@ -700,7 +787,7 @@ describe('bundled docs as Markdown', () => {
     })
 
     it('keeps every heading that is not for the other router', () => {
-      const missing: string[] = []
+      const missing = []
       for (const page of pages) {
         // A page that shares content takes its headings from the page it names.
         if (

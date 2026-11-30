@@ -11,8 +11,7 @@
 // - Website-only layout (`<FixCardGrid>`, `<FixCard>`, `<Check>`, `<Cross>`,
 //   a styled wrapper `<div>`, an empty anchor `<span>`, MDX comments): the
 //   text they carry.
-// - A section page with no body, which the website fills with its child
-//   pages: a list of links to them.
+// - A page's related links, or a section's child links, below its body.
 //
 // The page is parsed as MDX and the tree is used for positions only: each
 // construct is cut out of, or replaced in, the original text. Matching these by
@@ -21,6 +20,8 @@
 // reformat every table and list. This is the approach nextjs.org's own
 // Markdown output takes. Code blocks are never changed, apart from the fence
 // line of a paired sample.
+
+const { load, JSON_SCHEMA } = require('js-yaml')
 
 const KEPT_BY_ROUTER = { app: 'AppOnly', pages: 'PagesOnly' }
 const ROUTER_TAGS = new Set(['AppOnly', 'PagesOnly'])
@@ -50,10 +51,18 @@ function splitFrontmatter(source) {
     : { frontmatter: '', body: source }
 }
 
-/** The page a file takes its content from: `source: app/guides/forms`. */
-function sourceOf(frontmatter) {
-  const match = frontmatter.match(/^source:\s*["']?([^"'\s]+)["']?\s*$/m)
-  return match ? match[1] : null
+function metadata(frontmatter) {
+  const yaml = frontmatter.replace(/^---\r?\n|\r?\n---(?:\r?\n)?$/g, '')
+  return load(yaml, { schema: JSON_SCHEMA }) ?? {}
+}
+
+/** Use the navigation title on links, as next-site does. */
+function describe(source, href) {
+  const { title, nav_title, description, version } = metadata(
+    splitFrontmatter(source).frontmatter
+  )
+  if (String(version).trim().toLowerCase() === 'draft') return null
+  return { title: nav_title || title, description, href }
 }
 
 const isJsx = (node) =>
@@ -153,13 +162,6 @@ const isComment = (node) =>
 const isPaired = (node) =>
   node?.type === 'code' && /(^|\s)switcher(\s|$)/.test(node.meta ?? '')
 
-/** A value from a page's frontmatter, when it is written on one line. */
-function field(frontmatter, name) {
-  const match = frontmatter.match(new RegExp(`^${name}:[ \\t]*(.*)$`, 'm'))
-  const value = match ? match[1].trim().replace(/^(["'])(.*)\1$/, '$2') : ''
-  return /^[>|][+-]?$/.test(value) ? '' : value
-}
-
 /**
  * The pages directly under a section page (`…/index.mdx`), in the order they
  * sit on disk, as `{ title, description, href }`. `files` is every docs file's
@@ -180,20 +182,27 @@ function childPages(relativePath, files, read) {
   }
   return files
     .filter(inSection)
-    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-    .map((file) => {
-      const { frontmatter } = splitFrontmatter(read(file) ?? '')
-      return {
-        title: field(frontmatter, 'title'),
-        description: field(frontmatter, 'description'),
-        href: `/docs/${docsPath(file).replace(/\/index$/, '')}`,
-      }
+    .sort((a, b) => {
+      // Order numbered entries by their prefix; all other directory entries
+      // follow in filename order, like the site's navigation.
+      const left = a.split(/[/\\]/)[depth]
+      const right = b.split(/[/\\]/)[depth]
+      const order = (entry) => Number(entry.match(/^(\d+)-/)?.[1] ?? Infinity)
+      return (
+        order(left) - order(right) || (left < right ? -1 : left > right ? 1 : 0)
+      )
     })
-    .filter((page) => page.title)
+    .map((file) =>
+      describe(
+        read(file) ?? '',
+        '/docs/' + docsPath(file).replace(/\/index$/, '')
+      )
+    )
+    .filter((page) => page?.title)
 }
 
 /** Child pages as nextjs.org lists them in a section page's Markdown. */
-const childList = (children) =>
+const linkList = (children) =>
   children
     .map(
       ({ title, description, href }) =>
@@ -213,17 +222,23 @@ function convertBody(parse, body, router) {
   const start = (node) => node.position.start.offset
   const end = (node) => node.position.end.offset
   const lineStart = (offset) => body.lastIndexOf('\n', offset - 1) + 1
-  // From the start of the node's line, when only indentation comes before it.
-  const fromLine = (node) => {
+  const fromLine = (node, prefix = /^[ \t]*$/) => {
     const at = lineStart(start(node))
-    return /^[ \t]*$/.test(body.slice(at, start(node))) ? at : start(node)
+    return prefix.test(body.slice(at, start(node))) ? at : start(node)
   }
+  // When a whole line disappears its quote markers go with it. A replacement
+  // on that line, such as an image, keeps the markers around its new text.
+  const wrapperPrefix = /^[ \t>]*$/
+  const afterNewline = (at) =>
+    at + (body.startsWith('\r\n', at) ? 2 : body[at] === '\n' ? 1 : 0)
 
   /** Remove a block and the blank line after it. */
   const removeFlow = (node) => {
-    let to = end(node)
-    for (let taken = 0; taken < 2 && body[to] === '\n'; taken++) to++
-    edits.push({ start: fromLine(node), end: to, text: '' })
+    const from = fromLine(node, wrapperPrefix)
+    let to = afterNewline(end(node))
+    // A blank line ends a blockquote. Keep it so the next paragraph stays out.
+    if (!body.slice(from, start(node)).includes('>')) to = afterNewline(to)
+    edits.push({ start: from, end: to, text: '' })
   }
   /** Remove something inside a sentence, without leaving a doubled space or one before punctuation. */
   const removeText = (node) => {
@@ -252,16 +267,17 @@ function convertBody(parse, body, router) {
       // The opening tag's lines, up to the line the content starts on.
       const contentLine = lineStart(first)
       edits.push({
-        start: fromLine(node),
+        start:
+          contentLine > start(node)
+            ? fromLine(node, wrapperPrefix)
+            : fromLine(node),
         end: contentLine > start(node) ? contentLine : first,
         text: '',
       })
       // From the end of the content's last line through the closing tag's line.
-      let to = end(node)
-      if (body[to] === '\n') to++
       edits.push({
-        start: body[last] === '\n' ? last + 1 : last,
-        end: to,
+        start: afterNewline(last),
+        end: afterNewline(end(node)),
         text: '',
       })
     } else {
@@ -431,6 +447,11 @@ function convertBody(parse, body, router) {
         walk(node)
         continue
       }
+      if (node.name && /^[A-Z]/.test(node.name)) {
+        throw new Error(
+          'No bundled Markdown conversion for <' + node.name + '>'
+        )
+      }
       walk(node)
     }
   }
@@ -493,17 +514,47 @@ async function createConverter() {
   ) {
     const router = routerOf(relativePath)
     const { frontmatter, body } = splitFrontmatter(source)
-    const shared = sourceOf(frontmatter)
+    const { source: shared, related } = metadata(frontmatter)
     const sharedSource = shared && readSource ? readSource(shared) : null
+    if (shared && sharedSource == null) {
+      throw new Error(relativePath + ': missing shared page ' + shared)
+    }
     const converted = convertBody(
       parse,
       sharedSource != null ? splitFrontmatter(sharedSource).body : body,
       router
     )
-    if (converted.trim() === '' && children.length) {
-      return `${frontmatter}\n${childList(children)}\n`
-    }
-    return frontmatter + converted
+    // Explicit related pages take precedence over a section's children, even
+    // when the section already has prose above its navigation.
+    const links = related
+      ? (related.links ?? []).map((slug) => {
+          const target = readSource?.(slug)
+          if (!target)
+            throw new Error(relativePath + ': missing related page ' + slug)
+          const page = describe(target, '/docs/' + slug)
+          if (!page?.title)
+            throw new Error(
+              relativePath +
+                ': related page has no public navigation title: ' +
+                slug
+            )
+          return page
+        })
+      : children
+    if (!links.length) return frontmatter + converted
+    const navigation = [
+      related?.title && '## ' + related.title,
+      related?.description,
+      linkList(links),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    return (
+      frontmatter +
+      (converted.trim() ? converted.trimEnd() + '\n\n' : '\n') +
+      navigation +
+      '\n'
+    )
   }
 }
 
