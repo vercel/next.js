@@ -295,6 +295,42 @@ const ClientComponent = dynamic(() =>
 )
 ```
 
+### Preloading a component
+
+Call `preload()` on the component returned by `dynamic()` to start loading it before it renders, for example when the user hovers over a button that reveals it. Once the returned Promise resolves, rendering the component shows it right away, without the loading component:
+
+```jsx filename="app/page.js"
+'use client'
+
+import { useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/Chart'), {
+  loading: () => <p>Loading...</p>,
+})
+
+export default function Page() {
+  const [showChart, setShowChart] = useState(false)
+
+  return (
+    <div>
+      <button
+        onMouseEnter={() => {
+          // A failed load also surfaces when <Chart /> renders
+          Chart.preload().catch(() => {})
+        }}
+        onClick={() => setShowChart(true)}
+      >
+        Show chart
+      </button>
+      {showChart && <Chart />}
+    </div>
+  )
+}
+```
+
+`preload()` returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
+
 ## Magic Comments
 
 Next.js supports magic comments to control how dynamic imports are handled by the bundler. These comments work with dynamic `import()`, `require()`, `require.resolve()`, `new Worker()`, and `new URL()` expressions.
@@ -403,6 +439,40 @@ const DynamicComponent = dynamic(() =>
   import('../components/hello').then((mod) => mod.Hello)
 )
 ```
+
+### Preloading a component
+
+Call `preload()` on the component returned by `dynamic()` to start loading it before it renders, for example when the user hovers over a button that reveals it. Once the returned Promise resolves, rendering the component shows it right away, without the loading component:
+
+```jsx filename="pages/index.js"
+import { useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/Chart'), {
+  loading: () => <p>Loading...</p>,
+})
+
+export default function Page() {
+  const [showChart, setShowChart] = useState(false)
+
+  return (
+    <div>
+      <button
+        onMouseEnter={() => {
+          // A failed load also surfaces when <Chart /> renders
+          Chart.preload().catch(() => {})
+        }}
+        onClick={() => setShowChart(true)}
+      >
+        Show chart
+      </button>
+      {showChart && <Chart />}
+    </div>
+  )
+}
+```
+
+`preload()` returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
 
 ### With no SSR
 
