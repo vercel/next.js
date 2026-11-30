@@ -1234,7 +1234,7 @@ export default async function build(
       ) {
         const err = new Error(
           `"NODE_ENV" is set to "${nodeEnv}", but \`next build\` creates a production build. ` +
-            `Remove NODE_ENV from your environment and \`.env*\` files. ` +
+            `Remove NODE_ENV from the environment that runs \`next build\` (e.g. your shell, Dockerfile or CI settings). ` +
             `To create a development build instead, set NODE_ENV=development and enable \`experimental.allowDevelopmentBuild\`. ` +
             `Read more: https://nextjs.org/docs/messages/non-standard-node-env`
         ) as NextError
