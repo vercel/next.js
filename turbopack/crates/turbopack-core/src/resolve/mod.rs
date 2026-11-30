@@ -185,6 +185,11 @@ pub enum ExportUsage {
     Evaluation,
     /// Evaluation is required by the referencing module, but no exports are used. Unlike
     /// `Evaluation`, this dependency cannot be removed based on the target's side-effect metadata.
+    ///
+    /// For example, with module fragments a module in a `"sideEffects": false` package that runs
+    /// `state.push('ready')` at the top level is split into fragments. The fragment exporting
+    /// `readState` imports the `state.push` fragment only to run it first. Dropping that edge
+    /// would let `readState()` observe uninitialized state.
     RequiredEvaluation,
     /// Use the same exports that are used from the referencing module. This is used by transparent
     /// module proxies and re-exports that forward their export surface to another module.

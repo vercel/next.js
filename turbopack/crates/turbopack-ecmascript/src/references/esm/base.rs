@@ -528,7 +528,11 @@ struct EsmReferenceExtras {
     /// Whether the importing module's used exports should be forwarded to the target. The boolean
     /// records whether this edge itself exposes the target namespace's original property names.
     export_usage_passthrough: Option<bool>,
+    /// The target is an internal module fragment imported only to run it before this one
+    /// (reported as `ExportUsage::RequiredEvaluation`).
     evaluation_only: bool,
+    /// The single binding this edge reads from an internal module fragment or the `exports`
+    /// fragment (reported as `ExportUsage::Named`).
     internal_binding: Option<RcStr>,
     /// A module to resolve to directly, bypassing resolution (from a matched inner asset).
     resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
