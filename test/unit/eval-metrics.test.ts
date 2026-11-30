@@ -198,6 +198,18 @@ describe('normal eval metrics workflow', () => {
 })
 
 describe('effort gate', () => {
+  it('accepts a passing skill when the baseline never passes', () => {
+    expect(
+      evaluateEffortGate({
+        baseline: [{ inputTokens: 100, status: 'failed' }],
+        skills: [{ inputTokens: 50, status: 'passed' }],
+      })
+    ).toMatchObject({
+      passed: true,
+      variants: { skills: { reduction: null } },
+    })
+  })
+
   it('rejects a skill that fails every sample', () => {
     expect(
       evaluateEffortGate({

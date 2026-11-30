@@ -191,6 +191,8 @@ boolean or list field the configured collector returns. A pre-stack tarball
 requires a fixture that depends on Next.js. Samples without a token count are left out of the median but still count against the
 pass rate. The skill must match or exceed the baseline pass rate and reduce
 median input tokens by at least 40%. Normal eval runs do not execute this gate.
+When the baseline never passes, token reduction is unavailable and the skill
+passes the gate if it passes at least one sample.
 
 Run a group from `eval.suites.json` with `--suite`:
 

@@ -38,10 +38,10 @@ function evaluateEffortGate(samples, minimumReduction = 0.4) {
   const { baseline, skills } = variants
   return {
     passed:
-      skills.reduction !== null &&
       skills.passes > 0 &&
       skills.passes >= baseline.passes &&
-      skills.reduction >= minimumReduction,
+      (baseline.passes === 0 ||
+        (skills.reduction !== null && skills.reduction >= minimumReduction)),
     minimumReduction,
     sampleCount: samples.baseline.length,
     variants,
