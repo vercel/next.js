@@ -56,6 +56,10 @@ type goUpstream struct {
 	address     string
 	tokenHeader string
 	token       []string // as a header value, set as is on each request
+	// X-Matched-Path for the page's route ID, which picks the handler in a
+	// worker that serves every route.go of the build; nil when Node gave
+	// none.
+	matchedPath []string
 }
 
 func newSwitchyard(node http.Handler, public *net.TCPAddr, upstreamIdle time.Duration) *switchyard {
@@ -107,14 +111,18 @@ func (f *switchyard) apply(msg controlMessage) {
 			proxyErrorLog.Printf("incomplete worker message for page %q", msg.Page)
 			return
 		}
-		next.workers = maps.Clone(next.workers)
-		next.workers[msg.Page] = &goUpstream{
+		up := &goUpstream{
 			address: msg.Address,
 			// The header name as Go keys it, so nothing is converted per
 			// request.
 			tokenHeader: textproto.CanonicalMIMEHeaderKey(msg.TokenHeader),
 			token:       []string{msg.Token},
 		}
+		if msg.Route != "" {
+			up.matchedPath = []string{msg.Route}
+		}
+		next.workers = maps.Clone(next.workers)
+		next.workers[msg.Page] = up
 	case "gone":
 		if msg.Token == "" {
 			proxyErrorLog.Printf("gone message without a token for %s", msg.Address)
@@ -271,9 +279,15 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// (base-server.ts, where it updates the x-forwarded-* headers).
 			setIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
 			setIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
-			// proxyNativeRequest sends the worker keep-alive and its token.
+			// proxyNativeRequest sends the worker keep-alive, its token and
+			// the route ID as x-matched-path (the client's was stripped
+			// above). Node writes the ID's UTF-8 bytes as they are, as Go
+			// does with a header value.
 			pr.Out.Header["Connection"] = keepAlive
 			pr.Out.Header[attempt.up.tokenHeader] = attempt.up.token
+			if attempt.up.matchedPath != nil {
+				pr.Out.Header["X-Matched-Path"] = attempt.up.matchedPath
+			}
 		},
 		// directAttempt.Write flushes after every write, as Node does.
 		FlushInterval: 0,
