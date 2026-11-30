@@ -14,6 +14,7 @@ import { dirname, join, relative } from 'path'
 import { tmpdir } from 'os'
 import { spawn } from 'child_process'
 import { createHash } from 'crypto'
+import stripAnsi from 'strip-ansi'
 import type { AdapterOutput, NextAdapter } from 'next'
 import { getRouteMatcher } from 'next/dist/shared/lib/router/utils/route-matcher'
 import { getRouteRegex } from 'next/dist/shared/lib/router/utils/route-regex'
@@ -416,11 +417,12 @@ describe('native-route-go', () => {
           expect(response.status).toBe(200)
           expect(await response.text()).toBe('GET')
           await retry(() => {
-            const output = next.cliOutput.slice(outputStart)
+            const output = stripAnsi(next.cliOutput.slice(outputStart))
             expect(output).toContain('route.go fails production builds')
             expect(output).toContain('must belong to one Go module')
             expect(output).toContain('app/methods/go.mod')
             expect(output).toContain('./go.mod')
+            expect(output).toContain('./app/adapter-static/route.go')
           })
         }
       )
@@ -443,7 +445,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
         expect(response.status).toBe(200)
         expect(await response.text()).toBe('dev warning route')
         await retry(() => {
-          const output = next.cliOutput.slice(outputStart)
+          const output = stripAnsi(next.cliOutput.slice(outputStart))
           expect(output).toContain(
             'route.go cannot be selected in adapter deployments'
           )
@@ -2051,7 +2053,7 @@ func GET(w http.ResponseWriter, r *http.Request) {}
             'cannot be selected in adapter deployments'
           )
         }
-        expect(result.cliOutput).toContain(diagnostic)
+        expect(stripAnsi(result.cliOutput)).toContain(diagnostic)
       } finally {
         await next.patchFile('next.config.ts', config)
         await next.deleteFile('app/collide')
@@ -2069,12 +2071,11 @@ func GET(w http.ResponseWriter, r *http.Request) {}
           env: { IS_TURBOPACK_TEST: '1', IS_WEBPACK_TEST: '' },
         })
         expect(result.exitCode).not.toBe(0)
-        expect(result.cliOutput).toContain('must belong to one Go module')
-        expect(result.cliOutput).toContain('app/methods/go.mod')
-        expect(result.cliOutput).toContain('./go.mod')
-        expect(result.cliOutput).toContain(
-          'using a single go.mod at the project root'
-        )
+        const output = stripAnsi(result.cliOutput)
+        expect(output).toContain('must belong to one Go module')
+        expect(output).toContain('app/methods/go.mod')
+        expect(output).toContain('./go.mod')
+        expect(output).toContain('using a single go.mod at the project root')
       }
     )
   })
