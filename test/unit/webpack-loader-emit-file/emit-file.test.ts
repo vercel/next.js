@@ -5,8 +5,15 @@ import type { TransformIpc } from '../../../turbopack/crates/turbopack-node/js/s
 
 jest.mock(
   '@vercel/turbopack/loader-runner',
-  () =>
-    require('../../../packages/next/src/compiled/loader-runner/LoaderRunner'),
+  () => {
+    const loaderRunner = jest.requireActual(
+      '../../../packages/next/src/compiled/loader-runner/LoaderRunner'
+    )
+    return {
+      ...loaderRunner,
+      runLoaders: jest.fn(loaderRunner.runLoaders),
+    }
+  },
   { virtual: true }
 )
 
@@ -27,13 +34,16 @@ describe('webpack loader emitFile IPC', () => {
     sendError: jest.fn().mockRejectedValue(new Error('Unexpected IPC error')),
   }
 
-  function run(options: Record<string, unknown> = {}) {
+  function run(
+    options: Record<string, unknown> = {},
+    loader = path.join(__dirname, 'loader.js')
+  ) {
     return transform(
       ipc,
       'source',
       'input.emit',
       '',
-      [{ loader: path.join(__dirname, 'loader.js'), options }],
+      [{ loader, options }],
       'web',
       'development',
       true
@@ -71,6 +81,27 @@ describe('webpack loader emitFile IPC', () => {
     const result = await run({ pitch: true })
     expect(result.source).toBe('export default "pitched"')
     expect(result.assets).toEqual([{ file: 'pitch.txt', content: 'pitched' }])
+  })
+
+  it('tells loader-runner to import only .mjs loaders', async () => {
+    const { runLoaders } = jest.requireMock('@vercel/turbopack/loader-runner')
+    // Jest can't import() ES modules without --experimental-vm-modules, so
+    // stop before loader-runner loads the loader.
+    const stop = (_options, callback) =>
+      callback(new Error('stop'), {
+        fileDependencies: [],
+        missingDependencies: [],
+        contextDependencies: [],
+      })
+    runLoaders.mockImplementationOnce(stop).mockImplementationOnce(stop)
+    await expect(
+      run({}, path.join(__dirname, 'esm-loader.mjs'))
+    ).rejects.toThrow('stop')
+    await expect(run()).rejects.toThrow('stop')
+    const types = runLoaders.mock.calls
+      .slice(-2)
+      .map(([options]) => options.loaders[0].type)
+    expect(types).toEqual(['module', undefined])
   })
 
   it('rejects non-string filenames with a loader diagnostic', async () => {
