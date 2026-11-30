@@ -6,7 +6,10 @@ const execa = require('execa')
 // Taskr evaluates this file without a `process` global.
 const nodeProcess = require('process')
 const recast = require('recast')
-const { createDocLinkRewriter } = require('./taskfile-doc-links')
+const {
+  bundledDocPath,
+  createDocLinkRewriter,
+} = require('./taskfile-doc-links')
 const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
 
 export async function next__polyfill_nomodule(task, opts) {
@@ -49,16 +52,19 @@ export async function copy_docs(task, opts) {
   const asMarkdown = (root, prefix) =>
     // eslint-disable-next-line require-yield
     function* (file) {
-      if (!file.base.endsWith('.mdx')) return
       const path = prefix + relative(root, join(file.dir, file.base))
       const source = file.data.toString('utf8')
       index.push(docIndexEntry(path, source))
       file.data = require('buffer').Buffer.from(rewrite(source, path))
-      file.base = file.base.replace(/\.mdx$/, '.md')
+      const installed = bundledDocPath(path).slice(prefix.length)
+      file.dir = join(root, dirname(installed))
+      file.base = basename(installed)
     }
 
+  // Do not leave stale pages (including the old numbered tree) on incremental builds.
+  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
   await task
-    .source(join(docsSource, '**/*'))
+    .source(join(docsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(docsSource, ''))
     .target('dist/docs')
 
