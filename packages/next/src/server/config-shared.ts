@@ -1842,6 +1842,8 @@ export interface ExperimentalConfig {
   /**
    * Whether to report inlined system environment variables as warnings or errors.
    * Only supported for Turbopack.
+   *
+   * @default 'warn'
    */
   reportSystemEnvInlining?: 'error' | 'warn'
 }
