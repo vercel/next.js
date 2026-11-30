@@ -531,7 +531,7 @@ If the browser can reuse a server-generated value, [pass it as a prop](/docs/app
 | Browser-specific content can wait until hydration                 | Show a [server-rendered fallback](#rendering-client-specific-content)                                                                                                                                  |
 | UI subscribes to state held outside React, such as network status | Use [`useSyncExternalStore` with a server snapshot](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering) so hydration starts with the value the server rendered |
 
-When using `useSyncExternalStore`, `getServerSnapshot` must return the same data on the server and during hydration. If the data comes from the server, pass the initial snapshot to the Client Component as a prop. If a different snapshot changes the text or elements rendered during hydration, React can replace the server HTML inside the nearest Suspense boundary. After hydration, React reads the live value from `getSnapshot` and updates the component if the store has changed.
+Return the same data from `getServerSnapshot` on the server and during hydration. If the rendered content differs, React can replace the HTML inside the nearest Suspense boundary. After hydration, `getSnapshot` can return newer data.
 
 ### Rendering client-specific content
 
