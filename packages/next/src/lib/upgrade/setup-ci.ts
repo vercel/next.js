@@ -1343,10 +1343,21 @@ export async function setupUpgradeCI({
       )
     )
     if (!interactive) {
+      // Without menus setup chose the defaults, so name the other choices the
+      // pull request can switch to before its secrets are added.
       // Credentials are read only from hidden terminal input, so a coding agent
       // never sees them and the user adds them.
       Log.bootstrap(
         [
+          '',
+          `  Setup chose ${AUTH_OPTIONS[auth].label}, with the CLI default model and effort. Ask the user whether to keep it. The workflow can also use:`,
+          ...Object.entries(AUTH_OPTIONS)
+            .filter(([value]) => value !== auth)
+            .map(
+              ([, option]) =>
+                `    - ${option.label} (agent: ${option.agent}, auth: ${option.credential})`
+            ),
+          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential.`,
           '',
           '  Add these secrets yourself on GitHub or in your own terminal.',
           '  Never paste their values into a coding agent.',
