@@ -1792,6 +1792,83 @@ describe('request insights', () => {
     })
   })
 
+  it('forgets an inspected span when verbose traces hides it', async () => {
+    const browser = await next.browser('/instant-insights')
+    shouldResetRequestInsightsConfig = true
+    await openRequestInsightsPanel(browser)
+
+    await retry(async () => {
+      const selected = await browser.eval(() => {
+        const root = document.querySelector('nextjs-portal')?.shadowRoot
+        const row = Array.from(
+          root?.querySelectorAll<HTMLButtonElement>('.request-insights-row') ??
+            []
+        ).find((candidate) =>
+          candidate.textContent?.includes('/instant-insights')
+        )
+        row?.click()
+        return row !== undefined
+      })
+      expect(selected).toBe(true)
+    })
+
+    const defaultIds = await browser.eval(() => {
+      const root = document.querySelector('nextjs-portal')?.shadowRoot
+      return Array.from(
+        root?.querySelectorAll<HTMLElement>('.request-insights-span-row') ?? []
+      ).map((row) => row.dataset.traceItemId ?? '')
+    })
+    expect(defaultIds.length).toBeGreaterThan(0)
+
+    await browser.elementByCss('.request-insights-settings-trigger').click()
+    await browser
+      .elementByCss(
+        '.request-insights-settings-item:has-text("Verbose traces")'
+      )
+      .click()
+
+    await retry(async () => {
+      const clicked = await browser.eval((defaultIds: string[]) => {
+        const root = document.querySelector('nextjs-portal')?.shadowRoot
+        const row = Array.from(
+          root?.querySelectorAll<HTMLElement>('.request-insights-span-row') ??
+            []
+        ).find(
+          (candidate) =>
+            !defaultIds.includes(candidate.dataset.traceItemId ?? '')
+        )
+        row?.click()
+        return row !== undefined
+      }, defaultIds)
+      expect(clicked).toBe(true)
+    })
+    await browser.waitForElementByCss('.request-insights-trace-inspector')
+
+    await browser
+      .elementByCss(
+        '.request-insights-settings-item:has-text("Verbose traces")'
+      )
+      .click()
+    await retry(async () => {
+      expect(
+        await browser.hasElementByCss(
+          'nextjs-portal .request-insights-trace-inspector'
+        )
+      ).toBe(false)
+    })
+
+    await browser
+      .elementByCss(
+        '.request-insights-settings-item:has-text("Verbose traces")'
+      )
+      .click()
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-trace-inspector'
+      )
+    ).toBe(false)
+  })
+
   it('classifies an App Route before its handler completes', async () => {
     const existingRequestIds = new Set(
       (
