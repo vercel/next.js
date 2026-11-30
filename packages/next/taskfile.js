@@ -59,17 +59,24 @@ export async function copy_docs(task, opts) {
       if (!file.base.endsWith('.mdx')) return
       const relativePath = relative(root, join(file.dir, file.base))
       // Taskr evaluates this file without a `Buffer` global.
-      file.data = require('buffer').Buffer.from(
-        toMarkdown(file.data.toString('utf8'), {
-          relativePath,
-          readSource,
-          // A section page with no body lists the pages under it.
-          children:
-            root === docsSource
-              ? childPages(relativePath, docsFiles, readDoc)
-              : [],
-        })
-      )
+      try {
+        file.data = require('buffer').Buffer.from(
+          toMarkdown(file.data.toString('utf8'), {
+            relativePath,
+            readSource,
+            // A section page with no body lists the pages under it.
+            children:
+              root === docsSource
+                ? childPages(relativePath, docsFiles, readDoc)
+                : [],
+          })
+        )
+      } catch (cause) {
+        throw new Error(
+          'Cannot bundle ' + join(file.dir, file.base) + ': ' + cause.message,
+          { cause }
+        )
+      }
       file.base = file.base.replace(/\.mdx$/, '.md')
     }
 
