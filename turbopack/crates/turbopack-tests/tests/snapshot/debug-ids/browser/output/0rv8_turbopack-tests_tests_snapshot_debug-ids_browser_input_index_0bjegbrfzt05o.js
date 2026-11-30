@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="006d1acd-c689-0839-7d65-967e4fadde67")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="31ee7ad0-d64a-76dd-3f21-93c0a5ffe686")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -922,15 +922,17 @@ function registerComponentChunkSizes(componentChunks, sizes) {
 }
 /**
  * Caches `promise` under `key` and evicts it again if it rejects, so a later load retries
- * instead of reusing the failure.
- */ function cacheLoadPromise(cache, key, promise) {
+ * instead of reusing the failure. `getKey` returns the entry's key at rejection time, for
+ * caches that are rekeyed while a load is pending.
+ */ function cacheLoadPromise(cache, key, promise, getKey = ()=>key) {
     cache.set(key, promise);
     promise.catch(()=>{
         // HMR's `disposeChunk` can delete the entry while this load is pending, and a later load
         // can then cache a new promise under the same key. Only evict our own entry, or a late
         // rejection here would drop the newer promise and cause a duplicate fetch.
-        if (cache.get(key) === promise) {
-            cache.delete(key);
+        const currentKey = getKey();
+        if (cache.get(currentKey) === promise) {
+            cache.delete(currentKey);
         }
     });
 }
@@ -1097,7 +1099,8 @@ function loadChunkByUrlInternal(sourceType, sourceData, chunkEntry) {
             let promise = splitChunkPromises.get(cacheKey);
             if (promise === undefined) {
                 promise = loadComponentChunksOrWhole(sourceType, sourceData, components, chunkUrl);
-                cacheLoadPromise(splitChunkPromises, cacheKey, promise);
+                // Assigning the public path rekeys this cache while the load is pending.
+                cacheLoadPromise(splitChunkPromises, cacheKey, promise, ()=>getChunkCacheKey(chunkUrl));
             }
             return promise;
         }
@@ -2823,5 +2826,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=006d1acd-c689-0839-7d65-967e4fadde67
+//# debugId=31ee7ad0-d64a-76dd-3f21-93c0a5ffe686
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

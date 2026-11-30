@@ -131,20 +131,23 @@ function registerComponentChunkSizes(
 
 /**
  * Caches `promise` under `key` and evicts it again if it rejects, so a later load retries
- * instead of reusing the failure.
+ * instead of reusing the failure. `getKey` returns the entry's key at rejection time, for
+ * caches that are rekeyed while a load is pending.
  */
 function cacheLoadPromise<K>(
   cache: Map<K, unknown>,
   key: K,
-  promise: Promise<unknown>
+  promise: Promise<unknown>,
+  getKey: () => K = () => key
 ): void {
   cache.set(key, promise)
   promise.catch(() => {
     // HMR's `disposeChunk` can delete the entry while this load is pending, and a later load
     // can then cache a new promise under the same key. Only evict our own entry, or a late
     // rejection here would drop the newer promise and cause a duplicate fetch.
-    if (cache.get(key) === promise) {
-      cache.delete(key)
+    const currentKey = getKey()
+    if (cache.get(currentKey) === promise) {
+      cache.delete(currentKey)
     }
   })
 }
@@ -373,7 +376,10 @@ function loadChunkByUrlInternal(
           components,
           chunkUrl
         )
-        cacheLoadPromise(splitChunkPromises, cacheKey, promise)
+        // Assigning the public path rekeys this cache while the load is pending.
+        cacheLoadPromise(splitChunkPromises, cacheKey, promise, () =>
+          getChunkCacheKey(chunkUrl)
+        )
       }
       return promise
     }
