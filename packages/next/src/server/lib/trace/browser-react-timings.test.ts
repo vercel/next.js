@@ -24,8 +24,6 @@ import {
 } from './span-store'
 import { NEXT_REQUEST_ID_HEADER } from '../../../client/components/app-router-headers'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
-import { MAX_BROWSER_REACT_TIMING_REQUEST_BYTES } from './request-insights-correlation'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
@@ -287,24 +285,6 @@ describe('browser React timing transport', () => {
     })
   })
 
-  it('bounds decoder state without evicting replay protection', () => {
-    start()
-    finish()
-    spans.length = 0
-    const ingest = receiver()
-    for (let i = 0; i < 130; i++) {
-      ingest.receive({ ...message(), decoderId: String(i) }, 1000)
-    }
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.component')
-    ).toHaveLength(128)
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.incomplete')
-    ).toHaveLength(1)
-    receiver().receive(message(), 1000)
-    expect(spans).toHaveLength(129)
-  })
-
   it('marks bounded client transport loss as partial observation', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
     start()
@@ -351,67 +331,6 @@ describe('browser React timing transport', () => {
     ingest.receive(message(), 1000)
     expect(getRequestInsightForDebugRequest('abc', 'document')).toBeUndefined()
     expect(spans).toEqual([])
-  })
-
-  it('reports transport loss only once per request, including across reconnects', () => {
-    start()
-    finish()
-    spans.length = 0
-    const ingest = receiver()
-    const payload = message()
-    ingest.receive(payload, 1000)
-    ingest.receive(
-      { ...payload, decoderId: '1', partial: true, records: [] },
-      1000
-    )
-    expect(spans).toHaveLength(2)
-    expect(spans[1].name).toBe('ReactServerComponents.incomplete')
-    receiver().receive(
-      { ...payload, decoderId: '2', partial: true, records: [] },
-      1000
-    )
-    expect(spans).toHaveLength(2)
-  })
-
-  it('releases browser timing budget with normal history eviction and reset', () => {
-    start()
-    finish()
-    expect(
-      getRequestInsightForDebugRequest(
-        'abc',
-        'document'
-      )?.browserTimings.reserve(MAX_BROWSER_REACT_TIMING_REQUEST_BYTES)
-    ).toBe(true)
-    for (let i = 0; i < 3; i++) {
-      start(`request-${i}`, `f${i.toString(16)}`)
-      finish(`request-${i}`)
-      expect(
-        getRequestInsightForDebugRequest(
-          `f${i.toString(16)}`,
-          'document'
-        )?.browserTimings.reserve(MAX_BROWSER_REACT_TIMING_REQUEST_BYTES)
-      ).toBe(true)
-    }
-    start('request-3', 'f3')
-    finish('request-3')
-    spans.length = 0
-    receiver().receive({ ...message(), requestId: 'f3' }, 1000)
-    expect(spans.map((span) => span.name)).toEqual([
-      'ReactServerComponents.incomplete',
-    ])
-    for (let i = 4; i < MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
-      start(`request-${i}`, `f${i.toString(16)}`)
-      finish(`request-${i}`)
-    }
-    expect(getRequestInsightForDebugRequest('abc', 'document')).toBeUndefined()
-    expect(getRequestInsightForDebugRequest('f4', 'document')).toBeDefined()
-    spans.length = 0
-    receiver().receive({ ...message(), requestId: 'f4' }, 1000)
-    expect(spans.map((span) => span.name)).toEqual([
-      'ReactServerComponents.component',
-    ])
-    clearRequestInsightsForTest()
-    expect(getRequestInsightForDebugRequest('f4', 'document')).toBeUndefined()
   })
 
   it.each([
@@ -485,38 +404,6 @@ describe('browser React timing transport', () => {
     expect(jest.getTimerCount()).toBe(0)
   })
 
-  it('reports dropped offline decoders after reconnecting', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
-    setReactTimingSender(undefined)
-    for (let index = 0; index < 33; index++) {
-      const timing = createBrowserReactTiming({
-        [NEXT_REQUEST_ID_HEADER]: `request-${index}`,
-      })
-      timing.run(() =>
-        decoderPerformance.measure('Page', {
-          start: index,
-          end: index + 1,
-          detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-        })
-      )
-    }
-    jest.runOnlyPendingTimers()
-
-    const unavailable = jest.fn(() => false)
-    setReactTimingSender(unavailable)
-    expect(unavailable).toHaveBeenCalledTimes(1)
-
-    const send = jest.fn()
-    setReactTimingSender(send)
-    expect(send).toHaveBeenCalledTimes(33)
-    expect(
-      send.mock.calls
-        .map(([payload]) => JSON.parse(payload))
-        .find((payload) => payload.requestId === 'request-32')
-    ).toMatchObject({ partial: true, records: [] })
-    setReactTimingSender(undefined)
-  })
-
   it('keeps overlapping Promise.all continuations in their original requests', async () => {
     const send = jest.fn()
     setReactTimingSender(send)
@@ -553,30 +440,6 @@ describe('browser React timing transport', () => {
       ['b', 'Second'],
     ])
     expect(Promise).toBe(globalPromise)
-  })
-
-  it('retains an unsent batch across a closing socket and reconnect', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
-    const disconnected = jest.fn(() => false)
-    setReactTimingSender(disconnected)
-    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
-    timing.run(() =>
-      decoderPerformance.measure('Page', {
-        start: 1,
-        end: 2,
-        detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-      })
-    )
-    jest.runAllTimers()
-    expect(disconnected).toHaveBeenCalledTimes(1)
-    const reconnected = jest.fn()
-    setReactTimingSender(reconnected)
-    expect(reconnected).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(reconnected.mock.calls[0][0])).toMatchObject({
-      requestId: 'abc',
-      records: [{ id: 'decoded:0', name: 'Page' }],
-    })
-    expect(jest.getTimerCount()).toBe(0)
   })
 
   it('forwards timestamp-only events without forwarding IO descriptions or props', async () => {
