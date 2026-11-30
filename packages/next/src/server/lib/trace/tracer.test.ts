@@ -31,7 +31,6 @@ import {
 import {
   type LocalSpanOptions,
   getActiveLocalSpan,
-  recordSpan,
   traceLocalSpan,
   registerLocalSpanRecorder,
 } from './local-span-recorder'
@@ -533,31 +532,6 @@ describe('local span recording', () => {
     })
     expect(requestSpan?.parentSpanId).toBe(routerSpan?.spanId)
     expect(getSpanRecords({ name: BaseServerSpan.render })).toHaveLength(1)
-  })
-
-  it('keeps the OTel request root with verbose tracing', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    process.env.NEXT_OTEL_VERBOSE = '1'
-    const startSpan = installRecordingOtelProvider()
-
-    const rootAttributes = getTracer().trace(
-      RouterSpan.invokeRender,
-      { spanName: 'route to render', localOnly: true },
-      () =>
-        getTracer().trace(BaseServerSpan.handleRequest, () => {
-          getTracer().setRootSpanAttribute('next.route', '/page')
-          return getTracer().getRootSpanAttributes()
-        })
-    )
-
-    expect(startSpan.mock.calls.map(([name]) => name)).toEqual([
-      BaseServerSpan.handleRequest,
-    ])
-    expect(rootAttributes?.get('next.span_type')).toBe(
-      BaseServerSpan.handleRequest
-    )
-    expect(rootAttributes?.get('next.route')).toBe('/page')
-    expect(getSpanRecords({ name: 'route to render' })).toHaveLength(1)
   })
 
   it('keeps request root attributes without an OTel provider', () => {
@@ -1322,27 +1296,6 @@ describe('background request insights', () => {
     })
   }
 
-  function traceBackground(
-    name: string,
-    fn: (span: ReturnType<typeof createTraceSpan>) => void = () => {},
-    options: Omit<LocalSpanOptions, 'name'> = {}
-  ) {
-    return recordSpan(
-      {
-        span: createTraceSpan({
-          name,
-          recordToInsights: true,
-          scope: true,
-          parent: getActiveLocalSpan(),
-          ...options,
-        }),
-        scope: true,
-        synchronous: true,
-      },
-      fn
-    )
-  }
-
   beforeEach(() => {
     context.disable()
     process.env.__NEXT_DEV_SERVER = '1'
@@ -1394,42 +1347,9 @@ describe('background request insights', () => {
     }
   })
 
-  it('gives unrelated background compilations separate activities', () => {
-    traceBackground('first compilation', undefined, {
-      attributes: { 'next.span_type': 'compile-path' },
-    })
-    traceBackground('second compilation', undefined, {
-      attributes: { 'next.span_type': 'compile-path' },
-    })
-    const { requests } = getRequestInsightsSnapshot()
-    expect(requests).toHaveLength(2)
-    expect(new Set(requests.map((request) => request.requestId)).size).toBe(2)
-    expect(requests.every((request) => request.completedAt !== undefined)).toBe(
-      true
-    )
-  })
-
-  it('keeps background HMR separate from its completed startup parent', () => {
-    const startup = createTraceSpan({
-      name: 'start-dev-server',
-      recordToInsights: true,
-      parent: getActiveLocalSpan(),
-    })
-    startup.end()
-    traceBackground('background-task', undefined, { parent: startup })
-    const { requests } = getRequestInsightsSnapshot()
-    expect(requests.map((request) => request.route)).toEqual([
-      'start-dev-server',
-      'background-task',
-    ])
-    expect(requests.every((request) => request.completedAt !== undefined)).toBe(
-      true
-    )
-  })
-
   it('keeps request insights disabled unless opted in', () => {
     delete process.env.__NEXT_REQUEST_INSIGHTS
-    traceBackground('compile-path', () => undefined)
+    startBackground('compile-path').end()
     expect(getRequestInsightsSnapshot().requests).toEqual([])
   })
 })

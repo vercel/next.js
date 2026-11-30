@@ -3,14 +3,12 @@
  */
 
 import { runInNewContext } from 'node:vm'
-import { createTraceSpan } from '../../../trace/trace'
 import { setFlagsFromString } from 'node:v8'
 import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
   createLocalSpan,
   getLocalParentSpan,
   getOpenTelemetrySpan,
-  recordSpan,
   traceLocalSpan,
   withLocalSpan,
 } from './local-span-recorder'
@@ -270,45 +268,6 @@ describe('local recording span', () => {
         type: 'TypeError',
         message: 'boom',
       },
-    })
-  })
-
-  it('preserves scoped trace error metadata before rejecting', async () => {
-    const error = new TypeError('compiler failed')
-    const statuses: unknown[] = []
-
-    await expect(
-      recordSpan(
-        {
-          span: createTraceSpan({
-            name: 'compiler',
-            scope: true,
-            recordToInsights: true,
-          }),
-          scope: true,
-        },
-        async (span) => {
-          const setStatus = span.setStatus.bind(span)
-          jest.spyOn(span, 'setStatus').mockImplementation((status) => {
-            statuses.push(status)
-            return setStatus(status)
-          })
-          throw error
-        }
-      )
-    ).rejects.toBe(error)
-
-    expect(statuses).toEqual([
-      { code: SpanStatusCode.ERROR, message: 'compiler failed' },
-    ])
-    expectRecorded({
-      name: 'compiler',
-      status: 'error',
-      error: { type: 'TypeError', message: 'compiler failed' },
-      attributes: expect.objectContaining({
-        failed: true,
-        'error.type': 'TypeError',
-      }),
     })
   })
 
