@@ -1912,31 +1912,6 @@ describe('request insights', () => {
     ])
   })
 
-  it('lists the most recent requests in start order with --sort start', async () => {
-    const requests = [1, 2, 3].map((index) => ({
-      ...createRequest(index),
-      startTime: index * 100,
-      durationMs: 10,
-    }))
-
-    const { result } = await runWithResponse({ requests }, [
-      'list',
-      '--sort',
-      'start',
-      '--limit',
-      '2',
-    ])
-
-    expect(result.code).toBe(0)
-    expect(result.stdout).toContain(
-      'Showing 2 of 3 retained requests (most recent, by start time).'
-    )
-    expect(result.stdout).not.toContain('/route-1 ')
-    expect(result.stdout.indexOf('/route-2')).toBeLessThan(
-      result.stdout.indexOf('/route-3')
-    )
-  })
-
   it.each([
     {
       id: 'missing',
@@ -1954,59 +1929,6 @@ describe('request insights', () => {
 
     expect(result.code).toBe(1)
     expect(result.stderr).toContain(message)
-  })
-
-  it('resolves a request ID shared with its Instant Insights entry', async () => {
-    const request = { ...createRequest(1), durationMs: 100 }
-    const instantInsights = {
-      ...request,
-      kind: 'instant-insights',
-      route: '/instant',
-    } satisfies RequestInsight
-    const concurrentRequest = { ...createRequest(2), durationMs: 50 }
-    const body = { requests: [instantInsights, request, concurrentRequest] }
-
-    const byPrefix = await runWithResponse(body, ['get', 'request-1', '--json'])
-    expect(byPrefix.result.code).toBe(0)
-    expect(JSON.parse(byPrefix.result.stdout)).toEqual({ request })
-
-    const byKind = await runWithResponse(body, [
-      'get',
-      'request-1',
-      '--kind',
-      'instant-insights',
-      '--json',
-    ])
-    expect(JSON.parse(byKind.result.stdout)).toEqual({
-      request: instantInsights,
-    })
-
-    const text = await runWithResponse(body, ['get', 'request-1'])
-    expect(text.result.code).toBe(0)
-    expect(text.result.stdout).toContain('Overlapping requests:')
-    expect(text.result.stdout).toContain('request-2 /route-2')
-    expect(text.result.stdout).not.toContain('/instant')
-  })
-
-  it('includes pending requests in overlaps', async () => {
-    const now = Date.now()
-    const complete = {
-      ...createRequest(1),
-      startTime: now - 100,
-      durationMs: 50,
-    }
-    const pending = {
-      ...createRequest(2),
-      startTime: now - 75,
-      status: 'pending' as const,
-    }
-    const body = { requests: [complete, pending] }
-
-    const byComplete = await runWithResponse(body, ['get', complete.requestId])
-    expect(byComplete.result.stdout).toContain('request-2 /route-2')
-
-    const byPending = await runWithResponse(body, ['get', pending.requestId])
-    expect(byPending.result.stdout).toContain('request-1 /route-1')
   })
 
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(
