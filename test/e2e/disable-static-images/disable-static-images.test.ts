@@ -41,7 +41,7 @@ import { nextTestSetup } from 'e2e-utils'
       )
 
       expect(serverImage).toMatch(
-        /\/_next\/static\/(?:immutable\/)?media\/.*\.svg$/
+        /\/_next\/static\/(?:immutable\/)?media\/[^?]*\.svg(?:\?dpl=[^&]+)?$/
       )
       expect(clientImage).toBe(serverImage)
     })
