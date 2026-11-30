@@ -61,10 +61,7 @@ use turbopack_core::{
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
-    issue::{
-        AdditionalIssueSource, Issue, IssueExt, IssueSeverity, IssueSource, IssueStage,
-        StyledString,
-    },
+    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
@@ -1572,7 +1569,6 @@ struct GoRouteValidationIssue {
     severity: IssueSeverity,
     title: RcStr,
     message: StyledString,
-    module_files: Vec<FileSystemPath>,
 }
 
 #[async_trait]
@@ -1592,20 +1588,6 @@ impl Issue for GoRouteValidationIssue {
     }
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some(self.message.clone()))
-    }
-
-    async fn additional_sources(&self) -> Result<Vec<AdditionalIssueSource>> {
-        self.module_files
-            .iter()
-            .map(async |path| {
-                let source = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?);
-                Ok(AdditionalIssueSource {
-                    description: rcstr!("Go module declaration"),
-                    source: IssueSource::from_source_only(source),
-                })
-            })
-            .try_join()
-            .await
     }
 }
 
@@ -2151,7 +2133,7 @@ fn go_route_module_issue(
         describe_route(own),
         StyledString::Text(rcstr!("Other routes use different modules:")),
     ];
-    lines.extend(others.iter().copied().map(describe_route));
+    lines.extend(others.into_iter().map(describe_route));
     lines.push(StyledString::Line(vec![
         StyledString::Text(rcstr!(
             "Move these routes into one module, for example by using a single "
@@ -2159,13 +2141,6 @@ fn go_route_module_issue(
         StyledString::Code(rcstr!("go.mod")),
         StyledString::Text(rcstr!(" at the project root.")),
     ]));
-
-    let mut module_files = std::iter::once(own)
-        .chain(others)
-        .filter_map(|module| module.manifest.clone())
-        .collect::<Vec<_>>();
-    module_files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    module_files.dedup();
 
     Some(GoRouteValidationIssue {
         path: own.route.clone(),
@@ -2176,7 +2151,6 @@ fn go_route_module_issue(
             rcstr!("Unable to compile route.go")
         },
         message: StyledString::Stack(lines),
-        module_files,
     })
 }
 
@@ -2215,7 +2189,6 @@ async fn go_dev_route_warnings(
             severity: IssueSeverity::Warning,
             title,
             message,
-            module_files: vec![],
         });
     }
     // Production builds require one Go module for every route.go.
@@ -2335,7 +2308,6 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                         severity: IssueSeverity::Error,
                         title: rcstr!("Unable to compile route.go"),
                         message: message.clone(),
-                        module_files: vec![],
                     }
                     .resolved_cell()
                     .emit();
