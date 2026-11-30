@@ -132,6 +132,7 @@ it('treats Grep and Glob tool calls like shell searches', () => {
 
 it.each([
   "find . -name '*.tsx' -not -path './node_modules/*'",
+  "find . -path './node_modules/*' -prune -o -name '*.tsx' -print",
   'grep -rn generateMetadata app lib --exclude-dir=node_modules/',
   'rg -n generateMetadata',
   'nl -ba app/reports/page.tsx',

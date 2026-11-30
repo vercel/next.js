@@ -25,7 +25,7 @@ const shellSearchOrReadLead =
 const pipedStage = /(?<!\|)\|(?!\|)[^;&|]*/g
 // Exclusion flags name dependencies without searching them.
 const searchExclusions =
-  /--exclude(?:-dir)?=\S+|(?:-not|!)\s+-i?(?:path|name)\s+\S+|(?:-g|--glob)[=\s]['"]?!\S+/g
+  /--exclude(?:-dir)?=\S+|(?:-not|!)\s+-i?(?:path|name)\s+\S+|-i?path\s+['"]?(?:\*\/|\.\/)?node_modules(?:\/\*)?['"]?\s+-prune|(?:-g|--glob)[=\s]['"]?!\S+/g
 
 function classify({ name, originalName, args = {} }) {
   const text = args.command ?? JSON.stringify(args)
