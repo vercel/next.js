@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { resolve } from 'path'
+import { join, resolve } from 'path'
 import {
   access,
   cp,
@@ -22,6 +22,7 @@ import {
   queryReleaseMetadata,
   readReleaseAgePolicy,
 } from 'next/dist/lib/upgrade/release-age'
+import { resolveCanaryVersion } from 'next/dist/lib/upgrade/resolve-canary-version'
 import loadConfig from 'next/dist/server/config'
 import { normalizeConfig } from 'next/dist/server/config-shared'
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants'
@@ -61,8 +62,14 @@ jest.mock('next/dist/lib/find-pages-dir', () => ({
 jest.mock('next/dist/lib/get-project-dir', () => ({
   getProjectDir: jest.fn(),
 }))
+// Directories the CLI asked for a package runner, which can probe a package
+// manager.
+const mockNpxCommandDirs: string[] = []
 jest.mock('next/dist/lib/helpers/get-npx-command', () => ({
-  getNpxCommand: () => 'npx',
+  getNpxCommand: (directory: string) => {
+    mockNpxCommandDirs.push(directory)
+    return 'npx'
+  },
 }))
 jest.mock('next/dist/lib/picocolors', () => ({
   bold: (text: string) => text,
@@ -78,6 +85,9 @@ jest.mock('next/dist/lib/upgrade/prepare-upgrade', () => ({
 jest.mock('next/dist/lib/upgrade/release-age', () => ({
   readReleaseAgePolicy: jest.fn(),
   queryReleaseMetadata: jest.fn(),
+}))
+jest.mock('next/dist/lib/upgrade/resolve-canary-version', () => ({
+  resolveCanaryVersion: jest.fn(),
 }))
 jest.mock('next/dist/server/config', () => ({
   __esModule: true,
@@ -169,12 +179,20 @@ describe('agentic upgrade prompts', () => {
   const originalUseCurrentCli = process.env.__NEXT_UPGRADE_USE_CURRENT_CLI
   const originalExpectedCliVersion =
     process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
+  const originalScheduledHandoff = process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF
   const originalFetch = global.fetch
   const originalExitCode = process.exitCode
 
   beforeEach(() => {
     jest.resetAllMocks()
     jest.mocked(readReleaseAgePolicy).mockResolvedValue(null)
+    // Use the real lookup and validation unless a test overrides it.
+    jest
+      .mocked(resolveCanaryVersion)
+      .mockImplementation(
+        jest.requireActual('next/dist/lib/upgrade/resolve-canary-version')
+          .resolveCanaryVersion
+      )
     jest.mocked(Telemetry).mockImplementation(
       () =>
         ({
@@ -212,6 +230,8 @@ describe('agentic upgrade prompts', () => {
     })
     process.env.__NEXT_UPGRADE_USE_CURRENT_CLI = '1'
     process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION = cliVersion
+    delete process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF
+    delete process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES
     global.fetch = jest.fn()
     process.exitCode = undefined
 
@@ -269,6 +289,251 @@ describe('agentic upgrade prompts', () => {
     while (restoreDescriptors.length > 0) {
       restoreDescriptors.pop()?.()
     }
+
+    if (originalScheduledHandoff === undefined) {
+      delete process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF
+    } else {
+      process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = originalScheduledHandoff
+    }
+
+    delete process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES
+  })
+
+  it('writes the ready scheduled handoff to a new result file', async () => {
+    const handoffPath = resolve('/tmp/next-upgrade-handoff.json')
+    const guides = resolve('/tmp/next-upgrade-guides')
+    process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = handoffPath
+    process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = guides
+    mockNpxCommandDirs.length = 0
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'latest' },
+      null
+    )
+
+    const handoff = jest
+      .mocked(writeFile)
+      .mock.calls.find(([path]) => path === handoffPath)
+    if (handoff === undefined) {
+      throw new Error('The scheduled handoff was not written.')
+    }
+
+    expect(handoff[2]).toEqual({ flag: 'wx' })
+    const result = JSON.parse(String(handoff[1]))
+    expect(result).toEqual({
+      status: 'ready',
+      installedVersion: '14.1.1',
+      targetVersion: '16.3.5',
+      prompt: expect.stringContaining('leave the verified changes there'),
+    })
+    // The guides go where the workflow's agent user can read them.
+    expect(result.prompt).toContain(
+      JSON.stringify(join(guides, 'upgrade', 'shared.md'))
+    )
+    // The run crosses a major, so the guide names the codemod. Probing a
+    // package manager can run repository code, so the scheduled guide uses
+    // npx without asking which manager the app has.
+    expect(mockNpxCommandDirs).toEqual([])
+    expect(
+      jest
+        .mocked(writeFile)
+        .mock.calls.some(([, contents]) =>
+          String(contents).includes('npx --yes @next/codemod@')
+        )
+    ).toBe(true)
+    expect(process.exitCode).toBeUndefined()
+    expect(mkdtemp).toHaveBeenCalledTimes(0)
+    expect(cliSelect).toHaveBeenCalledTimes(0)
+    expect(process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF).toBeUndefined()
+    expect(process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES).toBeUndefined()
+  })
+
+  it('does not load the app config for a scheduled handoff', async () => {
+    process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = resolve(
+      '/tmp/next-upgrade-handoff.json'
+    )
+    process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = resolve(
+      '/tmp/next-upgrade-guides'
+    )
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'latest' },
+      null
+    )
+
+    expect(process.exitCode).toBeUndefined()
+    expect(loadConfig).toHaveBeenCalledTimes(0)
+    expect(normalizeConfig).toHaveBeenCalledTimes(0)
+  })
+
+  it('blocks a scheduled target on a newer major than the CLI', async () => {
+    const handoffPath = resolve('/tmp/next-upgrade-handoff.json')
+    process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = handoffPath
+    process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = resolve(
+      '/tmp/next-upgrade-guides'
+    )
+    const nextMajor = Number(cliVersion.split('.')[0]) + 1
+    jest.mocked(prepareUpgrade).mockResolvedValue({
+      status: 'ready',
+      installedVersion: '14.1.1',
+      targetVersion: `${nextMajor}.0.0`,
+      references: [],
+      futureDefaults: [],
+    })
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'latest' },
+      null
+    )
+
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(writeFile).toHaveBeenCalledWith(
+      handoffPath,
+      JSON.stringify({
+        status: 'blocked',
+        reason: `Next.js ${nextMajor}.0.0 needs the scheduled upgrade workflow from a Next.js ${nextMajor} release. Change next-version in the workflow file to a Next.js ${nextMajor} release.`,
+      }),
+      { flag: 'wx' }
+    )
+    expect(process.exitCode).toBeUndefined()
+    expect(mkdir).toHaveBeenCalledTimes(0)
+  })
+
+  it.each([
+    '__NEXT_AGENT_UPGRADE_CI_HANDOFF',
+    '__NEXT_AGENT_UPGRADE_CI_GUIDES',
+  ] as const)(
+    'refuses the normal upgrade when %s is set without an agent policy',
+    async (name) => {
+      process.env[name] = resolve('/tmp/next-upgrade-handoff')
+
+      await spawnNextUpgrade(
+        '/workspace/app',
+        { revision: 'latest', verbose: false, agent: '' },
+        null
+      )
+
+      expect(Log.error).toHaveBeenCalledWith(
+        'Could not prepare the upgrade:',
+        'A scheduled upgrade requires --agent=security or --agent=latest.'
+      )
+      expect(process.exitCode).toBe(1)
+      expect(getProjectDir).toHaveBeenCalledTimes(0)
+      expect(loadConfig).toHaveBeenCalledTimes(0)
+      expect(writeFile).toHaveBeenCalledTimes(0)
+    }
+  )
+
+  it.each(['unaffected', 'blocked', 'unknown'] as const)(
+    'writes the %s scheduled assessment without failing',
+    async (status) => {
+      const handoffPath = resolve('/tmp/next-upgrade-handoff.json')
+      process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = handoffPath
+      process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = resolve(
+        '/tmp/next-upgrade-guides'
+      )
+      jest
+        .mocked(prepareUpgrade)
+        .mockResolvedValue({ status, reason: `The upgrade is ${status}.` })
+
+      await spawnNextUpgrade(
+        '/workspace/app',
+        { revision: 'latest', verbose: false, agent: 'security' },
+        null
+      )
+
+      // The workflow reads the assessment and decides whether an agent starts.
+      expect(writeFile).toHaveBeenCalledTimes(1)
+      expect(writeFile).toHaveBeenCalledWith(
+        handoffPath,
+        JSON.stringify({ status, reason: `The upgrade is ${status}.` }),
+        { flag: 'wx' }
+      )
+      expect(process.exitCode).toBeUndefined()
+      expect(Log.error).toHaveBeenCalledTimes(0)
+      expect(mkdir).toHaveBeenCalledTimes(0)
+      expect(cp).toHaveBeenCalledTimes(0)
+      expect(cliSelect).toHaveBeenCalledTimes(0)
+    }
+  )
+
+  it.each([
+    ['without a guide directory', { guides: undefined }],
+    ['with a relative handoff path', { handoff: 'next-upgrade-handoff.json' }],
+    ['with a relative guide directory', { guides: 'next-upgrade-guides' }],
+    ['without an exact CLI version', { expectedVersion: undefined }],
+  ])(
+    'refuses a scheduled handoff %s',
+    async (
+      _,
+      overrides: {
+        handoff?: string
+        guides?: string | undefined
+        expectedVersion?: string | undefined
+      }
+    ) => {
+      const settings = {
+        handoff: resolve('/tmp/next-upgrade-handoff.json'),
+        guides: resolve('/tmp/next-upgrade-guides'),
+        expectedVersion: cliVersion,
+        ...overrides,
+      }
+      process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = settings.handoff
+      if (settings.guides === undefined) {
+        delete process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES
+      } else {
+        process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = settings.guides
+      }
+
+      if (settings.expectedVersion === undefined) {
+        delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
+      } else {
+        process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION =
+          settings.expectedVersion
+      }
+
+      await spawnNextUpgrade(
+        '/workspace/app',
+        { revision: 'latest', verbose: false, agent: 'latest' },
+        null
+      )
+
+      expect(Log.error).toHaveBeenCalledWith(
+        'Could not prepare the upgrade:',
+        'A scheduled upgrade requires an exact CLI version and absolute handoff and guide paths.'
+      )
+      expect(process.exitCode).toBe(1)
+      expect(prepareUpgrade).toHaveBeenCalledTimes(0)
+      expect(writeFile).toHaveBeenCalledTimes(0)
+      expect(mkdtemp).toHaveBeenCalledTimes(0)
+      expect(global.fetch).toHaveBeenCalledTimes(0)
+    }
+  )
+
+  it('refuses a scheduled handoff for the experimental-future policy', async () => {
+    process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = resolve(
+      '/tmp/next-upgrade-handoff.json'
+    )
+    process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = resolve(
+      '/tmp/next-upgrade-guides'
+    )
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'experimental-future' },
+      null
+    )
+
+    expect(Log.error).toHaveBeenCalledWith(
+      'Could not prepare the upgrade:',
+      'Scheduled upgrades require the explicit security or latest policy.'
+    )
+    expect(process.exitCode).toBe(1)
+    expect(prepareUpgrade).toHaveBeenCalledTimes(0)
+    expect(writeFile).toHaveBeenCalledTimes(0)
   })
 
   it('uses the pinned CLI without looking up canary again', async () => {
@@ -317,7 +582,7 @@ describe('agentic upgrade prompts', () => {
   })
 
   it.each([undefined, '1'])(
-    'reuses the current canary after checking npm with legacy guard %s',
+    'reuses the current CLI when it is the resolved canary with legacy guard %s',
     async (legacyGuard) => {
       delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
       if (legacyGuard === undefined) {
@@ -325,11 +590,10 @@ describe('agentic upgrade prompts', () => {
       } else {
         process.env.__NEXT_UPGRADE_USE_CURRENT_CLI = legacyGuard
       }
-      jest
-        .mocked(global.fetch)
-        .mockResolvedValue(
-          new Response(JSON.stringify({ version: cliVersion }))
-        )
+      // The CLI version is inlined at build time and is not a canary on
+      // release builds, so resolve the canary to it directly instead of
+      // through the registry check.
+      jest.mocked(resolveCanaryVersion).mockResolvedValue(cliVersion)
       jest.mocked(prepareUpgrade).mockResolvedValue({
         status: 'unaffected',
         reason: 'Already current.',
@@ -345,13 +609,9 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(global.fetch).toHaveBeenCalledTimes(1)
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://registry.npmjs.org/next/canary',
-        expect.objectContaining({
-          signal: expect.any(AbortSignal),
-          cache: 'no-store',
-        })
+      expect(resolveCanaryVersion).toHaveBeenCalledTimes(1)
+      expect(resolveCanaryVersion).toHaveBeenCalledWith(
+        expect.objectContaining({ directory: '/workspace/app' })
       )
       expect(crossSpawn).toHaveBeenCalledTimes(0)
       expect(prepareUpgrade).toHaveBeenCalledTimes(1)
@@ -383,6 +643,13 @@ describe('agentic upgrade prompts', () => {
       )
 
       expect(global.fetch).toHaveBeenCalledTimes(1)
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://registry.npmjs.org/next/canary',
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          cache: 'no-store',
+        })
+      )
       expect(crossSpawn).toHaveBeenCalledTimes(1)
       expect(crossSpawn).toHaveBeenCalledWith(
         'npx',
@@ -2083,8 +2350,12 @@ describe('upgrade model discovery protocol', () => {
     })
     expect(crossSpawn).toHaveBeenCalledWith('/agents/codex', ['app-server'], {
       cwd: '/project',
+      env: expect.anything(),
       stdio: 'pipe',
     })
+    // Without an environment the CLI inherits this one. Compared by identity,
+    // so a failure never prints the environment.
+    expect(crossSpawn.mock.calls[0][2].env === process.env).toBe(true)
     expect(child.stdin.end).toHaveBeenCalled()
     expect(child.kill).toHaveBeenCalledWith('SIGTERM')
   })
@@ -2157,9 +2428,35 @@ describe('upgrade model discovery protocol', () => {
         '--verbose',
         '--no-session-persistence',
       ],
-      { cwd: '/project', stdio: 'pipe' }
+      {
+        cwd: '/project',
+        env: expect.anything(),
+        stdio: 'pipe',
+      }
     )
+    expect(crossSpawn.mock.calls[0][2].env === process.env).toBe(true)
     expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+  })
+
+  it('starts the CLI with the given environment', async () => {
+    probe((message, respond) => {
+      if (message.method === 'initialize') {
+        respond({ id: message.id, result: {} })
+      } else if (message.method === 'model/list') {
+        respond({ id: message.id, result: { data: [], nextCursor: null } })
+      }
+    })
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'production',
+      HOME: '/fresh',
+      CODEX_HOME: '/fresh/codex',
+    }
+    await discover('codex', '/agents/codex', '/project', undefined, env)
+    expect(crossSpawn).toHaveBeenCalledWith(
+      '/agents/codex',
+      ['app-server'],
+      expect.objectContaining({ env })
+    )
   })
 
   it.each(['codex', 'claude'] as const)(
