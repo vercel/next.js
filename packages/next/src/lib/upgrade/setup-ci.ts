@@ -446,19 +446,43 @@ export async function setupUpgradeCI({
       )
     }
 
+    const findLockfiles = (at: string) =>
+      ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'].filter((file) =>
+        projectPathExists({
+          root,
+          path: join(at, file),
+          platform: process.platform,
+        })
+      )
+    // An app with its own lockfile installs on its own. Otherwise setup runs
+    // from the directory with the lockfile, such as a workspace root, and is
+    // passed the app path.
+    let installRoot = directory
+    let lockfiles = findLockfiles(directory)
+    if (lockfiles.length === 0) {
+      const cwd = await realpath(process.cwd())
+      const toApp = relative(cwd, directory)
+      const fromRoot = relative(root, cwd)
+      const inside = (path: string) =>
+        path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)
+      if (
+        !inside(toApp) ||
+        !inside(fromRoot) ||
+        (lockfiles = findLockfiles(cwd)).length !== 1
+      ) {
+        throw new SetupError(
+          'Run setup from the directory with the lockfile and pass the app path, as in next upgrade apps/web --ci.',
+          'blocked'
+        )
+      }
+
+      installRoot = cwd
+    }
+
     const unsupported =
-      'Scheduled upgrades currently support a single app that uses npm, pnpm, or Yarn 1, with one committed lockfile next to its package.json. Workspaces, Yarn 2 and later, and Bun are not supported yet.'
-    const lockfiles = [
-      'package-lock.json',
-      'pnpm-lock.yaml',
-      'yarn.lock',
-    ].filter((file) =>
-      projectPathExists({
-        root,
-        path: join(directory, file),
-        platform: process.platform,
-      })
-    )
+      installRoot === directory
+        ? 'Scheduled upgrades currently support a single app that uses npm, pnpm, or Yarn 1, with one committed lockfile next to its package.json. Workspaces, Yarn 2 and later, and Bun are not supported yet.'
+        : 'Scheduled upgrades currently support an app in an npm, pnpm, or Yarn 1 workspace, set up from the workspace root with its one committed lockfile. Nested workspaces, catalog: and workspace: versions of next, Yarn 2 and later, and Bun are not supported yet.'
     if (
       declarations.some(
         (specifier) =>
@@ -468,22 +492,32 @@ export async function setupUpgradeCI({
       Object.hasOwn(manifest, 'workspaces') ||
       lockfiles.length !== 1 ||
       (lockfiles[0] === 'yarn.lock' &&
-        readProjectText({ root, path: join(directory, 'yarn.lock') }).includes(
-          '\n__metadata:'
-        ))
+        readProjectText({
+          root,
+          path: join(installRoot, 'yarn.lock'),
+        }).includes('\n__metadata:'))
     ) {
       throw new SetupError(unsupported, 'blocked')
     }
 
     // Scheduled runs read the default branch, so the lockfile must be committed.
-    if (git('cat-file', '-e', `HEAD:./${lockfiles[0]}`).status !== 0) {
+    const lockfilePath =
+      installRoot === directory
+        ? `./${lockfiles[0]}`
+        : relative(root, join(installRoot, lockfiles[0])).split(sep).join('/')
+    if (git('cat-file', '-e', `HEAD:${lockfilePath}`).status !== 0) {
       throw new SetupError(
         `Commit the ${lockfiles[0]}, push it to the default branch, and run setup again.`,
         'blocked'
       )
     }
 
+    // A lockfile between the app and the install root, or a workspace file
+    // anywhere above the app other than at the install root, would make the
+    // package manager use another root.
+    let belowInstallRoot = true
     for (let current = directory; ; current = join(current, '..')) {
+      const atInstallRoot = current === installRoot && current !== directory
       // create-next-app writes a pnpm-workspace.yaml without packages for
       // build settings, so only one listing packages makes the app a
       // workspace. Above the app, any of them makes pnpm use another root.
@@ -496,11 +530,16 @@ export async function setupUpgradeCI({
             platform: process.platform,
           })
         ) ||
-        (projectPathExists({
-          root,
-          path: pnpmWorkspace,
-          platform: process.platform,
-        }) &&
+        (current !== directory &&
+          current !== installRoot &&
+          belowInstallRoot &&
+          findLockfiles(current).length > 0) ||
+        (!atInstallRoot &&
+          projectPathExists({
+            root,
+            path: pnpmWorkspace,
+            platform: process.platform,
+          }) &&
           (current !== directory ||
             /^packages\s*:/m.test(
               readProjectText({ root, path: pnpmWorkspace })
@@ -509,10 +548,15 @@ export async function setupUpgradeCI({
         throw new SetupError(unsupported, 'blocked')
       }
 
+      if (current === installRoot) {
+        belowInstallRoot = false
+      }
+
       // An app inside a workspace shares the root's lockfile and install.
       const ancestorManifest = join(current, 'package.json')
       if (
         current !== directory &&
+        !atInstallRoot &&
         projectPathExists({
           root,
           path: ancestorManifest,
@@ -540,21 +584,40 @@ export async function setupUpgradeCI({
     }
 
     const appPath = relative(root, directory).split(sep).join('/') || '.'
+    const installPath = relative(root, installRoot).split(sep).join('/') || '.'
+    for (const path of [appPath, installPath]) {
+      if (
+        isAbsolute(path) ||
+        path
+          .split('/')
+          .some((part) => part === '..' || part.toLowerCase() === '.git') ||
+        path.trim() !== path ||
+        path.includes('\\') ||
+        path.includes(':') ||
+        path.includes('${{') ||
+        /[\u2028-\u202e\u2066-\u2069]/.test(path) ||
+        Array.from(path).some(
+          (char) => char < ' ' || (char >= '\x7f' && char <= '\x9f')
+        )
+      ) {
+        throw new SetupError('The app has an unsafe path.', 'blocked')
+      }
+    }
+
+    // A workspace can hold several apps, so each gets its own workflow and
+    // setup branch.
+    const suffix =
+      installRoot === directory ? '' : `-${appPath.replaceAll('/', '-')}`
+    const workflowFile = `.github/workflows/next-upgrade${suffix}.yml`
+    const setupBranch = `${SETUP_BRANCH}${suffix}`
     if (
-      isAbsolute(appPath) ||
-      appPath
-        .split('/')
-        .some((part) => part === '..' || part.toLowerCase() === '.git') ||
-      appPath.trim() !== appPath ||
-      appPath.includes('\\') ||
-      appPath.includes(':') ||
-      appPath.includes('${{') ||
-      /[\u2028-\u202e\u2066-\u2069]/.test(appPath) ||
-      Array.from(appPath).some(
-        (char) => char < ' ' || (char >= '\x7f' && char <= '\x9f')
-      )
+      !/^[\w.-]*$/.test(suffix) ||
+      git('check-ref-format', `refs/heads/${setupBranch}`).status !== 0
     ) {
-      throw new SetupError('The app has an unsafe path.', 'blocked')
+      throw new SetupError(
+        'The app path can only use letters, digits, dots, dashes, and underscores in a workspace.',
+        'blocked'
+      )
     }
 
     // Callers that pass missing or DELETE type the null they can get back.
@@ -652,7 +715,7 @@ export async function setupUpgradeCI({
     if (
       typeof base !== 'string' ||
       git('check-ref-format', `refs/heads/${base}`).status !== 0 ||
-      base === SETUP_BRANCH
+      base === setupBranch
     ) {
       throw new SetupError('GitHub did not return a valid default branch.')
     }
@@ -686,7 +749,7 @@ export async function setupUpgradeCI({
     const baseSha = branch.commit.sha
 
     const existingWorkflow = api<FileContent | null>({
-      endpoint: `repos/${repo}/contents/${WORKFLOW}?ref=${baseSha}`,
+      endpoint: `repos/${repo}/contents/${workflowFile}?ref=${baseSha}`,
       description:
         'Could not check the default branch for an existing workflow.',
       missing: true,
@@ -697,7 +760,7 @@ export async function setupUpgradeCI({
       }
 
       const ref = base.split('/').map(encodeURIComponent).join('/')
-      const url = `https://github.com/${repo}/blob/${ref}/${WORKFLOW}`
+      const url = `https://github.com/${repo}/blob/${ref}/${workflowFile}`
       Log.info(`Scheduled upgrades are already installed: ${url}`)
       return { status: 'already_installed' }
     }
@@ -706,7 +769,7 @@ export async function setupUpgradeCI({
     // earlier setup.
     const owner = repo.split('/')[0]
     const pulls = api<Pull[]>({
-      endpoint: `repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${SETUP_BRANCH}`)}&base=${encodeURIComponent(base)}`,
+      endpoint: `repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${setupBranch}`)}&base=${encodeURIComponent(base)}`,
       description: 'Could not check for an open setup pull request.',
     })
     if (!Array.isArray(pulls)) {
@@ -717,7 +780,7 @@ export async function setupUpgradeCI({
       (pull) =>
         pull.state === 'open' &&
         Object(pull.base).ref === base &&
-        Object(pull.head).ref === SETUP_BRANCH
+        Object(pull.head).ref === setupBranch
     )
     if (open) {
       const url = pullUrl(open)
@@ -764,7 +827,7 @@ export async function setupUpgradeCI({
     // the user agrees, and only at the commit they saw.
     let staleBranch: string | null = null
     const leftover = api<{ object?: { sha?: string } } | null>({
-      endpoint: `repos/${repo}/git/ref/heads/${SETUP_BRANCH}`,
+      endpoint: `repos/${repo}/git/ref/heads/${setupBranch}`,
       description: 'Could not look up the setup branch.',
       missing: true,
     })
@@ -772,7 +835,7 @@ export async function setupUpgradeCI({
       const leftoverSha = Object(leftover.object).sha
       if (!interactive || !isSha(leftoverSha)) {
         throw new SetupError(
-          `The ${SETUP_BRANCH} branch already exists. Delete it and run setup again.`,
+          `The ${setupBranch} branch already exists. Delete it and run setup again.`,
           'blocked'
         )
       }
@@ -791,13 +854,13 @@ export async function setupUpgradeCI({
       }
 
       const otherFiles = comparison.files.some(
-        (file) => file.filename !== WORKFLOW
+        (file) => file.filename !== workflowFile
       )
       const commits = ahead === 1 ? '1 commit' : `${ahead} commits`
       const restart = await chooseOption({
         question: otherFiles
-          ? `The ${SETUP_BRANCH} branch already exists and has ${commits} that change other files. Delete it and start over?`
-          : `The ${SETUP_BRANCH} branch already exists. Delete it and start over?`,
+          ? `The ${setupBranch} branch already exists and has ${commits} that change other files. Delete it and start over?`
+          : `The ${setupBranch} branch already exists. Delete it and start over?`,
         values: {
           delete: 'Delete and start over',
           cancel: 'Cancel',
@@ -1168,12 +1231,20 @@ export async function setupUpgradeCI({
       lines[index] = value
     }
 
+    const telemetry = lines.indexOf(substitutions[substitutions.length - 1][1])
     if (previewSha) {
       // An unreleased Next.js commit is not on npm, so the run installs its preview package.
-      const telemetry = lines.indexOf(
-        substitutions[substitutions.length - 1][1]
-      )
       lines.splice(telemetry + 1, 0, `      next-preview-sha: '${previewSha}'`)
+    }
+
+    if (installRoot !== directory) {
+      // The template has no placeholder for it, so the template stays usable
+      // by Next.js versions that predate workspace apps.
+      lines.splice(
+        telemetry + 1,
+        0,
+        `      install-path: ${scalar(installPath)}`
+      )
     }
 
     const workflow = lines.join('\n') + '\n'
@@ -1203,20 +1274,20 @@ export async function setupUpgradeCI({
     // A branch that appeared or moved since the question may hold other
     // changes, so setup otherwise only ever creates it.
     const current = api<{ object?: { sha?: string } } | null>({
-      endpoint: `repos/${repo}/git/ref/heads/${SETUP_BRANCH}`,
+      endpoint: `repos/${repo}/git/ref/heads/${setupBranch}`,
       description: 'Could not look up the setup branch.',
       missing: true,
     })
     if (current) {
       if (staleBranch === null || Object(current.object).sha !== staleBranch) {
         throw new SetupError(
-          `The ${SETUP_BRANCH} branch already exists. Delete it and run setup again.`,
+          `The ${setupBranch} branch already exists. Delete it and run setup again.`,
           'blocked'
         )
       }
 
       api({
-        endpoint: `repos/${repo}/git/refs/heads/${SETUP_BRANCH}`,
+        endpoint: `repos/${repo}/git/refs/heads/${setupBranch}`,
         description: 'Could not delete the setup branch.',
         method: 'DELETE',
       })
@@ -1226,7 +1297,7 @@ export async function setupUpgradeCI({
       endpoint: `repos/${repo}/git/refs`,
       description: 'Could not create the setup branch.',
       method: 'POST',
-      body: { ref: `refs/heads/${SETUP_BRANCH}`, sha: baseSha },
+      body: { ref: `refs/heads/${setupBranch}`, sha: baseSha },
     })
     if (Object(created.object).sha !== baseSha) {
       throw new SetupError(
@@ -1258,14 +1329,14 @@ export async function setupUpgradeCI({
             input: {
               branch: {
                 repositoryNameWithOwner: repo,
-                branchName: SETUP_BRANCH,
+                branchName: setupBranch,
               },
               expectedHeadOid: baseSha,
               message: { headline: TITLE },
               fileChanges: {
                 additions: [
                   {
-                    path: WORKFLOW,
+                    path: workflowFile,
                     contents: Buffer.from(workflow).toString('base64'),
                   },
                 ],
@@ -1291,7 +1362,7 @@ export async function setupUpgradeCI({
         method: 'POST',
         body: {
           title: TITLE,
-          head: SETUP_BRANCH,
+          head: setupBranch,
           base,
           body: [
             `\`next upgrade --ci\` opened this pull request. It adds a workflow that keeps this app's Next.js up to date: every day it checks for ${selectedPolicy === 'security' ? 'a Next.js release that fixes a security advisory' : 'a new stable Next.js release'}, runs ${getHarnessDisplayName(agent)} to upgrade the app, and opens a pull request with the result.`,
@@ -1312,13 +1383,13 @@ export async function setupUpgradeCI({
       // delete before the next attempt.
       try {
         api({
-          endpoint: `repos/${repo}/git/refs/heads/${SETUP_BRANCH}`,
+          endpoint: `repos/${repo}/git/refs/heads/${setupBranch}`,
           description: 'Could not delete the setup branch.',
           method: 'DELETE',
         })
       } catch (cleanupError) {
         Log.warn(
-          `Could not delete the ${SETUP_BRANCH} branch. Delete it on GitHub before you run setup again. ${String(cleanupError)}`
+          `Could not delete the ${setupBranch} branch. Delete it on GitHub before you run setup again. ${String(cleanupError)}`
         )
       }
 
@@ -1357,7 +1428,7 @@ export async function setupUpgradeCI({
               ([, option]) =>
                 `    - ${option.label} (agent: ${option.agent}, auth: ${option.credential})`
             ),
-          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential, so also update the secret described in the setup pull request description.`,
+          `  To switch, change agent, auth, model, or effort in ${workflowFile} on the ${setupBranch} branch. ${SECRET} then needs that choice's credential, so also update the secret described in the setup pull request description.`,
           '',
           '  Add these secrets yourself on GitHub or in your own terminal.',
           '  Never paste their values into a coding agent.',

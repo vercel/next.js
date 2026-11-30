@@ -122,12 +122,18 @@ The agent upgrade can also run automatically in CI with GitHub Actions. To set u
 npx next@canary upgrade --ci
 ```
 
+For an app in a workspace, run the command from the directory with the lockfile, usually the workspace root, and pass the app's path:
+
+```bash filename="Terminal"
+npx next@canary upgrade apps/web --ci
+```
+
 The command uses the [GitHub CLI](https://cli.github.com) to open a pull request that adds the workflow to your repository. If a setup pull request is already open or the workflow is already installed, the CLI gives you a link to it.
 
 Setup requires:
 
 - A GitHub.com `origin` and a signed-in GitHub CLI account that can push to the repository and add workflow files.
-- A single app using npm, pnpm, or Yarn 1, with one lockfile committed alongside its `package.json` on the default branch. Workspaces, Yarn 2 and later, and Bun aren't supported.
+- An app using npm, pnpm, or Yarn 1, with one lockfile committed on the default branch. The lockfile sits alongside the app's `package.json`, or at the root of an npm, pnpm, or Yarn 1 workspace that contains the app. Nested workspaces, `catalog:` and `workspace:` versions of `next`, Yarn 2 and later, and Bun aren't supported.
 
 The CLI asks which upgrades to check for, which hosted agent and model to use, and whether to open a setup pull request. Passing `--ci security` or `--ci latest` skips the policy question. Here's an example of what setup looks like in the terminal:
 
@@ -163,7 +169,7 @@ After opening the setup pull request, the CLI walks you through the two GitHub A
 | `NEXT_UPGRADE_AGENT_CREDENTIAL` | An OpenAI API key for Codex, an Anthropic API key for Claude Code, a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) API key for either, or a Claude subscription token from `claude setup-token` |
 | `NEXT_UPGRADE_PUBLISH_TOKEN`    | A fine-grained personal access token for this repository with read and write access to Contents and Pull requests                                                                                         |
 
-The setup pull request adds `.github/workflows/next-upgrade.yml`. This file pins the reusable workflow to a specific commit and records the version of the Next.js CLI used for setup. Here's an excerpt for an app using Codex with the `security` policy:
+The setup pull request adds `.github/workflows/next-upgrade.yml`. For an app in a workspace, the file name includes the app's path, as in `.github/workflows/next-upgrade-apps-web.yml`, so each app gets its own workflow. This file pins the reusable workflow to a specific commit and records the version of the Next.js CLI used for setup. Here's an excerpt for an app using Codex with the `security` policy:
 
 ```yaml filename=".github/workflows/next-upgrade.yml"
 on:

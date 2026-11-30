@@ -1,0 +1,26 @@
+name: Next.js upgrade
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  upgrade:
+    permissions:
+      contents: read
+    uses: vercel/next-upgrade-action/.github/workflows/next-upgrade.yml@__NEXT_UPGRADE_WORKFLOW_SHA__
+    with:
+      next-version: __NEXT_UPGRADE_NEXT_VERSION__
+      app-path: __NEXT_UPGRADE_APP_PATH__
+      policy: __NEXT_UPGRADE_POLICY__
+      agent: __NEXT_UPGRADE_AGENT__
+      auth: __NEXT_UPGRADE_AUTH__
+      model: __NEXT_UPGRADE_MODEL__
+      effort: __NEXT_UPGRADE_EFFORT__
+      telemetry-disabled: __NEXT_UPGRADE_TELEMETRY_DISABLED__
+    secrets:
+      agent-credential: ${{ secrets.NEXT_UPGRADE_AGENT_CREDENTIAL }}
+      publish-token: ${{ secrets.NEXT_UPGRADE_PUBLISH_TOKEN }}
