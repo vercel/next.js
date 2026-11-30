@@ -18,22 +18,6 @@ const MERGED_RESPONSE_HEADERS = new Set([
   'cache-control',
 ])
 
-/**
- * The header that names the route a production Go executable serves, as
- * Vercel's routing sets it for the Next.js server in minimal mode.
- */
-export const NATIVE_ROUTE_HEADER = 'x-matched-path'
-
-/**
- * The x-matched-path value that selects a route ID: its UTF-8 bytes, not
- * percent-encoded, as the platform sends it and as the executable reads it. A
- * Node header value is written as one byte per character, so each byte is
- * given as one character.
- */
-export function nativeRouteHeaderValue(route: string): string {
-  return Buffer.from(route, 'utf8').toString('latin1')
-}
-
 /** Forwards an admitted request to an authenticated worker's HTTP listener. */
 export function proxyNativeRequest(
   req: IncomingMessage,
@@ -44,7 +28,7 @@ export function proxyNativeRequest(
 ): Promise<void> {
   const { headers, hasBody } = prepareNativeRequestHeaders(
     req,
-    NATIVE_ROUTE_HEADER
+    'x-matched-path'
   )
   // Header overrides can remove Content-Length. Transfer-Encoding is hop-by-hop,
   // so regenerate framing for the admitted body instead of relying on Node's
@@ -53,7 +37,10 @@ export function proxyNativeRequest(
     headers['transfer-encoding'] = 'chunked'
   }
   headers['x-next-internal-go-token'] = target.token
-  headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
+  // Node writes header strings as Latin-1. Preserve the route ID's UTF-8 bytes.
+  headers['x-next-internal-go-route-id'] = Buffer.from(route, 'utf8').toString(
+    'latin1'
+  )
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
       hostname: '127.0.0.1',

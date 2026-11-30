@@ -186,11 +186,12 @@ describe('native route runtime', () => {
     const worker = http.createServer((req, res) => {
       expect(req.headers['x-next-internal-go-token']).toBe(token)
       expect(req.headers['x-next-internal-test']).toBeUndefined()
-      // Every x-matched-path field line in any letter case, as the UTF-8
+      expect(req.headers['x-matched-path']).toBeUndefined()
+      // Every route ID field line in any letter case, as the UTF-8
       // text of its bytes.
       const route: string[] = []
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        if (req.rawHeaders[i].toLowerCase() === 'x-matched-path') {
+        if (req.rawHeaders[i].toLowerCase() === 'x-next-internal-go-route-id') {
           route.push(
             Buffer.from(req.rawHeaders[i + 1], 'latin1').toString('utf8')
           )
@@ -277,6 +278,7 @@ describe('native route runtime', () => {
             // A client cannot choose the route.
             headers: {
               'x-matched-path': '/health, /health',
+              'x-next-internal-go-route-id': '/health',
               'x-next-internal-test': 'client value',
             },
           }
@@ -297,11 +299,11 @@ describe('native route runtime', () => {
             headers: [
               'Host',
               `127.0.0.1:${frontPort}`,
-              'X-Matched-Path',
+              'X-Next-Internal-Go-Route-Id',
               '/health',
-              'x-matched-path',
+              'x-next-internal-go-route-id',
               '/health',
-              'X-MATCHED-PATH',
+              'X-NEXT-INTERNAL-GO-ROUTE-ID',
               '/health',
             ] as unknown as http.OutgoingHttpHeaders,
           },
@@ -322,8 +324,7 @@ describe('native route runtime', () => {
         req.end()
       })
       expect(spawn).toHaveBeenCalledTimes(1)
-      // Next.js names the routed handler's exact route ID in x-matched-path,
-      // once, as its UTF-8 bytes, as Vercel's routing does.
+      // Next.js sends the routed handler's exact route ID once, as UTF-8 bytes.
       expect(received).toEqual([
         { route: ['/users/[id]'], url: '/users/1' },
         { route: ['/health'], url: '/health' },
@@ -366,6 +367,7 @@ describe('native route runtime', () => {
   it('strips private Go transport metadata at the public request boundary', () => {
     const headers = {
       'x-next-internal-go-token': 'untrusted-token',
+      'x-next-internal-go-route-id': '/untrusted-route',
       host: 'example.test',
       cookie: 'session=value',
     }

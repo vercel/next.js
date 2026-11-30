@@ -1609,16 +1609,16 @@ fn go_matched_path_id(value: &str) -> String {
     }
 }
 
-/// Why no `x-matched-path` value can carry a Go route ID, if so. Every production executable
-/// receives the selected route's ID in that header, but HTTP drops control characters and trims a
+/// Why an HTTP header cannot carry a Go route ID, if so. Every production executable
+/// receives the selected route's ID in a header, but HTTP drops control characters and trims a
 /// trailing space or tab from header values, so `/docs ` would arrive as `/docs`.
 fn go_route_id_header_issue(id: &str) -> Option<String> {
     (id.chars().any(|c| c.is_ascii_control()) || id.ends_with(' ')).then(|| {
         format!(
             "The Go route {id:?} cannot be selected, because its path contains a control \
              character or ends with a space, which an HTTP header cannot carry. Production builds \
-             compile every route.go into one executable that selects a route from its path in the \
-             x-matched-path header. Rename the folder."
+             compile every route.go into one executable that selects a route by its ID in an HTTP \
+             header. Rename the folder."
         )
     })
 }
@@ -1703,7 +1703,7 @@ fn go_matched_path_issue(id: &str, known: &[&str]) -> Option<String> {
 /// checks that the ID fits in a header. Adapter builds also check that `x-matched-path`
 /// normalization leaves it unchanged; `next start` looks up the exact ID. Every remaining ID is
 /// selected by exactly one value, so distinct IDs never select the same route.
-fn go_matched_path_issues<'a>(ids: &[&'a str], adapter: bool) -> Vec<(&'a str, String)> {
+fn go_route_id_issues<'a>(ids: &[&'a str], adapter: bool) -> Vec<(&'a str, String)> {
     ids.iter()
         .filter_map(|&id| {
             go_route_id_header_issue(id)
@@ -2042,8 +2042,8 @@ enum GoRouteBundleEntry {
 }
 
 /// Warnings for a route.go in development about checks that only production builds run, as
-/// `(title, message)`. Development compiles each route on its own and serves it without
-/// x-matched-path, so these routes still work there.
+/// `(title, message)`. Development compiles each route on its own and does not need
+/// a header to select it, so these routes still work there.
 async fn go_dev_route_warnings(
     project: ResolvedVc<Project>,
     session: Vc<GoBuildSession>,
@@ -2131,9 +2131,8 @@ async fn go_dev_route_warnings(
 ///
 /// The executable never selects a route by path. With an adapter, each request selects its output
 /// from the platform's `x-matched-path` header, normalized as the Next.js server reads it
-/// (`go_routes_select.go`). With `next start`, Next.js routes the request, replaces
-/// any client-sent `x-matched-path` with the selected route's exact ID, and authenticates it with
-/// the worker's token (`go_routes_main.go`).
+/// (`go_routes_select.go`). With `next start`, Next.js routes the request and sends the
+/// exact ID in `x-next-internal-go-route-id` with the worker's token (`go_routes_main.go`).
 #[turbo_tasks::function]
 async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBundle>> {
     let failed = |routes: FxHashMap<FileSystemPath, GoRouteBundleEntry>,
@@ -2204,10 +2203,8 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         .iter()
         .map(|(_, package)| package.route_id.as_str())
         .collect::<Vec<_>>();
-    // Every production executable selects a route from x-matched-path. Only adapter
-    // executables normalize it.
     let adapter = is_adapter_build(project).await?;
-    let issues = go_matched_path_issues(&ids, adapter);
+    let issues = go_route_id_issues(&ids, adapter);
     if !issues.is_empty() {
         for (id, message) in issues {
             for (path, package) in &packages {
@@ -2592,7 +2589,7 @@ impl Endpoint for GoEndpoint {
                 GoPackageAnalysis::Failed(build) => return native_failed(build).await,
             };
             let route_id = package.route_id.clone();
-            // Development serves each route from its own executable, without x-matched-path.
+            // Development serves each route from its own executable, without header dispatch.
             // Warn about routes that a production build will reject, before deployment.
             if !is_proxy {
                 for (title, message) in
@@ -4504,7 +4501,7 @@ mod tests {
     #[test]
     fn go_matched_path_rejects_ids_that_cannot_select_themselves() {
         let rejected = |ids: &[&str], adapter: bool| {
-            go_matched_path_issues(ids, adapter)
+            go_route_id_issues(ids, adapter)
                 .into_iter()
                 .map(|(id, _)| id.to_owned())
                 .collect::<Vec<_>>()
@@ -4576,7 +4573,7 @@ mod tests {
         for invalid in ["/a%2Fb", "/a%2fb", "/a%5Cb", "/100%", "/%zz", "/%FF"] {
             assert_eq!(go_matched_path_unescape(invalid), None, "{invalid}");
         }
-        let messages = go_matched_path_issues(&["/docs", "/index/docs", "/index/only"], true);
+        let messages = go_route_id_issues(&["/docs", "/index/docs", "/index/only"], true);
         assert!(
             messages[0]
                 .1

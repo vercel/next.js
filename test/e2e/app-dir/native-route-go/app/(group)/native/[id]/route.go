@@ -63,7 +63,9 @@ func serveNative(w http.ResponseWriter, r *http.Request) {
 		"proxy": r.Header.Get("X-Proxy-Count"), "pid": os.Getpid(),
 		"repeated": r.Header.Values("X-Repeated"),
 		"path":     r.URL.EscapedPath(), "requestURI": r.RequestURI,
-		"address":         r.Context().Value(http.LocalAddrContextKey).(net.Addr).String(),
-		"privateMetadata": r.Header.Get("x-next-internal-go-token") != "" || r.Header.Get("x-next-internal-test") != "" || r.Header.Get("x-matched-path") != "",
+		"address": r.Context().Value(http.LocalAddrContextKey).(net.Addr).String(),
+		"privateMetadata": r.Header.Get("x-next-internal-go-token") != "" ||
+			r.Header.Get("x-next-internal-go-route-id") != "" ||
+			r.Header.Get("x-next-internal-test") != "" || r.Header.Get("x-matched-path") != "",
 	})
 }

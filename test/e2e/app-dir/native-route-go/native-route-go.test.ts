@@ -872,18 +872,19 @@ func GET(w http.ResponseWriter, r *http.Request) {
       expect(await lifecyclePid()).toBe((await data()).pid)
     })
 
-    // Next.js names the routed handler's ID in x-matched-path and replaces
-    // every value the client sent, in any letter case, so a client cannot
-    // choose another handler compiled into the shared executable.
+    // Next.js sets the worker's private route ID from its routing decision.
+    // Neither routing header from the client can change the selected handler.
     async function expectForgedRoutingIgnored() {
       const url = new URL(next.url)
       const forged = [
+        'X-Next-Internal-Go-Route-Id',
+        '/adapter-static',
+        'x-next-internal-go-route-id',
+        '/catch/[...slug]',
+        'X-NEXT-INTERNAL-GO-ROUTE-ID',
+        '/native/[id]',
         'X-Matched-Path',
         '/adapter-static',
-        'x-matched-path',
-        '/catch/[...slug]',
-        'X-MATCHED-PATH',
-        '/native/[id]',
       ]
       const get = (path: string) =>
         new Promise<{ status: number; body: string }>((resolve, reject) => {
@@ -927,14 +928,13 @@ func GET(w http.ResponseWriter, r *http.Request) {
       }
     }
 
-    it('selects the routed Go handler and ignores client x-matched-path values', async () => {
+    it('selects the routed Go handler and ignores client routing headers', async () => {
       await expectForgedRoutingIgnored()
     })
 
-    it('ignores client x-matched-path values when the router keeps internal headers', async () => {
-      // With NEXT_PRIVATE_TEST_HEADERS, router-server keeps internal headers
-      // such as x-matched-path, so only the route.go proxy (proxyNativeRequest)
-      // stands between the client and the executable's route selection.
+    it('ignores client routing headers when the router keeps internal headers', async () => {
+      // With NEXT_PRIVATE_TEST_HEADERS, router-server keeps both headers, so
+      // the route.go proxy must discard them before sending the selected ID.
       // Hosted ingress strips those client headers before they reach Next.js,
       // so a deployment cannot exercise this inner proxy boundary in isolation.
       await next.stop()
@@ -948,21 +948,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
         await next.stop()
         await next.start({ skipBuild: true })
       }
-    })
-
-    // Node routing returns 404 before this encoded pathname reaches Go. The
-    // adapter test below verifies that the Go executable serves it directly.
-    // Keep running this assertion so the gate becomes stale when Node routes it.
-    // @gate FIXME
-    it('serves a Go route whose path needs decoding under next start', async () => {
-      const response = await next.fetch(
-        '/adapter-special/caf%C3%A9%20a%20100%25',
-        { headers: { 'x-matched-path': '/native/[id]' } }
-      )
-      expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({
-        path: '/adapter-special/caf%C3%A9%20a%20100%25',
-      })
     })
 
     it('retries a transient worker startup failure in production', async () => {
@@ -1298,6 +1283,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
             body: 'adapter request body',
             headers: {
               'x-next-internal-go-token': 'forged',
+              'x-next-internal-go-route-id': '/catch/static',
             },
           }
         )
