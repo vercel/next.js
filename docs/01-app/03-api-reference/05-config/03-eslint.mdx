@@ -153,7 +153,7 @@ export default defineConfig([
 ])
 ```
 
-The rule accepts `'use cache'`, `'use cache: remote'`, and `'use cache: private'` at the start of a function body. At the top of a file, these directives exempt exported functions, including functions exported by name after their declaration. Other async functions in the file, including nested helpers, still need `await`.
+The rule accepts `'use cache'` and `'use cache: <name>'` at the start of a function body, including `remote`, `private`, and [custom cache handlers](/docs/app/api-reference/config/next-config-js/cacheHandlers) such as `'use cache: my-own-thing'`. Next.js checks that the handler is configured when it compiles the directive. At the top of a file, these directives exempt exported functions, including functions exported by name after their declaration. Other async functions in the file, including nested helpers, still need `await`.
 
 If you already use [`@typescript-eslint/require-await`](https://typescript-eslint.io/rules/require-await/), keep your typed parser configuration and make sure `typescript-eslint` is installed. In the config for your type-checked files, turn off both `require-await` and `@typescript-eslint/require-await`, and set `'@next/next/require-await': ['error', { typeChecked: true }]`. This keeps typescript-eslint's behavior for functions that return a promise without `await`.
 

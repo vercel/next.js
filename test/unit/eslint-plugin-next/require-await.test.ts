@@ -3,7 +3,12 @@ import { rules } from '@next/eslint-plugin-next'
 import tseslint from 'typescript-eslint'
 
 const rule = rules['require-await']
-const directives = ['use cache', 'use cache: remote', 'use cache: private']
+const directives = [
+  'use cache',
+  'use cache: remote',
+  'use cache: private',
+  'use cache: my-own-thing',
+]
 
 // The remaining report should keep the base rule's location and suggestion.
 function invalid(code: string, line: number, output: string) {
@@ -63,6 +68,9 @@ new RuleTester({
       `work(); 'use cache'`,
       `('use cache')`,
       `'use cache:remote'`,
+      `'use cache: '`,
+      `'use cache: my_thing'`,
+      `'use cache: my-own-thing '`,
       `'use server'`,
     ].map((body) =>
       invalid(

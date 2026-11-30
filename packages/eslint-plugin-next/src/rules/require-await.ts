@@ -1,5 +1,6 @@
 import type { ESLint, Rule } from 'eslint'
 import type { Node, Program } from 'estree'
+import { isCacheDirective } from '../utils/is-cache-directive'
 import { defineRule } from '../utils/define-rule'
 
 function hasCacheDirective(body: Program['body']) {
@@ -10,14 +11,7 @@ function hasCacheDirective(body: Program['body']) {
     ) {
       break
     }
-    const { value } = statement.expression
-    if (
-      value === 'use cache' ||
-      value === 'use cache: remote' ||
-      value === 'use cache: private'
-    ) {
-      return true
-    }
+    if (isCacheDirective(statement.expression.value)) return true
   }
   return false
 }
