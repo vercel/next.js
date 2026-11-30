@@ -15,10 +15,6 @@ function emitLoaders(outputPath: string) {
 const moduleTypes = ['json', 'asset'] as const
 
 const nextConfig: NextConfig = {
-  cacheComponents: false,
-  experimental: {
-    cachedNavigations: false,
-  },
   turbopack: {
     rules: {
       '*.emit': [

@@ -3,6 +3,9 @@ import { retry } from 'next-test-utils'
 import { readdir } from 'fs/promises'
 import path from 'path'
 
+// Edge Runtime is not supported with Cache Components, and the edge compiler's
+// emitted files are part of what this suite covers.
+// @force-gate !cacheComponents
 describe('webpack-loader-emit-file', () => {
   const { next, isNextDev, isNextDeploy, isTurbopack } = nextTestSetup({
     files: __dirname,
