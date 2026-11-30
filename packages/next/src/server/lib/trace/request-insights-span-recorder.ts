@@ -1,4 +1,4 @@
-import type { Span } from '@opentelemetry/api'
+import type { Span } from 'next/dist/compiled/@opentelemetry/api'
 import type { LocalSpanDelivery } from './local-span-recorder'
 import {
   SPAN_STATUS_ERROR,
