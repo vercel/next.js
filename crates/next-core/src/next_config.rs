@@ -1282,7 +1282,6 @@ pub struct ExperimentalConfig {
     /// Devtool option for the segment explorer.
     devtool_segment_explorer: Option<bool>,
     /// Whether to report inlined system environment variables as warnings or errors.
-    /// Defaults to "warn".
     report_system_env_inlining: Option<String>,
     // Use project.is_persistent_caching() instead
     // turbopack_file_system_cache_for_dev: Option<bool>,
@@ -3006,7 +3005,8 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub async fn report_system_env_inlining(&self) -> Result<Vc<IssueSeverity>> {
         match self.experimental.report_system_env_inlining.as_deref() {
-            None | Some("warn") => Ok(IssueSeverity::Warning.cell()),
+            None => Ok(IssueSeverity::Suggestion.cell()),
+            Some("warn") => Ok(IssueSeverity::Warning.cell()),
             Some("error") => Ok(IssueSeverity::Error.cell()),
             _ => bail!(
                 "`experimental.reportSystemEnvInlining` must be undefined, \"error\", or \"warn\""
