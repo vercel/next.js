@@ -900,10 +900,11 @@ export async function setupUpgradeCI({
     let stage: 'agent' | 'model' | 'effort' = 'agent'
     // Without menus, the hosted agent matches the coding agent running setup,
     // or is the first choice, and the model and effort are the CLI defaults.
-    // AI_AGENT can name the agent with a suffix, as in claude-code_2-1-0_agent.
+    // AI_AGENT can name the agent with a suffix, as in claude-code_2-1-0_agent,
+    // and Claude Code running as Cowork is named cowork.
     let auth: AgentAuth | undefined = interactive
       ? undefined
-      : agentName?.startsWith('claude')
+      : agentName?.startsWith('claude') || agentName === 'cowork'
         ? 'claude-anthropic-api-key'
         : 'codex-openai-api-key'
     let chosenModel: UpgradeModel | undefined
