@@ -1412,14 +1412,10 @@ describe('request insights', () => {
     })
     const spanId = spanMenu.label.slice('Actions for span '.length)
 
-    await browser.eval(() => {
-      const root = document.querySelector('nextjs-portal')?.shadowRoot
-      const copySpanId = Array.from(
-        root?.querySelectorAll<HTMLElement>('.request-insights-context-item') ??
-          []
-      ).find((item) => item.textContent === 'Copy span ID')
-      copySpanId?.click()
-    })
+    await browser
+      .locator('nextjs-portal .request-insights-context-item')
+      .filter({ hasText: 'Copy span ID' })
+      .press('Enter')
 
     await retry(async () => {
       const state = await browser.eval(() => {
@@ -1432,10 +1428,14 @@ describe('request insights', () => {
           popupCount:
             root?.querySelectorAll('.request-insights-context-menu').length ??
             0,
+          inspectorOpen: Boolean(
+            root?.querySelector('.request-insights-trace-inspector')
+          ),
         }
       })
       expect(state.copied).toBe(spanId)
       expect(state.popupCount).toBe(0)
+      expect(state.inspectorOpen).toBe(false)
     })
 
     await firstSpan.click({ button: 'right' })
