@@ -68,13 +68,6 @@ impl<T: PartialEq> StateInner<T> {
     }
 }
 
-/// Notifies the backend that the [`State`] has been mutated: runs every
-/// dependent [`Invalidator`] and invalidates the serialized state. Must be
-/// called *outside* the [`StateInner`] mutex guard; see
-/// [`StateInner::set_unconditionally`] for why.
-///
-/// Both notifications resolve `TURBO_TASKS` from a task-local, so we do them
-/// inside a single [`with_turbo_tasks`] call to amortize that lookup.
 /// A [`State`] mutation that tasks have to be notified about. Starts while the state is still
 /// locked, before the new value can be read, and ends once every reader has been invalidated and
 /// that has propagated to their aggregating ancestors.
@@ -82,6 +75,13 @@ fn start_mutation(invalidators: &AutoSet<Invalidator>) -> Option<ChangeInProgres
     (!invalidators.is_empty()).then(ChangeInProgress::start)
 }
 
+/// Notifies the backend that the [`State`] has been mutated: runs every
+/// dependent [`Invalidator`] and invalidates the serialized state. Must be
+/// called *outside* the [`StateInner`] mutex guard; see
+/// [`StateInner::set_unconditionally`] for why.
+///
+/// Both notifications resolve `TURBO_TASKS` from a task-local, so we do them
+/// inside a single [`with_turbo_tasks`] call to amortize that lookup.
 fn notify_mutated(
     invalidators: AutoSet<Invalidator>,
     serialization_invalidator: Option<&SerializationInvalidator>,
