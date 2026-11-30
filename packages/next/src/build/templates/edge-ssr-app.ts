@@ -409,6 +409,9 @@ async function requestHandler(
         closeController.dispatchClose()
       }
       if (err instanceof DecodeError) {
+        span?.setAttributes({
+          'http.status_code': 400,
+        })
         return new Response('Bad Request', {
           status: 400,
         })
