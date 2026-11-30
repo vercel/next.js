@@ -195,14 +195,17 @@ export type FindComponentsResult<
   query: NextParsedUrlQuery
 }
 
-export type MiddlewareRoutingItem = {
+export type MiddlewareRoutingConfig = {
   page: string
-  match: MiddlewareRouteMatch
   matchers?: ProxyMatcher[]
 } & (
   | { runtime: 'nodejs' | 'edge'; nativeEntry?: never }
   | { runtime: 'go'; nativeEntry: string }
 )
+
+export type MiddlewareRoutingItem = MiddlewareRoutingConfig & {
+  match: MiddlewareRouteMatch
+}
 
 export type RouteHandler<
   ServerRequest extends BaseNextRequest = BaseNextRequest,
@@ -1608,7 +1611,6 @@ export default abstract class Server<
 
       if (pathnameInfo.locale) {
         req.url = formatUrl(url)
-        addRequestMeta(req, 'didStripLocale', true)
       }
 
       // If we aren't in minimal mode or there is no locale in the query

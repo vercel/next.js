@@ -65,7 +65,7 @@ import { hrtimeBigIntDurationToString } from '../build/duration-to-string'
 
 export { normalizeConfig } from './config-shared'
 import { verifyDistDir } from '../lib/dist-dir'
-import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
+import { NSIO_OUTPUT_MIME_TYPES } from '../shared/lib/image-optimizer-constants'
 export type { DomainLocale, NextConfig } from './config-shared'
 
 const REACT_18_DEPRECATION_WARNING =
@@ -502,9 +502,11 @@ function assignDefaultsAndValidate(
   }
 
   if (result.experimental.goRoutes) {
-    if (result.output) {
+    // Go handlers always execute dynamically, so they cannot be prerendered
+    // into static export files. Standalone output copies their executables.
+    if (result.output === 'export') {
       throw new Error(
-        '`route.go` and `proxy.go` do not support standalone or static export output'
+        '`route.go` and `proxy.go` do not support `output: "export"`'
       )
     }
   }
@@ -571,8 +573,8 @@ function assignDefaultsAndValidate(
   ;(result as NextConfigComplete).experimental.turbopackGcOptions =
     turbopackGcOptions
 
-  // Enable per-module minification by default on canary releases.
-  result.experimental.turbopackMinifyBeforeChunking ??= !isStableBuild()
+  // Enable per-module minification by default.
+  result.experimental.turbopackMinifyBeforeChunking ??= true
 
   // Normalize experimental.browserDebugInfoInTerminal to logging.browserToTerminal
   if (
@@ -627,13 +629,6 @@ function assignDefaultsAndValidate(
     phase !== PHASE_INFO &&
     phase !== PHASE_TEST
   ) {
-    if (result.experimental.durableUseCacheEntries && !process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.durableUseCacheEntries: true\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
-
     if (
       result.experimental.useCacheStaticRootParamTracking &&
       !process.env.TURBOPACK
@@ -691,6 +686,15 @@ function assignDefaultsAndValidate(
   if (result.experimental.cachedNavigations && !result.cacheComponents) {
     throw new Error(
       `\`experimental.cachedNavigations\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
+    )
+  }
+
+  if (
+    result.experimental.exposeTestingApiInProductionBuild &&
+    !result.cacheComponents
+  ) {
+    throw new Error(
+      `\`experimental.exposeTestingApiInProductionBuild\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
     )
   }
 
@@ -945,6 +949,48 @@ function assignDefaultsAndValidate(
         )
       }
       images.loaderFile = absolutePath
+    }
+  }
+
+  // Normalize imgOptSafeMode: boolean | { nextImage? } into a resolved object.
+  // `true` enables every feature, and omitted keys in the object form are
+  // disabled.
+  const safeImgOpt = result.experimental.imgOptSafeMode
+  const resolvedSafeImgOpt =
+    typeof safeImgOpt === 'object'
+      ? { nextImage: safeImgOpt.nextImage ?? false }
+      : { nextImage: !!safeImgOpt }
+  ;(result as NextConfigComplete).experimental.imgOptSafeMode =
+    resolvedSafeImgOpt
+
+  // `ImageOptimizerCache.validateParams` filters out unsupported formats. Nsio
+  // does not support all the output formats that Sharp does (notably AVIF).
+  // Warn about it here so that the warning is shown at startup.
+  //
+  // Don't filter them out of NextConfigComplete. If there's an optimization
+  // service used by the adapter (e.g. Vercel Image Optimization), we may
+  // actually be able to handle this value when deployed.
+  const userImageFormats = userConfig.images?.formats
+  if (
+    userImageFormats &&
+    resolvedSafeImgOpt.nextImage &&
+    // Otherwise the image optimizer isn't used
+    result.images?.loader === 'default' &&
+    !result.images.unoptimized &&
+    !silent
+  ) {
+    const unsupportedFormats = userImageFormats.filter(
+      (format) => !NSIO_OUTPUT_MIME_TYPES.includes(format)
+    )
+    if (unsupportedFormats.length > 0) {
+      // TODO: when turning on `imgOptSafeMode` by default, give
+      // users an easy way to disable this warning if they're using an external
+      // image optimization provider that supports the output format, and then
+      // document that in the warning. E.g. Vercel does this at the proxy layer
+      // for `_next/image`, so we can't know that here.
+      Log.warnOnce(
+        `Some "images.formats" are ignored when using "experimental.imgOptSafeMode": ${unsupportedFormats.join(', ')}`
+      )
     }
   }
 
@@ -1836,6 +1882,7 @@ function assignDefaultsAndValidate(
 
   if (phase === PHASE_DEVELOPMENT_SERVER) {
     result.distDir = join(result.distDir, 'dev')
+    result.experimental.durableUseCacheEntries = false
   }
 
   // Derive the `'use cache'` fill timeout from `staticPageGenerationTimeout`
@@ -1892,9 +1939,15 @@ function finalizeConfig(
     config.supportsImmutableAssets = false
   }
 
-  if (config.supportsImmutableAssets && config.output === 'standalone') {
-    // supportsImmutableAssets is designed to work with adapters. Disable it for output=standalone,
-    // which is currently using a non-adapter codepath.
+  if (
+    config.supportsImmutableAssets &&
+    config.output === 'standalone' &&
+    !config.adapterPath
+  ) {
+    // supportsImmutableAssets is designed to work with adapters: the adapter receives the
+    // immutable static files in onBuildComplete and deploys them. output=standalone without an
+    // adapter has nothing to do that, so disable it there. With an adapter, the build still calls
+    // onBuildComplete before it writes the standalone directory.
     // TODO remove again once output=standalone is using adapters.
     config.supportsImmutableAssets = false
   }
@@ -2542,6 +2595,28 @@ function enforceExperimentalFeatures(
 
   if (process.env.__NEXT_PARTIAL_PREFETCHING === 'true') {
     config.partialPrefetching = true
+  }
+
+  const sequentialTaskScheduling = process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING
+  if (
+    (sequentialTaskScheduling === 'unstable_timer' ||
+      sequentialTaskScheduling === 'unstable_immediate' ||
+      sequentialTaskScheduling === 'unstable_message-port') &&
+    // We do respect an explicit value in the user config.
+    (config.experimental.sequentialTaskScheduling === undefined ||
+      (isDefaultConfig &&
+        config.experimental.sequentialTaskScheduling === 'unstable_timer'))
+  ) {
+    config.experimental.sequentialTaskScheduling = sequentialTaskScheduling
+
+    if (configuredExperimentalFeatures) {
+      addConfiguredExperimentalFeature(
+        configuredExperimentalFeatures,
+        'sequentialTaskScheduling',
+        sequentialTaskScheduling,
+        'set by `__NEXT_SEQUENTIAL_TASK_SCHEDULING`'
+      )
+    }
   }
 
   // TODO: Remove this once cachedNavigations is the default.

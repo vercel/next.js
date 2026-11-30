@@ -1,21 +1,13 @@
 import { getStepMetadata, getWritable, RetryableError, sleep } from "workflow";
 import type { ProgressEvent } from "@/lib/progress";
 
-export async function onboardUser(email: string) {
-  "use workflow";
-
-  const user = await createUser(email);
-  await sendWelcomeEmail(user.email);
-
-  await reportProgress("Waiting 10 seconds before the follow-up email");
-  // Pauses the workflow without using any compute. In a real app this could
-  // be "3d" or longer.
-  await sleep("10s");
-
-  await sendFollowUpEmail(user.email);
-  await finish(user.id);
-
-  return { userId: user.id };
+// Writes one progress event to the run's stream as a line of JSON. The stream
+// is durable, so a page that reconnects replays every event from the start.
+async function write(event: Omit<ProgressEvent, "at">) {
+  const writer = getWritable<Uint8Array>().getWriter();
+  const line = JSON.stringify({ ...event, at: new Date().toISOString() });
+  await writer.write(new TextEncoder().encode(`${line}\n`));
+  writer.releaseLock();
 }
 
 async function createUser(email: string) {
@@ -73,11 +65,19 @@ async function finish(userId: string) {
   await getWritable<Uint8Array>().close();
 }
 
-// Writes one progress event to the run's stream as a line of JSON. The stream
-// is durable, so a page that reconnects replays every event from the start.
-async function write(event: Omit<ProgressEvent, "at">) {
-  const writer = getWritable<Uint8Array>().getWriter();
-  const line = JSON.stringify({ ...event, at: new Date().toISOString() });
-  await writer.write(new TextEncoder().encode(`${line}\n`));
-  writer.releaseLock();
+export async function onboardUser(email: string) {
+  "use workflow";
+
+  const user = await createUser(email);
+  await sendWelcomeEmail(user.email);
+
+  await reportProgress("Waiting 10 seconds before the follow-up email");
+  // Pauses the workflow without using any compute. In a real app this could
+  // be "3d" or longer.
+  await sleep("10s");
+
+  await sendFollowUpEmail(user.email);
+  await finish(user.id);
+
+  return { userId: user.id };
 }

@@ -1,13 +1,27 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
-import { Agent, request, type IncomingMessage, type ServerResponse } from 'http'
+import {
+  Agent,
+  request,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'http'
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
 import { proxyNativeRequest } from './native-route-proxy'
+import { prepareNativeRequestHeaders } from './native-headers'
 
 const noop = () => {}
+
+/** A route's descriptor: its executable, and its route ID within it. */
+interface NativeTarget {
+  executable: string
+  /** The route ID without basePath, such as `/users/[id]`. Absent for proxy.go. */
+  route: string | undefined
+}
 
 // The middleware response pipeline expects decoded bytes and removes the
 // encoded body's Content-Encoding and Content-Length headers.
@@ -60,13 +74,54 @@ interface Worker {
   active: number
   retired: boolean
   killTimer: ReturnType<typeof setTimeout> | undefined
+  /** Pages already reported to the worker observer. */
+  announced: Set<string>
+}
+
+/**
+ * What NativeRouteManager reports about its workers: a worker is ready to
+ * serve a page, or a worker takes no new requests (it exited, or is being
+ * retired). Switchyard (switchyard.ts) uses this to send
+ * route.go requests to workers itself.
+ */
+export type NativeRouteWorkerEvent =
+  | Readonly<{
+      event: 'worker'
+      page: string
+      address: string
+      tokenHeader: string
+      token: string
+    }>
+  // token identifies the worker: a new worker can get an exited one's port.
+  | Readonly<{ event: 'gone'; address: string; token: string }>
+
+let workerObserver: ((event: NativeRouteWorkerEvent) => void) | undefined
+
+/**
+ * Registers the one observer of every NativeRouteManager's workers, replacing
+ * any earlier one. Pass undefined to stop observing.
+ */
+export function observeNativeRouteWorkers(
+  observer: ((event: NativeRouteWorkerEvent) => void) | undefined
+) {
+  workerObserver = observer
+}
+
+function reportGone(worker: Worker) {
+  if (worker.announced.size === 0) return
+  worker.announced.clear()
+  workerObserver?.({
+    event: 'gone',
+    address: `127.0.0.1:${worker.port}`,
+    token: worker.token,
+  })
 }
 
 /** Owns worker activation and lifetime, never compilation or filesystem watching. */
 export class NativeRouteManager {
   private workers = new Map<string, Promise<Worker>>()
   private routes = new Map<string, string>()
-  private executablePaths = new Map<string, string | Promise<string>>()
+  private targets = new Map<string, NativeTarget | Promise<NativeTarget>>()
   private closed = false
   private activePages: ReadonlySet<string> | undefined
   private allWorkers = new Set<Worker>()
@@ -76,7 +131,7 @@ export class NativeRouteManager {
     private readonly dev: boolean
   ) {}
 
-  private async readExecutable(entry: string): Promise<string> {
+  private async readTarget(entry: string): Promise<NativeTarget> {
     const descriptor = JSON.parse(
       await fs.readFile(
         /* turbopackIgnore: true */ join(
@@ -87,7 +142,10 @@ export class NativeRouteManager {
         'utf8'
       )
     )
-    if (typeof descriptor?.executable !== 'string') {
+    if (
+      typeof descriptor?.executable !== 'string' ||
+      (descriptor.route !== undefined && typeof descriptor.route !== 'string')
+    ) {
       throw new Error('Invalid native route descriptor')
     }
     const goos = process.platform === 'win32' ? 'windows' : process.platform
@@ -111,11 +169,29 @@ export class NativeRouteManager {
     if (localPath.startsWith('..') || isAbsolute(localPath)) {
       throw new Error('Native route executable is outside the server output')
     }
-    return executable
+    return { executable, route: descriptor.route }
   }
 
   private async start(executable: string): Promise<Worker> {
     const token = randomBytes(32).toString('hex')
+    // A freshly written executable can briefly stay open for writing, for
+    // example in a process forked while Turbopack wrote it. Spawning it then
+    // fails with ETXTBSY until that handle closes, so retry for a short while.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.launch(executable, token)
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException)?.code !== 'ETXTBSY' ||
+          attempt >= 20
+        )
+          throw error
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)))
+      }
+    }
+  }
+
+  private async launch(executable: string, token: string): Promise<Worker> {
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
       stdio: ['pipe', 'pipe', 'inherit'],
       env: { ...process.env, __NEXT_GO_TOKEN: token },
@@ -129,6 +205,7 @@ export class NativeRouteManager {
       active: 0,
       retired: false,
       killTimer: undefined,
+      announced: new Set(),
     }
     try {
       worker.port = await new Promise<number>((resolve, reject) => {
@@ -195,6 +272,7 @@ export class NativeRouteManager {
     )
     child.once('exit', () => {
       worker.retired = true
+      reportGone(worker)
       worker.agent.destroy()
       clearTimeout(worker.killTimer)
       this.allWorkers.delete(worker)
@@ -215,6 +293,7 @@ export class NativeRouteManager {
 
   private retire(worker: Worker) {
     worker.retired = true
+    reportGone(worker)
     worker.killTimer ??= setTimeout(() => worker.child.kill('SIGKILL'), 21_000)
     worker.killTimer.unref()
     if (worker.active === 0) {
@@ -223,19 +302,23 @@ export class NativeRouteManager {
     }
   }
 
-  private async getWorker(page: string, entry: string): Promise<Worker> {
+  private async getWorker(
+    page: string,
+    entry: string
+  ): Promise<{ worker: Worker; route: string | undefined }> {
     if (this.closed) throw new Error('Next.js server is closing')
     // Development output can change between requests; production output cannot.
-    let executable = this.dev ? undefined : this.executablePaths.get(entry)
-    if (!executable) {
-      executable = this.readExecutable(entry)
-      if (!this.dev) this.executablePaths.set(entry, executable)
+    let target = this.dev ? undefined : this.targets.get(entry)
+    if (!target) {
+      target = this.readTarget(entry)
+      if (!this.dev) this.targets.set(entry, target)
     }
-    if (typeof executable !== 'string') {
-      const resolved = await executable
-      if (!this.dev) this.executablePaths.set(entry, resolved)
-      executable = resolved
+    if (target instanceof Promise) {
+      const resolved = await target
+      if (!this.dev) this.targets.set(entry, resolved)
+      target = resolved
     }
+    const { executable, route } = target
     if (this.closed) throw new Error('Next.js server is closing')
     if (this.activePages && !this.activePages.has(page)) {
       throw new Error('Native route was removed; retry the request')
@@ -267,7 +350,17 @@ export class NativeRouteManager {
       this.workers.delete(previous)
       old?.then((value) => this.retire(value)).catch(() => {})
     }
-    return worker
+    if (workerObserver && !worker.announced.has(page)) {
+      worker.announced.add(page)
+      workerObserver({
+        event: 'worker',
+        page,
+        address: `127.0.0.1:${worker.port}`,
+        tokenHeader: 'x-next-internal-go-token',
+        token: worker.token,
+      })
+    }
+    return { worker, route }
   }
 
   async invoke(
@@ -277,39 +370,51 @@ export class NativeRouteManager {
     res: ServerResponse,
     url: string
   ): Promise<void> {
-    const worker = await this.getWorker(page, entry)
+    const { worker, route } = await this.getWorker(page, entry)
+    // Production builds compile every route.go into one executable. Its worker
+    // serves the route that the compiler wrote into this route's descriptor.
+    if (route === undefined) {
+      throw new Error('Native route descriptor is missing its route')
+    }
     // Disconnects during descriptor resolution or startup predate the
     // transport listeners below. Do not dispatch those requests to Go.
     if (req.aborted || res.destroyed) return
     worker.active++
     try {
-      await proxyNativeRequest(req, res, url, worker)
+      await proxyNativeRequest(req, res, url, worker, route)
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)
     }
   }
 
-  /** Return a response to Next's middleware adapter without finishing the client response. */
-  async invokeMiddleware(entry: string, req: Request): Promise<Response> {
+  /**
+   * Return a response to Next's middleware adapter without finishing the client
+   * response. `originalUrl` is the URL before the adapter's proxy.ts
+   * normalization: proxy.go applies its own, stricter normalization.
+   */
+  async invokeMiddleware(
+    entry: string,
+    req: Request,
+    originalUrl: string = req.url,
+    rawHeaders: string[] = []
+  ): Promise<Response> {
     req.signal.throwIfAborted()
-    const worker = await this.getWorker('/_middleware', entry)
+    const { worker } = await this.getWorker('/_middleware', entry)
     req.signal.throwIfAborted()
     const url = new URL(req.url)
-    const headers: Record<string, string> = Object.create(null)
-    for (const [name, value] of req.headers) {
-      if (
-        name.startsWith('x-next-internal-') ||
-        name === 'connection' ||
-        name === 'transfer-encoding' ||
-        name === 'content-length' ||
-        name === 'keep-alive' ||
-        name === 'expect'
-      )
-        continue
-      headers[name] = value
-    }
-    headers.host = req.headers.get('host') || url.host
+    const target = new URL(originalUrl)
+    const requestHeaders: IncomingHttpHeaders = Object.fromEntries(req.headers)
+    const setCookie = req.headers.getSetCookie()
+    if (setCookie.length) requestHeaders['set-cookie'] = setCookie
+    const { headers } = prepareNativeRequestHeaders({
+      headers: requestHeaders,
+      rawHeaders,
+    })
+    // The adapter clones the body, so its original framing no longer applies.
+    delete headers['content-length']
+    delete headers.expect
+    headers.host = headers.host || url.host
     headers['x-forwarded-proto'] = url.protocol.slice(0, -1)
     headers['x-next-internal-go-token'] = worker.token
     headers['x-next-internal-go-rewrite-host'] = url.host
@@ -334,7 +439,8 @@ export class NativeRouteManager {
           port: worker.port,
           agent: worker.agent,
           method: req.method,
-          path: url.pathname + url.search,
+          // Forward the URL exactly, including an empty query.
+          path: target.href.slice(target.origin.length).split('#', 1)[0],
           headers,
         })
         upstream = connection
@@ -433,6 +539,6 @@ export class NativeRouteManager {
     )
     this.workers.clear()
     this.routes.clear()
-    this.executablePaths.clear()
+    this.targets.clear()
   }
 }

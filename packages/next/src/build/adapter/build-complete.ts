@@ -77,6 +77,8 @@ import {
 import { getRouteCacheKey } from '../../server/lib/route-cache-key'
 import { RouteKind } from '../../server/route-kind'
 import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness'
+import { NEXT_PRELUDE_METADATA_HEADER } from '../../client/components/app-router-headers'
+import { HTML_LIMITED_BOT_UA_RE_STRING } from '../../shared/lib/router/utils/is-bot'
 
 interface SharedRouteFields {
   /**
@@ -252,6 +254,13 @@ function orderAppPageKeysByEntry(appPageKeys: readonly string[]): string[] {
   return orderedAppPageKeys
 }
 
+export type PrerenderBypassCondition =
+  | RouteHas
+  | {
+      type: 'method'
+      value: string
+    }
+
 export interface AdapterOutput {
   /**
    * `PAGES` represents all the React pages that are under `pages/`.
@@ -375,7 +384,7 @@ export interface AdapterOutput {
        * bypass for is a list of has conditions the cache
        * should be bypassed and invoked directly e.g. action header
        */
-      bypassFor?: RouteHas[]
+      bypassFor?: PrerenderBypassCondition[]
       /**
        * renderingMode signals PPR or not for a prerender
        */
@@ -559,8 +568,32 @@ type Route = {
   priority?: boolean
 }
 
+export interface NextAdapterCapabilities {
+  /**
+   * The deployment target honors the configured `htmlLimitedBots` pattern when
+   * serving prerendered pages. Matching user agents receive complete metadata
+   * in the initial HTML `<head>`.
+   */
+  supportsHtmlLimitedBotPrerenders?: boolean
+  /**
+   * The deployment target supports HTTP method conditions in prerender cache
+   * bypass rules.
+   */
+  supportsPrerenderMethodBypass?: boolean
+}
+
 export interface NextAdapter {
   name: string
+  /**
+   * Returns deployment capabilities before Next.js creates adapter outputs.
+   * Omitted capabilities preserve the existing output behavior.
+   */
+  getCapabilities?: (ctx: {
+    /**
+     * The resolved configuration, with modifyConfig applied.
+     */
+    config: NextConfigComplete
+  }) => NextAdapterCapabilities
   /**
    * modifyConfig is called for any CLI command that loads the next.config
    * to only apply for specific commands the "phase" should be used
@@ -655,6 +688,30 @@ function normalizePathnames(
   }
 }
 
+function isActionHeaderBypass(condition: RouteHas) {
+  return (
+    condition.type === 'header' &&
+    condition.key.toLowerCase() === 'next-action' &&
+    condition.value === undefined
+  )
+}
+
+function isMultipartBypass(condition: RouteHas) {
+  return (
+    condition.type === 'header' &&
+    condition.key.toLowerCase() === 'content-type' &&
+    condition.value === 'multipart/form-data;.*'
+  )
+}
+
+function getRscHeaders(
+  initialHeaders: Record<string, string | string[]> | undefined
+) {
+  const headers = { ...initialHeaders }
+  delete headers[NEXT_PRELUDE_METADATA_HEADER]
+  return headers
+}
+
 export async function handleBuildComplete({
   dir,
   config,
@@ -715,6 +772,45 @@ export async function handleBuildComplete({
   ) as NextAdapter
 
   if (typeof adapterMod.onBuildComplete === 'function') {
+    const capabilities = adapterMod.getCapabilities?.({ config })
+    const htmlLimitedBotsPattern = `.*(?:${
+      config.htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
+    }).*`
+    const getPrerenderBypassFor = (
+      bypassFor: RouteHas[] | undefined
+    ): PrerenderBypassCondition[] | undefined => {
+      if (
+        !bypassFor ||
+        (!capabilities?.supportsHtmlLimitedBotPrerenders &&
+          !capabilities?.supportsPrerenderMethodBypass)
+      ) {
+        return bypassFor
+      }
+
+      const useMethodBypass =
+        capabilities.supportsPrerenderMethodBypass === true &&
+        bypassFor.some(isActionHeaderBypass) &&
+        bypassFor.some(isMultipartBypass)
+      const conditions = bypassFor.filter((condition) => {
+        if (
+          capabilities.supportsHtmlLimitedBotPrerenders === true &&
+          condition.type === 'header' &&
+          condition.key.toLowerCase() === 'user-agent' &&
+          condition.value === htmlLimitedBotsPattern
+        ) {
+          return false
+        }
+        return (
+          !useMethodBypass ||
+          (!isActionHeaderBypass(condition) && !isMultipartBypass(condition))
+        )
+      })
+
+      return useMethodBypass
+        ? [{ type: 'method', value: 'POST' }, ...conditions]
+        : conditions
+    }
+
     const syntheticSymlinks = createAdapterSyntheticSymlinkDirectory(distDir)
     const outputs: AdapterOutputs = {
       pages: [],
@@ -1258,6 +1354,18 @@ export async function handleBuildComplete({
       )
 
       if (appPageKeys) {
+        // Adapter builds compile every Go route into one executable that the
+        // adapter invokes with the selected output id on each request, never by
+        // path. Every Go APP_ROUTE output shares its filePath,
+        // and its traced assets are merged so each output lists the same ones.
+        const goRouteOutputs: AdapterOutput['APP_ROUTE'][] = []
+        let goRouteExecutable:
+          | {
+              filePath: string
+              assets: Record<string, string>
+              assetsHashes: Record<string, string>
+            }
+          | undefined
         for (const page of orderAppPageKeysByEntry(appPageKeys)) {
           if (middlewareManifest.functions.hasOwnProperty(page)) {
             continue
@@ -1304,13 +1412,21 @@ export async function handleBuildComplete({
             }
             const descriptor = JSON.parse(
               await fs.readFile(descriptorPath, 'utf8')
-            ) as { executable: string }
+            ) as { executable: string; route: string }
             if (
               typeof descriptor?.executable !== 'string' ||
               path.isAbsolute(descriptor.executable)
             ) {
               throw new InvariantError(
                 `Invalid native route descriptor for ${page}`
+              )
+            }
+            // The shared executable selects a handler by the route ID that
+            // the compiler wrote into the descriptor. It must be the output ID
+            // that adapters send, or the route could never be selected.
+            if (descriptor.route !== normalizedPage) {
+              throw new InvariantError(
+                `Native route ${page} has route ID ${JSON.stringify(descriptor.route)}, expected ${JSON.stringify(normalizedPage)}`
               )
             }
             const executablePath = path.resolve(
@@ -1331,9 +1447,25 @@ export async function handleBuildComplete({
                 'Native route executable is outside server output'
               )
             }
+            const salt = config.outputHashSalt || ''
+            if (!goRouteExecutable) {
+              goRouteExecutable = {
+                filePath: executablePath,
+                assets: {},
+                assetsHashes: {
+                  // Like a Node trace's entryHash, expose the entrypoint content
+                  // hash without copying that same executable into assets.
+                  [normalizePathSep(path.relative(repoRoot, executablePath))]:
+                    await hashFile(salt, executablePath),
+                },
+              }
+            } else if (goRouteExecutable.filePath !== executablePath) {
+              throw new InvariantError(
+                `Go routes must share one executable, but ${page} uses ${executableRelativePath}`
+              )
+            }
             const tracedAssets: Record<string, string> = {}
             const tracedHashes: Record<string, string> = {}
-            const salt = config.outputHashSalt || ''
             await loadNFT(
               tracedAssets,
               tracedHashes,
@@ -1342,22 +1474,17 @@ export async function handleBuildComplete({
               syntheticSymlinks,
               salt
             )
-            const assets: Record<string, string> = {}
-            const assetsHashes: Record<string, string> = {}
+            const { assets, assetsHashes } = goRouteExecutable
             for (const [destination, source] of Object.entries(tracedAssets)) {
               // The binary is the entrypoint, not an additional dependency.
               // Adapters package filePath separately from assets.
               if (source === executablePath) continue
               const outputPath = normalizePathSep(destination)
+              if (assets[outputPath] !== undefined) continue
               assets[outputPath] = source
               assetsHashes[outputPath] =
                 tracedHashes[destination] ?? (await hashFile(salt, source))
             }
-            // Like a Node trace's entryHash, expose the entrypoint content hash
-            // without copying that same executable into assets a second time.
-            assetsHashes[
-              normalizePathSep(path.relative(repoRoot, executablePath))
-            ] = await hashFile(salt, executablePath)
             const functionConfig =
               functionsConfigManifest.functions[normalizedPage] || {}
             const output: AdapterOutput['APP_ROUTE'] = {
@@ -1376,6 +1503,7 @@ export async function handleBuildComplete({
             }
             appOutputMap[normalizedPage] = output
             outputs.appRoutes.push(output)
+            goRouteOutputs.push(output)
             continue
           }
           const pageFile = path.join(appDistDir, `${page}.js`)
@@ -1440,6 +1568,14 @@ export async function handleBuildComplete({
               pathname: normalizePagePath(output.pathname) + '.rsc',
               id: normalizePagePath(output.pathname) + '.rsc',
             })
+          }
+        }
+        // Give each output its own copy of the complete shared asset list.
+        const sharedGoRoute = goRouteExecutable
+        if (sharedGoRoute) {
+          for (const output of goRouteOutputs) {
+            output.assets = { ...sharedGoRoute.assets }
+            output.assetsHashes = { ...sharedGoRoute.assetsHashes }
           }
         }
       }
@@ -1612,8 +1748,8 @@ export async function handleBuildComplete({
                 initialRevalidate: initialOutput.fallback?.initialRevalidate,
 
                 initialHeaders: {
-                  ...meta.headers,
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(meta.headers),
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   vary: varyHeader,
                   'content-type': rscContentTypeHeader,
                   [didPostponeHeader]: '2',
@@ -1824,6 +1960,14 @@ export async function handleBuildComplete({
           htmlSize
         )
 
+        let bypassFor: PrerenderBypassCondition[] | undefined
+        if (isAppPage && srcRoute !== '/_not-found') {
+          bypassFor = experimentalBypassFor
+          if (appOutputMap[srcRoute]?.type === AdapterOutputType.APP_PAGE) {
+            bypassFor = getPrerenderBypassFor(experimentalBypassFor)
+          }
+        }
+
         const initialOutput: AdapterOutput['PRERENDER'] = {
           id: route,
           type: AdapterOutputType.PRERENDER,
@@ -1880,10 +2024,7 @@ export async function handleBuildComplete({
             allowQuery,
             allowHeader,
             renderingMode,
-            bypassFor:
-              isAppPage && srcRoute !== '/_not-found'
-                ? experimentalBypassFor
-                : undefined,
+            bypassFor,
             bypassToken: previewProps.previewModeId,
           },
         }
@@ -1929,7 +2070,7 @@ export async function handleBuildComplete({
                 postponedState: postponed,
                 initialStatus: undefined,
                 initialHeaders: {
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   ...dataInitialHeaders,
                   'content-type': isAppPage
                     ? rscContentTypeHeader
@@ -1950,7 +2091,7 @@ export async function handleBuildComplete({
                     ...initialOutput.fallback,
                     initialStatus: undefined,
                     initialHeaders: {
-                      ...initialOutput.fallback?.initialHeaders,
+                      ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                       ...dataInitialHeaders,
                       'content-type': isAppPage
                         ? rscContentTypeHeader
@@ -2110,6 +2251,14 @@ export async function handleBuildComplete({
           htmlSize
         )
 
+        let bypassFor: PrerenderBypassCondition[] | undefined
+        if (isAppPage) {
+          bypassFor = experimentalBypassFor
+          if (appOutputMap[srcRoute]?.type === AdapterOutputType.APP_PAGE) {
+            bypassFor = getPrerenderBypassFor(experimentalBypassFor)
+          }
+        }
+
         const initialOutput: AdapterOutput['PRERENDER'] = {
           id: dynamicRoute,
           type: AdapterOutputType.PRERENDER,
@@ -2149,7 +2298,7 @@ export async function handleBuildComplete({
             allowHeader,
             renderingMode,
             partialFallback: canEmitPartialFallback || undefined,
-            bypassFor: isAppPage ? experimentalBypassFor : undefined,
+            bypassFor,
             bypassToken: previewProps.previewModeId,
           },
         }
@@ -2229,7 +2378,7 @@ export async function handleBuildComplete({
                 postponedState: meta.postponed,
                 initialStatus: undefined,
                 initialHeaders: {
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   ...dataInitialHeaders,
                   'content-type': isAppPage
                     ? rscContentTypeHeader

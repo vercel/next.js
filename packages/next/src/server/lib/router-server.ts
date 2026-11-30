@@ -19,6 +19,7 @@ import {
   registerUnhandledRejectionListener,
 } from '../node-environment-extensions/process-error-handlers'
 import { DecodeError } from '../../shared/lib/utils'
+import { InvalidGoProxyRequestError } from './native-proxy-matcher'
 import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { setupFsCheck } from './router-utils/filesystem'
@@ -532,6 +533,7 @@ export async function initialize(opts: {
               requestId,
               kind,
               limit: 1,
+              indexedOnly: true,
             })
             res.statusCode = request ? 200 : 404
             res.end(
@@ -1080,6 +1082,11 @@ export async function initialize(opts: {
     try {
       await handleRequest(0)
     } catch (err) {
+      if (err instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.end('Bad Request')
+        return
+      }
       try {
         let invokePath = '/500'
         let invokeStatus = '500'
@@ -1342,5 +1349,14 @@ export async function initialize(opts: {
       ? development.config.experimental.agentUpgrade !== false
       : undefined,
     devMemoryThresholdRestart,
+    getSwitchyardRouteTable: () => {
+      const { collectSwitchyardRouteTable } =
+        require('./switchyard-route-table') as typeof import('./switchyard-route-table')
+      return collectSwitchyardRouteTable({
+        dir: opts.dir,
+        config,
+        fsChecker,
+      })
+    },
   }
 }
