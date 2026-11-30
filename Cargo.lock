@@ -4206,7 +4206,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "turbo-bincode",
  "turbo-frozenmap",
  "turbo-rcstr",
  "turbo-tasks",
