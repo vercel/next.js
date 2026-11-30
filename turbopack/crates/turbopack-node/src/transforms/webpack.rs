@@ -22,7 +22,7 @@ use turbo_tasks::{
 use turbo_tasks_env::ProcessEnv;
 use turbo_tasks_fs::{
     DirectoryContent, DirectoryEntry, DiskFileSystem, File, FileContent, FileSystemEntryType,
-    FileSystemPath, RealPathErrorType,
+    FileSystemPath, RealPathError, RealPathErrorType,
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
     rope::Rope,
@@ -369,6 +369,15 @@ async fn build_dependency_paths(
         .collect())
 }
 
+/// The followed symlinks are tracked by the caller, but the target of one that leaves the
+/// configured roots can't be watched.
+async fn track_unresolvable_realpath(error: &RealPathError) -> Result<()> {
+    if matches!(error.kind(), RealPathErrorType::Invalid { .. }) {
+        Completion::session_dependent().await?;
+    }
+    Ok(())
+}
+
 #[turbo_tasks::function]
 async fn build_files_changed(paths: Vec<FileSystemPath>) -> Result<Vc<Completion>> {
     paths
@@ -387,6 +396,7 @@ async fn build_files_changed(paths: Vec<FileSystemPath>) -> Result<Vc<Completion
                 {
                     path.read().await?;
                 }
+                Err(error) => track_unresolvable_realpath(error).await?,
                 _ => {}
             }
             Ok::<_, anyhow::Error>(())
@@ -611,7 +621,10 @@ async fn build_modules_changed(
             }
             let path = match &realpath.path_result {
                 Ok(realpath) => realpath.clone(),
-                Err(_) => return Ok(vec![]),
+                Err(error) => {
+                    track_unresolvable_realpath(error).await?;
+                    return Ok(vec![]);
+                }
             };
             if !matches!(
                 &*path.get_type().await?,
