@@ -374,6 +374,13 @@ describe('webpack-loader-file-dependencies', () => {
       'candidate: extensionless-two',
     ],
     [
+      'a higher-priority CommonJS extension',
+      'tracking/json-candidate.js',
+      "module.exports = 'js-two'",
+      'json candidate: json-one',
+      'json candidate: js-two',
+    ],
+    [
       'a nearer CommonJS package',
       'tracking/node_modules/tracking-package/value.js',
       "module.exports = 'nearer-two'",
