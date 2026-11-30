@@ -43,8 +43,8 @@ use smallvec::smallvec;
 use tracing::{Instrument, field::Empty};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, NonLocalValue, OrderedAutoMap, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
-    fxindexset,
+    Completion, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
+    ValueToString, Vc, fxindexset,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
 use turbo_tasks_hash::HashAlgorithm;
@@ -1562,22 +1562,23 @@ impl Issue for GoRouteIssue {
     }
 }
 
-/// A route.go that works in development but that a production build will reject.
+/// A production route validation error, or its warning in development.
 #[turbo_tasks::value]
-struct GoRouteWarning {
+struct GoRouteValidationIssue {
     path: FileSystemPath,
+    severity: IssueSeverity,
     title: RcStr,
-    message: RcStr,
+    message: StyledString,
 }
 
 #[async_trait]
 #[turbo_tasks::value_impl]
-impl Issue for GoRouteWarning {
+impl Issue for GoRouteValidationIssue {
     fn stage(&self) -> IssueStage {
         IssueStage::CodeGen
     }
     fn severity(&self) -> IssueSeverity {
-        IssueSeverity::Warning
+        self.severity
     }
     async fn file_path(&self) -> Result<FileSystemPath> {
         Ok(self.path.clone())
@@ -1586,7 +1587,7 @@ impl Issue for GoRouteWarning {
         Ok(StyledString::Text(self.title.clone()))
     }
     async fn description(&self) -> Result<Option<StyledString>> {
-        Ok(Some(StyledString::Text(self.message.clone())))
+        Ok(Some(self.message.clone()))
     }
 }
 
@@ -1612,14 +1613,19 @@ fn go_matched_path_id(value: &str) -> String {
 /// Why no `x-matched-path` value can carry a Go route ID, if so. Every production executable
 /// receives the selected route's ID in that header, but HTTP drops control characters and trims a
 /// trailing space or tab from header values, so `/docs ` would arrive as `/docs`.
-fn go_route_id_header_issue(id: &str) -> Option<String> {
+fn go_route_id_header_issue(id: &str) -> Option<StyledString> {
     (id.chars().any(|c| c.is_ascii_control()) || id.ends_with(' ')).then(|| {
-        format!(
-            "The Go route {id:?} cannot be selected, because its path contains a control \
-             character or ends with a space, which an HTTP header cannot carry. Production builds \
-             compile every route.go into one executable that selects a route from its path in the \
-             x-matched-path header. Rename the folder."
-        )
+        StyledString::Stack(vec![
+            StyledString::Line(vec![
+                StyledString::Text(rcstr!("The Go route ")),
+                StyledString::Code(format!("{id:?}").into()),
+                StyledString::Text(rcstr!(
+                    " cannot be selected in production: an HTTP header cannot carry a control \
+                     character or trailing space."
+                )),
+            ]),
+            StyledString::Text(rcstr!("Rename the folder.")),
+        ])
     })
 }
 
@@ -1658,42 +1664,66 @@ fn go_matched_path_unescape(value: &str) -> Option<String> {
 /// is another route's ID would make its own raw value ambiguous, and the executable would select
 /// neither. `known` lists every Go route ID of the build; without it the message names no other
 /// route.
-fn go_matched_path_issue(id: &str, known: &[&str]) -> Option<String> {
-    const SELECTION: &str = "Adapter builds compile every route.go into one executable that \
-                             selects a route from x-matched-path much as the Next.js server does";
+fn go_matched_path_issue(id: &str, known: &[&str]) -> Option<StyledString> {
+    let issue = |detail: Vec<StyledString>| {
+        let mut line = vec![
+            StyledString::Text(rcstr!("The Go route ")),
+            StyledString::Code(id.into()),
+            StyledString::Text(rcstr!(" cannot be selected in adapter deployments: ")),
+        ];
+        line.extend(detail);
+        StyledString::Stack(vec![
+            StyledString::Line(line),
+            StyledString::Text(rcstr!("Rename the folder.")),
+        ])
+    };
     if id.contains(['?', '#']) {
-        return Some(format!(
-            "The Go route {id} cannot be selected in adapter deployments, because its path \
-             contains ? or #, where the Next.js server ends the x-matched-path header. \
-             {SELECTION}. Rename the folder."
-        ));
+        return Some(issue(vec![
+            StyledString::Text(rcstr!("its path contains ")),
+            StyledString::Code(rcstr!("?")),
+            StyledString::Text(rcstr!(" or ")),
+            StyledString::Code(rcstr!("#")),
+            StyledString::Text(rcstr!(", where Next.js stops reading ")),
+            StyledString::Code(rcstr!("x-matched-path")),
+            StyledString::Text(rcstr!(".")),
+        ]));
     }
     let selected = go_matched_path_id(id);
     if selected != id {
-        let target = if known.contains(&selected.as_str()) {
-            format!("the Go route {selected}, a different route")
+        let mut detail = vec![
+            StyledString::Code(rcstr!("x-matched-path")),
+            StyledString::Text(rcstr!(" reads ")),
+            StyledString::Code(id.into()),
+            StyledString::Text(rcstr!(" as ")),
+        ];
+        let target_is_route = known.contains(&selected.as_str());
+        if target_is_route {
+            detail.push(StyledString::Text(rcstr!("the Go route ")));
+        }
+        detail.push(StyledString::Code(selected.into()));
+        detail.push(StyledString::Text(if target_is_route {
+            rcstr!(", a different route.")
         } else if known.is_empty() {
-            selected
+            rcstr!(".")
         } else {
-            format!("{selected}, which is not a Go route")
-        };
-        return Some(format!(
-            "The Go route {id} cannot be selected in adapter deployments, because the \
-             x-matched-path header reads {id} as {target}. {SELECTION}, which reads /index as /, \
-             drops a leading /index from a static path, and reads backslashes as slashes. Rename \
-             the folder."
-        ));
+            rcstr!(", which is not a Go route.")
+        }));
+        return Some(issue(detail));
     }
     if id.contains('%')
         && let Some(decoded) = go_matched_path_unescape(id)
     {
         let decoded = go_matched_path_id(&decoded);
         if decoded != id && known.contains(&decoded.as_str()) {
-            return Some(format!(
-                "The Go route {id} cannot be selected in adapter deployments, because its path is \
-                 the percent-encoded spelling of the Go route {decoded}, and x-matched-path \
-                 accepts both spellings. {SELECTION}. Rename the folder."
-            ));
+            return Some(issue(vec![
+                StyledString::Text(rcstr!(
+                    "its path is the percent-encoded spelling of the Go route "
+                )),
+                StyledString::Code(decoded.into()),
+                StyledString::Text(rcstr!(", and ")),
+                StyledString::Code(rcstr!("x-matched-path")),
+                StyledString::Text(rcstr!(" accepts both spellings.")),
+            ]));
         }
     }
     None
@@ -1703,7 +1733,7 @@ fn go_matched_path_issue(id: &str, known: &[&str]) -> Option<String> {
 /// checks that the ID fits in a header. Adapter builds also check that `x-matched-path`
 /// normalization leaves it unchanged; `next start` looks up the exact ID. Every remaining ID is
 /// selected by exactly one value, so distinct IDs never select the same route.
-fn go_matched_path_issues<'a>(ids: &[&'a str], adapter: bool) -> Vec<(&'a str, String)> {
+fn go_matched_path_issues<'a>(ids: &[&'a str], adapter: bool) -> Vec<(&'a str, StyledString)> {
     ids.iter()
         .filter_map(|&id| {
             go_route_id_header_issue(id)
@@ -1828,7 +1858,7 @@ struct GoPackage {
     /// route in a production executable. Written to the route's `.native.json` descriptor.
     /// Empty for proxies.
     route_id: String,
-    config: serde_json::Value,
+    config: OrderedJsonValue,
     handler: String,
     dispatch: String,
 }
@@ -1898,7 +1928,7 @@ async fn analyze_go_package(
         go_entry_config(&analysis.functions, &analysis.values, is_proxy)
     };
     let config = match config {
-        Ok(config) => config,
+        Ok(config) => config.into(),
         Err(message) => {
             return go_package_failure(*project, path, *sources, session, message.into()).await;
         }
@@ -2035,21 +2065,103 @@ struct GoRouteBundleEntries(FxHashMap<FileSystemPath, GoRouteBundleEntry>);
 enum GoRouteBundleEntry {
     Ready {
         id: String,
-        #[bincode(with = "turbo_bincode::serde_self_describing")]
-        config: serde_json::Value,
+        config: OrderedJsonValue,
     },
     Failed(turbopack_go::GoBundleResult),
 }
 
-/// Warnings for a route.go in development about checks that only production builds run, as
-/// `(title, message)`. Development compiles each route on its own and serves it without
-/// x-matched-path, so these routes still work there.
+struct GoRouteModule<'a> {
+    route: &'a FileSystemPath,
+    manifest: Option<FileSystemPath>,
+}
+
+impl<'a> GoRouteModule<'a> {
+    fn new(route: &'a FileSystemPath, sources: &GoSourceSet) -> Result<Self> {
+        let manifest = sources
+            .has_go_mod
+            .then(|| sources.root.join("go.mod"))
+            .transpose()?;
+        Ok(Self { route, manifest })
+    }
+}
+
+fn go_route_module_issue(
+    project_root: &FileSystemPath,
+    own: &GoRouteModule<'_>,
+    modules: &[GoRouteModule<'_>],
+    severity: IssueSeverity,
+) -> Option<GoRouteValidationIssue> {
+    let mut others = modules
+        .iter()
+        .filter(|module| module.manifest != own.manifest)
+        .collect::<Vec<_>>();
+    if others.is_empty() {
+        return None;
+    }
+    others.sort_unstable_by(|a, b| a.route.path.cmp(&b.route.path));
+
+    let styled_path = |path: &FileSystemPath| {
+        StyledString::Code(
+            project_root
+                .get_relative_request_to(path)
+                .unwrap_or_else(|| path.path.clone()),
+        )
+    };
+    let describe_route = |module: &GoRouteModule<'_>| {
+        let mut line = vec![styled_path(module.route)];
+        if let Some(manifest) = &module.manifest {
+            line.extend([
+                StyledString::Text(rcstr!(" uses the Go module at ")),
+                styled_path(manifest),
+                StyledString::Text(rcstr!(".")),
+            ]);
+        } else {
+            line.extend([
+                StyledString::Text(rcstr!(" has no ")),
+                StyledString::Code(rcstr!("go.mod")),
+                StyledString::Text(rcstr!(".")),
+            ]);
+        }
+        StyledString::Line(line)
+    };
+
+    let mut lines = vec![
+        StyledString::Text(rcstr!(
+            "Production builds compile every Go route into one executable, so all routes must \
+             belong to one Go module."
+        )),
+        describe_route(own),
+        StyledString::Text(rcstr!("Other routes use different modules:")),
+    ];
+    lines.extend(others.into_iter().map(describe_route));
+    lines.push(StyledString::Line(vec![
+        StyledString::Text(rcstr!(
+            "Move these routes into one module, for example by using a single "
+        )),
+        StyledString::Code(rcstr!("go.mod")),
+        StyledString::Text(rcstr!(" at the project root.")),
+    ]));
+
+    Some(GoRouteValidationIssue {
+        path: own.route.clone(),
+        severity,
+        title: if severity == IssueSeverity::Warning {
+            rcstr!("route.go fails production builds")
+        } else {
+            rcstr!("Unable to compile route.go")
+        },
+        message: StyledString::Stack(lines),
+    })
+}
+
+/// Warn about checks that only production builds run. Development compiles each route
+/// on its own and serves it without `x-matched-path`, so these routes still work there.
 async fn go_dev_route_warnings(
     project: ResolvedVc<Project>,
     session: Vc<GoBuildSession>,
     path: &FileSystemPath,
     route_id: &str,
-) -> Result<Vec<(RcStr, String)>> {
+) -> Result<Vec<GoRouteValidationIssue>> {
     let mut warnings = vec![];
     let Some(app_project) = *project.app_project().await? else {
         return Ok(warnings);
@@ -2061,66 +2173,45 @@ async fn go_dev_route_warnings(
         }
     }
     let ids = routes.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
-    if let Some(message) = go_route_id_header_issue(route_id) {
-        warnings.push((rcstr!("route.go fails production builds"), message));
-    } else if let Some(message) = go_matched_path_issue(route_id, &ids) {
-        warnings.push((
-            rcstr!("route.go cannot be selected in adapter deployments"),
+    let id_issue = go_route_id_header_issue(route_id)
+        .map(|message| (rcstr!("route.go fails production builds"), message))
+        .or_else(|| {
+            go_matched_path_issue(route_id, &ids).map(|message| {
+                (
+                    rcstr!("route.go cannot be selected in adapter deployments"),
+                    message,
+                )
+            })
+        });
+    if let Some((title, message)) = id_issue {
+        warnings.push(GoRouteValidationIssue {
+            path: path.clone(),
+            severity: IssueSeverity::Warning,
+            title,
             message,
-        ));
+        });
     }
     // Production builds require one Go module for every route.go.
     let source_root = project.project_root_path().owned().await?;
-    let display = |path: &FileSystemPath| -> String {
-        if *path == source_root {
-            ".".to_owned()
-        } else {
-            source_root
-                .get_path_to(path)
-                .map_or_else(|| path.path.to_string(), str::to_owned)
-        }
-    };
-    let mut own = None;
-    let mut others = BTreeMap::<String, Vec<String>>::new();
+    let mut modules = Vec::with_capacity(routes.len());
     for (_, route) in &routes {
-        let directory = route.parent();
         let sources = go_source_set(
             source_root.clone(),
-            directory.clone(),
+            route.parent(),
             GoSourceSelection::Directory,
             session,
         )
         .await?;
-        let module = if sources.has_go_mod {
-            format!("the Go module at {}/go.mod", display(&sources.root))
-        } else {
-            "no Go module (no go.mod)".to_owned()
-        };
-        if route == path {
-            own = Some(module);
-        } else {
-            others.entry(module).or_default().push(display(&directory));
-        }
+        modules.push(GoRouteModule::new(route, &sources)?);
     }
-    if let Some(own) = own {
-        others.remove(&own);
-        if !others.is_empty() {
-            let others = others
-                .iter()
-                .map(|(module, directories)| format!("{} ({module})", directories.join(", ")))
-                .collect::<Vec<_>>()
-                .join("; ");
-            warnings.push((
-                rcstr!("route.go fails production builds"),
-                format!(
-                    "Production builds compile every route.go into one executable, so all \
-                     route.go directories must belong to one Go module. {} uses {own}, but other \
-                     routes use a different module: {others}. Move these routes into one module, \
-                     for example by using a single go.mod at the project root.",
-                    display(&path.parent())
-                ),
-            ));
-        }
+    if let Some(own) = modules.iter().find(|module| module.route == path) {
+        let project_path = project.project_path().owned().await?;
+        warnings.extend(go_route_module_issue(
+            &project_path,
+            own,
+            &modules,
+            IssueSeverity::Warning,
+        ));
     }
     Ok(warnings)
 }
@@ -2212,9 +2303,11 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         for (id, message) in issues {
             for (path, package) in &packages {
                 if package.route_id == id {
-                    GoRouteIssue {
+                    GoRouteValidationIssue {
                         path: path.clone(),
-                        message: message.clone().into(),
+                        severity: IssueSeverity::Error,
+                        title: rcstr!("Unable to compile route.go"),
+                        message: message.clone(),
                     }
                     .resolved_cell()
                     .emit();
@@ -2239,46 +2332,23 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     for (_, package) in &packages {
         sets.push(package.sources.await?);
     }
-    let module = |sources: &GoSourceSet| {
-        if sources.has_go_mod {
-            format!("the Go module at {}/go.mod", display(&sources.root))
-        } else {
-            "no Go module (no go.mod)".to_owned()
-        }
-    };
-    let modules: BTreeMap<String, Vec<String>> =
-        packages
+    let modules = packages
+        .iter()
+        .zip(&sets)
+        .map(|((path, _), sources)| GoRouteModule::new(path, sources))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(first) = modules.first()
+        && modules
             .iter()
-            .zip(&sets)
-            .fold(BTreeMap::new(), |mut modules, ((_, package), sources)| {
-                modules
-                    .entry(module(sources))
-                    .or_default()
-                    .push(display(&package.directory));
-                modules
-            });
-    if modules.len() > 1 {
-        for ((path, package), sources) in packages.iter().zip(&sets) {
-            let own = module(sources);
-            let others = modules
-                .iter()
-                .filter(|(module, _)| **module != own)
-                .map(|(module, directories)| format!("{} ({module})", directories.join(", ")))
-                .collect::<Vec<_>>()
-                .join("; ");
-            GoRouteIssue {
-                path: path.clone(),
-                message: format!(
-                    "Production builds compile every route.go into one executable, so all \
-                     route.go directories must belong to one Go module. {} uses {own}, but other \
-                     routes use a different module: {others}. Move these routes into one module, \
-                     for example by using a single go.mod at the project root.",
-                    display(&package.directory)
-                )
-                .into(),
+            .any(|module| module.manifest != first.manifest)
+    {
+        let project_path = project.project_path().owned().await?;
+        for module in &modules {
+            if let Some(issue) =
+                go_route_module_issue(&project_path, module, &modules, IssueSeverity::Error)
+            {
+                issue.resolved_cell().emit();
             }
-            .resolved_cell()
-            .emit();
         }
         return Ok(failed(route_entries, None));
     }
@@ -2595,16 +2665,10 @@ impl Endpoint for GoEndpoint {
             // Development serves each route from its own executable, without x-matched-path.
             // Warn about routes that a production build will reject, before deployment.
             if !is_proxy {
-                for (title, message) in
+                for warning in
                     go_dev_route_warnings(project, session, &this.path, &route_id).await?
                 {
-                    GoRouteWarning {
-                        path: this.path.clone(),
-                        title,
-                        message: message.into(),
-                    }
-                    .resolved_cell()
-                    .emit();
+                    warning.resolved_cell().emit();
                 }
             }
             let source_set = package.sources.await?;
@@ -4580,9 +4644,15 @@ mod tests {
         assert!(
             messages[0]
                 .1
+                .to_unstyled_string()
                 .contains("as the Go route /docs, a different route")
         );
-        assert!(messages[1].1.contains("as /only, which is not a Go route"));
+        assert!(
+            messages[1]
+                .1
+                .to_unstyled_string()
+                .contains("as /only, which is not a Go route")
+        );
     }
 
     #[test]
