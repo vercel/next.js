@@ -16,6 +16,7 @@ import noHtmlLinkForPages from './rules/no-html-link-for-pages'
 import noImgElement from './rules/no-img-element'
 import noLocationAssign from './rules/no-location-assign-relative-destination'
 import noPageCustomFont from './rules/no-page-custom-font'
+import noRequestApisInUseCache from './rules/no-request-apis-in-use-cache'
 import noScriptComponentInHead from './rules/no-script-component-in-head'
 import noStyledJsxInDocument from './rules/no-styled-jsx-in-document'
 import noSyncScripts from './rules/no-sync-scripts'
@@ -37,6 +38,7 @@ const recommendedRules = {
   '@next/next/no-img-element': 'warn',
   '@next/next/no-location-assign-relative-destination': 'warn',
   '@next/next/no-page-custom-font': 'warn',
+  '@next/next/no-request-apis-in-use-cache': 'warn',
   '@next/next/no-styled-jsx-in-document': 'warn',
   '@next/next/no-sync-scripts': 'warn',
   '@next/next/no-title-in-document-head': 'warn',
@@ -78,6 +80,7 @@ const plugin = {
     'no-img-element': noImgElement,
     'no-location-assign-relative-destination': noLocationAssign,
     'no-page-custom-font': noPageCustomFont,
+    'no-request-apis-in-use-cache': noRequestApisInUseCache,
     'no-script-component-in-head': noScriptComponentInHead,
     'no-styled-jsx-in-document': noStyledJsxInDocument,
     'no-sync-scripts': noSyncScripts,

@@ -97,6 +97,9 @@ describe('eslint-config-next', () => {
          "@next/next/no-page-custom-font": [
            1,
          ],
+         "@next/next/no-request-apis-in-use-cache": [
+           1,
+         ],
          "@next/next/no-script-component-in-head": [
            2,
          ],
