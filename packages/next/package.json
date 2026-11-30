@@ -135,7 +135,7 @@
     }
   },
   "optionalDependencies": {
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@babel/core": "7.26.10",
