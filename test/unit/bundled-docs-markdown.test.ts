@@ -506,6 +506,76 @@ describe('bundled docs as Markdown', () => {
     )
   })
 
+  it('reads each snippet line from its own text, not its highlighted parts', () => {
+    const source = [
+      '<FixCardGrid>',
+      '  <FixCard',
+      '    group="render"',
+      '    title="Render the dropped segment"',
+      '    href="#render-the-dropped-segment"',
+      '    snippets={[',
+      '      {',
+      "        text: 'function Layout({ children }) {',",
+      '        parts: [',
+      "          { text: 'function Layout({ ' },",
+      "          { text: 'children', highlight: true },",
+      "          { text: ' }) {' },",
+      '        ],',
+      '      },',
+      "      { text: '}' },",
+      '    ]}',
+      '  />',
+      '</FixCardGrid>',
+    ].join('\n')
+    expect(
+      toMarkdown(source, { relativePath: 'instant-unrendered-segment.mdx' })
+    ).toBe(
+      [
+        'Render: [Render the dropped segment](#render-the-dropped-segment)',
+        '',
+        '```',
+        'function Layout({ children }) {',
+        '}',
+        '```',
+      ].join('\n')
+    )
+  })
+
+  it('reads snippet text in any quote style, with its escapes', () => {
+    const source = [
+      '<FixCard',
+      '  title="Quote it"',
+      '  snippets={[',
+      `    { text: "it's \\"quoted\\"" },`,
+      '    { text: `  <DataChild />` },',
+      "    { text: 'a\\\\b' },",
+      '  ]}',
+      '/>',
+    ].join('\n')
+    expect(toMarkdown(source, { relativePath: 'x.mdx' })).toBe(
+      [
+        'Quote it',
+        '',
+        '```',
+        `it's "quoted"`,
+        '  <DataChild />',
+        'a\\b',
+        '```',
+      ].join('\n')
+    )
+  })
+
+  it('fails on a snippet whose text is not a string literal', () => {
+    const source = [
+      '<FixCard',
+      '  title="Computed"',
+      // eslint-disable-next-line no-template-curly-in-string -- MDX source, not a template
+      '  snippets={[{ text: `${code}` }]}',
+      '/>',
+    ].join('\n')
+    expect(() => toMarkdown(source, { relativePath: 'x.mdx' })).toThrow()
+  })
+
   it('turns the tick and cross icons into characters, in table cells too', () => {
     const source = [
       '| Option | App | Pages |',
