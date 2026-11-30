@@ -2090,6 +2090,16 @@ describe('request insights', () => {
     expect(ambiguous.result.code).toBe(1)
     expect(ambiguous.result.stderr).toContain(first.requestId)
     expect(ambiguous.result.stderr).toContain(second.requestId)
+
+    const byKind = await runWithResponse({ requests: [first, second] }, [
+      'get',
+      'TDKQ5iNL',
+      '--kind',
+      'request',
+      '--json',
+    ])
+    expect(byKind.result.code).toBe(0)
+    expect(JSON.parse(byKind.result.stdout)).toEqual({ request: first })
   })
 
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(

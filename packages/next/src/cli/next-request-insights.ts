@@ -324,7 +324,12 @@ function findRequest(
   id: string,
   kind?: RequestInsightKind
 ): RequestInsight {
-  const requestId = resolveRequestId(requests, id)
+  const requestId = resolveRequestId(
+    kind
+      ? requests.filter((request) => getRequestInsightKind(request) === kind)
+      : requests,
+    id
+  )
   const related = requests.filter((request) =>
     isRequestInsightFor(request, requestId)
   )
