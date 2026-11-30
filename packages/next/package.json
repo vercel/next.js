@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.5.0-canary.70",
+  "version": "16.5.0-canary.75",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",
@@ -135,7 +135,7 @@
     }
   },
   "optionalDependencies": {
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@babel/core": "7.26.10",

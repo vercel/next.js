@@ -41,6 +41,14 @@ it('links to real files from the current page and preserves suffixes and titles'
   )
 })
 
+it('keeps website-only links reachable from an installed page', () => {
+  expect(
+    rewrite('[Course](/learn/dashboard-app#setup) and [CDN](//cdn.example/a)')
+  ).toBe(
+    '[Course](https://nextjs.org/learn/dashboard-app#setup) and [CDN](//cdn.example/a)'
+  )
+})
+
 it('leaves metadata, examples, media, website URLs and same-page anchors alone', () => {
   const source = [
     '---',
@@ -67,7 +75,10 @@ it('indexes published pages from both routers and error pages by their installed
     docIndexEntry(path, '---\ntitle: ' + title + '\n---\n')
   const entries = [
     page('messages/oops.mdx', 'An error'),
-    page('02-pages/guides/forms.mdx', 'Forms'),
+    docIndexEntry(
+      '02-pages/guides/forms.mdx',
+      '---\ntitle: Forms\ndescription: |\n  Handle submissions\n  on the server.\n---\n'
+    ),
     docIndexEntry('01-app/draft.mdx', '---\nversion: draft\n---\n'),
     page('01-app\\02-guides\\forms.mdx', 'Forms'),
   ]
@@ -77,10 +88,11 @@ it('indexes published pages from both routers and error pages by their installed
     '## App Router\n\n- [Forms](01-app/02-guides/forms.md)'
   )
   expect(index).toContain(
-    '## Pages Router\n\n- [Forms](02-pages/guides/forms.md)'
+    '## Pages Router\n\n- [Forms](02-pages/guides/forms.md): Handle submissions on the server.'
   )
   expect(index).toContain(
     '## Errors and warnings\n\n- [An error](messages/oops.md)'
   )
   expect(index).not.toContain('draft.md')
+  expect(index).not.toContain('(messages/oops.md):')
 })

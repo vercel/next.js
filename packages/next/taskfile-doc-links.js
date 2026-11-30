@@ -23,14 +23,16 @@ async function createDocLinkRewriter(files, { mdx = true } = {}) {
   }
 
   return function rewrite(source, current) {
-    if (!source.includes('/docs')) return source
+    if (!source.includes('/')) return source
     const from = current.replaceAll('\\', '/').replace(/\.mdx$/, '.md')
     const frontmatter =
       source.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? ''
     const body = source.slice(frontmatter.length)
     const edits = []
     function edit(url, offset) {
-      if (!/^\/docs(?:\/|[?#]|$)/.test(url)) return
+      // Site-root paths resolve against the filesystem root in a local copy.
+      // Keep protocol-relative URLs pointing at their original host.
+      if (!url.startsWith('/') || url.startsWith('//')) return
       // Leave the original query, fragment, title and quoting untouched.
       const pathname = url.split(/[?#]/, 1)[0]
       const file = pages.get(pathname.replace(/\/$/, ''))

@@ -38,11 +38,13 @@ node_modules/next/dist/docs/
 
 The bundled copy gives coding agents access to the APIs and patterns supported by the project without a network request or external lookup. [Upgrading Next.js](/docs/app/getting-started/upgrading) also updates the bundled documentation.
 
-In versions that include `llms.txt`, search it by page title or filename to get the exact path relative to `dist/docs/`. For example, this finds the `instant` route convention without having to guess its numbered folders:
+In versions that include `llms.txt`, search the index by topic, title, or filename. For example, searching for “modal” finds the Intercepting Routes page through its description:
 
 ```bash
-rg -F 'instant.md' node_modules/next/dist/docs/llms.txt
+rg -i 'modal' node_modules/next/dist/docs/llms.txt
 ```
+
+Open the matching path relative to `dist/docs/`. If a term isn't in the index, search the Markdown files themselves.
 
 ### Managed documentation instructions
 
