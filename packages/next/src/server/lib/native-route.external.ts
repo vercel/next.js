@@ -1,12 +1,19 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
-import { Agent, request, type IncomingMessage, type ServerResponse } from 'http'
+import {
+  Agent,
+  request,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'http'
 import { availableParallelism } from 'os'
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
 import { proxyNativeRequest } from './native-route-proxy'
+import { prepareNativeRequestHeaders } from './native-headers'
 import { routeGoMaxProcs } from './switchyard-route-go-threads'
 
 const noop = () => {}
@@ -159,6 +166,24 @@ export class NativeRouteManager {
 
   private async start(executable: string): Promise<Worker> {
     const token = randomBytes(32).toString('hex')
+    // A freshly written executable can briefly stay open for writing, for
+    // example in a process forked while Turbopack wrote it. Spawning it then
+    // fails with ETXTBSY until that handle closes, so retry for a short while.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.launch(executable, token)
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException)?.code !== 'ETXTBSY' ||
+          attempt >= 20
+        )
+          throw error
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)))
+      }
+    }
+  }
+
+  private async launch(executable: string, token: string): Promise<Worker> {
     // Under Switchyard, the worker's Go runtime gets a thread limit of its
     // own (see switchyard-route-go-threads.ts).
     const maxProcs = routeGoMaxProcs(process.env, availableParallelism())
@@ -361,27 +386,25 @@ export class NativeRouteManager {
   async invokeMiddleware(
     entry: string,
     req: Request,
-    originalUrl: string = req.url
+    originalUrl: string = req.url,
+    rawHeaders: string[] = []
   ): Promise<Response> {
     req.signal.throwIfAborted()
     const worker = await this.getWorker('/_middleware', entry)
     req.signal.throwIfAborted()
     const url = new URL(req.url)
     const target = new URL(originalUrl)
-    const headers: Record<string, string> = Object.create(null)
-    for (const [name, value] of req.headers) {
-      if (
-        name.startsWith('x-next-internal-') ||
-        name === 'connection' ||
-        name === 'transfer-encoding' ||
-        name === 'content-length' ||
-        name === 'keep-alive' ||
-        name === 'expect'
-      )
-        continue
-      headers[name] = value
-    }
-    headers.host = req.headers.get('host') || url.host
+    const requestHeaders: IncomingHttpHeaders = Object.fromEntries(req.headers)
+    const setCookie = req.headers.getSetCookie()
+    if (setCookie.length) requestHeaders['set-cookie'] = setCookie
+    const { headers } = prepareNativeRequestHeaders({
+      headers: requestHeaders,
+      rawHeaders,
+    })
+    // The adapter clones the body, so its original framing no longer applies.
+    delete headers['content-length']
+    delete headers.expect
+    headers.host = headers.host || url.host
     headers['x-forwarded-proto'] = url.protocol.slice(0, -1)
     headers['x-next-internal-go-token'] = worker.token
     headers['x-next-internal-go-rewrite-host'] = url.host
