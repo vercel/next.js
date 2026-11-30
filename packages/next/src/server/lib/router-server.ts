@@ -679,10 +679,13 @@ export async function initialize(opts: {
       try {
         const initResult =
           await renderServer?.instance?.initialize(renderServerOpts)
+        // The request handler strips the basePath and locale from `req.url`.
+        const reqUrl = req.url
         try {
           await initResult?.requestHandler(req, res)
         } catch (err) {
           if (err instanceof NoFallbackError) {
+            req.url = reqUrl
             await handleRequest(handleIndex + 1)
             return
           }
