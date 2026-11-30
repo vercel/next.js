@@ -1752,6 +1752,9 @@ importers:
       is-wsl:
         specifier: 2.2.0
         version: 2.2.0
+      js-yaml:
+        specifier: 4.2.0
+        version: 4.2.0
       json5:
         specifier: 2.2.3
         version: 2.2.3

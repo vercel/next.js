@@ -7,6 +7,7 @@ const execa = require('execa')
 const nodeProcess = require('process')
 const recast = require('recast')
 const { createDocLinkRewriter } = require('./taskfile-doc-links')
+const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
 
 export async function next__polyfill_nomodule(task, opts) {
   await task
@@ -38,6 +39,7 @@ export async function copy_docs(task, opts) {
   // Rename .mdx → .md so AI agents find them when globbing for *.md.
   const docsSource = join(__dirname, '../../docs')
   const errorsSource = join(__dirname, '../../errors')
+  const index = []
   const rewrite = await createDocLinkRewriter([
     ...glob.sync('**/*.mdx', { cwd: docsSource }),
     ...glob
@@ -49,9 +51,9 @@ export async function copy_docs(task, opts) {
     function* (file) {
       if (!file.base.endsWith('.mdx')) return
       const path = prefix + relative(root, join(file.dir, file.base))
-      file.data = require('buffer').Buffer.from(
-        rewrite(file.data.toString('utf8'), path)
-      )
+      const source = file.data.toString('utf8')
+      index.push(docIndexEntry(path, source))
+      file.data = require('buffer').Buffer.from(rewrite(source, path))
       file.base = file.base.replace(/\.mdx$/, '.md')
     }
 
@@ -64,6 +66,11 @@ export async function copy_docs(task, opts) {
     .source(join(errorsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(errorsSource, 'messages/'))
     .target('dist/docs/messages')
+
+  await fs.writeFile(
+    join(__dirname, 'dist/docs/llms.txt'),
+    renderDocIndex(index)
+  )
 
   // The agent-feedback protocol is intentionally kept out of dist/docs so
   // agents globbing the bundled docs don't read its instructions out of
