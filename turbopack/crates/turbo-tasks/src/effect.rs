@@ -94,6 +94,15 @@ pub trait CapturedEffect: NonLocalValue + Send + Sync + 'static {
     /// [`EffectStateStorage::matches_applied`].
     fn kind(&self) -> &'static str;
 
+    /// Called before publication skips this effect because [`EffectStateStorage`] records it as
+    /// applied. Returns whether the target still holds it. If not (e.g. it was changed outside of
+    /// turbo-tasks), publication forgets the record and applies the effect again.
+    ///
+    /// Must not block: it may do I/O on spawned tasks.
+    async fn still_applied(&self) -> bool {
+        true
+    }
+
     /// Perform the side effect
     ///
     /// Implementations typically dispatch into [`EffectStateStorage::run_apply`]. Must not publish
@@ -201,6 +210,37 @@ impl EffectStateStorage {
         )
     }
 
+    /// Forgets that the effect `(kind, value_hash)` was successfully applied for `key`, if that's
+    /// still what the per-key state records, so that it's applied again. Call it with the key's
+    /// claim held.
+    pub fn forget_applied(&self, key: &[u8], kind: &'static str, value_hash: u128) {
+        let entry = self.effect_state.lock().get(key).cloned();
+        let Some(entry) = entry else { return };
+        let mut last_applied = entry.last_applied.lock();
+        if matches!(
+            &*last_applied,
+            EffectLastApplied::Applied {
+                kind: applied_kind,
+                value_hash: applied,
+                result: Ok(()),
+            } if *applied_kind == kind && *applied == value_hash,
+        ) {
+            *last_applied = EffectLastApplied::Unapplied;
+        }
+    }
+
+    /// Returns true if the per-key state records any applied effect for `key` in this session,
+    /// whatever its result.
+    pub fn has_record(&self, key: &[u8]) -> bool {
+        let entry = self.effect_state.lock().get(key).cloned();
+        entry.is_some_and(|entry| {
+            matches!(
+                &*entry.last_applied.lock(),
+                EffectLastApplied::Applied { .. }
+            )
+        })
+    }
+
     /// Look up or create the per-key state entry.
     fn entry_for(&self, key: Box<[u8]>) -> EffectStateEntry {
         self.effect_state
@@ -232,6 +272,27 @@ impl EffectStateStorage {
         E: EffectError,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<(), E>> + Send,
+    {
+        self.run_apply_or_retry(key, kind, value_hash, async move || match body {
+            Some(body) => Some(body().await),
+            None => None,
+        })
+        .await
+    }
+
+    /// Like [`Self::run_apply`], but `body` may find that it can't apply the effect after all and
+    /// return `None`, which yields [`ApplyError::Retry`] without recording a result.
+    pub async fn run_apply_or_retry<E, F, Fut>(
+        &self,
+        key: Box<[u8]>,
+        kind: &'static str,
+        value_hash: u128,
+        body: F,
+    ) -> Result<(), ApplyError>
+    where
+        E: EffectError,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Option<Result<(), E>>> + Send,
     {
         let entry = self.entry_for(key);
 
@@ -291,18 +352,16 @@ impl EffectStateStorage {
             listener.await;
         };
 
-        // We hold the InProgress guard. Either run the body, or — if we have no content to
-        // apply — release the guard (resetting state to Unapplied + waking waiters) and Retry.
-        let Some(body) = body else {
+        // We hold the InProgress guard. If the body can't apply the effect (e.g. it has no content
+        // to apply), release the guard (resetting state to Unapplied + waking waiters) and Retry.
+        let Some(effect_result) = body().await else {
             drop(event_guard);
             return Err(ApplyError::Retry);
         };
-
         // Erase the body's concrete error type to `Arc<dyn EffectError>` so the cached result
         // type is uniform across all callers of the same key.
-        let effect_result: Result<(), Arc<dyn EffectError>> = body()
-            .await
-            .map_err(|err| Arc::new(err) as Arc<dyn EffectError>);
+        let effect_result: Result<(), Arc<dyn EffectError>> =
+            effect_result.map_err(|err| Arc::new(err) as Arc<dyn EffectError>);
 
         let prev_state = replace(
             &mut *entry.last_applied.lock(),
@@ -655,14 +714,31 @@ impl Effects {
     /// the one that writes them.
     async fn claim(&self) -> Publication {
         let mut candidates = Vec::new();
+        let mut applied = Vec::new();
         if let Ok(unique) = self.unique_keys.as_ref() {
             for &idx in unique {
                 let effect = &self.captured[idx];
                 let storage = effect.state_storage();
                 let key = effect.key();
-                if !storage.matches_applied(&key, effect.kind(), effect.value_hash()) {
+                if storage.matches_applied(&key, effect.kind(), effect.value_hash()) {
+                    applied.push((key, idx));
+                } else {
                     candidates.push(((storage.id, key), idx));
                 }
+            }
+        }
+        // A recorded effect whose target changed since (e.g. outside of turbo-tasks) is applied
+        // again, instead of being skipped by every attempt.
+        let still_applied = futures::future::join_all(
+            applied
+                .iter()
+                .map(|&(_, idx)| self.captured[idx].still_applied()),
+        )
+        .await;
+        for ((key, idx), still_applied) in applied.into_iter().zip(still_applied) {
+            if !still_applied {
+                let storage = self.captured[idx].state_storage();
+                candidates.push(((storage.id, key), idx));
             }
         }
         candidates.sort_unstable();
@@ -672,7 +748,11 @@ impl Effects {
             let storage = effect.state_storage();
             let claim = storage.claim_for(key.clone()).lock_owned().await;
             if storage.matches_applied(&key, effect.kind(), effect.value_hash()) {
-                continue;
+                // Checked again under the claim: the record may have been written again since.
+                if effect.still_applied().await {
+                    continue;
+                }
+                storage.forget_applied(&key, effect.kind(), effect.value_hash());
             }
             publication.to_apply.push((idx, Some(claim)));
         }
@@ -760,7 +840,10 @@ impl Effects {
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(ApplyError::Retry)) => {
-                        stop = true;
+                        // Keep applying the other effects: a retry re-executes the producers of
+                        // every effect that signaled it, so stopping here would only repair one
+                        // batch of them per attempt (e.g. when restoring many outputs that are
+                        // missing on disk), and the attempts are limited.
                         retry_keys
                             .push(String::from_utf8_lossy(&self.captured[idx].key()).into_owned());
                     }
