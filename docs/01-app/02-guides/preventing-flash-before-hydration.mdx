@@ -529,9 +529,7 @@ If the browser can reuse a server-generated value, [pass it as a prop](/docs/app
 | Page is already fully dynamic                                     | Format the date on the server using the `Accept-Language` header                                                                                                                                       |
 | Translating content between languages                             | Use [internationalization](/docs/app/guides/internationalization) with per-locale static builds or dynamic rendering                                                                                   |
 | Browser-specific content can wait until hydration                 | Show a [server-rendered fallback](#rendering-client-specific-content)                                                                                                                                  |
-| UI subscribes to state held outside React, such as network status | Use [`useSyncExternalStore` with a server snapshot](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering) so hydration starts with the value the server rendered |
-
-Return the same data from `getServerSnapshot` on the server and during hydration. If the rendered content differs, React can replace the HTML inside the nearest Suspense boundary. After hydration, `getSnapshot` can return newer data.
+| UI subscribes to state held outside React, such as network status | Use [`useSyncExternalStore`](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering). Return the same `getServerSnapshot` data on the server and during hydration. |
 
 ### Rendering client-specific content
 
