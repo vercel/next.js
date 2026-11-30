@@ -665,6 +665,12 @@ describe('bundled docs as Markdown', () => {
           String(frontmatter(page.source).version).trim().toLowerCase() !==
           'draft'
       )
+      const pathsBySlug = new Map(
+        docs.map(({ file }) => [
+          docsPath(file).replace(/\/index$/, ''),
+          file.replaceAll('\\', '/').replace(/\.mdx$/, '.md'),
+        ])
+      )
       for (const { name, file, source, output } of docs) {
         const { related } = frontmatter(source)
         const path = file.replaceAll('\\', '/')
@@ -687,12 +693,13 @@ describe('bundled docs as Markdown', () => {
         const body = output.replace(/^---[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
         const destinations = new Set(
           prose(body).lines.flatMap((line) => {
-            const link = line.match(/^- \[.*\]\((\/docs\/[^)]+)\)/)
-            return link ? [link[1]] : []
+            const link = line.match(/^- \[.*\]\(([^)]+\.md)\)/)
+            return link ? [posix.normalize(posix.join(dir, link[1]))] : []
           })
         )
         for (const slug of expected) {
-          if (!destinations.has('/docs/' + slug))
+          const target = pathsBySlug.get(slug)
+          if (!target || !destinations.has(target))
             missing.push(name + ': /docs/' + slug)
         }
       }

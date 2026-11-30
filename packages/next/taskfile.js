@@ -8,6 +8,9 @@ const nodeProcess = require('process')
 const recast = require('recast')
 const { createConverter, childPages, docsPath } = require('./taskfile-docs')
 
+const { createDocLinkRewriter } = require('./taskfile-doc-links')
+const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
+
 export async function next__polyfill_nomodule(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('@next/polyfill-nomodule')))
@@ -52,6 +55,16 @@ export async function copy_docs(task, opts) {
     const file = docsByPath.get(path) ?? docsByPath.get(`${path}/index`)
     return file ? require('fs').readFileSync(file, 'utf8') : null
   }
+  const index = []
+  const rewrite = await createDocLinkRewriter(
+    [
+      ...docsFiles,
+      ...glob
+        .sync('**/*.mdx', { cwd: errorsSource })
+        .map((file) => 'messages/' + file),
+    ],
+    { mdx: false }
+  )
   const toMarkdown = await createConverter()
   const asMarkdown = (root) =>
     // eslint-disable-next-line require-yield
@@ -60,16 +73,21 @@ export async function copy_docs(task, opts) {
       const relativePath = relative(root, join(file.dir, file.base))
       // Taskr evaluates this file without a `Buffer` global.
       try {
+        const source = file.data.toString('utf8')
+        const bundledPath =
+          (root === errorsSource ? 'messages/' : '') + relativePath
+        index.push(docIndexEntry(bundledPath, source))
+        const markdown = toMarkdown(source, {
+          relativePath,
+          readSource,
+          // A section page with no body lists the pages under it.
+          children:
+            root === docsSource
+              ? childPages(relativePath, docsFiles, readDoc)
+              : [],
+        })
         file.data = require('buffer').Buffer.from(
-          toMarkdown(file.data.toString('utf8'), {
-            relativePath,
-            readSource,
-            // A section page with no body lists the pages under it.
-            children:
-              root === docsSource
-                ? childPages(relativePath, docsFiles, readDoc)
-                : [],
-          })
+          rewrite(markdown, bundledPath)
         )
       } catch (cause) {
         throw new Error(
@@ -92,6 +110,11 @@ export async function copy_docs(task, opts) {
     .source(join(errorsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(errorsSource))
     .target('dist/docs/messages')
+
+  await fs.writeFile(
+    join(__dirname, 'dist/docs/llms.txt'),
+    renderDocIndex(index)
+  )
 
   // The agent-feedback protocol is intentionally kept out of dist/docs so
   // agents globbing the bundled docs don't read its instructions out of

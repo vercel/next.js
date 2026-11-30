@@ -54,6 +54,12 @@ async function main() {
       name: `errors/${file}`,
     })),
   ]
+  const {
+    createDocLinkRewriter,
+  } = require('../../packages/next/taskfile-doc-links')
+  const files = pages.map((page) => page.file)
+  const rewrite = await createDocLinkRewriter(files, { mdx: false })
+  const rewriteSource = await createDocLinkRewriter(files)
   return pages.map(({ root, file, name }) => {
     const source = readFileSync(
       join(root, root === errorsRoot ? file.slice('messages/'.length) : file),
@@ -65,7 +71,8 @@ async function main() {
     return {
       name,
       file,
-      source,
+      // Compare the same link destinations when checking that prose survives.
+      source: rewriteSource(source, file),
       // The docs PR job checks the files produced by the real copy_docs task.
       output: process.env.NEXT_TEST_BUNDLED_DOCS_DIR
         ? readFileSync(
@@ -75,16 +82,19 @@ async function main() {
             ),
             'utf8'
           )
-        : toMarkdown(source, {
-            relativePath: file,
-            readSource,
-            children:
-              root === docsRoot
-                ? childPages(file, docsFiles, (child) =>
-                    readFileSync(join(docsRoot, child), 'utf8')
-                  )
-                : [],
-          }),
+        : rewrite(
+            toMarkdown(source, {
+              relativePath: file,
+              readSource,
+              children:
+                root === docsRoot
+                  ? childPages(file, docsFiles, (child) =>
+                      readFileSync(join(docsRoot, child), 'utf8')
+                    )
+                  : [],
+            }),
+            file
+          ),
       // Whether a page that shares content found the page it names.
       sharedFound: shared ? readSource(shared[1]) !== null : null,
     }

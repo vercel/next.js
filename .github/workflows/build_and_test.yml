@@ -297,7 +297,7 @@ jobs:
         env:
           NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
       - name: Check the generated files against this revision's MDX
-        run: pnpm exec jest --config='{"rootDir":"test/unit","transform":{}}' --runInBand --runTestsByPath test/unit/bundled-docs-markdown.test.js
+        run: pnpm exec jest --config='{"rootDir":"test/unit","transform":{}}' --runInBand --runTestsByPath test/unit/bundled-docs-markdown.test.js test/unit/bundled-docs-links.test.js
         env:
           NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
 
