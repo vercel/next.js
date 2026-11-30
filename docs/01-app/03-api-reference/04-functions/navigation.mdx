@@ -195,7 +195,7 @@ export function NextPost({ slug }) {
 
 The prefetch renders the code below `navigation()`, so the comments appear as soon as the user navigates. Uncached content, such as code after `connection()`, still waits for the navigation.
 
-Each of these prefetches is a server render for one user and one link, even on a route whose App Shell and per-link prefetches are served from static output. Next.js does not cache it on the server, and the navigation still renders the deferred content, so the prefetch is extra server work. Weigh it against how often users follow the link.
+When the deferred content reads request data, such as cookies or a param that was not prerendered, each of these prefetches is a server render for one user and one link, even on a route whose App Shell and per-link prefetches are served from static output. Next.js does not cache it on the server, and the navigation still renders the deferred content, so the prefetch is extra server work. Weigh it against how often users follow the link. Deferred content that reads no request data is already in the build's static output, so links load it without this opt-in.
 
 Without Partial Prefetching, `prefetch="navigation"` behaves like `prefetch={true}`. To start the same prefetch from code, call [`router.prefetch(href, { kind: 'navigation' })`](/docs/app/api-reference/functions/use-router#routerprefetch).
 
