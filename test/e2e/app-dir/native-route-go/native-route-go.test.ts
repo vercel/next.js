@@ -176,8 +176,9 @@ describe('native-route-go', () => {
       expect(response.headers.get('x-native-route')).toBe('yes')
       expect(response.headers.get('set-cookie')).toContain('first=1')
       expect(response.headers.get('set-cookie')).toContain('second=2')
-      expect(response.headers.get('vary')).toContain('X-Proxy')
-      expect(response.headers.get('vary')).toContain('X-Go')
+      const vary = response.headers.get('vary')
+      expect(vary).toContain('X-Go')
+      expect(vary).not.toContain('X-Proxy')
       expect(response.headers.get('link')).toContain('</proxy.css>')
       expect(response.headers.get('link')).toContain('</go.css>')
       expect(await response.json()).toMatchObject({
@@ -190,9 +191,10 @@ describe('native-route-go', () => {
         embedded: 'embedded-v1',
         proxy: '1',
       })
-      const get = await next.fetch('/native/get')
+      const get = await next.fetch('/native/get?omit-vary=1')
       expect(get.status).toBe(201)
       expect(get.headers.get('x-handled-by')).toBe('GET')
+      expect(get.headers.get('vary')).toContain('X-Proxy')
       expect((await get.json()).method).toBe('GET')
       const head = await next.fetch('/native/head', { method: 'HEAD' })
       expect(head.status).toBe(201)
