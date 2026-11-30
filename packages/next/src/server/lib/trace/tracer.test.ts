@@ -535,6 +535,31 @@ describe('local span recording', () => {
     expect(getSpanRecords({ name: BaseServerSpan.render })).toHaveLength(1)
   })
 
+  it('keeps the OTel request root with verbose tracing', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.NEXT_OTEL_VERBOSE = '1'
+    const startSpan = installRecordingOtelProvider()
+
+    const rootAttributes = getTracer().trace(
+      RouterSpan.invokeRender,
+      { spanName: 'route to render', localOnly: true },
+      () =>
+        getTracer().trace(BaseServerSpan.handleRequest, () => {
+          getTracer().setRootSpanAttribute('next.route', '/page')
+          return getTracer().getRootSpanAttributes()
+        })
+    )
+
+    expect(startSpan.mock.calls.map(([name]) => name)).toEqual([
+      BaseServerSpan.handleRequest,
+    ])
+    expect(rootAttributes?.get('next.span_type')).toBe(
+      BaseServerSpan.handleRequest
+    )
+    expect(rootAttributes?.get('next.route')).toBe('/page')
+    expect(getSpanRecords({ name: 'route to render' })).toHaveLength(1)
+  })
+
   it('does not record or export hidden spans', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
     let receivedSpan: unknown = 'not-called'
