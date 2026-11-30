@@ -30,7 +30,8 @@ import type { RouteMatch } from './route-matches/route-match'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { ParsedUrlQuery } from 'querystring'
 import type { ParsedUrl } from '../shared/lib/router/utils/parse-url'
-import type { CacheControl } from './lib/cache-control'
+import { getCacheControlHeader, type CacheControl } from './lib/cache-control'
+import { getRouteCacheKey, isPrerenderedGoRoute } from './lib/route-cache-key'
 import type { WaitUntil } from './after/builtin-request-context'
 import type { AppPageModule } from './route-modules/app-page/module'
 import type { AppRouteModule } from './route-modules/app-route/module.compiled'
@@ -56,6 +57,7 @@ import {
   FUNCTIONS_CONFIG_MANIFEST,
   PREVIEW_PROPS_MANIFEST,
 } from '../shared/lib/constants'
+import { NEXT_BODY_SUFFIX, NEXT_META_SUFFIX } from '../lib/constants'
 import { findDir } from '../lib/find-pages-dir'
 import { NodeNextRequest, NodeNextResponse } from './base-http/node'
 import { sendRenderResult } from './send-payload'
@@ -1132,6 +1134,18 @@ export default class NextNodeServer extends BaseServer<
         this.nextConfig.experimental.goRoutes &&
         match.definition.kind === RouteKind.APP_ROUTE_GO
       ) {
+        const { page, pathname: routePathname } = match.definition
+        if (
+          !this.dev &&
+          isPrerenderedGoRoute(
+            routePathname,
+            page,
+            this.getPrerenderManifest().routes[routePathname]
+          )
+        ) {
+          await this.servePrerenderedGoRoute(routePathname, page, req, res)
+          return true
+        }
         if (this.dev) {
           await this.ensurePage({
             page: match.definition.page,
@@ -2345,6 +2359,62 @@ export default class NextNodeServer extends BaseServer<
 
   private nativeRoutes: NativeRouteManager | undefined = undefined
   private nativeProxy: NativeRouteManager | undefined = undefined
+
+  private async servePrerenderedGoRoute(
+    pathname: string,
+    page: string,
+    req: NodeNextRequest,
+    res: NodeNextResponse
+  ): Promise<void> {
+    const response = res.originalResponse
+    if (req.method === 'OPTIONS') {
+      response.statusCode = 204
+      response.setHeader('Allow', 'GET, HEAD, OPTIONS')
+      response.end()
+      return
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      response.statusCode = 405
+      response.end()
+      return
+    }
+
+    const filepath = this.nextConfig.adapterPath
+      ? join(
+          this.distDir,
+          SERVER_DIRECTORY,
+          getRouteCacheKey(pathname, {
+            kind: RouteKind.APP_ROUTE,
+            sourceRoute: page,
+          })
+        )
+      : join(this.distDir, SERVER_DIRECTORY, 'app', normalizePagePath(pathname))
+    const [meta, body] = await Promise.all([
+      fs.promises.readFile(filepath + NEXT_META_SUFFIX, 'utf8'),
+      req.method === 'HEAD'
+        ? undefined
+        : fs.promises.readFile(filepath + NEXT_BODY_SUFFIX),
+    ])
+    const { status, headers } = JSON.parse(meta) as {
+      status: number
+      headers: Record<string, string | string[]>
+    }
+    response.statusCode = status
+    for (const [name, value] of Object.entries(headers)) {
+      if (name === 'set-cookie' || name === 'vary') {
+        response.appendHeader(name, value)
+      } else if (!response.hasHeader(name)) {
+        response.setHeader(name, value)
+      }
+    }
+    if (!response.hasHeader('cache-control')) {
+      response.setHeader(
+        'cache-control',
+        getCacheControlHeader({ revalidate: false, expire: undefined })
+      )
+    }
+    response.end(body)
+  }
 
   async close(): Promise<void> {
     await this.nativeRoutes?.close()

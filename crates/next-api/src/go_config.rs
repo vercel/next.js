@@ -172,8 +172,8 @@ impl<'imports> Reader<'imports> {
 
 /// Returns the entry's static configuration as Next.js JSON, or a located error.
 ///
-/// Like `route.ts` segment config, `route.go` declares separate values; only
-/// `const MaxDuration = 30` is supported (`preferredRegion` is deprecated). Like `proxy.ts`'s
+/// Like `route.ts` segment config, `route.go` declares separate values:
+/// `const MaxDuration = 30` and `const Dynamic = "force-static"`. Like `proxy.ts`'s
 /// `config` object, `proxy.go` declares `var Config = proxy.Config{Matcher: ...}`.
 /// Absent values are omitted from the result.
 pub fn go_entry_config(
@@ -181,7 +181,11 @@ pub fn go_entry_config(
     values: &BTreeMap<RcStr, GoDeclaration>,
     proxy: bool,
 ) -> Result<Value, String> {
-    let names: &[&str] = if proxy { &["Config"] } else { &["MaxDuration"] };
+    let names: &[&str] = if proxy {
+        &["Config"]
+    } else {
+        &["MaxDuration", "Dynamic"]
+    };
     if let Some(name) = names
         .iter()
         .find(|name| functions.iter().any(|f| f == *name))
@@ -215,6 +219,24 @@ pub fn go_entry_config(
     }
     let reader = Reader { imports: &[] };
     let mut config = Map::new();
+    if let Some(declaration) = values.get("Dynamic") {
+        let GoDeclaration {
+            pos,
+            constant,
+            type_name,
+            value,
+            ..
+        } = declaration;
+        if !constant
+            || type_name.as_ref().is_some_and(|ty| ty != "string")
+            || !matches!(value, Node::String { value, .. } if value == "force-static")
+        {
+            return Err(format!(
+                r#"{pos}: Dynamic must be declared as const Dynamic = "force-static""#
+            ));
+        }
+        config.insert("dynamic".into(), Value::String("force-static".into()));
+    }
     if let Some(declaration) = values.get("MaxDuration") {
         let GoDeclaration {
             pos,

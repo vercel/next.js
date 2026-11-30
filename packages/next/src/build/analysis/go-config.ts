@@ -21,6 +21,8 @@ const appRouteTransportSuffix = `${escapeStringRegexp(RSC_SUFFIX)}|${escapeStrin
 const routeSchema = z
   .object({
     maxDuration: z.number().int().positive().optional(),
+    dynamic: z.literal('force-static').optional(),
+    prerender: z.literal(true).optional(),
   })
   .strict()
 // Like proxy.ts, a Go proxy only configures matchers.

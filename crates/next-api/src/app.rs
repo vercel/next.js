@@ -1859,6 +1859,7 @@ struct GoPackage {
     /// Empty for proxies.
     route_id: String,
     config: OrderedJsonValue,
+    prerender: bool,
     handler: String,
     dispatch: String,
 }
@@ -1927,12 +1928,41 @@ async fn analyze_go_package(
     } else {
         go_entry_config(&analysis.functions, &analysis.values, is_proxy)
     };
-    let config = match config {
-        Ok(config) => config.into(),
+    let mut config = match config {
+        Ok(config) => config,
         Err(message) => {
             return go_package_failure(*project, path, *sources, session, message.into()).await;
         }
     };
+    let mut prerender = false;
+    if let GoEndpointKind::Route { page } = kind
+        && config.get("dynamic").is_some()
+    {
+        if *project.next_config().enable_cache_components().await? {
+            return go_package_failure(
+                *project,
+                path,
+                *sources,
+                session,
+                rcstr!("Route segment config \"dynamic\" is not compatible with `nextConfig.cacheComponents`. Please remove it. Read more: https://nextjs.org/docs/app/guides/migrating-to-cache-components"),
+            )
+            .await;
+        }
+        // Match the App Route method eligibility check. Automatic OPTIONS
+        // doesn't count; an explicit HEAD can share the prerendered GET.
+        let methods = &analysis.selected_functions;
+        prerender = !AppPath::from(page.clone()).is_dynamic()
+            && methods.iter().any(|name| name == "GET")
+            && !methods.iter().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+                )
+            });
+        if prerender {
+            config["prerender"] = serde_json::Value::Bool(true);
+        }
+    }
 
     let (route_id, handler, dispatch) =
         generate_go_package_sources(project.next_config(), kind, &analysis).await?;
@@ -1940,7 +1970,8 @@ async fn analyze_go_package(
         sources,
         directory,
         route_id,
-        config,
+        config: config.into(),
+        prerender,
         handler,
         dispatch,
     }))
@@ -2047,11 +2078,17 @@ fn go_diagnostic_mentions_directory(message: &str, directories: &[String]) -> bo
     })
 }
 
-/// The executable that serves every App Router `route.go` in a production build.
+/// Build-time and request-time routes have separate executables so prerendering
+/// never runs the package initializers of unrelated dynamic handlers.
 #[turbo_tasks::value(shared)]
 struct GoRoutesBundle {
     /// Current source handlers, with either their route ID or their own analysis failure.
     routes: ResolvedVc<GoRouteBundleEntries>,
+    executables: [GoRoutesExecutable; 2],
+}
+
+#[derive(Debug, Default, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+struct GoRoutesExecutable {
     /// File name below `server/`, when compilation succeeded.
     executable_name: Option<RcStr>,
     executable: Option<ResolvedVc<Box<dyn OutputAsset>>>,
@@ -2066,6 +2103,7 @@ enum GoRouteBundleEntry {
     Ready {
         id: String,
         config: OrderedJsonValue,
+        prerender: bool,
     },
     Failed(turbopack_go::GoBundleResult),
 }
@@ -2216,9 +2254,8 @@ async fn go_dev_route_warnings(
     Ok(warnings)
 }
 
-/// Compile every App Router `route.go` of a production build into one executable. Each route
-/// endpoint reads this task, so Go compiles once, and every route output references the same
-/// executable. Issues are attributed to the route files.
+/// Compile App Router Go handlers into a shared executable per execution phase.
+/// Issues are attributed to the route files.
 ///
 /// The executable never selects a route by path. With an adapter, each request selects its output
 /// from the platform's `x-matched-path` header, normalized as the Next.js server reads it
@@ -2231,9 +2268,16 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                   build: Option<turbopack_go::GoBundleResult>| {
         GoRoutesBundle {
             routes: GoRouteBundleEntries(routes).resolved_cell(),
-            executable_name: None,
-            executable: None,
-            build,
+            executables: [
+                GoRoutesExecutable {
+                    build: build.clone(),
+                    ..Default::default()
+                },
+                GoRoutesExecutable {
+                    build,
+                    ..Default::default()
+                },
+            ],
         }
         .cell()
     };
@@ -2251,7 +2295,6 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         return Ok(failed(FxHashMap::default(), None));
     }
     let session = go_session(project).await?;
-    let go_session = session.await?;
     let mut packages = vec![];
     let mut route_entries = FxHashMap::default();
     let mut blocked = false;
@@ -2271,6 +2314,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                     GoRouteBundleEntry::Ready {
                         id: package.route_id.clone(),
                         config: package.config.clone(),
+                        prerender: package.prerender,
                     },
                 );
                 packages.push((path.clone(), package));
@@ -2316,16 +2360,6 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         }
         return Ok(failed(route_entries, None));
     }
-    let source_root = project.project_root_path().owned().await?;
-    let display = |path: &FileSystemPath| -> String {
-        if *path == source_root {
-            ".".to_owned()
-        } else {
-            source_root
-                .get_path_to(path)
-                .map_or_else(|| path.path.to_string(), str::to_owned)
-        }
-    };
     // Go builds one main module. Routes in different modules would need a workspace, which
     // turbopack-go does not support, so require that every route shares one module.
     let mut sets = vec![];
@@ -2351,6 +2385,50 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             }
         }
         return Ok(failed(route_entries, None));
+    }
+    drop(sets);
+    let (prerender, dynamic): (Vec<_>, Vec<_>) = packages
+        .into_iter()
+        .partition(|(_, package)| package.prerender);
+    let executables = [
+        compile_go_routes_bundle(project, session, dynamic, adapter, false).await?,
+        compile_go_routes_bundle(project, session, prerender, adapter, true).await?,
+    ];
+    Ok(GoRoutesBundle {
+        routes: GoRouteBundleEntries(route_entries).resolved_cell(),
+        executables,
+    }
+    .cell())
+}
+
+async fn compile_go_routes_bundle(
+    project: ResolvedVc<Project>,
+    session: Vc<GoBuildSession>,
+    packages: Vec<(FileSystemPath, GoPackage)>,
+    adapter: bool,
+    prerender: bool,
+) -> Result<GoRoutesExecutable> {
+    let failed = |build| GoRoutesExecutable {
+        build,
+        ..Default::default()
+    };
+    if packages.is_empty() {
+        return Ok(failed(None));
+    }
+    let go_session = session.await?;
+    let source_root = project.project_root_path().owned().await?;
+    let display = |path: &FileSystemPath| -> String {
+        if *path == source_root {
+            ".".to_owned()
+        } else {
+            source_root
+                .get_path_to(path)
+                .map_or_else(|| path.path.to_string(), str::to_owned)
+        }
+    };
+    let mut sets = vec![];
+    for (_, package) in &packages {
+        sets.push(package.sources.await?);
     }
     let mut generated = BTreeMap::new();
     let module_path = match (&sets[0].module_path, sets[0].has_go_mod) {
@@ -2394,9 +2472,9 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                 GoRouteIssue {
                     path: owner.clone(),
                     message: format!(
-                        "Production builds compile every route.go into one executable, but {} and \
-                         {} map to the same Go package path ({alias}). Rename one of the route \
-                         directories.",
+                        "Production builds group route.go handlers into shared executables, but \
+                         {} and {} map to the same Go package path ({alias}). Rename one of the \
+                         route directories.",
                         display(&other.parent()),
                         display(&path.parent())
                     )
@@ -2426,7 +2504,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                 }
                 .resolved_cell()
                 .emit();
-                return Ok(failed(route_entries, None));
+                return Ok(failed(None));
             }
         }
         if aliases
@@ -2438,7 +2516,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         aliased.push((import, package));
     }
     if duplicate_alias {
-        return Ok(failed(route_entries, None));
+        return Ok(failed(None));
     }
     generated.extend(
         shim_files
@@ -2476,6 +2554,14 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             RcStr::from(include_str!("templates/go_routes_select.go")),
         );
     }
+    if !adapter || prerender {
+        generated.insert(
+            RcStr::from(format!(
+                "{GO_ROUTES_ENTRYPOINT_DIRECTORY}/zz_next_worker.go"
+            )),
+            RcStr::from(include_str!("templates/go_routes_worker.go")),
+        );
+    }
     generated.insert(
         RcStr::from(format!("{GO_ROUTES_ENTRYPOINT_DIRECTORY}/main.go")),
         RcStr::from(
@@ -2484,6 +2570,19 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             } else {
                 include_str!("templates/go_routes_main.go")
             }
+            .replace(
+                "\t// __NEXT_GO_PRERENDER__",
+                if prerender {
+                    "\tif os.Getenv(\"__NEXT_GO_TOKEN\") != \"\" { nextGoServeWorker(routes, \
+                     true); return }"
+                } else {
+                    ""
+                },
+            )
+            .replace(
+                "__NEXT_GO_STATIC__",
+                if prerender { "true" } else { "false" },
+            )
             .replace("\t// __NEXT_GO_ROUTE_IMPORTS__", &imports.join("\n"))
             .replace("\t\t// __NEXT_GO_ROUTES__", &table.join("\n")),
         ),
@@ -2538,7 +2637,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                 .resolved_cell()
                 .emit();
             }
-            return Ok(failed(route_entries, Some((*result).clone())));
+            return Ok(failed(Some((*result).clone())));
         }
         GoBuildOutcome::Retry => {
             bail!("Go inputs changed during compilation; retry the request")
@@ -2566,13 +2665,11 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         .to_resolved()
         .await?,
     );
-    Ok(GoRoutesBundle {
-        routes: GoRouteBundleEntries(route_entries).resolved_cell(),
+    Ok(GoRoutesExecutable {
         executable_name: Some(executable_name),
         executable: Some(executable),
         build: Some((*result).clone()),
-    }
-    .cell())
+    })
 }
 
 #[turbo_tasks::value_impl]
@@ -2637,18 +2734,23 @@ impl Endpoint for GoEndpoint {
         let (route_id, config, executable, executable_asset, result) = if !is_proxy
             && project.next_mode().await?.is_production()
         {
-            // Production builds serve every route.go from one executable. The adapter or the
-            // `next start` server selects the route; the executable never selects it by path.
+            // Production builds share an executable among the routes in each execution phase.
             // Development compiles each route on its own, so an edit rebuilds only that route.
             let bundle = go_routes_bundle(*project).await?;
             // The endpoint can outlive its entry in the shared build's route list.
-            let (route_id, config) = match bundle.routes.get(&this.path).await?.as_deref() {
-                Some(GoRouteBundleEntry::Ready { id, config }) => (id.clone(), config.clone()),
-                Some(GoRouteBundleEntry::Failed(build)) => {
-                    return native_failed(Some(build.clone())).await;
-                }
-                None => return native_failed(None).await,
-            };
+            let (route_id, config, prerender) =
+                match bundle.routes.get(&this.path).await?.as_deref() {
+                    Some(GoRouteBundleEntry::Ready {
+                        id,
+                        config,
+                        prerender,
+                    }) => (id.clone(), config.clone(), *prerender),
+                    Some(GoRouteBundleEntry::Failed(build)) => {
+                        return native_failed(Some(build.clone())).await;
+                    }
+                    None => return native_failed(None).await,
+                };
+            let bundle = &bundle.executables[usize::from(prerender)];
             match (&bundle.executable_name, bundle.executable, &bundle.build) {
                 (Some(name), Some(asset), Some(build)) => {
                     (route_id, config, name.clone(), asset, build.clone())

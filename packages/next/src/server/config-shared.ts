@@ -1873,6 +1873,9 @@ export type ExportPathMap = {
      */
     _ssgPath?: string
 
+    /** Compiled Go handler descriptor for build-time rendering. @internal */
+    _nativeRoute?: string
+
     /**
      * The parameters that are currently unknown.
      *

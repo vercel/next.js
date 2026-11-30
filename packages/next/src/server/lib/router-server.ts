@@ -1354,6 +1354,7 @@ export async function initialize(opts: {
         require('./switchyard-route-table') as typeof import('./switchyard-route-table')
       return collectSwitchyardRouteTable({
         dir: opts.dir,
+        dev: Boolean(opts.dev),
         config,
         fsChecker,
       })

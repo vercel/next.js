@@ -83,9 +83,17 @@ describe('switchyard-route-table', () => {
     // Tests may run with NEXT_PRIVATE_TEST_HEADERS set; start each without
     // it and put the original back afterwards.
     const testHeaders = process.env.NEXT_PRIVATE_TEST_HEADERS
+    const writePrerenderManifest = (routes = {}) => {
+      fs.mkdirSync(path.join(dir, '.next'), { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, '.next', 'prerender-manifest.json'),
+        JSON.stringify({ routes })
+      )
+    }
     beforeEach(() => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchyard-route-table-'))
       delete process.env.NEXT_PRIVATE_TEST_HEADERS
+      writePrerenderManifest()
     })
     afterEach(() => {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -128,6 +136,7 @@ describe('switchyard-route-table', () => {
     const collect = (overrides?: Partial<SwitchyardFsChecker>) =>
       collectSwitchyardRouteTable({
         dir,
+        dev: false,
         config,
         fsChecker: fsChecker(overrides),
       })
@@ -135,6 +144,22 @@ describe('switchyard-route-table', () => {
     it("builds the table from the router's routes", () => {
       expect(collect()).toMatchObject({
         goExact: { '/api/health': '/api/health/route' },
+      })
+    })
+
+    it('sends a prerendered Go route to Node', () => {
+      writePrerenderManifest({
+        '/version.txt': {
+          srcRoute: '/version.txt',
+          dataRoute: null,
+          initialRevalidateSeconds: false,
+        },
+      })
+      expect(
+        collect({ appFiles: new Set(['/api/health', '/version.txt']) })
+      ).toMatchObject({
+        goExact: { '/api/health': '/api/health/route' },
+        nodeExact: ['/version.txt'],
       })
     })
 

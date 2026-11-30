@@ -84,6 +84,27 @@ export function isRouteCacheOwner(
   )
 }
 
+/** A completed build-time Go response uses the same cache identity as a JS App Route. */
+export function isPrerenderedGoRoute(
+  pathname: string,
+  page: string,
+  prerender:
+    | Pick<
+        PrerenderManifestRoute,
+        'srcRoute' | 'dataRoute' | 'initialRevalidateSeconds'
+      >
+    | undefined
+): boolean {
+  return (
+    prerender?.initialRevalidateSeconds === false &&
+    isRouteCacheOwner(
+      pathname,
+      { kind: RouteKind.APP_ROUTE, sourceRoute: page },
+      prerender
+    )
+  )
+}
+
 /**
  * Response keys are opaque to cache handlers. Hash the source route into one
  * fixed-length directory, preserving App groups and slots without expanding

@@ -1343,29 +1343,33 @@ export async function handleBuildComplete({
             )
           : {}
 
+      const goPathnames = new Set(
+        Object.keys(appPathsManifest)
+          .filter((page) => appPathsManifest[page].endsWith('.native.json'))
+          .map(normalizeAppPath)
+      )
       // Decide which metadata prerenders can become static files once, so
       // omitting their runtime routes agrees with emitting their responses.
       const staticMetadataPrerenders = new Set(
         Object.keys(prerenderManifest.routes).filter(
           (pathname) =>
             isStaticMetadataFile(pathname) &&
+            !goPathnames.has(pathname) &&
             !hasRevalidation(prerenderManifest.routes[pathname])
         )
       )
 
       if (appPageKeys) {
-        // Adapter builds compile every Go route into one executable that the
-        // adapter invokes with the selected output id on each request, never by
-        // path. Every Go APP_ROUTE output shares its filePath,
-        // and its traced assets are merged so each output lists the same ones.
+        // Adapters select the handler by output ID. Merge traced assets for all
+        // routes backed by the same executable.
         const goRouteOutputs: AdapterOutput['APP_ROUTE'][] = []
-        let goRouteExecutable:
-          | {
-              filePath: string
-              assets: Record<string, string>
-              assetsHashes: Record<string, string>
-            }
-          | undefined
+        const goRouteExecutables = new Map<
+          string,
+          {
+            assets: Record<string, string>
+            assetsHashes: Record<string, string>
+          }
+        >()
         for (const page of orderAppPageKeysByEntry(appPageKeys)) {
           if (middlewareManifest.functions.hasOwnProperty(page)) {
             continue
@@ -1448,9 +1452,9 @@ export async function handleBuildComplete({
               )
             }
             const salt = config.outputHashSalt || ''
+            let goRouteExecutable = goRouteExecutables.get(executablePath)
             if (!goRouteExecutable) {
               goRouteExecutable = {
-                filePath: executablePath,
                 assets: {},
                 assetsHashes: {
                   // Like a Node trace's entryHash, expose the entrypoint content
@@ -1459,10 +1463,7 @@ export async function handleBuildComplete({
                     await hashFile(salt, executablePath),
                 },
               }
-            } else if (goRouteExecutable.filePath !== executablePath) {
-              throw new InvariantError(
-                `Go routes must share one executable, but ${page} uses ${executableRelativePath}`
-              )
+              goRouteExecutables.set(executablePath, goRouteExecutable)
             }
             const tracedAssets: Record<string, string> = {}
             const tracedHashes: Record<string, string> = {}
@@ -1571,12 +1572,9 @@ export async function handleBuildComplete({
           }
         }
         // Give each output its own copy of the complete shared asset list.
-        const sharedGoRoute = goRouteExecutable
-        if (sharedGoRoute) {
-          for (const output of goRouteOutputs) {
-            output.assets = { ...sharedGoRoute.assets }
-            output.assetsHashes = { ...sharedGoRoute.assetsHashes }
-          }
+        for (const output of goRouteOutputs) {
+          output.assets = { ...output.assets }
+          output.assetsHashes = { ...output.assetsHashes }
         }
       }
 
@@ -1836,6 +1834,7 @@ export async function handleBuildComplete({
 
         const srcRoute = prerenderManifest.routes[route].srcRoute || route
         const srcRouteInfo = prerenderManifest.dynamicRoutes[srcRoute]
+        const isGoRoute = goPathnames.has(srcRoute)
 
         const isAppPage =
           Boolean(appOutputMap[srcRoute]) || srcRoute === '/_not-found'
@@ -2010,7 +2009,9 @@ export async function handleBuildComplete({
                   initialHeaders: {
                     ...initialHeaders,
                     vary: varyHeader,
-                    'content-type': HTML_CONTENT_TYPE_HEADER,
+                    ...(!isGoRoute && {
+                      'content-type': HTML_CONTENT_TYPE_HEADER,
+                    }),
                     ...meta.headers,
                   },
                   initialExpiration,
@@ -2025,7 +2026,7 @@ export async function handleBuildComplete({
             allowHeader,
             renderingMode,
             bypassFor,
-            bypassToken: previewProps.previewModeId,
+            bypassToken: isGoRoute ? undefined : previewProps.previewModeId,
           },
         }
         // The primary output uses the HTML or Route Handler classification.

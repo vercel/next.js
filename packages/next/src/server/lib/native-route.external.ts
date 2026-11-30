@@ -11,8 +11,16 @@ import {
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
-import { proxyNativeRequest } from './native-route-proxy'
-import { prepareNativeRequestHeaders } from './native-headers'
+import {
+  NATIVE_ROUTE_HEADER,
+  nativeRouteHeaderValue,
+  proxyNativeRequest,
+} from './native-route-proxy'
+import {
+  distinctHeaders,
+  HOP_BY_HOP_HEADERS,
+  prepareNativeRequestHeaders,
+} from './native-headers'
 
 const noop = () => {}
 
@@ -371,7 +379,7 @@ export class NativeRouteManager {
     url: string
   ): Promise<void> {
     const { worker, route } = await this.getWorker(page, entry)
-    // Production builds compile every route.go into one executable. Its worker
+    // Production builds share an executable across routes. Its worker
     // serves the route that the compiler wrote into this route's descriptor.
     if (route === undefined) {
       throw new Error('Native route descriptor is missing its route')
@@ -385,6 +393,57 @@ export class NativeRouteManager {
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)
+    }
+  }
+
+  async prerender(
+    page: string,
+    entry: string,
+    path: string,
+    signal: AbortSignal
+  ) {
+    const { worker, route } = await this.getWorker(page, entry)
+    if (route === undefined) {
+      throw new Error('Native route descriptor is missing its route')
+    }
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const upstream = request({
+        hostname: '127.0.0.1',
+        port: worker.port,
+        agent: worker.agent,
+        method: 'GET',
+        path,
+        signal,
+        headers: {
+          [NATIVE_ROUTE_HEADER]: nativeRouteHeaderValue(route),
+          'x-next-internal-go-token': worker.token,
+        },
+      })
+      upstream.once('response', resolve)
+      upstream.once('error', reject)
+      upstream.end()
+    })
+    const chunks: Buffer[] = []
+    for await (const chunk of response) {
+      chunks.push(chunk)
+    }
+    const headers: Record<string, string | string[]> = Object.create(null)
+    const connectionHeaders = response.headers.connection
+      ?.toLowerCase()
+      .split(',')
+    for (const [name, values] of Object.entries(distinctHeaders(response))) {
+      if (
+        HOP_BY_HOP_HEADERS.has(name) ||
+        connectionHeaders?.some((value) => value.trim() === name)
+      )
+        continue
+      headers[name] =
+        name === 'set-cookie' || values.length > 1 ? values : values[0]
+    }
+    return {
+      body: Buffer.concat(chunks),
+      status: response.statusCode ?? 500,
+      headers,
     }
   }
 

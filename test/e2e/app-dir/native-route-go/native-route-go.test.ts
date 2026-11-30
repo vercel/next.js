@@ -1921,7 +1921,7 @@ describe('native route diagnostics', () => {
       }
     )
   })
-  it('rejects static export output', async () => {
+  it('rejects dynamic Go routes with static export output', async () => {
     await next.patchFile(
       'next.config.ts',
       (config) =>
@@ -1929,14 +1929,13 @@ describe('native route diagnostics', () => {
       async () => {
         const result = await next.runCommand(['build', '--turbopack'], {
           env: {
-            TURBOPACK_GO: '/missing-go-toolchain',
             IS_TURBOPACK_TEST: '1',
             IS_WEBPACK_TEST: '',
           },
         })
         expect(result.exitCode).not.toBe(0)
         expect(result.cliOutput).toContain(
-          '`route.go` and `proxy.go` do not support `output: "export"`'
+          'requires a Go runtime and cannot be used with `output: "export"`'
         )
       }
     )

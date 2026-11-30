@@ -870,6 +870,7 @@ async function writeStandaloneDirectory(
   middlewareConfig: FunctionsConfigManifest['functions'][string] | undefined,
   hasInstrumentationHook: boolean,
   staticPages: Set<string>,
+  prerenderManifest: PrerenderManifest,
   loadedEnvFiles: LoadedEnvFiles,
   appDir: string | undefined
 ) {
@@ -887,7 +888,8 @@ async function writeStandaloneDirectory(
         middlewareManifest,
         middlewareConfig,
         hasInstrumentationHook,
-        staticPages
+        staticPages,
+        prerenderManifest
       )
 
       for (const file of [
@@ -1550,6 +1552,12 @@ export default async function build(
         ) {
           instrumentationHookFilePath = rootPath
         }
+      }
+
+      if (config.output === 'export' && proxyFilePath?.endsWith('.go')) {
+        throw new Error(
+          '`proxy.go` requires a Go runtime and cannot be used with `output: "export"`'
+        )
       }
 
       if (middlewareFilePath) {
@@ -2347,7 +2355,6 @@ export default async function build(
       const buildManifest = await readManifest<BuildManifest>(buildManifestPath)
 
       const appPathRoutes: Record<string, string> = {}
-      const nativeAppPaths = new Set<string>()
       const nativeAppEntries = new Map<string, string>()
 
       if (appDir) {
@@ -2369,7 +2376,6 @@ export default async function build(
             config.experimental.goRoutes &&
             appPathsManifest[key].endsWith('.native.json')
           ) {
-            nativeAppPaths.add(key)
             nativeAppEntries.set(key, appPathsManifest[key])
           }
           const pathname = normalizeAppPath(key)
@@ -2670,6 +2676,15 @@ export default async function build(
                       pageFilePath
                     )
                   : undefined
+                if (
+                  config.output === 'export' &&
+                  goConfig &&
+                  !goConfig.prerender
+                ) {
+                  throw new Error(
+                    `Go Route Handler "${page}" requires a Go runtime and cannot be used with \`output: "export"\`. Only fixed paths with \`const Dynamic = "force-static"\` and a GET handler can be exported.`
+                  )
+                }
                 const maxDuration = goConfig
                   ? goConfig.maxDuration
                   : staticInfo?.maxDuration
@@ -2726,9 +2741,7 @@ export default async function build(
                             dir,
                             page,
                             originalAppPath,
-                            isNativeRoute: nativeAppPaths.has(
-                              originalAppPath || page
-                            ),
+                            nativeRouteConfig: goConfig,
                             distDir,
                             configFileName,
                             httpAgentOptions: config.httpAgentOptions,
@@ -3460,6 +3473,7 @@ export default async function build(
 
                   defaultMap[route.pathname] = {
                     page: originalAppPath,
+                    _nativeRoute: nativeAppEntries.get(originalAppPath),
                     _ssgPath: route.encodedPathname,
                     _fallbackRouteParams: route.fallbackRouteParams,
                     _notFoundParams: notFoundParams,
@@ -3874,7 +3888,9 @@ export default async function build(
                   ...classification,
                   _isEnsureStaticPage: isEnsureStaticPage || undefined,
                   experimentalPPR: isRoutePPREnabled,
-                  experimentalBypassFor: bypassFor,
+                  experimentalBypassFor: nativeAppEntries.has(originalAppPath)
+                    ? undefined
+                    : bypassFor,
                   initialRevalidateSeconds: cacheControl.revalidate,
                   initialExpireSeconds: cacheControl.expire,
                   srcRoute: page,
@@ -4921,6 +4937,7 @@ export default async function build(
               functionsConfigManifest.functions['/_middleware'],
               hasInstrumentationHook,
               staticPages,
+              prerenderManifest,
               loadedEnvFiles,
               appDir
             )

@@ -501,16 +501,6 @@ function assignDefaultsAndValidate(
     result.experimental.strictRouteMatching = false
   }
 
-  if (result.experimental.goRoutes) {
-    // Go handlers always execute dynamically, so they cannot be prerendered
-    // into static export files. Standalone output copies their executables.
-    if (result.output === 'export') {
-      throw new Error(
-        '`route.go` and `proxy.go` do not support `output: "export"`'
-      )
-    }
-  }
-
   // Normalize prefetchInlining: true | { maxSize?, maxBundleSize? } into a
   // resolved object with concrete defaults, so consumers don't have to
   // resolve the values themselves.

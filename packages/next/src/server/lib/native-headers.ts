@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'http'
 
-const HOP_BY_HOP_HEADERS = new Set([
+export const HOP_BY_HOP_HEADERS = new Set([
   'connection',
   'keep-alive',
   'proxy-authenticate',
