@@ -531,6 +531,8 @@ If the browser can reuse a server-generated value, [pass it as a prop](/docs/app
 | Browser-specific content can wait until hydration                 | Show a [server-rendered fallback](#rendering-client-specific-content)                                                                                                                                  |
 | UI subscribes to a changing browser value, such as network status | Use [`useSyncExternalStore` with a server snapshot](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering) so hydration starts with the value the server rendered |
 
+For a network status indicator, `getServerSnapshot` must return the same value on the server and during hydration. If the server rendered “Online”, hydrate with “Online” even if the browser is already offline. React then reads the live value from `getSnapshot` and updates the label to “Offline”. Rendering “Offline” during hydration instead creates a text mismatch, which can cause React to recreate the content inside the nearest Suspense boundary.
+
 ### Rendering client-specific content
 
 If a server-formatted date is useful on first paint, show it as the fallback for a [browser-only component](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser). Compute the label once on the server:
