@@ -295,7 +295,7 @@ import { getRun } from 'workflow/api'
 
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ runId: string }> }
+  { params }: RouteContext<'/api/runs/[runId]'>
 ) {
   const { runId } = await params
   const run = getRun(runId)

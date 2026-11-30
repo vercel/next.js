@@ -2,7 +2,7 @@ import { getRun } from "workflow/api";
 
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ runId: string }> },
+  { params }: RouteContext<"/api/runs/[runId]/stream">,
 ) {
   const { runId } = await params;
   const run = getRun(runId);
