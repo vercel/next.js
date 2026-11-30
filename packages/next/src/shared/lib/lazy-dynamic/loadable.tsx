@@ -60,8 +60,9 @@ function Loadable(options: LoadableOptions) {
       loadPromise = loaderPromise.then((mod) => {
         const converted = convertModule(mod)
         const component: unknown = converted.default
-        // Only render valid component types directly. Anything else keeps
-        // going through `React.lazy`, which reports the invalid element type.
+        // Only render functions and objects (e.g. `forwardRef`, `memo`, client
+        // references) directly. Anything else, such as `undefined`, keeps going
+        // through `React.lazy`, which reports it as an invalid element type.
         if (
           typeof component === 'function' ||
           (typeof component === 'object' && component !== null)
@@ -89,13 +90,14 @@ function Loadable(options: LoadableOptions) {
     // Fast Refresh keeps state across a re-created `dynamic()` component, and
     // the new component must use its own loader.
     // eslint-disable-next-line react-hooks/rules-of-hooks -- `typeof window` never changes in a given environment, so the hook order is stable.
-    const [pinned] = useState(() => ({
+    const [pinned, setPinned] = useState(() => ({
       lazy: Lazy,
       component: loadedComponent ?? Lazy,
     }))
     if (pinned.lazy !== Lazy) {
-      pinned.lazy = Lazy
-      pinned.component = loadedComponent ?? Lazy
+      const repinned = { lazy: Lazy, component: loadedComponent ?? Lazy }
+      setPinned(repinned)
+      return repinned.component
     }
     return pinned.component
   }
