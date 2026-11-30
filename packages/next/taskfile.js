@@ -2215,6 +2215,13 @@ export async function ncc_opentelemetry_api(task, opts) {
     )
     .ncc({ packageName: '@opentelemetry/api', externals })
     .target('src/compiled/@opentelemetry/api')
+  const packageJsonPath = join(
+    __dirname,
+    'src/compiled/@opentelemetry/api/package.json'
+  )
+  const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf8'))
+  packageJson.types = '../../../../types/otel-api.d.ts'
+  await fs.writeFile(packageJsonPath, JSON.stringify(packageJson))
 }
 
 externals['http-proxy-agent'] = 'next/dist/compiled/http-proxy-agent'
