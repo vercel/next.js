@@ -103,8 +103,9 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::dirname_emit_concat("dirname-emit-concat")]
 #[case::dirname_len("dirname-len")]
 #[case::dot_dot("dot-dot")]
-// The package reads `.env` with `fs.readFileSync(path.resolve(process.cwd(), '.env'))`, and that
-// file is missing from the trace (nft resolves it against the case directory as `processCwd`).
+// The package reads `.env` with `fs.readFileSync(path.resolve(process.cwd(), '.env'))`. Turbopack
+// intentionally doesn't resolve `process.cwd()` in files inside `node_modules`
+// (`allow_project_root_tracing`), so packages can't trace the whole project. nft does resolve it.
 // #[case::env_file_from_pkg("env-file-from-pkg")]
 #[case::esm_dynamic_import("esm-dynamic-import")]
 #[case::esm_export_wildcard("esm-export-wildcard")]
