@@ -1357,7 +1357,7 @@ export async function setupUpgradeCI({
               ([, option]) =>
                 `    - ${option.label} (agent: ${option.agent}, auth: ${option.credential})`
             ),
-          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential.`,
+          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential, so also update the secret described in the setup pull request description.`,
           '',
           '  Add these secrets yourself on GitHub or in your own terminal.',
           '  Never paste their values into a coding agent.',
