@@ -18,8 +18,9 @@ const projectSource =
 const outsideProject = /node_modules\/|(?:^|[\s"'])\/tmp\//
 const searchTools = new Set(['grep', 'glob'])
 const shellSearch = /\b(?:find|grep|rg)\b/
-const shellRead = /\b(?:cat|head|less|sed|tail)\b/
-const shellSearchOrReadLead = /^\s*(?:find|grep|rg|cat|head|less|sed|tail)\b/
+const shellRead = /\b(?:awk|cat|head|less|nl|sed|tail)\b/
+const shellSearchOrReadLead =
+  /^\s*(?:find|grep|rg|awk|cat|head|less|nl|sed|tail)\b/
 // `ps aux | grep next` filters another command's output instead of reading files.
 const pipedStage = /(?<!\|)\|(?!\|)[^;&|]*/g
 // Exclusion flags name dependencies without searching them.
@@ -33,6 +34,9 @@ function classify({ name, originalName, args = {} }) {
     name === 'unknown' &&
     requestInsightsTool.test(`${originalName ?? ''} ${JSON.stringify(args)}`)
   ) {
+    return { kind: 'request-insights' }
+  }
+  if (name === 'web_fetch' && requestInsightsCommand.test(args.url ?? '')) {
     return { kind: 'request-insights' }
   }
   // Searching for or reading about the CLI isn't running it, even after `cd`.

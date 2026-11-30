@@ -134,7 +134,9 @@ it.each([
   "find . -name '*.tsx' -not -path './node_modules/*'",
   'grep -rn generateMetadata app lib --exclude-dir=node_modules/',
   'rg -n generateMetadata',
-])('counts a project search before the CLI: %s', (command) => {
+  'nl -ba app/reports/page.tsx',
+  "awk 'NR == 1' app/reports/page.tsx",
+])('counts project inspection before the CLI: %s', (command) => {
   expect(
     collect([
       toolCall('shell', { command }),
@@ -179,6 +181,11 @@ it.each([
   [
     'shell',
     { command: 'curl -s localhost:3000/_next/development/request-insights' },
+    undefined,
+  ],
+  [
+    'web_fetch',
+    { url: 'http://localhost:3000/_next/development/request-insights' },
     undefined,
   ],
   // agent-eval names MCP tools `unknown`; each agent keeps the real name
