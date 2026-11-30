@@ -779,7 +779,9 @@ requestInsights
 requestInsights.addHelpText(
   'after',
   `
-Guide: node_modules/next/dist/docs/01-app/02-guides/request-insights.md`
+Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+List requests: next experimental-request-insights list
+Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
 )
 
 requestInsights
