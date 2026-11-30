@@ -19,8 +19,8 @@ use turbopack_go::{
     GoBuildContext, GoBuildOptions, GoBuildOutcome, GoBuildSession, GoBundleResult, GoDeclarations,
     GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions,
     GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
-    go_bundle_with_generated_files, go_declarations, go_package_bundle_from_sources, go_source_set,
-    read_with_validated_inputs,
+    go_bundle_with_generated_files, go_declarations, go_package_bundle_from_sources,
+    go_packages_bundle_from_sources, go_source_set, read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -1168,11 +1168,14 @@ impl Drop for CancelOnDrop {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn edits_during_discovery_and_compilation_retry_before_publication() -> Result<()> {
-    use std::time::{Duration, Instant};
-    let tool = std::env::var("TURBOPACK_GO").unwrap_or_else(|_| "go".into());
-    let host = GoBuildContext::host(Path::new(&tool), None, "").await?;
+fn controlled_go_sidecar(wrapper: &Path, name: &str) -> PathBuf {
+    let mut path = wrapper.as_os_str().to_owned();
+    path.push(format!(".{name}"));
+    path.into()
+}
+
+/// Build the same compiler barrier for the single- and multi-package race tests.
+async fn controlled_go(host: &GoBuildContext) -> Result<(tempfile::TempDir, PathBuf)> {
     let tools = tempfile::tempdir()?;
     let wrapper = tools
         .path()
@@ -1198,13 +1201,16 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    std::fs::write(
-        tools.path().join(format!(
-            "controlled-go{}.go-path",
-            std::env::consts::EXE_SUFFIX
-        )),
-        host.go.as_str(),
-    )?;
+    std::fs::write(controlled_go_sidecar(&wrapper, "go-path"), host.go.as_str())?;
+    Ok((tools, wrapper))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_during_discovery_and_compilation_retry_before_publication() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let tool = std::env::var("TURBOPACK_GO").unwrap_or_else(|_| "go".into());
+    let host = GoBuildContext::host(Path::new(&tool), None, "").await?;
+    let (_tools, wrapper) = controlled_go(&host).await?;
     let changes = [
         RaceChange::Body,
         RaceChange::Graph,
@@ -1226,10 +1232,7 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
             std::fs::write(root.join("stall"), "")?;
             std::fs::write(root.join("action"), action)?;
             std::fs::write(
-                tools.path().join(format!(
-                    "controlled-go{}.control-path",
-                    std::env::consts::EXE_SUFFIX
-                )),
+                controlled_go_sidecar(&wrapper, "control-path"),
                 root.to_str().unwrap(),
             )?;
             session.go_context.go = wrapper.to_string_lossy().into_owned().into();
@@ -2400,4 +2403,545 @@ fn framework_filesystem(path: RcStr) -> Vc<DiskFileSystem> {
         DiskWatcherConfig::default(),
         DiskFileSystemMap::empty(),
     )
+}
+
+#[turbo_tasks::function(operation, root)]
+fn selected_packages_bundle(
+    packages: BTreeMap<RcStr, ResolvedVc<GoSourceSet>>,
+    options: GoBuildOptions,
+    entrypoint: RcStr,
+    generated: BTreeMap<RcStr, RcStr>,
+) -> Vc<GoBundleResult> {
+    go_packages_bundle_from_sources(
+        packages,
+        GoBuildSession::persistent("source-set-test".into(), options),
+        entrypoint,
+        generated,
+    )
+}
+
+/// Directory of the generated `main` package in multi-package tests.
+const MAIN: &str = "_next_go/main";
+
+/// Read one attempt against the current source sets.
+async fn read_package_build(
+    root: &FileSystemPath,
+    options: &GoBuildOptions,
+    directories: &[(RcStr, RcStr)],
+    entrypoint: &RcStr,
+    generated: &BTreeMap<RcStr, RcStr>,
+) -> Result<turbo_tasks::ReadRef<GoBundleResult>> {
+    let mut packages = BTreeMap::new();
+    for (alias, directory) in directories {
+        let sources = selected_sources(
+            root.clone(),
+            root.join(directory)?,
+            GoSourceSelection::Directory,
+            options.clone(),
+        )
+        .resolve()
+        .strongly_consistent()
+        .await?;
+        packages.insert(alias.clone(), sources);
+    }
+    selected_packages_bundle(
+        packages,
+        options.clone(),
+        entrypoint.clone(),
+        generated.clone(),
+    )
+    .read_strongly_consistent()
+    .await
+}
+
+/// Select every directory and compile them as packages of one executable, keyed by alias.
+async fn build_packages(
+    session: &Session,
+    directories: &[(&str, &str)],
+    entrypoint: &str,
+    generated: &BTreeMap<RcStr, RcStr>,
+) -> Result<turbo_tasks::ReadRef<GoBundleResult>> {
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    let options = session.go_context.options.clone();
+    let directories: Vec<_> = directories
+        .iter()
+        .map(|(alias, directory)| (RcStr::from(*alias), RcStr::from(*directory)))
+        .collect();
+    let generated = generated.clone();
+    let entrypoint = RcStr::from(entrypoint);
+    session
+        .tt
+        .run_once(async move {
+            read_with_validated_inputs(
+                || read_package_build(&root, &options, &directories, &entrypoint, &generated),
+                |value| Some(&**value),
+            )
+            .await
+        })
+        .await
+}
+
+async fn run_package_bundle(
+    session: &Session,
+    result: turbo_tasks::ReadRef<GoBundleResult>,
+) -> Result<String> {
+    let bytes = session
+        .tt
+        .run_once(async move {
+            let GoBuildOutcome::Success(file) = &result.outcome else {
+                anyhow::bail!("unexpected result: {:?}", result.outcome);
+            };
+            let file = file.await?;
+            let FileContent::Content(file) = &*file else {
+                anyhow::bail!("missing executable");
+            };
+            let mut bytes = vec![];
+            file.read().read_to_end(&mut bytes)?;
+            anyhow::Ok(bytes)
+        })
+        .await?;
+    session.run_bytes(bytes).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multi_package_build_retries_when_one_source_set_changes() -> Result<()> {
+    use std::time::Duration;
+
+    let mut session = Session::new().await?;
+    let directories = [
+        ("_next_go/first", "app/first"),
+        ("_next_go/second", "app/second"),
+    ];
+    session
+        .write(
+            "app/first/route.go",
+            "package route\nfunc Name() string { return \"first\" }\n",
+        )
+        .await?;
+    session
+        .write(
+            "app/second/route.go",
+            "package route\nfunc Name() string { return \"second\" }\n",
+        )
+        .await?;
+    // Go ignores files whose names start with an underscore. Only the second source set
+    // observes these bytes, so compiler input validation alone cannot catch this edit.
+    let analysis_input = "app/second/_analysis.go";
+    session
+        .write(analysis_input, "package route\nconst Version = 1\n")
+        .await?;
+    let generated = BTreeMap::from([(
+        rcstr!("_next_go/main/main.go"),
+        rcstr!(
+            "package main\nimport (\n \"fmt\"\n first \
+             \"example.com/native-fixture/_next_go/first\"\n second \
+             \"example.com/native-fixture/_next_go/second\"\n)\nfunc main() { \
+             fmt.Print(first.Name(), \":\", second.Name()) }\n"
+        ),
+    )]);
+    let (_tools, wrapper) = controlled_go(&session.go_context).await?;
+    let control = session.temp.path();
+    std::fs::write(
+        controlled_go_sidecar(&wrapper, "control-path"),
+        control.to_str().unwrap(),
+    )?;
+    std::fs::write(control.join("stall"), "")?;
+    session.go_context.go = wrapper.to_string_lossy().into_owned().into();
+
+    let build =
+        session.tt.run_once({
+            let root = FileSystemPath {
+                fs: ResolvedVc::upcast(session.fs),
+                path: rcstr!(""),
+            };
+            let options = session.go_context.options.clone();
+            let generated = generated.clone();
+            let directories =
+                directories.map(|(alias, directory)| (alias.into(), directory.into()));
+            async move {
+                read_package_build(&root, &options, &directories, &MAIN.into(), &generated).await
+            }
+        });
+    let edit = async {
+        // The wrapper holds the first successful go build before Turbopack can publish it.
+        while !control.join("ready").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Bypass Session::write so the result must detect the change without invalidation.
+        std::fs::write(
+            session.project.join(analysis_input),
+            "package route\nconst Version = 200\n",
+        )?;
+        std::fs::write(control.join("resume"), "")?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::try_join!(build, edit)
+    })
+    .await
+    .context("waiting for the multi-package build and concurrent edit")??;
+    assert!(
+        matches!(result.outcome, GoBuildOutcome::Retry),
+        "{:?}",
+        result.outcome
+    );
+
+    let fresh = build_packages(&session, &directories, MAIN, &generated).await?;
+    assert_eq!(run_package_bundle(&session, fresh).await?, "first:second");
+
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn generated_entry_imports_several_source_directories_as_packages() -> Result<()> {
+    let session = Session::new().await?;
+    // The dynamic route directories cannot be imported as-is. All three packages use the same
+    // name and declare the same identifiers, but each directory stays a separate package.
+    let id = "app/(group)/[id]";
+    let slug = "app/[...slug]";
+    let fixed = "app/fixed";
+    session
+        .write(
+            &format!("{id}/route.go"),
+            "package route\n\nimport \
+             (\n\t\"embed\"\n\n\t\"example.com/native-fixture/internal/message\"\n)\n\n//go:embed \
+             assets/*\nvar assets embed.FS\n\nfunc Name() string {\n\tasset, _ := \
+             assets.ReadFile(\"assets/message.txt\")\n\treturn \"id:\" + string(asset) + \":\" + \
+             message.Text()\n}\n",
+        )
+        .await?;
+    session
+        .write(&format!("{id}/assets/message.txt"), "asset-v1")
+        .await?;
+    session
+        .write(
+            &format!("{slug}/route.go"),
+            "package route\n\nfunc Name() string { return \"slug:\" + sibling() }\n",
+        )
+        .await?;
+    session
+        .write(
+            &format!("{slug}/sibling.go"),
+            "package route\n\nfunc sibling() string { return \"sibling-v1\" }\n",
+        )
+        .await?;
+    session
+        .write(
+            &format!("{fixed}/route.go"),
+            "package route\n\nfunc Name() string { return \"fixed\" }\n",
+        )
+        .await?;
+    let directories = [
+        ("_next_go/route_id", id),
+        ("_next_go/route_slug", slug),
+        ("_next_go/route_fixed", fixed),
+    ];
+    // Call each package by ID so this fixture exercises linking and input tracking.
+    let mut generated = BTreeMap::from([(
+        rcstr!("_next_go/main/main.go"),
+        rcstr!(
+            r#"package main
+
+import (
+	"fmt"
+	"strings"
+
+	fixed "example.com/native-fixture/_next_go/route_fixed"
+	id "example.com/native-fixture/_next_go/route_id"
+	slug "example.com/native-fixture/_next_go/route_slug"
+)
+
+func main() {
+	routes := map[string]func() string{
+		"/fixed": fixed.Run,
+		"/[id]": id.Run,
+		"/[...slug]": slug.Run,
+	}
+	var out []string
+	for _, id := range []string{"/fixed", "/[id]", "/[...slug]"} {
+		out = append(out, id+"="+routes[id]())
+	}
+	fmt.Print(strings.Join(out, " "))
+}
+"#
+        ),
+    )]);
+    for (alias, _) in directories {
+        generated.insert(
+            format!("{alias}/zz_generated.go").into(),
+            rcstr!("package route\n\nfunc Run() string { return Name() }\n"),
+        );
+    }
+    let first = build_packages(&session, &directories, MAIN, &generated).await?;
+    let builds = session.counts().1;
+    assert_eq!(
+        run_package_bundle(&session, first).await?,
+        "/fixed=fixed /[id]=id:asset-v1:helper-v1 /[...slug]=slug:sibling-v1"
+    );
+    assert!(
+        !session.project.join("_next_go").exists(),
+        "virtual package directories must not be written to the project"
+    );
+    // One build compiles every package, and an unchanged request reuses it.
+    build_packages(&session, &directories, MAIN, &generated).await?;
+    assert_eq!(session.counts().1, builds);
+    // Sources and embedded files of every directory remain compiler inputs.
+    session
+        .write(
+            &format!("{slug}/sibling.go"),
+            "package route\n\nfunc sibling() string { return \"sibling-v2\" }\n",
+        )
+        .await?;
+    assert!(
+        run_package_bundle(
+            &session,
+            build_packages(&session, &directories, MAIN, &generated).await?
+        )
+        .await?
+        .contains("/[...slug]=slug:sibling-v2")
+    );
+    session
+        .write(&format!("{id}/assets/message.txt"), "asset-v2")
+        .await?;
+    assert!(
+        run_package_bundle(
+            &session,
+            build_packages(&session, &directories, MAIN, &generated).await?
+        )
+        .await?
+        .contains("/[id]=id:asset-v2:helper-v1")
+    );
+    session
+        .replace("internal/message/message.go", "helper-v1", "helper-v2")
+        .await?;
+    assert!(
+        run_package_bundle(
+            &session,
+            build_packages(&session, &directories, MAIN, &generated).await?
+        )
+        .await?
+        .contains("/[id]=id:asset-v2:helper-v2")
+    );
+    // Diagnostics name the failing source file, not a virtual package directory.
+    session
+        .write(
+            &format!("{slug}/sibling.go"),
+            "package route\n\nfunc sibling() string { return missing() }\n",
+        )
+        .await?;
+    let result = build_packages(&session, &directories, MAIN, &generated).await?;
+    let GoBuildOutcome::Failed(message) = &result.outcome else {
+        anyhow::bail!("unexpected result: {:?}", result.outcome);
+    };
+    let expected = session.project.join(slug).join("sibling.go:3");
+    assert!(
+        message.contains(expected.to_str().unwrap()) && !message.contains("_next_go"),
+        "{message}"
+    );
+    assert!(!message.contains("[id]"), "{message}");
+    session
+        .write(
+            &format!("{slug}/sibling.go"),
+            "package route\n\nfunc sibling() string { return \"sibling-v3\" }\n",
+        )
+        .await?;
+    assert!(
+        run_package_bundle(
+            &session,
+            build_packages(&session, &directories, MAIN, &generated).await?
+        )
+        .await?
+        .contains("/[...slug]=slug:sibling-v3")
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packages_without_go_mod_share_a_generated_module_and_reject_mixed_modules() -> Result<()> {
+    let session = Session::new().await?;
+    std::fs::remove_file(session.project.join("go.mod"))?;
+    let id = "app/a/[id]";
+    let slug = "app/b/[...slug]";
+    session
+        .write(
+            &format!("{id}/route.go"),
+            "package route\n\nfunc Name() string { return \"id\" }\n",
+        )
+        .await?;
+    session
+        .write(
+            &format!("{slug}/route.go"),
+            "package route\n\nfunc Name() string { return \"slug\" }\n",
+        )
+        .await?;
+    let directories = [("_next_go/route_id", id), ("_next_go/route_slug", slug)];
+    // Aliases and the generated go.mod are relative to the directories' common ancestor.
+    let generated = BTreeMap::from([
+        (
+            rcstr!("go.mod"),
+            rcstr!("module next-go-route\n\ngo 1.24\n"),
+        ),
+        (
+            rcstr!("_next_go/main/main.go"),
+            rcstr!(
+                "package main\n\nimport (\n\t\"fmt\"\n\n\tid \
+                 \"next-go-route/_next_go/route_id\"\n\tslug \
+                 \"next-go-route/_next_go/route_slug\"\n)\n\nfunc main() { fmt.Print(id.Name() + \
+                 \",\" + slug.Name()) }\n"
+            ),
+        ),
+    ]);
+    let result = build_packages(&session, &directories, MAIN, &generated).await?;
+    assert_eq!(run_package_bundle(&session, result).await?, "id,slug");
+    assert!(!session.project.join("app/go.mod").exists());
+    assert!(!session.project.join("app/_next_go").exists());
+    // Go builds one main module, so a directory with its own module cannot join the others.
+    session
+        .write(
+            &format!("{slug}/go.mod"),
+            "module example.com/nested\n\ngo 1.24\n",
+        )
+        .await?;
+    let error = build_packages(&session, &directories, MAIN, &generated)
+        .await
+        .err()
+        .context("packages from different modules unexpectedly compiled")?;
+    assert!(
+        format!("{error:#}").contains("must belong to one Go module"),
+        "{error:#}"
+    );
+    session.stop().await;
+    Ok(())
+}
+
+/// A generated package that re-exports `Name` from `import`, like the shims Next.js generates
+/// so its entrypoint can reach route packages hidden by `internal` visibility.
+fn generated_shim(import: &str) -> RcStr {
+    format!(
+        "package shim\n\nimport next {import:?}\n\nfunc Name() string {{ return next.Name() }}\n"
+    )
+    .into()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn internal_route_packages_are_imported_through_generated_packages() -> Result<()> {
+    let session = Session::new().await?;
+    // `app/internal/greeting` is only visible below `app`.
+    session
+        .write(
+            "app/internal/greeting/greeting.go",
+            "package greeting\n\nfunc Text() string { return \"greeting\" }\n",
+        )
+        .await?;
+    let route = |name: &str| {
+        format!(
+            "package route\n\nimport \"example.com/native-fixture/app/internal/greeting\"\n\nfunc \
+             Name() string {{ return \"{name}:\" + greeting.Text() }}\n"
+        )
+    };
+    // A normal route, a route below one `internal` element and one below two of them.
+    let id = "app/(group)/[id]";
+    let health = "app/internal/health";
+    let leaf = "app/internal/deep/internal/leaf";
+    session
+        .write(&format!("{id}/route.go"), &route("id"))
+        .await?;
+    session
+        .write(&format!("{health}/route.go"), &route("health"))
+        .await?;
+    session
+        .write(&format!("{leaf}/route.go"), &route("leaf"))
+        .await?;
+    // Aliases stay below every `x` whose `x/internal/...` packages the routes import.
+    let directories = [
+        ("app/_next_go_route_id", id),
+        ("app/internal/health/_next_go_route_health", health),
+        ("app/internal/deep/internal/leaf/_next_go_route_leaf", leaf),
+    ];
+    let module = "example.com/native-fixture";
+    let main = |health: &str, leaf: &str| -> RcStr {
+        format!(
+            "package main\n\nimport (\n\t\"fmt\"\n\n\tid {:?}\n\thealth {:?}\n\tleaf \
+             {:?}\n)\n\nfunc main() {{ fmt.Print(id.Name() + \",\" + health.Name() + \",\" + \
+             leaf.Name()) }}\n",
+            format!("{module}/app/_next_go_route_id"),
+            format!("{module}/{health}"),
+            format!("{module}/{leaf}"),
+        )
+        .into()
+    };
+    // Outside `app`, the entrypoint cannot import the internal route packages directly.
+    let direct = BTreeMap::from([(
+        rcstr!("_next_go_main_routes/main.go"),
+        main(
+            "app/internal/health/_next_go_route_health",
+            "app/internal/deep/internal/leaf/_next_go_route_leaf",
+        ),
+    )]);
+    let result = build_packages(&session, &directories, "_next_go_main_routes", &direct).await?;
+    let GoBuildOutcome::Failed(message) = &result.outcome else {
+        anyhow::bail!("unexpected result: {:?}", result.outcome);
+    };
+    assert!(message.contains("use of internal package"), "{message}");
+    // A generated package beside each `internal` element re-exports the package below it, from
+    // the deepest element to the shallowest. The entrypoint imports the outermost one.
+    let shimmed = BTreeMap::from([
+        (
+            rcstr!("_next_go_main_routes/main.go"),
+            main("app/_next_go_shim_health", "app/_next_go_shim_leaf_outer"),
+        ),
+        (
+            rcstr!("app/_next_go_shim_health/shim.go"),
+            generated_shim(&format!(
+                "{module}/app/internal/health/_next_go_route_health"
+            )),
+        ),
+        (
+            rcstr!("app/internal/deep/_next_go_shim_leaf_inner/shim.go"),
+            generated_shim(&format!(
+                "{module}/app/internal/deep/internal/leaf/_next_go_route_leaf"
+            )),
+        ),
+        (
+            rcstr!("app/_next_go_shim_leaf_outer/shim.go"),
+            generated_shim(&format!(
+                "{module}/app/internal/deep/_next_go_shim_leaf_inner"
+            )),
+        ),
+    ]);
+    let result = build_packages(&session, &directories, "_next_go_main_routes", &shimmed).await?;
+    assert_eq!(
+        run_package_bundle(&session, result).await?,
+        "id:greeting,health:greeting,leaf:greeting"
+    );
+    for directory in ["app", "app/internal", "app/internal/deep", ""] {
+        assert!(
+            std::fs::read_dir(session.project.join(directory))?.all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("_next_go")),
+            "generated packages must not be written to {directory}"
+        );
+    }
+    // Shared `internal` packages stay compiler inputs of every route.
+    session
+        .replace(
+            "app/internal/greeting/greeting.go",
+            "\"greeting\"",
+            "\"hello\"",
+        )
+        .await?;
+    let result = build_packages(&session, &directories, "_next_go_main_routes", &shimmed).await?;
+    assert_eq!(
+        run_package_bundle(&session, result).await?,
+        "id:hello,health:hello,leaf:hello"
+    );
+    session.stop().await;
+    Ok(())
 }
