@@ -2945,7 +2945,10 @@ pub mod tests {
                 }],
                 vec![],
             )),
-            ModuleGraphOptions::default(),
+            ModuleGraphOptions {
+                collecting_mode: GraphCollectingMode::CompleteGraph,
+                ..Default::default()
+            },
         )
         .connect()
         .to_resolved()
@@ -4293,7 +4296,10 @@ pub mod tests {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    ModuleGraphOptions::default(),
+                    ModuleGraphOptions {
+                        collecting_mode: GraphCollectingMode::CompleteGraph,
+                        ..Default::default()
+                    },
                 );
                 let module_graph = ModuleGraph::from_graphs(
                     vec![
@@ -4305,7 +4311,10 @@ pub mod tests {
                             }])
                             .resolved_cell(),
                             VisitedModules::from_graph(parent_graph),
-                            ModuleGraphOptions::default(),
+                            ModuleGraphOptions {
+                                collecting_mode: GraphCollectingMode::CompleteGraph,
+                                ..Default::default()
+                            },
                         ),
                     ],
                     None,
@@ -4742,7 +4751,10 @@ pub mod tests {
         ];
         let graph = SingleModuleGraph::new_with_entries(
             GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
-            ModuleGraphOptions::default(),
+            ModuleGraphOptions {
+                collecting_mode: GraphCollectingMode::CompleteGraph,
+                ..Default::default()
+            },
         );
         let module_to_name = graph
             .connect()
