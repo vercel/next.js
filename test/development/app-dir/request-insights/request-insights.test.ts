@@ -1949,13 +1949,14 @@ describe('request insights', () => {
   })
 
   it('resolves a request ID shared with its Instant Insights entry', async () => {
-    const request = createRequest(1)
+    const request = { ...createRequest(1), durationMs: 100 }
     const instantInsights = {
-      ...createRequest(1),
+      ...request,
       kind: 'instant-insights',
       route: '/instant',
     } satisfies RequestInsight
-    const body = { requests: [instantInsights, request] }
+    const concurrentRequest = { ...createRequest(2), durationMs: 50 }
+    const body = { requests: [instantInsights, request, concurrentRequest] }
 
     const byPrefix = await runWithResponse(body, ['get', 'request-1', '--json'])
     expect(byPrefix.result.code).toBe(0)
@@ -1971,6 +1972,12 @@ describe('request insights', () => {
     expect(JSON.parse(byKind.result.stdout)).toEqual({
       request: instantInsights,
     })
+
+    const text = await runWithResponse(body, ['get', 'request-1'])
+    expect(text.result.code).toBe(0)
+    expect(text.result.stdout).toContain('Overlapping requests:')
+    expect(text.result.stdout).toContain('request-2 /route-2')
+    expect(text.result.stdout).not.toContain('/instant')
   })
 
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(

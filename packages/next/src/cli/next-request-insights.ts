@@ -495,7 +495,7 @@ function getOverlappingRequests(
 ): Array<{ request: RequestInsight; durationMs: number }> {
   const requestEnd = request.startTime + (request.durationMs ?? 0)
   return requests
-    .filter((candidate) => candidate !== request)
+    .filter((candidate) => candidate.requestId !== request.requestId)
     .map((candidate) => {
       const candidateEnd = candidate.startTime + (candidate.durationMs ?? 0)
       return {
