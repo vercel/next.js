@@ -189,17 +189,23 @@ function convertBody(parse, body, router) {
   const start = (node) => node.position.start.offset
   const end = (node) => node.position.end.offset
   const lineStart = (offset) => body.lastIndexOf('\n', offset - 1) + 1
-  // From the start of the node's line, when only indentation comes before it.
-  const fromLine = (node) => {
+  const fromLine = (node, prefix = /^[ \t]*$/) => {
     const at = lineStart(start(node))
-    return /^[ \t]*$/.test(body.slice(at, start(node))) ? at : start(node)
+    return prefix.test(body.slice(at, start(node))) ? at : start(node)
   }
+  // When a whole line disappears its quote markers go with it. A replacement
+  // on that line, such as an image, keeps the markers around its new text.
+  const wrapperPrefix = /^[ \t>]*$/
+  const afterNewline = (at) =>
+    at + (body.startsWith('\r\n', at) ? 2 : body[at] === '\n' ? 1 : 0)
 
   /** Remove a block and the blank line after it. */
   const removeFlow = (node) => {
-    let to = end(node)
-    for (let taken = 0; taken < 2 && body[to] === '\n'; taken++) to++
-    edits.push({ start: fromLine(node), end: to, text: '' })
+    const from = fromLine(node, wrapperPrefix)
+    let to = afterNewline(end(node))
+    // A blank line ends a blockquote. Keep it so the next paragraph stays out.
+    if (!body.slice(from, start(node)).includes('>')) to = afterNewline(to)
+    edits.push({ start: from, end: to, text: '' })
   }
   /** Remove something inside a sentence, without leaving a doubled space or one before punctuation. */
   const removeText = (node) => {
@@ -228,16 +234,17 @@ function convertBody(parse, body, router) {
       // The opening tag's lines, up to the line the content starts on.
       const contentLine = lineStart(first)
       edits.push({
-        start: fromLine(node),
+        start:
+          contentLine > start(node)
+            ? fromLine(node, wrapperPrefix)
+            : fromLine(node),
         end: contentLine > start(node) ? contentLine : first,
         text: '',
       })
       // From the end of the content's last line through the closing tag's line.
-      let to = end(node)
-      if (body[to] === '\n') to++
       edits.push({
-        start: body[last] === '\n' ? last + 1 : last,
-        end: to,
+        start: afterNewline(last),
+        end: afterNewline(end(node)),
         text: '',
       })
     } else {

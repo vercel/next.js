@@ -135,6 +135,37 @@ describe('bundled docs as Markdown', () => {
     )
   })
 
+  it.each(['> ', '> > '])(
+    'preserves the quote depth of router-specific blocks with prefix %j',
+    (quote) => {
+      const source = [
+        quote + 'Shared note.',
+        quote + '<AppOnly>',
+        quote + 'Use the App Router.',
+        quote + '</AppOnly>',
+        quote + '<PagesOnly>',
+        quote + 'Use the Pages Router.',
+        quote + '</PagesOnly>',
+        '',
+        'Outside the quote.',
+      ].join('\n')
+
+      for (const [path, label] of [
+        ['01-app', 'App'],
+        ['02-pages', 'Pages'],
+      ]) {
+        expect(toMarkdown(source, { relativePath: path + '/guide.mdx' })).toBe(
+          [
+            quote + 'Shared note.',
+            quote + `Use the ${label} Router.`,
+            '',
+            'Outside the quote.',
+          ].join('\n')
+        )
+      }
+    }
+  )
+
   it('handles the shapes that defeat pattern matching', () => {
     const source = [
       '<PagesOnly>',
