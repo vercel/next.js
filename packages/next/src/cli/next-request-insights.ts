@@ -43,9 +43,14 @@ export type GetRequestInsightOptions = DevServerOptions & {
 
 export async function listRequestInsights(
   options: ListRequestInsightsOptions,
-  directory?: string
+  directory?: string,
+  rawJson = false
 ) {
   const snapshot = await loadSnapshot(options, directory)
+  if (rawJson && options.json) {
+    console.log(JSON.stringify(snapshot, null, 2))
+    return
+  }
   const { route } = options
   const requests = route
     ? snapshot.requests.filter((request) => matchesRoute(request, route))
@@ -166,6 +171,7 @@ function summarizeListRequest(
   request: RequestInsight
 ): RequestInsightListEntry {
   const summary = summarizeRequestInsight(request)
+  // Keep list JSON small; get --json returns the full request.
   return {
     requestId: summary.requestId,
     kind: getRequestInsightKind(summary),
@@ -348,17 +354,8 @@ function resolveRequestId(requestIds: string[], id: string): string {
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {
   const projectDir = getProjectDir(directory)
-  const defaultLockfilePath = path.join(projectDir, '.next', 'dev', 'lock')
-  const defaultServerUrl = readDevServerUrl(defaultLockfilePath)
-  if (defaultServerUrl) return defaultServerUrl
-
-  let lockfilePath = defaultLockfilePath
-  try {
-    const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
-    lockfilePath = path.join(projectDir, config.distDir, 'lock')
-  } catch {
-    // Discovery must not fail because application config has side effects.
-  }
+  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
+  const lockfilePath = path.join(projectDir, config.distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {
@@ -380,7 +377,7 @@ function readDevServerUrl(lockfilePath: string): URL | undefined {
   const serverInfo = lockfileContent
     ? parseDevServerInfo(lockfileContent)
     : undefined
-  // POSIX leaves the lockfile behind when the server doesn't exit cleanly.
+  // A crashed server can leave a readable file after the OS releases its lock.
   return serverInfo &&
     typeof serverInfo.appUrl === 'string' &&
     isProcessAlive(serverInfo.pid)

@@ -148,7 +148,7 @@ describe('request insights', () => {
     await next.patchFile(
       '.next/dev/lock',
       JSON.stringify({
-        pid: 999999,
+        pid: process.pid,
         port: 1,
         hostname: 'localhost',
         appUrl: 'http://localhost:1',
@@ -1865,6 +1865,14 @@ describe('request insights', () => {
       route: '/rewritten/[slug]',
       url: '/products/blue?query=redacted',
     }
+
+    const legacy = await runWithResponse({ requests: [templateMatch] }, [
+      '--json',
+    ])
+    expect(legacy.result.code).toBe(0)
+    expect(JSON.parse(legacy.result.stdout)).toEqual({
+      requests: [templateMatch],
+    })
 
     // Also matches the template, so `--limit 1` has to drop it.
     const olderTemplateMatch = {

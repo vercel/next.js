@@ -758,17 +758,34 @@ program
 const requestInsights = program
   .command('experimental-request-insights')
   .description(
-    'Diagnose slow or intermittent App Router requests in a running Next.js dev server.'
+    'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
-  .addHelpText(
-    'after',
-    `
+
+requestInsights
+  .command('legacy', { isDefault: true, hidden: true })
+  .argument('[directory]')
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the raw Request Insights snapshot as JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(20)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights({ ...options, sort: 'newest' }, directory, true)
+    )
+  )
+
+requestInsights.addHelpText(
+  'after',
+  `
 Workflow:
   1. Keep the current dev server running so retained request evidence is preserved.
   2. List completed requests: next experimental-request-insights list --route <route> --json
   3. Inspect the matching request: next experimental-request-insights get <request-id> --json
   4. Compare span start times, durations, parents, and attributes.`
-  )
+)
 
 requestInsights
   .command('list')
@@ -779,7 +796,7 @@ requestInsights
     'A directory containing the Next.js application. Defaults to the current directory.'
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--json', 'Output request summaries as JSON.')
+  .option('--json', 'Output request summaries as JSON instead of text.')
   .option('--route <route>', 'Match a route template or request URL pathname.')
   .addOption(
     new Option('--sort <order>', 'Sort requests by newest or start time.')
