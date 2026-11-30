@@ -48,15 +48,15 @@ On Windows, creating directory symlinks [can require elevated privileges or Deve
 
 ### Running standalone output
 
-Use the generated `server.js` to run the contents of `.next/standalone`. `next start` runs the app from your project directory instead.
+Additionally, a minimal `server.js` file is also output which can be used instead of `next start`. This minimal server does not copy the `public` or `.next/static` folders by default as these should ideally be handled by a CDN instead, although these folders can be copied to the `standalone/public` and `standalone/.next/static` folders manually, after which `server.js` file will serve these automatically.
 
-The standalone build omits `public` and `.next/static` by default so you can serve those assets from a CDN. To serve them with `server.js`, copy them into the standalone folder after `next build`:
+To copy these manually, you can use the `cp` command-line tool after you `next build`:
 
 ```bash filename="Terminal"
 cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/
 ```
 
-Start the standalone server:
+To start your minimal `server.js` file locally, run the following command:
 
 ```bash filename="Terminal"
 node .next/standalone/server.js
