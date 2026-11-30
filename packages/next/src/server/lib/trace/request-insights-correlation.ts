@@ -7,6 +7,9 @@ import {
 import type { LocalSpanParent } from './span-store'
 import type { BrowserReactTimingState } from './browser-react-timings'
 
+export const MAX_BROWSER_REACT_TIMING_REQUEST_BYTES = 8 * 1024 * 1024
+export const MAX_BROWSER_REACT_TIMING_TOTAL_BYTES = 32 * 1024 * 1024
+
 export type DebugRequestIdentity = RequestInsightIdentity & {
   debugRequestId?: string
 }
@@ -32,6 +35,7 @@ export type RequestInsightIdentity = Readonly<{
 }>
 
 export class RequestInsightCorrelations {
+  private retainedBrowserTimingBytes = 0
   private readonly requests = new Map<
     string,
     { contexts: Map<string, RequestInsightDebugContext>; ambiguous: boolean }
@@ -61,21 +65,36 @@ export class RequestInsightCorrelations {
       if (entry.contexts.size > 0) entry.ambiguous = true
       let references = 0
       const contexts = entry.contexts
+      const browserTimings: BrowserReactTimingState = {
+        decoders: new Map(),
+        recordCount: 0,
+        byteLength: 0,
+        reserve: (bytes) => {
+          if (
+            browserTimings.byteLength + bytes >
+              MAX_BROWSER_REACT_TIMING_REQUEST_BYTES ||
+            this.retainedBrowserTimingBytes + bytes >
+              MAX_BROWSER_REACT_TIMING_TOTAL_BYTES
+          ) {
+            return false
+          }
+          this.retainedBrowserTimingBytes += bytes
+          browserTimings.byteLength += bytes
+          return true
+        },
+        exhausted: false,
+        partialReported: false,
+      }
       context = {
         identity,
         parent: undefined,
-        browserTimings: {
-          decoders: new Map(),
-          recordCount: 0,
-          byteLength: 0,
-          exhausted: false,
-          partialReported: false,
-        },
+        browserTimings,
         retain() {
           references++
         },
         release: () => {
           if (--references === 0) {
+            this.retainedBrowserTimingBytes -= browserTimings.byteLength
             contexts.delete(identity.requestId)
             if (contexts.size === 0) this.requests.delete(debugKey)
           }

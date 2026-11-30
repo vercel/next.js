@@ -25,6 +25,7 @@ import {
 import { NEXT_REQUEST_ID_HEADER } from '../../../client/components/app-router-headers'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
+import { MAX_BROWSER_REACT_TIMING_REQUEST_BYTES } from './request-insights-correlation'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
@@ -372,17 +373,45 @@ describe('browser React timing transport', () => {
     expect(spans).toHaveLength(2)
   })
 
-  it('releases request mappings with normal history eviction and reset', () => {
+  it('releases browser timing budget with normal history eviction and reset', () => {
     start()
     finish()
-    for (let i = 0; i < MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
+    expect(
+      getRequestInsightForDebugRequest(
+        'abc',
+        'document'
+      )?.browserTimings.reserve(MAX_BROWSER_REACT_TIMING_REQUEST_BYTES)
+    ).toBe(true)
+    for (let i = 0; i < 3; i++) {
+      start(`request-${i}`, `f${i.toString(16)}`)
+      finish(`request-${i}`)
+      expect(
+        getRequestInsightForDebugRequest(
+          `f${i.toString(16)}`,
+          'document'
+        )?.browserTimings.reserve(MAX_BROWSER_REACT_TIMING_REQUEST_BYTES)
+      ).toBe(true)
+    }
+    start('request-3', 'f3')
+    finish('request-3')
+    spans.length = 0
+    receiver().receive({ ...message(), requestId: 'f3' }, 1000)
+    expect(spans.map((span) => span.name)).toEqual([
+      'ReactServerComponents.incomplete',
+    ])
+    for (let i = 4; i < MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
       start(`request-${i}`, `f${i.toString(16)}`)
       finish(`request-${i}`)
     }
     expect(getRequestInsightForDebugRequest('abc', 'document')).toBeUndefined()
-    expect(getRequestInsightForDebugRequest('f0', 'document')).toBeDefined()
+    expect(getRequestInsightForDebugRequest('f4', 'document')).toBeDefined()
+    spans.length = 0
+    receiver().receive({ ...message(), requestId: 'f4' }, 1000)
+    expect(spans.map((span) => span.name)).toEqual([
+      'ReactServerComponents.component',
+    ])
     clearRequestInsightsForTest()
-    expect(getRequestInsightForDebugRequest('f0', 'document')).toBeUndefined()
+    expect(getRequestInsightForDebugRequest('f4', 'document')).toBeUndefined()
   })
 
   it.each([

@@ -2288,7 +2288,8 @@ ${file.data.toString()}
   nextReactDecoderHost ? nextReactDecoderHost.decoderPerformance : performance,
   nextReactDecoderHost ? nextReactDecoderHost.decoderSetTimeout : setTimeout,
   nextReactDecoderHost ? nextReactDecoderHost.DecoderPromise : Promise,
-  nextReactDecoderHost ? nextReactDecoderHost.bindReactDecoderChunkLoader((chunk) => ${loader}(chunk)) : (chunk) => ${loader}(chunk)
+  // React's loadedChunks cache keys on the loader promise's identity.
+  (chunk) => ${loader}(chunk)
 );
 `
     })
