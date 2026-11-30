@@ -76,14 +76,43 @@ function attribute(node, name) {
   return found && typeof found.value === 'string' ? found.value : null
 }
 
-/** The source of a JSX attribute written as an expression: `snippets={[…]}`. */
-function expression(node, name) {
+/** A string or template literal's value, or undefined for anything that needs evaluating. */
+function literal(node) {
+  if (node?.type === 'Literal') return node.value
+  if (node?.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked
+  }
+  return undefined
+}
+
+/**
+ * The lines of a `<FixCard>`'s code, from `snippets={[{ text: '…' }, …]}`.
+ * Read from the expression remark-mdx has already parsed, so only each
+ * snippet's own `text` counts (not the `text` of its highlighted `parts`), and
+ * the parser has resolved quotes and escapes. Anything that is not a literal
+ * fails the build rather than dropping code from the page.
+ */
+function snippetLines(node, title) {
   const found = (node.attributes ?? []).find(
-    (entry) => entry.type === 'mdxJsxAttribute' && entry.name === name
+    (entry) => entry.type === 'mdxJsxAttribute' && entry.name === 'snippets'
   )
-  return found && found.value && typeof found.value === 'object'
-    ? found.value.value
-    : null
+  if (!found) return []
+  const array = found.value?.data?.estree?.body[0]?.expression
+  if (array?.type !== 'ArrayExpression') {
+    throw new Error(`<FixCard title="${title}">: snippets is not an array`)
+  }
+  return array.elements.map((element) => {
+    const text = (element?.properties ?? []).find(
+      (property) => property.type === 'Property' && property.key.name === 'text'
+    )
+    const value = literal(text?.value)
+    if (typeof value !== 'string') {
+      throw new Error(
+        `<FixCard title="${title}">: a snippet's text is not a string`
+      )
+    }
+    return value
+  })
 }
 
 /**
@@ -94,13 +123,8 @@ function fixCard(node) {
   const title = attribute(node, 'title')
   const href = attribute(node, 'href')
   const group = attribute(node, 'group')
-  if (!title) return ''
-  const snippets = []
-  const text = /text:\s*(['"`])((?:\\.|(?!\1).)*)\1/g
-  const source = expression(node, 'snippets') ?? ''
-  for (let match; (match = text.exec(source)); ) {
-    snippets.push(match[2].replace(/\\(['"`\\])/g, '$1'))
-  }
+  if (!title) throw new Error('<FixCard> without a title')
+  const snippets = snippetLines(node, title)
   const label = group ? `${group[0].toUpperCase()}${group.slice(1)}: ` : ''
   const lines = [`${label}${href ? `[${title}](${href})` : title}`]
   if (snippets.length) lines.push('', '```', ...snippets, '```')
