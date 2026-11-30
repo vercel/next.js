@@ -198,6 +198,39 @@ describe('normal eval metrics workflow', () => {
 })
 
 describe('effort gate', () => {
+  it('rejects a skill that fails every sample', () => {
+    expect(
+      evaluateEffortGate({
+        baseline: [{ inputTokens: 100, status: 'failed' }],
+        skills: [{ inputTokens: 50, status: 'failed' }],
+      })
+    ).toMatchObject({
+      passed: false,
+      variants: { skills: { medianInputTokens: null, passes: 0 } },
+    })
+  })
+
+  it('measures effort only on successful samples', () => {
+    expect(
+      evaluateEffortGate({
+        baseline: [
+          { inputTokens: 100, status: 'passed' },
+          { inputTokens: 1, status: 'failed' },
+        ],
+        skills: [
+          { inputTokens: 50, status: 'passed' },
+          { inputTokens: 1000, status: 'failed' },
+        ],
+      })
+    ).toMatchObject({
+      passed: true,
+      variants: {
+        baseline: { medianInputTokens: 100 },
+        skills: { medianInputTokens: 50, reduction: 0.5 },
+      },
+    })
+  })
+
   it('leaves samples without token counts out of the median', () => {
     expect(
       evaluateEffortGate({

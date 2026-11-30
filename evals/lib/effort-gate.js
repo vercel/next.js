@@ -6,9 +6,10 @@ function median(values) {
     : sorted[middle]
 }
 
-// Crashed or timed-out runs have no token count; they still count against the pass rate.
+// Only successful runs measure effort; failed runs still count against the pass rate.
 function medianInputTokens(samples) {
   const tokens = samples
+    .filter((sample) => sample.status === 'passed')
     .map((sample) => sample.inputTokens)
     .filter((value) => Number.isFinite(value) && value > 0)
   return tokens.length === 0 ? null : median(tokens)
@@ -38,6 +39,7 @@ function evaluateEffortGate(samples, minimumReduction = 0.4) {
   return {
     passed:
       skills.reduction !== null &&
+      skills.passes > 0 &&
       skills.passes >= baseline.passes &&
       skills.reduction >= minimumReduction,
     minimumReduction,
