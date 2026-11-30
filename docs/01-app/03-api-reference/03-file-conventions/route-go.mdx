@@ -474,13 +474,13 @@ Go Route Handlers always execute dynamically. JavaScript exports such as `dynami
 
 ## Deployment
 
-For self-hosting, use Turbopack `next build` and `next start`. Next.js selects the route and sends its ID to the shared Go worker in an authenticated request. Copy the complete `.next` output when relocating a build on the same operating system and architecture, preserving executable permissions under `.next/server`. Each native descriptor has a `.native.json.nft.json` trace listing the shared executable.
+For self-hosting, use Turbopack `next build` and `next start`. Copy the complete `.next` output when relocating a build on the same operating system and architecture, preserving executable permissions under `.next/server`. Each native descriptor has a `.native.json.nft.json` trace listing the shared executable.
 
 [`output: 'standalone'`](/docs/app/api-reference/config/next-config-js/output) copies the shared Go executable into `.next/standalone` with its permissions, so `node .next/standalone/server.js` serves Go routes without a Go toolchain. The standalone output targets the operating system and architecture of the build machine.
 
 Go Route Handlers have no build-time prerendering mode, so they cannot produce static response files for [`output: 'export'`](/docs/app/guides/static-exports#route-handlers).
 
-Adapter deployments require an adapter that supports `runtime: 'go'`. Adapter builds compile every Go Route Handler into one executable, and all Go route outputs share its `filePath`. One process serves all the Go outputs. For each request, the platform selects an output and sets `x-matched-path` to its `id`, replacing any value the client sent. See [Go adapter outputs](/docs/app/api-reference/adapters/output-types#app-routes-outputsapproutes) and [invoking Go entrypoints](/docs/app/api-reference/adapters/invoking-entrypoints#go-runtime-runtime-go) for packaging and the HTTP server contract. Deployment platforms own routing, rewrites, and proxy execution. Work after the response completes has no completion guarantee.
+Adapter deployments require an adapter that supports `runtime: 'go'`. Adapter builds compile every Go Route Handler into one executable, and all Go route outputs share its `filePath`. The platform selects the output for each request through the `x-matched-path` header, even when each output has its own process. Requests cannot select another compiled handler by their pathname. The platform must set `x-matched-path` and remove any value the client sent; otherwise a client could select any Go output. With `next start`, Next.js routes each request, replaces any client-sent `x-matched-path` with the selected route's exact path, and authenticates the request to the Go process. See [Go adapter outputs](/docs/app/api-reference/adapters/output-types#app-routes-outputsapproutes) and [invoking Go entrypoints](/docs/app/api-reference/adapters/invoking-entrypoints#go-runtime-runtime-go) for packaging and the HTTP server contract. Deployment platforms own routing, rewrites, and proxy execution. Work after the response completes has no completion guarantee.
 
 ## Build and Runtime Limitations
 

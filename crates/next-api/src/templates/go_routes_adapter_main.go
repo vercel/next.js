@@ -11,7 +11,7 @@ import (
 
 func main() {
 	// The platform selects and authorizes an output before invoking the server.
-	// One server handles all Go outputs. Each request names its output in x-matched-path.
+	// Look up its x-matched-path on every request, even in a per-output process.
 	routes := map[string]http.HandlerFunc{
 		// __NEXT_GO_ROUTES__
 	}
