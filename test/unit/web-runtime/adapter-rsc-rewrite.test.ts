@@ -15,6 +15,7 @@ describe('adapter RSC rewrite forwarding (issue #100398)', () => {
         headers: {
           rsc: '1',
         },
+        signal: new AbortController().signal,
       },
       handler: async () => {
         return NextResponse.rewrite('https://example.com/rewritten')
@@ -34,6 +35,7 @@ describe('adapter RSC rewrite forwarding (issue #100398)', () => {
         headers: {
           rsc: '1',
         },
+        signal: new AbortController().signal,
       },
       handler: async () => {
         return NextResponse.rewrite('https://example.com/rewritten')
@@ -51,6 +53,7 @@ describe('adapter RSC rewrite forwarding (issue #100398)', () => {
         url: 'https://example.com/target',
         method: 'GET',
         headers: {},
+        signal: new AbortController().signal,
       },
       handler: async () => {
         return NextResponse.rewrite('https://example.com/rewritten')
@@ -70,6 +73,7 @@ describe('adapter RSC rewrite forwarding (issue #100398)', () => {
         headers: {
           rsc: '1',
         },
+        signal: new AbortController().signal,
       },
       handler: async () => {
         return NextResponse.rewrite('https://example.com/rewritten')
@@ -78,5 +82,27 @@ describe('adapter RSC rewrite forwarding (issue #100398)', () => {
 
     const rewriteHeader = result.response.headers.get('x-middleware-rewrite')
     expect(rewriteHeader).toBe('https://example.com/rewritten')
+  })
+
+  it('does not overwrite an existing _rsc parameter on the rewritten URL', async () => {
+    const result = await adapter({
+      page: '/middleware',
+      request: {
+        url: 'https://example.com/target?_rsc=abc123',
+        method: 'GET',
+        headers: {
+          rsc: '1',
+        },
+        signal: new AbortController().signal,
+      },
+      handler: async () => {
+        return NextResponse.rewrite(
+          'https://example.com/rewritten?_rsc=existing'
+        )
+      },
+    })
+
+    const rewriteHeader = result.response.headers.get('x-middleware-rewrite')
+    expect(rewriteHeader).toBe('https://example.com/rewritten?_rsc=existing')
   })
 })
