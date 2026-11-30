@@ -489,6 +489,8 @@ export function Accordion() {
 
 The inline script and the lazy `useState` initializer both read from `localStorage`. They always agree, so React's initial state matches the DOM.
 
+If your component subscribes to an external store, [`getServerSnapshot`](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering) must return the same data on the server and during hydration.
+
 ## Re-applying attributes in development
 
 The inline script sets the attribute during parsing, which is all a production build needs. In development, though, [React's Strict Mode](https://react.dev/reference/react/StrictMode) remounts components once to surface bugs, and on that remount it resets `<html>`, `<head>`, and `<body>` to only the attributes it manages from JSX, clearing the one the script set. The page then renders without the attribute, ignoring the value's source of truth.
