@@ -581,18 +581,26 @@ async fn node_modules_lookup_changed(
 }
 
 /// Tracks the candidates Node tries before `path` for a relative request: the extensionless file
-/// for `./name`, and for a directory index, the directory's own file candidates and manifest.
+/// and the earlier extensions for `./name`, and for a directory index, the directory's own file
+/// candidates and manifest.
 #[turbo_tasks::function]
 async fn relative_lookup_changed(path: FileSystemPath) -> Result<Vc<Completion>> {
     const EXTENSIONS: [&str; 3] = [".js", ".json", ".node"];
     let name = path.file_name();
-    if let Some(extension) = EXTENSIONS
+    if let Some(index) = EXTENSIONS
         .iter()
-        .find(|extension| name.ends_with(*extension))
+        .position(|extension| name.ends_with(*extension))
     {
-        let stem = &name[..name.len() - extension.len()];
+        let stem = &name[..name.len() - EXTENSIONS[index].len()];
         let directory = path.parent();
         directory.join(stem)?.get_type().await?;
+        // Node tries the extensions in order, so an earlier one shadows `path`.
+        for extension in &EXTENSIONS[..index] {
+            directory
+                .join(&format!("{stem}{extension}"))?
+                .get_type()
+                .await?;
+        }
         if stem == "index" && !directory.is_root() {
             let base = directory.parent();
             let directory_name = directory.file_name();
