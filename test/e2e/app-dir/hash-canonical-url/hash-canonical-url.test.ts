@@ -51,6 +51,7 @@ describe('hash canonical url', () => {
       await browser.waitForElementByCss('#action')
 
       await browser.elementById('run-revalidate').click()
+      await browser.waitForElementByCss('#revalidated')
 
       // The action itself must not change the address.
       await retry(async () => {
@@ -74,6 +75,7 @@ describe('hash canonical url', () => {
       await browser.waitForElementByCss('#action')
 
       await browser.elementById('run-revalidate').click()
+      await browser.waitForElementByCss('#revalidated')
 
       await retry(async () => {
         const url = await currentUrl(browser)
