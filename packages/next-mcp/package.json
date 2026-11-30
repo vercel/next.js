@@ -1,6 +1,7 @@
 {
   "name": "@next/mcp",
-  "version": "16.5.0-canary.67",
+  "private": true,
+  "version": "16.5.0-canary.73",
   "description": "Turn ordinary Next.js route handlers into secure, stateless MCP servers",
   "keywords": [
     "next",

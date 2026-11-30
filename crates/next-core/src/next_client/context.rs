@@ -640,10 +640,10 @@ pub async fn get_client_chunking_context(
     } else {
         let defaults = ChunkSizeDefaults::new(*minify.await?, *minify_before_chunking.await?);
         let ecmascript_chunking_config = ChunkingConfig {
-            min_chunk_size: chunking_min_chunk_size.unwrap_or_else(|| defaults.size(50_000)),
+            min_chunk_size: chunking_min_chunk_size.unwrap_or_else(|| defaults.size(20_000)),
             max_chunk_count_per_group: chunking_max_chunk_count_per_group.unwrap_or(40),
             max_merge_chunk_size: chunking_max_merge_chunk_size
-                .unwrap_or_else(|| defaults.size(200_000)),
+                .unwrap_or_else(|| defaults.size(80_000)),
             max_chunk_size: defaults.client_max_chunk_size(chunking_max_chunk_size),
             first_page_load_priority: chunking_first_page_load_priority,
             priority_boost_percent: chunking_priority_boost_percent,
@@ -652,7 +652,7 @@ pub async fn get_client_chunking_context(
             // runtime can fetch an already-cached one instead of the whole merged chunk.
             generate_component_chunks: *generate_component_chunks.await?,
             min_component_chunk_size: chunking_min_component_chunk_size
-                .unwrap_or_else(|| defaults.size(20_000)),
+                .unwrap_or_else(|| defaults.size(8_000)),
             ..Default::default()
         };
         warn_on_adjusted_chunking_config(

@@ -612,6 +612,8 @@ export function hasEntrypointForKey(
 // hooks only used by the dev server.
 type HandleEntrypointsHooks = {
   handleWrittenEndpoint: HandleWrittenEndpoint
+  /** Applies a native proxy's config, or fails closed if no entry was written. */
+  loadNativeMiddleware: (entryPath: string | undefined) => Promise<void>
   propagateServerField: (
     field: PropagateToWorkersField,
     args: any
@@ -803,35 +805,27 @@ export async function handleEntrypoints({
           }
         }
       }
+      // A failed native compile publishes no descriptor. Still update routing
+      // so stale restrictive matchers cannot let requests bypass the proxy.
+      if (writtenEndpoint.value.type === 'native') {
+        await dev.hooks.loadNativeMiddleware(writtenEndpoint.value.entryPath)
+      }
       await manifestLoader.loadMiddlewareManifest('middleware', 'middleware')
       if (dev) {
-        // Node.js and Go proxy entries have no Edge middleware manifest. Native
-        // discovery supplies matchers for every runtime without a second scan.
-        // An existing change subscription can outlive a matcher edit or removal.
+        // Node.js proxy entries have no Edge middleware manifest. Native
+        // discovery supplies their matchers without a second scan. A Go proxy's
+        // routing state comes from its compiled Config (loadNativeMiddleware
+        // above). An existing change subscription can outlive a matcher edit or
+        // removal.
         const currentMiddleware = currentEntrypoints.global.middleware
         if (!currentMiddleware) {
           dev.serverFields.middleware = undefined
-        } else if (writtenEndpoint.value.type === 'native') {
-          // A proxy.go compiles to a native worker described by this entry,
-          // the same name the build and the Webpack watcher use.
-          dev.serverFields.middleware = {
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            match: null as any,
-            page: '/',
-            matchers: currentMiddleware.matchers,
-            runtime: 'go',
-            nativeEntry: 'middleware.native.json',
-          }
-        } else {
+        } else if (writtenEndpoint.value.type !== 'native') {
           // Turbopack reports every JavaScript middleware endpoint as Edge, so
           // the Edge manifest tells Edge middleware apart from Node.js.
           const isEdge =
             !!manifestLoader.getMiddlewareManifest(key)?.middleware['/']
           dev.serverFields.middleware = {
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            match: null as any,
             page: '/',
             matchers: currentMiddleware.matchers,
             runtime: isEdge ? 'edge' : 'nodejs',
