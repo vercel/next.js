@@ -23,6 +23,13 @@ const diagnostic =
 describe('Go Route Handler static generation', () => {
   const { next } = nextTestSetup({ files: __dirname, skipStart: true })
 
+  async function build(env: Record<string, string>) {
+    // Each scenario changes the route tree or build mode. Give it its own
+    // build artifacts and Turbopack cache.
+    await next.deleteFile('.next')
+    return next.build({ env })
+  }
+
   async function expectPrerender(response: Response, pathname: string) {
     expect(response.status).toBe(201)
     expect(response.headers.get('content-type')).toBe(
@@ -46,8 +53,7 @@ describe('Go Route Handler static generation', () => {
   }
 
   it('serves the build response while unmarked and ineligible Go handlers run on request', async () => {
-    const build = await next.build({ env: buildEnv })
-    expect(build.exitCode).toBe(0)
+    expect((await build(buildEnv)).exitCode).toBe(0)
     const manifest = await next.readJSON('.next/prerender-manifest.json')
     for (const route of staticRoutes) {
       expect(manifest.routes[`/${route}`]).toMatchObject({
@@ -93,11 +99,7 @@ describe('Go Route Handler static generation', () => {
 
   it('serves the Go snapshot from standalone output', async () => {
     expect(
-      (
-        await next.build({
-          env: { ...buildEnv, GO_STATIC_OUTPUT: 'standalone' },
-        })
-      ).exitCode
+      (await build({ ...buildEnv, GO_STATIC_OUTPUT: 'standalone' })).exitCode
     ).toBe(0)
     const port = await findPort()
     const { relativeAppDir } = await next.readJSON(
@@ -125,11 +127,7 @@ describe('Go Route Handler static generation', () => {
 
   it('publishes the Go body and HTTP metadata as an adapter prerender', async () => {
     expect(
-      (
-        await next.build({
-          env: { ...buildEnv, GO_STATIC_ADAPTER: '1' },
-        })
-      ).exitCode
+      (await build({ ...buildEnv, GO_STATIC_ADAPTER: '1' })).exitCode
     ).toBe(0)
     const {
       prerenders,
@@ -165,11 +163,7 @@ describe('Go Route Handler static generation', () => {
   it('exports the Go and TypeScript responses as plain files', async () => {
     await withoutRoutes(dynamicRoutes, async () => {
       expect(
-        (
-          await next.build({
-            env: { ...buildEnv, GO_STATIC_OUTPUT: 'export' },
-          })
-        ).exitCode
+        (await build({ ...buildEnv, GO_STATIC_OUTPUT: 'export' })).exitCode
       ).toBe(0)
       for (const route of staticRoutes) {
         expect(await next.readFile(`out/${route}`)).toBe('build-version|||')
@@ -178,9 +172,7 @@ describe('Go Route Handler static generation', () => {
   })
 
   it('reports a route that still needs a Go runtime in a static export', async () => {
-    const result = await next.build({
-      env: { ...buildEnv, GO_STATIC_OUTPUT: 'export' },
-    })
+    const result = await build({ ...buildEnv, GO_STATIC_OUTPUT: 'export' })
     expect(result.exitCode).not.toBe(0)
     expect(result.cliOutput).toMatch(
       /Go Route Handler "[^"]+" requires a Go runtime and cannot be used with `output: "export"`/
@@ -192,11 +184,9 @@ describe('Go Route Handler static generation', () => {
       'proxy.go',
       'package proxy\nimport "net/http"\nfunc Proxy(w http.ResponseWriter, r *http.Request) {}\n',
       async () => {
-        const result = await next.build({
-          env: {
-            GO_STATIC_OUTPUT: 'export',
-            TURBOPACK_GO: '/missing-go-toolchain',
-          },
+        const result = await build({
+          GO_STATIC_OUTPUT: 'export',
+          TURBOPACK_GO: '/missing-go-toolchain',
         })
         expect(result.exitCode).not.toBe(0)
         expect(result.cliOutput).toContain(
@@ -208,24 +198,21 @@ describe('Go Route Handler static generation', () => {
 
   it('reports the same Cache Components diagnostic for Go and TypeScript', async () => {
     await withoutRoutes(['version-ts.txt'], async () => {
-      const result = await next.build({
-        env: { GO_STATIC_CACHE_COMPONENTS: '1' },
-      })
+      const result = await build({ GO_STATIC_CACHE_COMPONENTS: '1' })
       expect(result.exitCode).not.toBe(0)
       expect(result.cliOutput).toContain('route.go')
       expect(result.cliOutput).toContain(diagnostic)
     })
     await withoutRoutes(['version.txt', 'mixed', 'parameter'], async () => {
-      const result = await next.build({
-        env: { GO_STATIC_CACHE_COMPONENTS: '1' },
-      })
+      const result = await build({ GO_STATIC_CACHE_COMPONENTS: '1' })
       expect(result.exitCode).not.toBe(0)
       expect(result.cliOutput).toContain('route.ts')
       expect(result.cliOutput).toContain(diagnostic)
     })
     await withoutRoutes([...staticRoutes, 'mixed', 'parameter'], async () => {
-      const result = await next.build({
-        env: { ...buildEnv, GO_STATIC_CACHE_COMPONENTS: '1' },
+      const result = await build({
+        ...buildEnv,
+        GO_STATIC_CACHE_COMPONENTS: '1',
       })
       expect(result.exitCode).toBe(0)
       const manifest = await next.readJSON('.next/prerender-manifest.json')

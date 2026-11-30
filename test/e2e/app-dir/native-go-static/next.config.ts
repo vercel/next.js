@@ -1,5 +1,7 @@
 import type { NextConfig } from 'next'
 
+const cacheComponents = process.env.GO_STATIC_CACHE_COMPONENTS === '1'
+
 const nextConfig: NextConfig = {
   compress: false,
   output:
@@ -11,9 +13,13 @@ const nextConfig: NextConfig = {
   adapterPath: process.env.GO_STATIC_ADAPTER
     ? require.resolve('./capture-adapter.mjs')
     : undefined,
-  cacheComponents: process.env.GO_STATIC_CACHE_COMPONENTS === '1',
-  partialPrefetching: process.env.GO_STATIC_CACHE_COMPONENTS === '1',
-  experimental: { goRoutes: true },
+  cacheComponents,
+  partialPrefetching: cacheComponents,
+  experimental: {
+    goRoutes: true,
+    // The CI matrix can enable this independently of its prerequisite.
+    cachedNavigations: cacheComponents,
+  },
 }
 
 export default nextConfig
