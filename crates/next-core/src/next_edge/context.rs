@@ -279,7 +279,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
     if !next_mode.is_development() {
         let defaults = ChunkSizeDefaults::new(*turbo_minify.await?, *minify_before_chunking.await?);
         let mut ecmascript_chunking_config = ChunkingConfig {
-            min_chunk_size: defaults.size(20_000),
+            min_chunk_size: defaults.size(8_000),
             request_cost: defaults.default_request_cost(),
             max_chunk_size: defaults.server_max_chunk_size(chunking_max_chunk_size),
             ..Default::default()
@@ -405,7 +405,7 @@ pub async fn get_edge_chunking_context(
     if !next_mode.is_development() {
         let defaults = ChunkSizeDefaults::new(*turbo_minify.await?, *minify_before_chunking.await?);
         let mut ecmascript_chunking_config = ChunkingConfig {
-            min_chunk_size: defaults.size(20_000),
+            min_chunk_size: defaults.size(8_000),
             request_cost: defaults.default_request_cost(),
             max_chunk_size: defaults.server_max_chunk_size(chunking_max_chunk_size),
             ..Default::default()

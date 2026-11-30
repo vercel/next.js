@@ -50,7 +50,9 @@ pub async fn get_next_server_transforms_rules(
 
     // Static image imports produce `StaticImageData` regardless of whether the
     // image lives in the project or in `node_modules` (matching webpack).
-    rules.push(get_next_image_rule().await?);
+    if !next_config.image_config().await?.disable_static_images {
+        rules.push(get_next_image_rule().await?);
+    }
 
     if !matches!(context_ty, ServerContextType::AppRSC { .. }) {
         rules.extend([

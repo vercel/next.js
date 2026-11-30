@@ -8,7 +8,11 @@ function docIndexEntry(file, source) {
   const title = String(data?.title || path.split('/').at(-1))
     .replace(/\s+/g, ' ')
     .replace(/[\\[\]]/g, '\\$&')
-  return { path, title }
+  const description =
+    typeof data?.description === 'string'
+      ? data.description.trim().replace(/\s+/g, ' ')
+      : ''
+  return { path, title, description }
 }
 
 function renderDocIndex(entries) {
@@ -18,7 +22,7 @@ function renderDocIndex(entries) {
     'Architecture and community': [],
     'Errors and warnings': [],
   }
-  for (const { path, title } of entries
+  for (const { path, title, description } of entries
     .filter(Boolean)
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     const group = /^(?:\d+-)?app\//.test(path)
@@ -28,12 +32,13 @@ function renderDocIndex(entries) {
         : path.startsWith('messages/')
           ? 'Errors and warnings'
           : 'Architecture and community'
-    groups[group].push(`- [${title}](${path})`)
+    const link = `- [${title}](${path})`
+    groups[group].push(description ? `${link}: ${description}` : link)
   }
   return (
     [
       '# Next.js',
-      '> Documentation for this installed version of Next.js. Search by page title or filename and open the path relative to this index.',
+      '> Search the titles, descriptions, and filenames for this version of Next.js. Open a page using its path relative to this index.',
       ...Object.entries(groups)
         .filter(([, links]) => links.length)
         .map(([name, links]) => '## ' + name + '\n\n' + links.join('\n')),
