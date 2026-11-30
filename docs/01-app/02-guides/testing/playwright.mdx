@@ -145,32 +145,24 @@ With Cache Components, previous pages remain hidden in the DOM after client-side
 
 ### Running your Playwright tests
 
-Playwright will simulate a user navigating your application using three browsers: Chromium, Firefox and WebKit, this requires your Next.js server to be running. We recommend running your tests against your production code to more closely resemble how your application will behave.
+To test a production build, run `npm run build` and `npm run start`, then run `npx playwright test` in another terminal.
 
-Run `npm run build` and `npm run start`, then run `npx playwright test` in another terminal window to run the Playwright tests.
-
-> **Good to know**: Alternatively, you can use the [`webServer`](https://playwright.dev/docs/test-webserver/) feature to let Playwright start the development server and wait until it's fully available.
-
-#### Testing standalone output
-
-If you use [`output: 'standalone'`](/docs/app/api-reference/config/next-config-js/output#running-standalone-output), run your tests against the standalone server instead of `npm run start`. After `npm run build` and copying the static assets, point Playwright's `webServer` at `server.js`:
+Playwright can also [start the server for you](https://playwright.dev/docs/test-webserver/). For `output: 'standalone'`, run `npm run build`, [copy the static assets into `.next/standalone`](/docs/app/api-reference/config/next-config-js/output#automatically-copying-traced-files), then run `npx playwright test` with this configuration:
 
 ```ts filename="playwright.config.ts"
 import { defineConfig } from '@playwright/test'
 
+const baseURL = 'http://localhost:3000'
+
 export default defineConfig({
   webServer: {
     command: 'node .next/standalone/server.js',
-    url: 'http://127.0.0.1:3000',
-    env: { PORT: '3000', HOSTNAME: '127.0.0.1' },
+    env: { HOSTNAME: 'localhost', PORT: '3000' },
+    url: baseURL,
   },
-  use: {
-    baseURL: 'http://127.0.0.1:3000',
-  },
+  use: { baseURL },
 })
 ```
-
-Keep `HOSTNAME` and `PORT` in sync with `url` and `baseURL` so Playwright waits for and tests the address the server listens on.
 
 ### Running Playwright on Continuous Integration (CI)
 
