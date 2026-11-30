@@ -112,8 +112,8 @@ async function expectProxyGoError(
   }
 }
 
-// Hosted tests require the Go proxy adapter and builder releases.
-// @force-gate turbopack && !deploy
+// Vercel provisions Go only when the adapter is enabled.
+// @force-gate turbopack && (!vercel || adapter)
 describe('native-proxy-go', () => {
   const { next, isNextStart } = nextTestSetup({ files: __dirname })
 
@@ -123,6 +123,80 @@ describe('native-proxy-go', () => {
   // the default 120s test timeout.
   const coldGoBuildTimeout = 180_000
 
+  it(
+    'continues to a JS handler and matches all paths',
+    async () => {
+      const response = await next.fetch('/native-proxy/inspect')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-go-proxy')).toBe('yes')
+      expect((await next.fetch('/')).headers.get('x-go-proxy')).toBe('yes')
+    },
+    coldGoBuildTimeout
+  )
+
+  it('returns a terminal response', async () => {
+    const response = await next.fetch('/native-proxy/blocked')
+    expect(response.status).toBe(403)
+    expect(await response.text()).toBe('blocked by Go\n')
+  })
+
+  it('serves compressed terminal responses', async () => {
+    // Middleware response processing strips encoded-body headers, so the body
+    // must be decoded before reaching the client.
+    const response = await next.fetch('/native-proxy/compressed')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('compressed by Go')
+  })
+
+  it('rewrites paths and queries', async () => {
+    const response = await next.fetch('/native-proxy/rewrite')
+    expect(response.status).toBe(200)
+    const $ = cheerio.load(await response.text())
+    expect(JSON.parse($('#query').text())).toEqual({ rewritten: '1' })
+  })
+
+  it('redirects without following the destination', async () => {
+    const response = await next.fetch('/native-proxy/redirect', {
+      redirect: 'manual',
+    })
+    expect(response.status).toBe(307)
+    expect(response.headers.get('location')).toMatch(/\/native-proxy\/inspect$/)
+  })
+
+  it('overrides and removes downstream request headers', async () => {
+    const response = await next.fetch('/native-proxy/override', {
+      headers: { 'x-client-remove': 'remove me' },
+    })
+    expect(await response.json()).toMatchObject({
+      fromGo: 'overridden',
+      removed: null,
+    })
+  })
+
+  it('preserves repeated cookies', async () => {
+    const response = await next.fetch('/native-proxy/cookies')
+    expect(response.headers.get('set-cookie')).toContain('first=one')
+    expect(response.headers.get('set-cookie')).toContain('second=two')
+  })
+
+  it('preserves streaming terminal responses', async () => {
+    const response = await next.fetch('/native-proxy/stream')
+    expect(response.status).toBe(201)
+    expect(await response.text()).toBe('first\n' + 'go'.repeat(1000))
+  })
+
+  // These cases inspect or change local files or need separate hosted verification.
+  // @force-gate !deploy
+  describe('local checks', () => {
+    testLocalProxy(next, isNextStart, coldGoBuildTimeout)
+  })
+})
+
+function testLocalProxy(
+  next: NextInstance,
+  isNextStart: boolean,
+  coldGoBuildTimeout: number
+) {
   it(
     'maps next/go to the SDK in the installed next package',
     async () => {
@@ -134,17 +208,6 @@ describe('native-proxy-go', () => {
       const goMod = await next.readFile('go.mod')
       expect(goMod).toMatch(/^require next\/go v0\.0\.0$/m)
       expect(goMod).toMatch(/^replace next\/go => \.\/\S+\/next\/go$/m)
-    },
-    coldGoBuildTimeout
-  )
-
-  it(
-    'continues to a JS handler and matches all paths',
-    async () => {
-      const response = await next.fetch('/native-proxy/inspect')
-      expect(response.status).toBe(200)
-      expect(response.headers.get('x-go-proxy')).toBe('yes')
-      expect((await next.fetch('/')).headers.get('x-go-proxy')).toBe('yes')
     },
     coldGoBuildTimeout
   )
@@ -256,12 +319,6 @@ describe('native-proxy-go', () => {
     expect(await response.json()).toMatchObject({ date })
   })
 
-  it('returns a terminal response', async () => {
-    const response = await next.fetch('/native-proxy/blocked')
-    expect(response.status).toBe(403)
-    expect(await response.text()).toBe('blocked by Go\n')
-  })
-
   it.each(['/native-proxy/secure', '/native-proxy/secure.rsc'])(
     'protects the secure page through %s',
     async (path) => {
@@ -270,14 +327,6 @@ describe('native-proxy-go', () => {
       expect(await response.text()).toBe('protected\n')
     }
   )
-
-  it('serves compressed terminal responses', async () => {
-    // Middleware response processing strips encoded-body headers, so the body
-    // must be decoded before reaching the client.
-    const response = await next.fetch('/native-proxy/compressed')
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe('compressed by Go')
-  })
 
   it.each(['POST', 'DELETE'])(
     'replays a large unread %s body',
@@ -316,31 +365,6 @@ describe('native-proxy-go', () => {
     )
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ method: 'GET' })
-  })
-
-  it('rewrites paths and queries', async () => {
-    const response = await next.fetch('/native-proxy/rewrite')
-    expect(response.status).toBe(200)
-    const $ = cheerio.load(await response.text())
-    expect(JSON.parse($('#query').text())).toEqual({ rewritten: '1' })
-  })
-
-  it('redirects without following the destination', async () => {
-    const response = await next.fetch('/native-proxy/redirect', {
-      redirect: 'manual',
-    })
-    expect(response.status).toBe(307)
-    expect(response.headers.get('location')).toMatch(/\/native-proxy\/inspect$/)
-  })
-
-  it('overrides and removes downstream request headers', async () => {
-    const response = await next.fetch('/native-proxy/override', {
-      headers: { 'x-client-remove': 'remove me' },
-    })
-    expect(await response.json()).toMatchObject({
-      fromGo: 'overridden',
-      removed: null,
-    })
   })
 
   it.each([
@@ -425,12 +449,6 @@ describe('native-proxy-go', () => {
     }
   )
 
-  it('preserves repeated cookies', async () => {
-    const response = await next.fetch('/native-proxy/cookies')
-    expect(response.headers.get('set-cookie')).toContain('first=one')
-    expect(response.headers.get('set-cookie')).toContain('second=two')
-  })
-
   it.each([
     { path: 'cookie-state', override: '0' },
     { path: 'cookie-state', override: '1' },
@@ -511,12 +529,6 @@ describe('native-proxy-go', () => {
     const encodedQuery = new URLSearchParams({ 'relative-rewrite': '?new=1' })
     const encoded = await next.fetch(`/api%2Fproxy-query?${encodedQuery}`)
     expect(encoded.status).toBe(404)
-  })
-
-  it('preserves streaming terminal responses', async () => {
-    const response = await next.fetch('/native-proxy/stream')
-    expect(response.status).toBe(201)
-    expect(await response.text()).toBe('first\n' + 'go'.repeat(1000))
   })
 
   it('does not expose private worker authentication metadata', async () => {
@@ -661,7 +673,7 @@ describe('native-proxy-go', () => {
       await next.patchFile('next.config.ts', config)
     }
   })
-})
+}
 
 // proxy.go keeps query values ending in .rsc, does not promote client nxtP
 // names, and authorizes segment prefetches as their page. proxy.ts does none of
@@ -699,7 +711,7 @@ function hasRSCSegment(url: string) {
     })
 }
 
-// Hosted tests require the Go proxy adapter and builder releases.
+// These cases rebuild several source variants and start adapter output locally.
 // @force-gate turbopack && !deploy
 describe.each([
   {
@@ -1005,57 +1017,61 @@ describe('native-proxy-go requires an App Router application', () => {
     }
   })
 })
-// @force-gate turbopack && !deploy
+// @force-gate turbopack && (!vercel || adapter)
 describe('native-proxy-go in src with Go route handlers', () => {
   const { next, isNextDev } = nextTestSetup({
     files: join(__dirname, 'src-fixture'),
   })
 
-  it.each(['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])(
-    'forwards %s bodies to Go routes after continuation, overrides and rewrites',
-    async (method) => {
-      const body = JSON.stringify({ message: 'ordinary request body' })
-      for (const path of [
-        '/native-proxy/native',
-        '/native-proxy/native?override=1',
-        '/native-proxy/rewrite',
-      ]) {
-        const response = await next.fetch(path, { method, body })
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({ method, body })
-        expect((await next.fetch('/native-proxy/native')).status).toBe(200)
+  // The explicit chunking checks use the local HTTP connection.
+  // @force-gate !deploy
+  describe('request body framing', () => {
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])(
+      'forwards %s bodies to Go routes after continuation, overrides and rewrites',
+      async (method) => {
+        const body = JSON.stringify({ message: 'ordinary request body' })
+        for (const path of [
+          '/native-proxy/native',
+          '/native-proxy/native?override=1',
+          '/native-proxy/rewrite',
+        ]) {
+          const response = await next.fetch(path, { method, body })
+          expect(response.status).toBe(200)
+          expect(await response.json()).toEqual({ method, body })
+          expect((await next.fetch('/native-proxy/native')).status).toBe(200)
 
-        // Explicit client chunking exercises framing even without an override.
-        const chunked = await new Promise<{ status: number; body: string }>(
-          (resolve, reject) => {
-            const req = request(
-              next.url + path,
-              {
-                method,
-                headers: { 'transfer-encoding': 'chunked' },
-              },
-              (res) => {
-                const chunks: Buffer[] = []
-                res.on('data', (chunk) => chunks.push(chunk))
-                res.once('error', reject)
-                res.on('end', () =>
-                  resolve({
-                    status: res.statusCode!,
-                    body: Buffer.concat(chunks).toString(),
-                  })
-                )
-              }
-            )
-            req.once('error', reject)
-            req.end(body)
-          }
-        )
-        expect(chunked.status).toBe(200)
-        expect(JSON.parse(chunked.body)).toEqual({ method, body })
-        expect((await next.fetch('/native-proxy/native')).status).toBe(200)
+          // Explicit client chunking exercises framing even without an override.
+          const chunked = await new Promise<{ status: number; body: string }>(
+            (resolve, reject) => {
+              const req = request(
+                next.url + path,
+                {
+                  method,
+                  headers: { 'transfer-encoding': 'chunked' },
+                },
+                (res) => {
+                  const chunks: Buffer[] = []
+                  res.on('data', (chunk) => chunks.push(chunk))
+                  res.once('error', reject)
+                  res.on('end', () =>
+                    resolve({
+                      status: res.statusCode!,
+                      body: Buffer.concat(chunks).toString(),
+                    })
+                  )
+                }
+              )
+              req.once('error', reject)
+              req.end(body)
+            }
+          )
+          expect(chunked.status).toBe(200)
+          expect(JSON.parse(chunked.body)).toEqual({ method, body })
+          expect((await next.fetch('/native-proxy/native')).status).toBe(200)
+        }
       }
-    }
-  )
+    )
+  })
 
   it('runs src/proxy.go before a Go handler', async () => {
     // goRoutes alone enables the proxy, with an all-paths matcher by default.
@@ -1073,6 +1089,7 @@ describe('native-proxy-go in src with Go route handlers', () => {
     expect(await response.text()).toBe('native handler: proxy')
   })
 
+  // @force-gate !deploy
   it('requires Proxy to be declared in proxy.go instead of a sibling', async () => {
     await next.stop()
     const proxy = await next.readFile('src/proxy.go')
@@ -1095,6 +1112,7 @@ describe('native-proxy-go in src with Go route handlers', () => {
     }
   })
 
+  // @force-gate !deploy
   it('rejects src/pages routes with src/proxy.go', async () => {
     await next.stop()
     await next.patchFile(
@@ -1108,6 +1126,7 @@ describe('native-proxy-go in src with Go route handlers', () => {
     }
   })
 
+  // @force-gate !deploy
   it('serves route.go alongside the Pages Router without proxy.go', async () => {
     await next.stop()
     const proxy = await next.readFile('src/proxy.go')
@@ -1150,8 +1169,6 @@ describe('native-proxy-go with standalone output', () => {
   const { next } = nextTestSetup({
     files: join(__dirname, 'src-fixture'),
     skipStart: true,
-    // Standalone output is self-hosted with `node server.js`.
-    skipDeployment: true,
   })
 
   it('runs proxy.go and Go handlers from .next/standalone/server.js', async () => {
