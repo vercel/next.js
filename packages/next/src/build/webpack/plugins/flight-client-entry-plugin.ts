@@ -72,7 +72,9 @@ type ActionDurability = {
 
 type Actions = {
   [actionId: string]: {
+    // Purely for error messages and debugging
     exportedName?: string
+    // Purely for error messages and debugging
     filename?: string
     // Durability metadata for "use cache" functions, keyed by a hash of the
     // metadata itself (code hash and runtime env vars). Workers reference an
@@ -90,6 +92,8 @@ type Actions = {
         rootParamDependencies?: readonly string[]
         // The key into the action's `durability` map.
         durability?: string
+        // When set, load `require(moduleId)[exportedName]` instead of `require(moduleId)[actionId]`
+        exportedName?: string
       }
     }
     // Record which layer the action is in (rsc or sc_action), in the specific entry

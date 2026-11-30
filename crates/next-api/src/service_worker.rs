@@ -126,6 +126,7 @@ async fn service_worker_chunk(
                 include_traced: *project.should_trace().await?,
                 include_binding_usage: is_production,
                 force_activated: false,
+                collecting_mode: Default::default(),
             },
         )],
         /* binding_usage */ None,

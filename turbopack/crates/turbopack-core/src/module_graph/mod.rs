@@ -1,15 +1,17 @@
 use std::{
-    collections::{BinaryHeap, VecDeque},
+    collections::{BTreeSet, BinaryHeap, VecDeque},
     future::Future,
     hash::{Hash, Hasher},
     iter::FusedIterator,
     ops::Deref,
+    pin::Pin,
     sync::{Mutex, OnceLock},
 };
 
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use fixedbitset::FixedBitSet;
+use futures::{StreamExt, stream::FuturesUnordered};
 use petgraph::{
     Direction,
     graph::{DiGraph, EdgeIndex, NodeIndex},
@@ -23,13 +25,14 @@ use turbo_tasks::{
     CollectiblesSource, JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
     TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     debug::ValueDebugFormat,
-    graph::{AdjacencyMap, GraphTraversal, Visit, VisitControlFlow},
+    graph::{AdjacencyMap, GraphStore, Visit, VisitControlFlow},
     util::SharedError,
 };
 use turbo_tasks_fs::FileSystemPath;
 
 use crate::{
     chunk::{AsyncModuleInfo, ChunkingContext, ChunkingType, MergeableModule, TracedMode},
+    emit_collect::CollectingModule,
     ident::AssetIdent,
     issue::{ImportTracer, ImportTraces, Issue, IssueExt, IssueSeverity, analyze::AnalyzeIssue},
     module::{Module, ModuleSideEffects},
@@ -272,8 +275,11 @@ impl GraphEntries {
 /// Options controlling what data [`SingleModuleGraph`] collects while walking module references.
 /// Passed by value to the graph constructors.
 #[turbo_tasks::task_input]
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct ModuleGraphOptions {
+    /// Whether emitted references are deferred until their namespace is collected, or retained
+    /// for a later graph layer. Defaults to building a complete graph.
+    pub collecting_mode: GraphCollectingMode,
     /// Eagerly resolve and store each module's `ident_string()` `Vc` in its graph node, so the
     /// module-id strategy reads it from the in-memory graph instead of fanning out a
     /// `module.ident_string()` (i.e. `ident().to_string()`) turbo-task launch per module. Only the
@@ -412,6 +418,25 @@ pub struct RefData {
     pub reference: ResolvedVc<Box<dyn ModuleReference>>,
 }
 
+#[turbo_tasks::task_input]
+#[derive(Default, Debug, Clone, Hash, PartialEq, Eq, Encode, Decode)]
+pub enum GraphCollectingMode {
+    #[default]
+    /// The module graph being built is the complete graph.
+    ///
+    /// Any ChunkingType::Emitted referenecs that don't have a corresponding collecting module are
+    /// completely ignored.
+    CompleteGraph,
+    /// The graph is incomplete, for example because it's being built in layers to improve caching.
+    ///
+    /// Emitted references without a corresponding collecting module cannot be ignored (because the
+    /// collecting module is only contained in a subsequent graph), but the explicitly listed
+    /// namespaces are ignored.
+    IncompleteGraph {
+        ignored_collected_namespace: BTreeSet<RcStr>,
+    },
+}
+
 impl SingleModuleGraph {
     /// Walks the graph starting from the given entries and collects all reachable nodes, skipping
     /// nodes listed in `visited_modules`
@@ -431,18 +456,17 @@ impl SingleModuleGraph {
             .await?;
 
         let node_data = Mutex::new(FxHashMap::default());
-        let children_nodes_iter = AdjacencyMap::new()
+        let children_nodes_iter = DeferringAdjacencyMap::new(options.collecting_mode.clone())
             .visit(
                 root_nodes,
                 SingleModuleGraphBuilder {
                     visited_modules,
                     node_data: &node_data,
                     emit_spans,
-                    options,
+                    options: options.clone(),
                 },
             )
-            .await
-            .completed()?;
+            .await?;
         let node_count = children_nodes_iter.len();
 
         let edges = children_nodes_iter
@@ -962,7 +986,7 @@ impl ImportTracer for ModuleGraphImportTracer {
 #[turbo_tasks::value(shared, serialization = "skip", eq = "manual", cell = "new")]
 pub struct ModuleGraph {
     input_graphs: Vec<OperationVc<SingleModuleGraph>>,
-    input_binding_usage: Option<OperationVc<BindingUsageInfo>>,
+    pub input_binding_usage: Option<OperationVc<BindingUsageInfo>>,
 
     snapshot: ModuleGraphSnapshot,
 }
@@ -2412,6 +2436,222 @@ impl SingleModuleGraphBuilderNode {
     }
 }
 
+type EdgesFutureOutput = (
+    SingleModuleGraphBuilderNode,
+    Span,
+    Result<Vec<(SingleModuleGraphBuilderNode, RefData)>>,
+);
+
+/// A graph traversal wrapper that defers visiting `ChunkingType::Emitted` references based on
+/// [`GraphCollectingMode`]:
+/// - `CompleteGraph`: defers emitted references until a [`CollectingModule`] with matching
+///   `namespace()` is discovered. Unmatched emitted references are discarded.
+/// - `IncompleteGraph`: excludes emitted references whose `merge_tag` is in
+///   `ignored_collected_namespace`. Other emitted references are traversed normally.
+struct DeferringAdjacencyMap {
+    collecting_mode: GraphCollectingMode,
+}
+
+impl DeferringAdjacencyMap {
+    fn new(collecting_mode: GraphCollectingMode) -> Self {
+        Self { collecting_mode }
+    }
+
+    async fn visit<'a>(
+        self,
+        root_nodes: impl IntoIterator<Item = SingleModuleGraphBuilderNode>,
+        mut visit: SingleModuleGraphBuilder<'a>,
+    ) -> Result<AdjacencyMap<SingleModuleGraphBuilderNode, RefData>> {
+        use turbo_tasks::graph::{GraphStore, VisitControlFlow};
+
+        let mut store = AdjacencyMap::<SingleModuleGraphBuilderNode, RefData>::new();
+        let mut futures: FuturesUnordered<
+            Pin<Box<dyn Future<Output = EdgesFutureOutput> + Send + 'a>>,
+        > = FuturesUnordered::new();
+
+        // Deferred emitted references: (parent_handle, target_node, edge_data)
+        let mut deferred: Vec<(
+            SingleModuleGraphBuilderNode,
+            SingleModuleGraphBuilderNode,
+            RefData,
+        )> = Vec::new();
+        let mut discovered_namespaces: FxHashSet<RcStr> = FxHashSet::default();
+
+        // Process root nodes
+        for node in root_nodes {
+            match visit.visit(&node, None) {
+                VisitControlFlow::Continue => {
+                    if let Some(handle) = store.try_enter(&node) {
+                        let span = visit.span(&node, None);
+                        let edges_future = visit.edges(&node);
+                        futures.push(Box::pin(async move {
+                            let result = edges_future.await;
+                            (handle, span, result)
+                        }));
+                    }
+                    self.check_collecting_module(
+                        &node,
+                        &mut discovered_namespaces,
+                        &mut deferred,
+                        &mut store,
+                        &mut visit,
+                        &mut futures,
+                    )
+                    .await?;
+                    store.insert(None, node);
+                }
+                VisitControlFlow::Skip => {
+                    store.insert(None, node);
+                }
+                VisitControlFlow::Exclude => {
+                    // do nothing
+                }
+            }
+        }
+
+        let mut result = Ok(());
+        loop {
+            match futures.next().await {
+                Some((parent_handle, span, Ok(edges))) => {
+                    let _guard = span.enter();
+                    for (node, edge) in edges {
+                        match visit.visit(&node, Some(&edge)) {
+                            VisitControlFlow::Continue => {
+                                // Potentially defer visiting emitted references
+                                if let ChunkingType::Emitted { namespace, .. } = &edge.chunking_type
+                                {
+                                    match &self.collecting_mode {
+                                        GraphCollectingMode::CompleteGraph => {
+                                            if !discovered_namespaces.contains(namespace) {
+                                                deferred.push((parent_handle.clone(), node, edge));
+                                                continue;
+                                            }
+                                        }
+                                        GraphCollectingMode::IncompleteGraph {
+                                            ignored_collected_namespace,
+                                        } => {
+                                            if ignored_collected_namespace.contains(namespace) {
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if let Some(handle) = store.try_enter(&node) {
+                                    let span = visit.span(&node, Some(&edge));
+                                    let edges_future = visit.edges(&node);
+                                    futures.push(Box::pin(async move {
+                                        let result = edges_future.await;
+                                        (handle, span, result)
+                                    }));
+                                }
+                                self.check_collecting_module(
+                                    &node,
+                                    &mut discovered_namespaces,
+                                    &mut deferred,
+                                    &mut store,
+                                    &mut visit,
+                                    &mut futures,
+                                )
+                                .await?;
+                                store.insert(Some((&parent_handle, edge)), node);
+                            }
+                            VisitControlFlow::Skip => {
+                                store.insert(Some((&parent_handle, edge)), node);
+                            }
+                            VisitControlFlow::Exclude => {
+                                // do nothing
+                            }
+                        }
+                    }
+                }
+                Some((_, _, Err(err))) => {
+                    result = Err(err);
+                }
+                None => break,
+            }
+        }
+
+        result.map(|()| store)
+    }
+
+    /// If the node is a [`CollectingModule`], discover its namespace and release any matching
+    /// deferred emitted references. Handles cascading: a released deferred node might itself be a
+    /// `CollectingModule`.
+    #[allow(clippy::too_many_arguments)]
+    async fn check_collecting_module<'a>(
+        &self,
+        node: &SingleModuleGraphBuilderNode,
+        discovered_namespaces: &mut FxHashSet<RcStr>,
+        deferred: &mut Vec<(
+            SingleModuleGraphBuilderNode,
+            SingleModuleGraphBuilderNode,
+            RefData,
+        )>,
+        store: &mut AdjacencyMap<SingleModuleGraphBuilderNode, RefData>,
+        visit: &mut SingleModuleGraphBuilder<'a>,
+        futures: &mut FuturesUnordered<
+            Pin<Box<dyn Future<Output = EdgesFutureOutput> + Send + 'a>>,
+        >,
+    ) -> Result<()> {
+        let SingleModuleGraphBuilderNode::Module { module, .. } = node else {
+            return Ok(());
+        };
+        let Some(module) = ResolvedVc::try_downcast::<Box<dyn CollectingModule>>(*module) else {
+            return Ok(());
+        };
+
+        let mut collecting_modules = vec![module];
+        while let Some(module) = collecting_modules.pop() {
+            let ns = module.namespace().await?;
+            if discovered_namespaces.contains(&*ns) {
+                continue;
+            }
+            discovered_namespaces.insert((*ns).clone());
+
+            // Drain matching deferred entries
+            let mut i = 0;
+            while i < deferred.len() {
+                if matches!(
+                    &deferred[i].2.chunking_type,
+                    ChunkingType::Emitted { namespace, .. } if namespace == &*ns
+                ) {
+                    let (parent_handle, def_node, edge) = deferred.swap_remove(i);
+                    match visit.visit(&def_node, Some(&edge)) {
+                        VisitControlFlow::Continue => {
+                            if let Some(handle) = store.try_enter(&def_node) {
+                                let span = visit.span(&def_node, Some(&edge));
+                                let edges_future = visit.edges(&def_node);
+                                futures.push(Box::pin(async move {
+                                    let result = edges_future.await;
+                                    (handle, span, result)
+                                }));
+                            }
+                            if let SingleModuleGraphBuilderNode::Module { module, .. } = &def_node
+                                && let Some(module) =
+                                    ResolvedVc::try_downcast::<Box<dyn CollectingModule>>(*module)
+                            {
+                                collecting_modules.push(module);
+                            }
+                            store.insert(Some((&parent_handle, edge)), def_node);
+                        }
+                        VisitControlFlow::Skip => {
+                            store.insert(Some((&parent_handle, edge)), def_node);
+                        }
+                        VisitControlFlow::Exclude => {
+                            // do nothing
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
 struct SingleModuleGraphBuilder<'a> {
     visited_modules: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
 
@@ -2451,7 +2691,7 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
         let visited_modules = self.visited_modules;
         let node_data = self.node_data;
         let emit_spans = self.emit_spans;
-        let options = self.options;
+        let options = self.options.clone();
         let ModuleGraphOptions {
             include_traced,
             include_binding_usage,

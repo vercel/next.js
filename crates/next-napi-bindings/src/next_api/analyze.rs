@@ -171,7 +171,7 @@ async fn get_analyze_data_operation(
         .owned()
         .await?
         .join("diagnostics/analyze/data")?;
-    let whole_app_module_graphs = project.whole_app_module_graphs();
+    let whole_app_module_graph = project.whole_app_module_graph();
     let analyze_output_root = &analyze_output_root;
     let endpoint_groups = project.get_all_endpoint_groups(app_dir_only).await?;
 
@@ -280,7 +280,7 @@ async fn get_analyze_data_operation(
         .try_join()
         .await?;
     let inputs: Vc<AnalyzeRouteInputs> = Vc::cell(inputs.into_iter().collect());
-    let files = analyze_route_files(inputs, *whole_app_module_graphs.await?.full);
+    let files = analyze_route_files(inputs, whole_app_module_graph);
 
     let analyze_data_and_summaries = prepared_endpoint_groups
         .into_iter()
@@ -296,7 +296,7 @@ async fn get_analyze_data_operation(
                     files,
                     route_entries,
                     chunk_groups,
-                    *whole_app_module_graphs.await?.full,
+                    whole_app_module_graph,
                 )
                 .to_resolved()
                 .await?;
@@ -309,7 +309,7 @@ async fn get_analyze_data_operation(
                             files,
                             route_entries,
                             chunk_groups,
-                            *whole_app_module_graphs.await?.full,
+                            whole_app_module_graph,
                         )
                         .await?
                         .summary,
@@ -347,7 +347,7 @@ async fn get_analyze_data_operation(
     let modules_data = ResolvedVc::upcast(
         ModulesDataOutputAsset::new(
             analyze_output_root.join("modules.data")?,
-            *whole_app_module_graphs.await?.full,
+            whole_app_module_graph,
         )
         .to_resolved()
         .await?,
