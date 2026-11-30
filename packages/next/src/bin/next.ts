@@ -796,7 +796,7 @@ requestInsights
     'A directory containing the Next.js application. Defaults to the current directory.'
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--json', 'Output request summaries as JSON instead of text.')
+  .option('--json', 'Output request summaries as JSON.')
   .option('--route <route>', 'Match a route template or request URL pathname.')
   .addOption(
     new Option('--sort <order>', 'Sort requests by newest or start time.')
