@@ -668,7 +668,7 @@ describe('bundled docs as Markdown', () => {
       const pathsBySlug = new Map(
         docs.map(({ file }) => [
           docsPath(file).replace(/\/index$/, ''),
-          file.replaceAll('\\', '/').replace(/\.mdx$/, '.md'),
+          docsPath(file) + '.md',
         ])
       )
       for (const { name, file, source, output } of docs) {
@@ -694,7 +694,13 @@ describe('bundled docs as Markdown', () => {
         const destinations = new Set(
           prose(body).lines.flatMap((line) => {
             const link = line.match(/^- \[.*\]\(([^)]+\.md)\)/)
-            return link ? [posix.normalize(posix.join(dir, link[1]))] : []
+            return link
+              ? [
+                  posix.normalize(
+                    posix.join(posix.dirname(docsPath(file)), link[1])
+                  ),
+                ]
+              : []
           })
         )
         for (const slug of expected) {

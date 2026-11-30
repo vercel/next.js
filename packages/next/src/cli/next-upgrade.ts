@@ -544,24 +544,24 @@ export async function spawnNextUpgrade(
         await cp(join(bundledGuides, `${guideName}.md`), guidePath)
 
         if (crossesMajor) {
-          await mkdir(join(runDirectory, 'docs/01-app/02-guides/upgrading'), {
+          await mkdir(join(runDirectory, 'docs/app/guides/upgrading'), {
             recursive: true,
           })
           await cp(
-            join(bundledDocs, '01-app/02-guides/upgrading/codemods.md'),
-            join(runDirectory, 'docs/01-app/02-guides/upgrading/codemods.md')
+            join(bundledDocs, 'app/guides/upgrading/codemods.md'),
+            join(runDirectory, 'docs/app/guides/upgrading/codemods.md')
           )
           for (
             let version = major(result.installedVersion) + 1;
             version <= major(result.targetVersion);
             version++
           ) {
-            const router = version < 14 ? '02-pages' : '01-app'
+            const router = version < 14 ? 'pages' : 'app'
             const destination = join(
               runDirectory,
               'docs',
               router,
-              '02-guides/upgrading',
+              'guides/upgrading',
               `version-${version}.md`
             )
             await mkdir(dirname(destination), { recursive: true })
@@ -569,23 +569,19 @@ export async function spawnNextUpgrade(
               join(
                 bundledDocs,
                 router,
-                '02-guides/upgrading',
+                'guides/upgrading',
                 `version-${version}.md`
               ),
               destination
             )
           }
           if (major(result.installedVersion) < 13) {
-            await mkdir(
-              join(runDirectory, 'docs/02-pages/02-guides/upgrading'),
-              { recursive: true }
-            )
+            await mkdir(join(runDirectory, 'docs/pages/guides/upgrading'), {
+              recursive: true,
+            })
             await cp(
-              join(bundledDocs, '02-pages/02-guides/upgrading/codemods.md'),
-              join(
-                runDirectory,
-                'docs/02-pages/02-guides/upgrading/codemods.md'
-              )
+              join(bundledDocs, 'pages/guides/upgrading/codemods.md'),
+              join(runDirectory, 'docs/pages/guides/upgrading/codemods.md')
             )
           }
         }

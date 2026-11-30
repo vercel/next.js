@@ -20,6 +20,14 @@ function rewrite(source) {
   )
 }
 
+it('uses site paths for nested docs and keeps error message slugs intact', () => {
+  const { bundledDocPath } = require('../../packages/next/taskfile-doc-links')
+  expect(
+    bundledDocPath('01-app\\03-api-reference\\02-components\\01-link.mdx')
+  ).toBe('app/api-reference/components/link.md')
+  expect(bundledDocPath('messages/404-page.mdx')).toBe('messages/404-page.md')
+})
+
 it('links to real files from the current page and preserves suffixes and titles', () => {
   const input = [
     '[See `/docs/pages/guides/forms`](</docs/pages/guides/forms?q=x#submit> "Guide")',
@@ -31,7 +39,7 @@ it('links to real files from the current page and preserves suffixes and titles'
   ].join('\n\n')
   expect(rewrite(input)).toBe(
     [
-      '[See `/docs/pages/guides/forms`](<../../02-pages/02-guides/forms.md?q=x#submit> "Guide")',
+      '[See `/docs/pages/guides/forms`](<../../pages/guides/forms.md?q=x#submit> "Guide")',
       '[Overview](index.md)',
       '[Error][msg]',
       '[msg]: ../../messages/example.md#fix "Fix"',
@@ -84,11 +92,9 @@ it('indexes published pages from both routers and error pages by their installed
   ]
   const index = renderDocIndex(entries)
   expect(index).toBe(renderDocIndex(entries.reverse()))
+  expect(index).toContain('## App Router\n\n- [Forms](app/guides/forms.md)')
   expect(index).toContain(
-    '## App Router\n\n- [Forms](01-app/02-guides/forms.md)'
-  )
-  expect(index).toContain(
-    '## Pages Router\n\n- [Forms](02-pages/guides/forms.md): Handle submissions on the server.'
+    '## Pages Router\n\n- [Forms](pages/guides/forms.md): Handle submissions on the server.'
   )
   expect(index).toContain(
     '## Errors and warnings\n\n- [An error](messages/oops.md)'
