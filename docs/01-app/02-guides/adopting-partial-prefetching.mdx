@@ -12,79 +12,29 @@ related:
     - app/api-reference/file-conventions/route-segment-config/prefetch
 ---
 
-[Partial Prefetching](/docs/app/glossary#partial-prefetching) changes what a `<Link>` downloads for a Cache Components route. With Partial Prefetching enabled, a `<Link>` prefetches the route's [App Shell](/docs/app/glossary#app-shell): its static content and the cached content that doesn't depend on the URL. Next.js builds one App Shell per route and reuses it for every link to that route, rather than prefetching each link separately as it did before.
-
-To prefetch more than the App Shell, a link can opt into [per-link prefetching](/docs/app/guides/optimizing-prefetching) with [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch). The prefetch can then resolve cached URL-specific content that depends on `params`, `searchParams`, or the full URL.
-
-Along the way, Next.js surfaces [instant navigation](/docs/app/guides/instant-navigation) insights in development, naming the link or route to change.
-
-> **Good to know**: Partial Prefetching only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
+This guide describes an App Router project with `cacheComponents: true` and `partialPrefetching: true`. A default `<Link>` prefetches the destination's [App Shell](/docs/app/glossary#app-shell): its static content and eligible cached content that doesn't depend on the URL. Links to different URLs for the same route share that shell.
 
 ## Use the adoption skill (recommended)
 
-The [`next-partial-prefetching-adoption`](/docs/app/guides/ai-agents#next-partial-prefetching-adoption) skill drives this adoption with a coding agent. It reviews your `<Link prefetch={true}>` calls, captures the prefetched UI to preserve with [`instant()` tests](#verify-prefetched-ui-with-tests) when a production test rig is available, then enables the flag and checks each route for the insights this guide covers.
-
-Install the skill:
-
-```bash filename="Terminal"
-npx skills add vercel/next.js --skill next-partial-prefetching-adoption
-```
-
-Then give the agent this prompt:
-
-```prompt
-Adopt Partial Prefetching in this project using the next-partial-prefetching-adoption skill.
-```
+For a migration, see the [adoption skill](/docs/app/guides/ai-agents#next-partial-prefetching-adoption).
 
 ## Or adopt by hand
 
-To adopt an existing app by hand:
-
-1. [Review existing full prefetches](#migrate-existing-full-prefetches) and choose which part of each destination should continue to be prefetched. You can use [`instant()` tests](#verify-prefetched-ui-with-tests) to add regression coverage.
-2. [Enable `partialPrefetching`](#enable-partial-prefetching). For larger migrations, you can [adopt incrementally](#adopting-incrementally) with the global flag off. The [dynamic data during prefetching](/docs/messages/instant-link-prefetch-partial) insight identifies each destination that still uses the legacy full prefetch.
-3. [Move URL data behind Suspense](#move-url-data-behind-suspense), resolving the [URL data outside of Suspense](/docs/messages/instant-shell-url-data) insight.
-4. Optionally, [prefetch URL data](#prefetching-url-data) on the routes where streaming in after navigation isn't enough.
-
-Both insights are development-only and never block the build. They appear in the dev overlay with fix cards that link the docs page for each fix. If a route isn't ready to adopt, export [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) from its page or layout to opt the route out of instant-navigation validation, and return to it later.
+For a route that already uses Partial Prefetching, [check which UI is available before navigation](#verify-prefetched-ui-with-tests), [move URL reads behind Suspense](#move-url-data-behind-suspense), and [prefetch URL-specific content](#prefetching-url-data) if it should be ready before the click. Instant navigation insights appear in development; they do not block the build.
 
 ## Enable Partial Prefetching
 
-> **Good to know**: In an existing app, review the UI delivered by [`<Link prefetch={true}>`](#migrate-existing-full-prefetches) before enabling Partial Prefetching. These links use the legacy full prefetch, and enabling Partial Prefetching changes their behavior.
-
-Enable [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) in `next.config.ts`:
-
-```ts filename="next.config.ts" highlight={5}
-import type { NextConfig } from 'next'
-
-const nextConfig: NextConfig = {
-  cacheComponents: true,
-  partialPrefetching: true,
-}
-
-export default nextConfig
-```
-
-After enabling the flag, links using the default behavior, `prefetch="auto"`, or `prefetch={true}` prefetch the destination's App Shell. A link with `prefetch={true}` can also resolve cached URL-specific content, but it no longer includes uncached dynamic content from the legacy full prefetch. New projects can enable the flag without this audit because they have no legacy full prefetches to migrate.
-
-> **Good to know**: When `cacheComponents` is enabled without a `partialPrefetching` value, Next.js logs a warning asking you to set it to `true` or `false`. Set `false` only to keep the previous prefetch behavior while you work through this guide. Both features will be enabled everywhere in the next major release, and the options will be removed.
+The app-wide flag is already on in this configuration. See the [configuration reference](/docs/app/api-reference/config/next-config-js/partialPrefetching) to change it.
 
 ## What changes for `<Link>`
 
-| `<Link>` prop                       | Before (Cache Components default)                              | After Partial Prefetching                                                                                                                              |
-| ----------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `<Link href="/x">`                  | Prefetched the cached page render.                             | Prefetches the shared App Shell for `/x`.                                                                                                              |
-| `<Link href="/x" prefetch>`         | Prefetched the cached page render **and** any dynamic content. | Prefetches the App Shell, plus cached URL-specific content through [per-link prefetching](/docs/app/guides/optimizing-prefetching) when `/x` reads it. |
-| `<Link href="/x" prefetch={false}>` | Disabled prefetching for this link.                            | Unchanged. Still disabled.                                                                                                                             |
-
-The App Shell is shared across every link to a given route, regardless of dynamic params, so rendering many `<Link>`s to the same destination doesn't multiply the work.
+- A default link prefetches the shared App Shell.
+- `prefetch={true}` also requests [cached content that depends on the link's URL](/docs/app/guides/optimizing-prefetching).
+- `prefetch={false}` disables prefetching for the link.
 
 ## Migrate existing full prefetches
 
-Before Partial Prefetching, a `<Link>` whose effective `prefetch` value is `true` prefetches the complete destination, including uncached dynamic content. This includes `prefetch={true}`, the bare `prefetch` prop, and wrapper or conditional props that resolve to `true`. The default value, `prefetch="auto"`, and `prefetch={false}` don't use the legacy full prefetch.
-
-A legacy full prefetch can include more UI than the navigation needs. In most cases, the primary content at the top of the destination should be available before navigation, while secondary or frequently changing content can stream afterward.
-
-> **Good to know**: `cookies()` and `headers()` don't tie a prefetch to a URL. They vary per session, not per link, so the App Shell still carries session content. Only `params` and `searchParams` are [URL data](/docs/app/glossary#url-data), which varies per link and can't be included in the shared App Shell.
+Choose which content should be ready before the click and which can stream afterward. Session data from `cookies()` or `headers()` can be included in the shell. URL data such as `params` and `searchParams` varies per link.
 
 ### Verify prefetched UI with tests
 
@@ -111,7 +61,7 @@ test('preserves the prefetched product summary', async ({ page }) => {
 })
 ```
 
-Run this baseline against a production build with `partialPrefetching` disabled because automatic prefetching doesn't run in `next dev`. Then rerun the same test after adopting the destination. If it fails, the selected UI is no longer prefetched. Cache the reusable data or subtree that should stay available, then keep the passing test as regression coverage.
+Run the test against a production build because automatic prefetching doesn't run in `next dev`. If the expected UI isn't ready, cache the reusable data or subtree and test again.
 
 ### Static or cached content
 
@@ -282,84 +232,7 @@ A prefetch of real-time content would be stale by the click, so there is nothing
 
 ## Adopting incrementally
 
-Adoption doesn't have to happen in one change. [`prefetch = 'partial'`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) changes how links to one route are prefetched, so with the global flag still off, you can adopt and deploy each destination on its own.
-
-Before a destination opts into Partial Prefetching, `prefetch={true}` performs the legacy full prefetch. Navigating through one of these links in development surfaces the [dynamic data during prefetching](/docs/messages/instant-link-prefetch-partial) insight, naming the destination and pointing at its fixes:
-
-<FixCardGrid>
-  <FixCard
-    group="upgrade"
-    title="Opt into Partial Prefetching"
-    href="/docs/messages/instant-link-prefetch-partial#opt-into-partial-prefetching"
-    snippets={[
-      { text: '// page.tsx or layout.tsx' },
-      { text: "export const prefetch = 'partial'", highlight: true },
-    ]}
-  />
-  <FixCard
-    group="disable"
-    title="Use the default prefetch"
-    href="/docs/messages/instant-link-prefetch-partial#use-the-default-prefetch"
-    snippets={[
-      { text: '<Link href="/dashboard">', highlight: true },
-      { text: '  Dashboard' },
-      { text: '</Link>' },
-    ]}
-  />
-</FixCardGrid>
-
-Each card is clickable and opens a page with patterns, code samples, and trade-offs.
-
-1. Start with one destination. Preserve the intended prefetched UI and update its `prefetch={true}` links using the [patterns above](#migrate-existing-full-prefetches). Then add `export const prefetch = 'partial'` to its page or layout, which clears the insight for every link pointing at the route:
-
-   ```tsx filename="app/dashboard/page.tsx" switcher
-   // Before
-   export default function Page() {
-     return <Dashboard />
-   }
-   ```
-
-   ```jsx filename="app/dashboard/page.js" switcher
-   // Before
-   export default function Page() {
-     return <Dashboard />
-   }
-   ```
-
-   ```tsx filename="app/dashboard/page.tsx" switcher
-   // After - adopted without the global flag
-   export const prefetch = 'partial'
-
-   export default function Page() {
-     return <Dashboard />
-   }
-   ```
-
-   ```jsx filename="app/dashboard/page.js" switcher
-   // After - adopted without the global flag
-   export const prefetch = 'partial'
-
-   export default function Page() {
-     return <Dashboard />
-   }
-   ```
-
-   > **Good to know**: If the page or layout already calls [`prefetch()`](/docs/app/api-reference/functions/prefetch), import it under another name, for example `import { prefetch as prefetchStage } from 'next/cache'`, so it doesn't collide with the `prefetch` export.
-
-2. Deploy the change. Links to the adopted destination load the App Shell, and the insight keeps surfacing for the destinations you haven't reached.
-3. Repeat until every destination in scope is adopted, then [enable the flag](#enable-partial-prefetching).
-
-   > **Good to know**: Enabling the flag also starts [upgrading App Shells for unlisted params](/docs/app/guides/incremental-static-regeneration-cache-components), which the per-route exports don't do. On routes with `generateStaticParams`, the first visit to each URL it didn't return triggers a background render and an ISR cache write.
-
-The per-route `prefetch = 'partial'` exports are now redundant. Remove them in one pass with the [`remove-partial-prefetch`](/docs/app/guides/upgrading/codemods#remove-partial-prefetch) codemod, which strips `export const prefetch = 'partial'` from every `page` and `layout`:
-
-```bash filename="Terminal"
-npx @next/codemod@canary remove-partial-prefetch ./app
-```
-
-> **Good to know**: Pass `./src/app` in a `src/` project. A wrong path reports `0 ok` instead of failing, so check the file count.
-
-The codemod removes only the `'partial'` value and leaves other values such as `prefetch = 'force-disabled'` in place.
+With the global flag enabled, a destination needs no `prefetch = 'partial'` export. Check for a [per-segment override](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) before assuming it uses the default: `'force-disabled'` can exclude segment data. The global flag also enables [App Shell upgrades for unlisted params](/docs/app/guides/incremental-static-regeneration-cache-components).
 
 ## Move URL data behind Suspense
 
