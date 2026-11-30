@@ -3490,8 +3490,8 @@ async fn loader_emitted_output_assets(
     let mode = project.next_mode();
     let is_development = mode.await?.is_development();
     let next_config = project.next_config();
-    let client_maps = next_config.client_source_maps(mode).await?.is_some();
-    let server_maps = next_config.server_source_maps().await?.is_some();
+    let client_maps = *next_config.client_source_maps(mode).await?;
+    let server_maps = *next_config.server_source_maps().await?;
     let project_path = project.project_path().owned().await?;
     let mut placed = Vec::new();
     let mut first_at_path: FxHashMap<FileSystemPath, ResolvedVc<FileContent>> =
@@ -3571,8 +3571,10 @@ async fn loader_emitted_output_assets(
         .into_iter()
         .map(async |(path, source_maps, file)| {
             let mut source_map = None;
-            if source_maps && let Some(raw) = file.source_map {
-                match prepare_emitted_source_map(*file.content, *raw, project_path.clone())
+            if let Some(ty) = source_maps
+                && let Some(raw) = file.source_map
+            {
+                match prepare_emitted_source_map(*file.content, *raw, project_path.clone(), ty)
                     .to_resolved()
                     .await
                 {
@@ -3650,6 +3652,7 @@ async fn prepare_emitted_source_map(
     content: Vc<FileContent>,
     map: Vc<FileContent>,
     project_path: FileSystemPath,
+    ty: SourceMapType,
 ) -> Result<Vc<FileContent>> {
     let (FileContent::Content(content), FileContent::Content(map)) =
         (&*content.await?, &*map.await?)
@@ -3658,7 +3661,7 @@ async fn prepare_emitted_source_map(
     };
     let map = serde_json::from_slice(&map.content().to_bytes())?;
     Ok(
-        match prepare_source_map(map, content, &project_path).await? {
+        match prepare_source_map(map, content, &project_path, ty).await? {
             Some(map) => FileContent::Content(File::from(map)).cell(),
             None => FileContent::NotFound.cell(),
         },

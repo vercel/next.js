@@ -158,14 +158,17 @@ impl Asset for EmittedOutputAsset {
 }
 
 /// A string map names the original source of unchanged content, as in webpack.
+/// A [`SourceMapType::Shallow`] map ignores loader-supplied object maps, like webpack's
+/// `cheap-source-map`.
 /// Never read source contents from disk: the map may be public.
 pub async fn prepare_source_map(
     map: JsonValue,
     content: &File,
     source_path: &FileSystemPath,
+    ty: SourceMapType,
 ) -> Result<Option<Rope>> {
     let mut map = match map {
-        JsonValue::Object(map) => JsonValue::Object(map),
+        JsonValue::Object(map) if matches!(ty, SourceMapType::Full) => JsonValue::Object(map),
         JsonValue::String(source) if !source.is_empty() => {
             let Ok(text) = content.content().to_str() else {
                 return Ok(None);
@@ -328,7 +331,7 @@ mod tests {
             .await?;
         let content = File::from("first();\nsecond();");
         let prepare = async |map| -> Result<Option<serde_json::Value>> {
-            let map = prepare_source_map(map, &content, &root).await?;
+            let map = prepare_source_map(map, &content, &root, SourceMapType::Full).await?;
             Ok(map.map(|map| serde_json::from_slice(&map.to_bytes()).unwrap()))
         };
         for (source_root, source, expected) in [
@@ -388,6 +391,14 @@ mod tests {
         assert!(map.get("sections").is_none());
         assert_eq!(map["sources"][0], "turbopack:///[project]/sources/a.js");
         assert!(prepare(json!(true)).await?.is_none());
+        let shallow =
+            async |map| prepare_source_map(map, &content, &root, SourceMapType::Shallow).await;
+        assert!(
+            shallow(json!({ "version": 3, "sources": ["a.js"], "names": [], "mappings": "AAAA" }))
+                .await?
+                .is_none()
+        );
+        assert!(shallow(json!("original.js")).await?.is_some());
         assert!(prepare(json!({ "mappings": 5 })).await.is_err());
         Ok(Completion::new())
     }
