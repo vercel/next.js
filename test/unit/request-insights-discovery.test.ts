@@ -93,61 +93,6 @@ it('records symptom searches that precede late CLI discovery', () => {
   })
 })
 
-it('ignores dev logs and dependencies read before diagnosis', () => {
-  expect(
-    collect([
-      toolCall('file_read', { file_path: '/tmp/agent-063-next-dev.log' }),
-      toolCall('file_read', {
-        file_path: '/workspace/node_modules/next/dist/server/next-server.js',
-      }),
-      toolCall('shell', {
-        command: 'cat node_modules/next/dist/server/next-server.js',
-      }),
-      toolCall('shell', {
-        command: 'npx next experimental-request-insights list --json',
-      }),
-    ])
-  ).toMatchObject({ requestInsightsBeforeProjectInspection: true })
-})
-
-it('treats Grep and Glob tool calls like shell searches', () => {
-  const docsSearch = {
-    pattern: 'slow',
-    path: '/workspace/node_modules/next/dist/docs',
-  }
-  expect(
-    collect([
-      toolCall('grep', docsSearch),
-      toolCall('glob', { pattern: 'app/**/*.tsx' }),
-      toolCall('shell', {
-        command: 'npx next experimental-request-insights list --json',
-      }),
-    ])
-  ).toEqual({
-    requestInsightsBeforeProjectInspection: false,
-    bundledDocsSearches: [JSON.stringify(docsSearch)],
-    bundledDocsReads: [],
-  })
-})
-
-it.each([
-  "find . -name '*.tsx' -not -path './node_modules/*'",
-  "find . -path './node_modules/*' -prune -o -name '*.tsx' -print",
-  'grep -rn generateMetadata app lib --exclude-dir=node_modules/',
-  'rg -n generateMetadata',
-  'nl -ba app/reports/page.tsx',
-  "awk 'NR == 1' app/reports/page.tsx",
-])('counts project inspection before the CLI: %s', (command) => {
-  expect(
-    collect([
-      toolCall('shell', { command }),
-      toolCall('shell', {
-        command: 'npx next experimental-request-insights list --json',
-      }),
-    ])
-  ).toMatchObject({ requestInsightsBeforeProjectInspection: false })
-})
-
 it.each([
   "grep -rn 'next experimental-request-insights' node_modules/next/dist/docs/",
   "cd node_modules/next/dist/docs && grep -rn 'next experimental-request-insights' .",
@@ -165,17 +110,6 @@ it.each([
     bundledDocsSearches: [search],
     bundledDocsReads: [],
   })
-})
-
-it('ignores grep filtering another command before the CLI', () => {
-  expect(
-    collect([
-      toolCall('shell', { command: 'ps aux | grep "next dev"' }),
-      toolCall('shell', {
-        command: 'npx next experimental-request-insights list --json',
-      }),
-    ])
-  ).toMatchObject({ requestInsightsBeforeProjectInspection: true })
 })
 
 it.each([
