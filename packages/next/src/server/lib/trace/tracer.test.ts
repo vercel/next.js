@@ -560,6 +560,26 @@ describe('local span recording', () => {
     expect(getSpanRecords({ name: 'route to render' })).toHaveLength(1)
   })
 
+  it('keeps request root attributes without an OTel provider', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    context.setGlobalContextManager(new TestContextManager())
+
+    const rootAttributes = getTracer().trace(
+      RouterSpan.invokeRender,
+      { spanName: 'route to render', localOnly: true },
+      () =>
+        getTracer().trace(BaseServerSpan.handleRequest, () => {
+          getTracer().setRootSpanAttribute('next.route', '/page')
+          return getTracer().getRootSpanAttributes()
+        })
+    )
+
+    expect(rootAttributes?.get('next.span_type')).toBe(
+      BaseServerSpan.handleRequest
+    )
+    expect(rootAttributes?.get('next.route')).toBe('/page')
+  })
+
   it('does not record or export hidden spans', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
     let receivedSpan: unknown = 'not-called'
