@@ -576,31 +576,39 @@ describe('request insights', () => {
     ).toBe(false)
   })
 
-  it('does not register new identities outside the dev server', () => {
-    delete process.env.__NEXT_DEV_SERVER
-    const identity = resolveRequestInsightsIdentity({
-      previousIdentity: undefined,
-      requestIdHeader: undefined,
-      htmlRequestIdHeader: undefined,
-      url: '/',
-      createRequestId: () => 'not-recorded',
-    })
-    startRequestInsight({
-      requestId: 'not-recorded-instant',
-      parentRequestId: identity.requestId,
-      kind: 'instant-insights',
-    })
+  it.each(['disabled', 'production'])(
+    'does not register new identities when recording is %s',
+    (mode) => {
+      if (mode === 'disabled') {
+        process.env.__NEXT_REQUEST_INSIGHTS = 'false'
+      } else {
+        delete process.env.__NEXT_DEV_SERVER
+      }
+      const identity = resolveRequestInsightsIdentity({
+        previousIdentity: undefined,
+        requestIdHeader: undefined,
+        htmlRequestIdHeader: undefined,
+        url: '/',
+        createRequestId: () => 'not-recorded',
+      })
+      startRequestInsight({
+        requestId: 'not-recorded-instant',
+        parentRequestId: identity.requestId,
+        kind: 'instant-insights',
+      })
 
-    process.env.__NEXT_DEV_SERVER = 'true'
-    recordSpan({ name: 'request span', requestId: identity.requestId })
-    recordSpan({
-      name: 'Instant span',
-      requestId: 'not-recorded-instant',
-      parentRequestId: identity.requestId,
-      requestInsightKind: 'instant-insights',
-    })
-    expect(getRequestInsightsSnapshot().requests).toEqual([])
-  })
+      process.env.__NEXT_DEV_SERVER = 'true'
+      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+      recordSpan({ name: 'request span', requestId: identity.requestId })
+      recordSpan({
+        name: 'Instant span',
+        requestId: 'not-recorded-instant',
+        parentRequestId: identity.requestId,
+        requestInsightKind: 'instant-insights',
+      })
+      expect(getRequestInsightsSnapshot().requests).toEqual([])
+    }
+  )
 
   it('classifies framework request sources without letting the root span erase a specific source', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
