@@ -17,7 +17,7 @@ use turbopack_core::{
 };
 
 use crate::{
-    project::Project,
+    project::{Project, with_loader_emitted_files},
     route::{Endpoint, EndpointGroup, Endpoints},
 };
 
@@ -48,13 +48,13 @@ impl EndpointHashes {
     }
 }
 
-#[turbo_tasks::function]
-pub async fn endpoint_outputs(endpoint: Vc<Box<dyn Endpoint>>) -> Result<Vc<OutputAssets>> {
+#[turbo_tasks::function(operation)]
+pub async fn endpoint_outputs(endpoint: ResolvedVc<Box<dyn Endpoint>>) -> Result<Vc<OutputAssets>> {
     Ok(*endpoint.output().await?.output_assets)
 }
 
-#[turbo_tasks::function]
-pub async fn endpoints_outputs(endpoints: Vc<Endpoints>) -> Result<Vc<OutputAssets>> {
+#[turbo_tasks::function(operation)]
+pub async fn endpoints_outputs(endpoints: ResolvedVc<Endpoints>) -> Result<Vc<OutputAssets>> {
     let endpoints = endpoints.await?;
     let all_outputs = endpoints
         .iter()
@@ -217,17 +217,24 @@ impl Asset for RoutesHashesManifestAsset {
                         endpoint_entry_modules(base_module_graph, *entry.endpoint),
                         hash_salt,
                     ),
-                    outputs_hash(endpoint_outputs(*entry.endpoint), hash_salt),
+                    outputs_hash(
+                        with_loader_emitted_files(*self.project, endpoint_outputs(entry.endpoint)),
+                        hash_salt,
+                    ),
                 )
             } else {
-                let endpoints = Vc::cell(primary.iter().map(|entry| entry.endpoint).collect());
+                let endpoints =
+                    ResolvedVc::cell(primary.iter().map(|entry| entry.endpoint).collect());
                 (
                     sources_hash(
                         full_module_graph,
-                        endpoints_entry_modules(base_module_graph, endpoints),
+                        endpoints_entry_modules(base_module_graph, *endpoints),
                         hash_salt,
                     ),
-                    outputs_hash(endpoints_outputs(endpoints), hash_salt),
+                    outputs_hash(
+                        with_loader_emitted_files(*self.project, endpoints_outputs(endpoints)),
+                        hash_salt,
+                    ),
                 )
             };
             entrypoint_hashes.insert(key.as_str(), entry);
