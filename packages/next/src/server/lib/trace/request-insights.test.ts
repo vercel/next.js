@@ -1,6 +1,7 @@
 import {
   clearRequestInsightsForTest,
   completeRequestInsight,
+  getRequestInsightForDebugRequest,
   getRequestInsightsSnapshot,
   recordRequestInsightFetch,
   registerRequestInsightsExporter,
@@ -522,6 +523,9 @@ describe('request insights', () => {
     })
     expect(getRequestInsightsSnapshot().requests).toEqual([])
     completeRequestInsight(identity)
+    expect(
+      getRequestInsightForDebugRequest('untraced', 'untraced')
+    ).toBeUndefined()
 
     expect(
       resolveRequestInsightsIdentity({

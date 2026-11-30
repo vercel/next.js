@@ -456,6 +456,38 @@ describe('browser React timing transport', () => {
     expect(jest.getTimerCount()).toBe(0)
   })
 
+  it('reports dropped offline decoders after reconnecting', () => {
+    jest.useFakeTimers({ doNotFake: ['performance'] })
+    setReactTimingSender(undefined)
+    for (let index = 0; index < 33; index++) {
+      const timing = createBrowserReactTiming({
+        [NEXT_REQUEST_ID_HEADER]: `request-${index}`,
+      })
+      timing.run(() =>
+        decoderPerformance.measure('Page', {
+          start: index,
+          end: index + 1,
+          detail: { devtools: { trackGroup: 'Server Components ⚛' } },
+        })
+      )
+    }
+    jest.runOnlyPendingTimers()
+
+    const unavailable = jest.fn(() => false)
+    setReactTimingSender(unavailable)
+    expect(unavailable).toHaveBeenCalledTimes(1)
+
+    const send = jest.fn()
+    setReactTimingSender(send)
+    expect(send).toHaveBeenCalledTimes(33)
+    expect(
+      send.mock.calls
+        .map(([payload]) => JSON.parse(payload))
+        .find((payload) => payload.requestId === 'request-32')
+    ).toMatchObject({ partial: true, records: [] })
+    setReactTimingSender(undefined)
+  })
+
   it('keeps overlapping Promise.all continuations in their original requests', async () => {
     const send = jest.fn()
     setReactTimingSender(send)

@@ -237,7 +237,12 @@ class InMemoryRequestInsightsStore {
     const requestId = identity.requestId
     this.activeRequests.delete(requestId)
     const insight = this.requests.get(requestId)
-    if (!insight || insight.completedAt !== undefined) {
+    if (!insight) {
+      this.debugRequests.get(requestId)?.release()
+      this.debugRequests.delete(requestId)
+      return
+    }
+    if (insight.completedAt !== undefined) {
       return
     }
 
