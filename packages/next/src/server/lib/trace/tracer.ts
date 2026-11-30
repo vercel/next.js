@@ -425,15 +425,14 @@ class NextTracerImpl implements NextTracer {
     // of telemetry when using a custom server
     const existingRootSpanId = spanContext.getValue(rootSpanIdKey)
     const exported = tracingEnabled && shouldDelegateSpan
-    // Local-only (Request Insights) spans skip root bookkeeping so they never
-    // displace the exported root or its `http.route`.
+    // Local-only spans must not displace the request root, even without OTel.
     const isRootSpan =
-      exported &&
+      shouldDelegateSpan &&
       (typeof existingRootSpanId !== 'number' ||
         !rootSpanAttributesStore.has(existingRootSpanId))
 
     const spanId = getSpanId()
-    const rootSpanContext = exported
+    const rootSpanContext = shouldDelegateSpan
       ? spanContext.setValue(rootSpanIdKey, spanId)
       : spanContext
 
