@@ -151,6 +151,25 @@ Run `npm run build` and `npm run start`, then run `npx playwright test` in anoth
 
 > **Good to know**: Alternatively, you can use the [`webServer`](https://playwright.dev/docs/test-webserver/) feature to let Playwright start the development server and wait until it's fully available.
 
+#### Testing standalone output
+
+With `output: 'standalone'`, run `npm run build` and [copy the static assets into the standalone folder](/docs/app/api-reference/config/next-config-js/output#running-standalone-output). Then run `npx playwright test` with this configuration to test the generated server:
+
+```ts filename="playwright.config.ts"
+import { defineConfig } from '@playwright/test'
+
+const baseURL = 'http://localhost:3000'
+
+export default defineConfig({
+  webServer: {
+    command: 'node .next/standalone/server.js',
+    env: { HOSTNAME: 'localhost', PORT: '3000' },
+    url: baseURL,
+  },
+  use: { baseURL },
+})
+```
+
 ### Running Playwright on Continuous Integration (CI)
 
 Playwright will by default run your tests in the [headless mode](https://playwright.dev/docs/ci#running-headed). To install all the Playwright dependencies, run `npx playwright install-deps`.
