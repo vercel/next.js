@@ -444,28 +444,32 @@ In this example, the configuration file is expected to be the same for every req
 
 Don't store a promise for uncached data in a module-level variable that a render fills on first use:
 
-```tsx filename="lib/config.ts"
+```tsx filename="lib/fonts.ts"
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-let configPromise: Promise<string> | undefined
+let interSemiBold: Promise<Buffer> | undefined
 
-export function getConfig() {
-  configPromise ??= readFile('./config.json', 'utf-8')
-  return configPromise
+export function getInterSemiBold() {
+  interSemiBold ??= readFile(join(process.cwd(), 'assets/Inter-SemiBold.ttf'))
+  return interSemiBold
 }
 ```
 
-The first render that calls `getConfig()` starts the read, and every later render in the same process reuses the promise, including renders of other routes and other [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) paths. If the promise is still pending when a render awaits it, prerendering stops. If it has already resolved, prerendering continues. The outcome depends on disk speed, machine load, and the order routes are rendered in, so the same code can give different results between builds:
+The first render that calls `getInterSemiBold()` starts the read, and every later render in the same process reuses the promise, including renders of other routes and other [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) paths. If the promise is still pending when a render awaits it, prerendering stops. If it has already resolved, prerendering continues. The outcome depends on disk speed, machine load, and the order routes are rendered in, so the same code can give different results between builds:
 
 - For pages, the build can fail with an [uncached data error](/docs/messages/blocking-prerender-dynamic) on one machine and pass on another.
 - For [Route Handlers](/docs/app/getting-started/route-handlers#with-cache-components), including [generated images](/docs/app/api-reference/file-conventions/metadata/opengraph-image), some paths can be prerendered in one build and rendered at request time (`ƒ`) in the next, without an error.
 
 To fix it, read the data with top-level `await` at module scope, use a synchronous API such as `fs.readFileSync`, or move the read into a [`use cache`](/docs/app/api-reference/directives/use-cache) function and call that function on every render:
 
-```tsx filename="lib/config.ts"
+```tsx filename="lib/fonts.ts"
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-export const config = await readFile('./config.json', 'utf-8')
+export const interSemiBold = await readFile(
+  join(process.cwd(), 'assets/Inter-SemiBold.ttf')
+)
 ```
 
 Adding `use cache` to the function behind the shared variable doesn't help, because later renders still await a promise that another render created.
