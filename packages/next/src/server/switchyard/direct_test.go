@@ -103,7 +103,7 @@ func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		// The route ID Node names, not the client's value.
-		"X-Custom": "kept", "X-Matched-Path": "/api/echo", "X-Forwarded-Host": "example.com",
+		"X-Custom": "kept", "X-Matched-Path": "/api/users/[id]", "X-Forwarded-Host": "example.com",
 		"X-Forwarded-Proto": "http", "X-Forwarded-For": "127.0.0.1", "Connection": "keep-alive",
 	} {
 		if got := r.Header.Get(name); got != want {
