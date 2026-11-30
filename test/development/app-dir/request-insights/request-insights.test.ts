@@ -1727,7 +1727,7 @@ describe('request insights', () => {
     expect(switchedState.activeDescendant).toBe(switchedState.firstRowId)
   })
 
-  it('opens and closes span details from the keyboard', async () => {
+  it('closes span details without closing Request Insights', async () => {
     const browser = await next.browser('/products/blue?tab=details')
     await openRequestInsightsPanel(browser)
     await retry(async () => {
@@ -1768,11 +1768,28 @@ describe('request insights', () => {
           '.request-insights-trace-inspector'
         )
       ).toBe(false)
+      expect(
+        await browser.hasElementByCssSelector('.request-insights-panel')
+      ).toBe(true)
     })
 
-    // The panel stays open, so the details can be reopened.
     await traceRows.press('Enter')
     await browser.waitForElementByCss('.request-insights-trace-inspector')
+    const closeButton = browser.locator(
+      'nextjs-portal .request-insights-trace-inspector-close'
+    )
+    await closeButton.focus()
+    await closeButton.press('Escape')
+    await retry(async () => {
+      expect(
+        await browser.hasElementByCssSelector(
+          '.request-insights-trace-inspector'
+        )
+      ).toBe(false)
+      expect(
+        await browser.hasElementByCssSelector('.request-insights-panel')
+      ).toBe(true)
+    })
   })
 
   it('classifies an App Route before its handler completes', async () => {
