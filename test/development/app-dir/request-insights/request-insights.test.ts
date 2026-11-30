@@ -1764,12 +1764,12 @@ describe('request insights', () => {
     await traceRows.press('Escape')
     await retry(async () => {
       expect(
-        await browser.hasElementByCssSelector(
-          '.request-insights-trace-inspector'
+        await browser.hasElementByCss(
+          'nextjs-portal .request-insights-trace-inspector'
         )
       ).toBe(false)
       expect(
-        await browser.hasElementByCssSelector('.request-insights-panel')
+        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
       ).toBe(true)
     })
 
@@ -1782,12 +1782,12 @@ describe('request insights', () => {
     await closeButton.press('Escape')
     await retry(async () => {
       expect(
-        await browser.hasElementByCssSelector(
-          '.request-insights-trace-inspector'
+        await browser.hasElementByCss(
+          'nextjs-portal .request-insights-trace-inspector'
         )
       ).toBe(false)
       expect(
-        await browser.hasElementByCssSelector('.request-insights-panel')
+        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
       ).toBe(true)
     })
   })
