@@ -563,9 +563,10 @@ export async function initialize(opts: {
         }
       }
 
-      // Only Request Insights in dev records the router-to-render handoff, so
-      // `next start` traces keep their existing root span. The request is
-      // already inside its identity scope, so the span gets its request ID.
+      // Only Request Insights in dev records the router-to-render handoff. The
+      // request is already inside its identity scope, so the span gets its
+      // request ID. `BaseServer.handleRequest` still starts its own root (see
+      // `NextTracerImpl.trace`).
       const recordRenderHandoff =
         opts.dev && getRequestMeta(req, 'requestInsightsIdentity') !== undefined
 
