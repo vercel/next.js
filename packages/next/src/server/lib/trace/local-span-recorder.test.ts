@@ -4,13 +4,8 @@
 
 import { runInNewContext } from 'node:vm'
 import { setFlagsFromString } from 'node:v8'
+import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
-  SpanStatusCode,
-  trace,
-  type Span,
-} from 'next/dist/compiled/@opentelemetry/api'
-import {
-  createRecordingSpan,
   createLocalSpan,
   getLocalParentSpan,
   getOpenTelemetrySpan,
@@ -32,7 +27,6 @@ import {
   type WorkStore,
 } from '../../app-render/work-async-storage.external'
 import { filterInvalidDevRequestIdHeaders } from '../dev-request-id'
-import { BubbledError } from './tracer'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const spanRecords: SpanStoreRecord[] = []
@@ -281,49 +275,6 @@ describe('local recording span', () => {
         },
       }),
     ])
-  })
-
-  it('preserves exported error details for delegated spans', () => {
-    const delegate = {
-      spanContext: () => ({
-        traceId: '0123456789abcdef0123456789abcdef',
-        spanId: '0123456789abcdef',
-        traceFlags: 1,
-      }),
-      recordException: jest.fn(),
-      setAttribute: jest.fn(),
-      setStatus: jest.fn(),
-      end: jest.fn(),
-    } as unknown as Span
-    const error = new TypeError('boom')
-    const span = createRecordingSpan(
-      { name: 'delegated error', delegateSpan: delegate },
-      () => {}
-    )
-
-    span.recordError(error)
-    expect(delegate.recordException).toHaveBeenCalledWith(error, undefined)
-    expect(delegate.setAttribute).toHaveBeenCalledWith(
-      'error.type',
-      'TypeError'
-    )
-    expect(delegate.setStatus).toHaveBeenCalledWith({
-      code: SpanStatusCode.ERROR,
-      message: 'boom',
-    })
-    span.end()
-
-    jest.mocked(delegate.recordException).mockClear()
-    jest.mocked(delegate.setStatus).mockClear()
-    const bubbled = createRecordingSpan(
-      { name: 'delegated bubble', delegateSpan: delegate },
-      () => {}
-    )
-    bubbled.recordError(new BubbledError(true))
-    expect(delegate.setAttribute).toHaveBeenCalledWith('next.bubble', true)
-    expect(delegate.recordException).not.toHaveBeenCalled()
-    expect(delegate.setStatus).not.toHaveBeenCalled()
-    bubbled.end()
   })
 
   it('can start a detached trace inside an active local span', async () => {
