@@ -1495,6 +1495,17 @@ func GET(w http.ResponseWriter, r *http.Request) {
                 query: 'via=rewrite',
               },
             ],
+            // A static output doesn't decode the original pathname for params.
+            [
+              '/adapter-static',
+              '/adapter-base/native/%FF?via=rewrite',
+              {
+                route: 'app/adapter-static',
+                path: '/adapter-base/native/%FF',
+                requestURI: '/adapter-base/native/%FF?via=rewrite',
+                query: 'via=rewrite',
+              },
+            ],
             ['/catch/[...slug]', '/adapter-base/catch/one/two', ['one', 'two']],
             ['/', '/adapter-base', { route: 'app' }],
             ['/index', '/adapter-base', { route: 'app' }],

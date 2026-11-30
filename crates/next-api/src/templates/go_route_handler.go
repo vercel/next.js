@@ -103,22 +103,24 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
-		params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
-		if err != nil {
-			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
-			return
-		}
-		if requiresPathMatch && !matched {
-			http.NotFound(w, r)
-			return
+		if requiresPathMatch {
+			params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
+			if err != nil {
+				http.Error(w, "Invalid route parameters", http.StatusBadRequest)
+				return
+			}
+			if !matched {
+				http.NotFound(w, r)
+				return
+			}
+			for name, values := range params {
+				r.SetPathValue(name, strings.Join(values, "/"))
+			}
+			r = r.WithContext(context.WithValue(r.Context(), nextGoParamsKey{}, params))
 		}
 		// Handlers do not see the private transport and routing metadata.
 		r.Header.Del("x-next-internal-go-token")
 		r.Header.Del("x-matched-path")
-		for name, values := range params {
-			r.SetPathValue(name, strings.Join(values, "/"))
-		}
-		r = r.WithContext(context.WithValue(r.Context(), nextGoParamsKey{}, params))
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				fmt.Fprintln(os.Stderr, "native route panic:", recovered)
