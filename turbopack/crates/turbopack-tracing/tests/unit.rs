@@ -200,8 +200,9 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::pixelmatch("pixelmatch")]
 #[case::pkg_dir_outside_base("pkg-dir-outside-base")]
 #[case::pkg_file_outside_base("pkg-file-outside-base")]
-// A package whose `main` is `index.html`: neither the package's `index.html` nor its
-// `package.json` is traced.
+// The package's `main` is `index.html`. Turbopack has no module type for `.html`, so the resolved
+// file becomes an unknown module and is dropped from the trace, along with the package's
+// `package.json`. nft emits it as a plain asset. `main: "index.js"` traces both files.
 // #[case::pkg_main_html("pkg-main-html")]
 #[case::pkg_project_root_static("pkg-project-root-static")]
 #[case::pkg_project_root_directory("pkg-project-root-directory")]
