@@ -63,6 +63,9 @@ export function Trace({
   )
   const activeItem = items[displayedItemIndex] ?? items[safeActiveItemIndex]
   const inspectedItem = items.find((item) => item.id === inspectedItemId)
+  if (inspectedItemId !== null && inspectedItem === undefined) {
+    setInspectedItemId(null)
+  }
   const activeItemDescription = activeItem
     ? getTraceItemDescription(activeItem, range)
     : null
@@ -103,7 +106,7 @@ export function Trace({
         return
       }
 
-      if (event.key === 'Escape' && inspectedItemId !== null) {
+      if (event.key === 'Escape' && inspectedItem !== undefined) {
         event.preventDefault()
         event.stopPropagation()
         setInspectedItemId(null)
@@ -132,7 +135,7 @@ export function Trace({
       setHoveredItemId(null)
       setActiveItemId(items[nextIndex]?.id ?? null)
     },
-    [activeItemIndex, inspectedItemId, items, safeActiveItemIndex]
+    [activeItemIndex, inspectedItem, items, safeActiveItemIndex]
   )
   const handleTracePointerMove = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
