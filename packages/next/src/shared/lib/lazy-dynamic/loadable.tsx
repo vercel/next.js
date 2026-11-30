@@ -59,7 +59,15 @@ function Loadable(options: LoadableOptions) {
       }
       loadPromise = loaderPromise.then((mod) => {
         const converted = convertModule(mod)
-        loadedComponent = converted.default
+        const component: unknown = converted.default
+        // Only render valid component types directly. Anything else keeps
+        // going through `React.lazy`, which reports the invalid element type.
+        if (
+          typeof component === 'function' ||
+          (typeof component === 'object' && component !== null)
+        ) {
+          loadedComponent = converted.default
+        }
         return converted
       })
     }
@@ -77,10 +85,19 @@ function Loadable(options: LoadableOptions) {
     }
     // Pick the component when the instance mounts and keep it, so a mounted
     // instance never switches from `Lazy` to the loaded component, which
-    // would remount it and lose its state.
+    // would remount it and lose its state. The pick is tied to this `Lazy`:
+    // Fast Refresh keeps state across a re-created `dynamic()` component, and
+    // the new component must use its own loader.
     // eslint-disable-next-line react-hooks/rules-of-hooks -- `typeof window` never changes in a given environment, so the hook order is stable.
-    const [Component] = useState(() => loadedComponent ?? Lazy)
-    return Component
+    const [pinned] = useState(() => ({
+      lazy: Lazy,
+      component: loadedComponent ?? Lazy,
+    }))
+    if (pinned.lazy !== Lazy) {
+      pinned.lazy = Lazy
+      pinned.component = loadedComponent ?? Lazy
+    }
+    return pinned.component
   }
 
   function LoadableComponent(props: any) {
