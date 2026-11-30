@@ -189,6 +189,7 @@ impl VisitMutAstPath for ApplyVisitors<'_, '_> {
     method!(visit_mut_expr, Expr);
     method!(visit_mut_member_expr, MemberExpr);
     method!(visit_mut_pat, Pat);
+    method!(visit_mut_object_pat_prop, ObjectPatProp);
     method!(visit_mut_stmt, Stmt);
     method!(visit_mut_module_decl, ModuleDecl);
     method!(visit_mut_module_item, ModuleItem);

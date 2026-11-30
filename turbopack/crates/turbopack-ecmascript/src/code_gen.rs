@@ -2,8 +2,8 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use swc_core::ecma::{
     ast::{
-        BlockStmt, CallExpr, Expr, FunctionBody, Lit, MemberExpr, ModuleDecl, ModuleItem, Pat,
-        Program, Prop, SimpleAssignTarget, Stmt, Str, SwitchCase,
+        BlockStmt, CallExpr, Expr, FunctionBody, Lit, MemberExpr, ModuleDecl, ModuleItem,
+        ObjectPatProp, Pat, Program, Prop, SimpleAssignTarget, Stmt, Str, SwitchCase,
     },
     visit::AstParentKind,
 };
@@ -135,6 +135,7 @@ pub trait AstModifier: Send + Sync {
     method!(visit_mut_expr, Expr);
     method!(visit_mut_member_expr, MemberExpr);
     method!(visit_mut_pat, Pat);
+    method!(visit_mut_object_pat_prop, ObjectPatProp);
     method!(visit_mut_stmt, Stmt);
     method!(visit_mut_module_decl, ModuleDecl);
     method!(visit_mut_module_item, ModuleItem);
@@ -166,6 +167,7 @@ impl_modify!(visit_mut_simple_assign_target, SimpleAssignTarget);
 impl_modify!(visit_mut_expr, Expr);
 impl_modify!(visit_mut_member_expr, MemberExpr);
 impl_modify!(visit_mut_pat, Pat);
+impl_modify!(visit_mut_object_pat_prop, ObjectPatProp);
 impl_modify!(visit_mut_stmt, Stmt);
 impl_modify!(visit_mut_module_decl, ModuleDecl);
 impl_modify!(visit_mut_module_item, ModuleItem);

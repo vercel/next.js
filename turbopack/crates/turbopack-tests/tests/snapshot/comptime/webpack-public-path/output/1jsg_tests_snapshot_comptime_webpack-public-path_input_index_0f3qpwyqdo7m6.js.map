@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/comptime/webpack-public-path/input/index.js"],"sourcesContent":["const read = __webpack_public_path__\nconst type = typeof __webpack_public_path__\n__webpack_public_path__ = '/assigned/'\n__webpack_public_path__ += 'compound/'\nconst shorthand = { __webpack_public_path__ }\n\nfunction local(__webpack_public_path__) {\n  return __webpack_public_path__\n}\n\n;({ __webpack_public_path__ } = { __webpack_public_path__: '/object-shorthand/' })\n;({ __webpack_public_path__ = '/object-default/' } = {})\n;[__webpack_public_path__] = ['/array/']\n;({ key: __webpack_public_path__ } = { key: '/object-key/' })\n\nconsole.log(read, type, shorthand, local('/local/'))\n"],"names":["read","type","shorthand","__webpack_public_path__","local","__webpack_public_path__1","key","console","log"],"mappings":"AAAA,MAAMA;AACN,MAAMC,OAAO;0BACa;2BACC;AAC3B,MAAMC,YAAY;IAAEC,uBAAuB;AAAC;AAE5C,SAASC,MAAMC,wBAAuB;IACpC,OAAOA;AACT;;AAEC,CAAC,EAAEF,gDAAAA,EAAyB,GAAG;IAAEA,yBAAyB;AAAqB,CAAC;AAChF,CAAC,EAAEA,yBAAAA,0BAA0B,kBAAkB,EAAE,GAAG,CAAC,CAAC;AACtD,CAACA,wBAAwB,GAAG;IAAC;CAAU;AACvC,CAAC,EAAEG,KAAKH,uBAAuB,EAAE,GAAG;IAAEG,KAAK;AAAe,CAAC;AAE5DC,QAAQC,GAAG,CAACR,MAAMC,MAAMC,WAAWE,MAAM"}}]
+}

@@ -3,8 +3,14 @@ use bincode::{Decode, Encode};
 use swc_core::{
     atoms::atom,
     ecma::{
-        ast::{Expr, KeyValueProp, MemberExpr, MemberProp, Prop, PropName, SimpleAssignTarget},
-        visit::{AstParentKind, fields::PropField},
+        ast::{
+            AssignPat, Expr, KeyValuePatProp, KeyValueProp, MemberExpr, MemberProp, ObjectPatProp,
+            Pat, Prop, PropName, SimpleAssignTarget,
+        },
+        visit::{
+            AstParentKind,
+            fields::{AssignPatPropField, BindingIdentField, PropField},
+        },
     },
     quote,
 };
@@ -101,8 +107,44 @@ impl RuntimePublicPathReference {
                     ));
                     break;
                 }
-                Some(_) => ast_path = trie.parent_or_root(ast_path),
-                None => break,
+                // `({ __webpack_public_path__ } = obj)` and
+                // `({ __webpack_public_path__ = 'default' } = obj)`
+                Some(AstParentKind::AssignPatProp(AssignPatPropField::Key)) => {
+                    // Skip the `AssignPatProp` to reach its enclosing `ObjectPatProp`.
+                    ast_path = trie.parent_or_root(trie.parent_or_root(ast_path));
+                    result.visitors.push(create_visitor!(
+                        exact,
+                        trie,
+                        ast_path,
+                        visit_mut_object_pat_prop,
+                        |prop: &mut ObjectPatProp| {
+                            if let ObjectPatProp::Assign(assign) = prop {
+                                let target = Box::new(Pat::Expr(Box::new(Expr::Member(
+                                    public_path_member(),
+                                ))));
+                                let value = match assign.value.take() {
+                                    Some(default) => Box::new(Pat::Assign(AssignPat {
+                                        span: assign.span,
+                                        left: target,
+                                        right: default,
+                                    })),
+                                    None => target,
+                                };
+                                *prop = ObjectPatProp::KeyValue(KeyValuePatProp {
+                                    key: PropName::Ident(assign.key.id.clone().into()),
+                                    value,
+                                });
+                            }
+                        }
+                    ));
+                    break;
+                }
+                Some(AstParentKind::BindingIdent(BindingIdentField::Id)) => {
+                    ast_path = trie.parent_or_root(ast_path)
+                }
+                // Climbing further could reach an enclosing expression and replace all of
+                // it, so leave any other position untouched.
+                _ => break,
             }
         }
         Ok(result)
