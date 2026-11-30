@@ -1,4 +1,4 @@
-package main
+package route
 
 import (
 	"embed"
@@ -29,6 +29,10 @@ func init() {
 func GET(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Handled-By", "GET")
 	serveNative(w, r)
+}
+
+func POST(w http.ResponseWriter, r *http.Request) {
+	post(w, r)
 }
 
 func serveNative(w http.ResponseWriter, r *http.Request) {
