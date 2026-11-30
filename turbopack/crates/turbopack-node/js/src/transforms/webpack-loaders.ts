@@ -214,16 +214,25 @@ const transform = (
               }
               const directory =
                 p instanceof URL ? fileURLToPath(p) : p.toString()
-              ipc.sendRequest({ type: 'trackDirectoryRead', directory }).then(
-                () => {
-                  if (typeof optionsOrCb === 'function') {
-                    fs.readdir(p, optionsOrCb)
-                  } else {
-                    fs.readdir(p, optionsOrCb, maybeCb)
-                  }
-                },
-                (err) => ipc.sendError(err)
-              )
+              const recursive =
+                typeof optionsOrCb === 'object' &&
+                optionsOrCb?.recursive === true
+              ipc
+                .sendRequest({
+                  type: 'trackDirectoryRead',
+                  directory,
+                  recursive,
+                })
+                .then(
+                  () => {
+                    if (typeof optionsOrCb === 'function') {
+                      fs.readdir(p, optionsOrCb)
+                    } else {
+                      fs.readdir(p, optionsOrCb, maybeCb)
+                    }
+                  },
+                  (err) => ipc.sendError(err)
+                )
             },
             stat(
               p: fs.PathLike,

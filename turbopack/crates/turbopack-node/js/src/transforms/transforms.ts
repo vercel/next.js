@@ -44,6 +44,7 @@ export type IpcRequestMessage =
   | {
       type: 'trackDirectoryRead'
       directory: string
+      recursive: boolean
     }
   | {
       type: 'trackFileStat'

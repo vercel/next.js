@@ -6,6 +6,7 @@ use base64::Engine;
 use bincode::{Decode, Encode};
 use either::Either;
 use futures::try_join;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use serde_with::serde_as;
@@ -17,7 +18,8 @@ use turbo_tasks::{
 };
 use turbo_tasks_env::ProcessEnv;
 use turbo_tasks_fs::{
-    DiskFileSystem, File, FileContent, FileSystemEntryType, FileSystemPath, RealPathErrorType,
+    DirectoryContent, DirectoryEntry, DiskFileSystem, File, FileContent, FileSystemEntryType,
+    FileSystemPath, RealPathErrorType,
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
     rope::Rope,
@@ -274,6 +276,31 @@ async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> 
     let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
         .expect("resolved loader paths are backed by DiskFileSystem");
     fs.full_metadata(path).await?;
+    Ok(())
+}
+
+/// Like Node's `readdir` with `recursive: true`, this descends into subdirectories, including
+/// symlinked ones. Each real directory is read once, so symlink cycles terminate.
+async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> Result<()> {
+    if !recursive {
+        path.read_dir().await?;
+        return Ok(());
+    }
+    let mut visited = FxHashSet::default();
+    let mut pending = vec![path];
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        let DirectoryContent::Entries(entries) = &*path.read_dir().await? else {
+            continue;
+        };
+        for entry in entries.values() {
+            if let DirectoryEntry::Directory(path) = entry.clone().resolve_symlink().await? {
+                pending.push(path);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -677,7 +704,7 @@ pub(super) enum RequestMessage {
     #[serde(rename_all = "camelCase")]
     TrackFileStat { file: RcStr },
     #[serde(rename_all = "camelCase")]
-    TrackDirectoryRead { directory: RcStr },
+    TrackDirectoryRead { directory: RcStr, recursive: bool },
     #[serde(rename_all = "camelCase")]
     ImportModule { lookup_path: RcStr, request: RcStr },
 }
@@ -954,11 +981,14 @@ impl EvaluateContext for WebpackLoaderContext {
                 }
                 Ok(ResponseMessage::TrackFileRead {})
             }
-            RequestMessage::TrackDirectoryRead { directory } => {
+            RequestMessage::TrackDirectoryRead {
+                directory,
+                recursive,
+            } => {
                 // Read before the JS side enumerates entries, so additions and removals
                 // invalidate the loader even without an explicit context dependency.
                 if let Some(path) = resolve_loader_path(&self.cwd, &directory).await? {
-                    path.read_dir().await?;
+                    track_loader_directory_read(path, recursive).await?;
                 }
                 Ok(ResponseMessage::TrackDirectoryRead {})
             }
