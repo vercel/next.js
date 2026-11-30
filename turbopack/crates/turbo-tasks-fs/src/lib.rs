@@ -18,7 +18,6 @@
 mod canonicalized_path_cache;
 mod cell_rope;
 mod content;
-mod created_dirs;
 mod disk;
 pub mod embed;
 mod error;
@@ -68,7 +67,6 @@ pub use crate::{
     watcher::{DiskWatcherConfig, DiskWatcherPathMatcher, DiskWatcherRecursiveMode},
 };
 pub(crate) use crate::{
-    content::FileComparison,
     disk::{DiskFileSystemInner, format_absolute_fs_path},
     error::AnyhowWrapper,
 };

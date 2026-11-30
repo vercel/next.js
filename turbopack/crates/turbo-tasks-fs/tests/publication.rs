@@ -24,7 +24,7 @@ use turbo_tasks::{
     read_strongly_consistent_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-use turbo_tasks_fs::{DiskFileSystem, File, FileContent, FileSystem};
+use turbo_tasks_fs::{DiskFileSystem, DiskFileSystemMap, File, FileContent, FileSystem};
 
 static GATES: LazyLock<[watch::Sender<bool>; 3]> = LazyLock::new(|| {
     [
@@ -69,7 +69,30 @@ async fn capture(operation: OperationVc<()>) -> Result<Vc<Effects>> {
 
 #[turbo_tasks::function(operation, root)]
 fn disk(root: RcStr) -> Vc<DiskFileSystem> {
-    DiskFileSystem::new("overlap".into(), Vc::cell(root))
+    DiskFileSystem::new_with_options(
+        "overlap".into(),
+        Vc::cell(root),
+        Vec::new(),
+        Default::default(),
+        DiskFileSystemMap::empty(),
+        Some(STAGING.into()),
+    )
+}
+
+/// Where [`disk`] stages writes, relative to its root.
+const STAGING: &str = ".staging";
+
+/// The files staged below `root`.
+fn staged_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(dirs) = fs::read_dir(root.join(STAGING)) else {
+        return Vec::new();
+    };
+    dirs.flatten()
+        .filter(|dir| dir.file_name().to_string_lossy().starts_with("p-"))
+        .flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten())
+        .map(|file| file.path())
+        .filter(|path| path.file_name().is_some_and(|name| name != "lease"))
+        .collect()
 }
 
 /// Pauses the next publication that reaches `point` after `arm` until `release`.
@@ -651,5 +674,442 @@ async fn constantly_changing_inputs_publish_the_latest_plan() -> Result<()> {
     assert_eq!(claimed.load(Ordering::SeqCst), 17);
     assert_eq!(fs::read_to_string(&out)?, "change 16");
     assert_eq!(fs::read_to_string(&source)?, "change 17");
+    Ok(())
+}
+
+/// Writes `text` to `path`. Each distinct `text` is a distinct writer task.
+#[turbo_tasks::function(operation, root)]
+async fn write_text(fs: ResolvedVc<DiskFileSystem>, path: RcStr, text: RcStr) -> Result<Vc<()>> {
+    let root = FileSystem::root(*fs).await?;
+    root.join(&path)?
+        .write(FileContent::Content(File::from(text)).cell())
+        .await?;
+    Ok(Vc::cell(()))
+}
+
+/// A write task stages its file while it executes. Only publication moves it into place, and
+/// publishing again doesn't rewrite it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_are_staged_until_published() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run {
+        tt,
+        _dir,
+        out,
+        root,
+        ..
+    } = run()?;
+    let dir = std::path::PathBuf::from(root.as_str());
+    let result = tt
+        .run_once({
+            let out = out.clone();
+            let dir = dir.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let initial = fs::read_to_string(&out).ok();
+                let op = capture(write_text(fs_vc, "out.txt".into(), "staged".into()));
+                op.read_strongly_consistent().await?;
+                let before_publication = (
+                    fs::read_to_string(&out).ok() == initial,
+                    staged_files(&dir).len(),
+                );
+                read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                let modified = fs::metadata(&out)?.modified()?;
+                let after_publication = (fs::read_to_string(&out)?, staged_files(&dir).len());
+                read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                anyhow::Ok((
+                    before_publication,
+                    after_publication,
+                    modified == fs::metadata(&out)?.modified()?,
+                ))
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    let (before_publication, after_publication, unchanged) = result?;
+    assert_eq!(
+        before_publication,
+        (true, 1),
+        "only staged before publication"
+    );
+    assert_eq!(after_publication, ("staged".to_string(), 0));
+    assert!(unchanged, "publishing again rewrote the file");
+    Ok(())
+}
+
+/// A write task that executes but whose effects aren't published (e.g. a task that is no longer
+/// part of the graph) never changes its output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unpublished_writes_never_reach_the_output() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run {
+        tt,
+        _dir,
+        out,
+        root,
+        ..
+    } = run()?;
+    let result = tt
+        .run_once({
+            let out = out.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let read = || fs::read_to_string(&out).unwrap_or_else(|_| "(none)".into());
+                let initial = read();
+                let a = capture(write_text(fs_vc, "out.txt".into(), "a".into()));
+                a.read_strongly_consistent().await?;
+                let after_a_executed = read();
+                let b = capture(write_text(fs_vc, "out.txt".into(), "b".into()));
+                b.read_strongly_consistent().await?;
+                let after_b_executed = read();
+                read_strongly_consistent_and_apply_effects(b, |e| e).await?;
+                let after_b_published = read();
+                let c = capture(write_text(fs_vc, "out.txt".into(), "c".into()));
+                c.read_strongly_consistent().await?;
+                let after_c_executed = read();
+                anyhow::Ok([
+                    initial,
+                    after_a_executed,
+                    after_b_executed,
+                    after_b_published,
+                    after_c_executed,
+                ])
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    let [initial, rest @ ..] = result?;
+    assert_eq!(
+        rest,
+        [initial.clone(), initial, "b".to_string(), "b".to_string()]
+    );
+    Ok(())
+}
+
+/// A write that can't be installed doesn't fail the writer task: the error is reported when its
+/// effects are published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn write_error_is_reported_by_publication() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run {
+        tt,
+        _dir,
+        root,
+        source,
+        ..
+    } = run()?;
+    let blocker = source.with_file_name("blocker");
+    fs::write(&blocker, "a file, not a directory")?;
+    let result = tt
+        .run_once(async move {
+            let fs_vc = disk(root).resolve().strongly_consistent().await?;
+            let op = capture(write_text(fs_vc, "blocker/out.txt".into(), "x".into()));
+            op.read_strongly_consistent().await?;
+            let published = read_strongly_consistent_and_apply_effects(op, |e| e).await;
+            anyhow::Ok(published.map(|_| ()))
+        })
+        .await;
+    tt.stop_and_wait().await;
+    let error = result?.expect_err("the failed write must be reported");
+    assert!(
+        format!("{error:#}").contains("failed to write to"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn write_content_at(
+    fs: ResolvedVc<DiskFileSystem>,
+    path: RcStr,
+    text: Option<RcStr>,
+    permissions: u8,
+) -> Result<Vc<()>> {
+    let root = FileSystem::root(*fs).await?;
+    let content = match text {
+        Some(text) => FileContent::Content(File::from(text).with_permissions(match permissions {
+            0 => turbo_tasks_fs::Permissions::Readable,
+            1 => turbo_tasks_fs::Permissions::Writable,
+            _ => turbo_tasks_fs::Permissions::Executable,
+        })),
+        None => FileContent::NotFound,
+    };
+    root.join(&path)?.write(content.cell()).await?;
+    Ok(Vc::cell(()))
+}
+
+/// A delete only happens on publication, and an executable keeps its permissions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_delete_and_keep_permissions() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run { tt, _dir, root, .. } = run()?;
+    let dir = std::path::PathBuf::from(root.as_str());
+    let result = tt
+        .run_once({
+            let dir = dir.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                fs::write(dir.join("gone.txt"), "old")?;
+                let delete = capture(write_content_at(fs_vc, "gone.txt".into(), None, 1));
+                delete.read_strongly_consistent().await?;
+                let kept_until_published = dir.join("gone.txt").exists();
+                read_strongly_consistent_and_apply_effects(delete, |e| e).await?;
+
+                read_strongly_consistent_and_apply_effects(
+                    capture(write_content_at(
+                        fs_vc,
+                        "nested/run.sh".into(),
+                        Some("#!/bin/sh".into()),
+                        2,
+                    )),
+                    |e| e,
+                )
+                .await?;
+                anyhow::Ok(kept_until_published)
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    assert!(result?, "the delete happened before publication");
+    assert!(!dir.join("gone.txt").exists());
+    assert_eq!(fs::read_to_string(dir.join("nested/run.sh"))?, "#!/bin/sh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.join("nested/run.sh"))?
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "not executable: {mode:o}");
+    }
+    Ok(())
+}
+
+/// How often [`write_failing`] executed.
+static FAILING_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Writes below a regular file, which fails.
+#[turbo_tasks::function(operation, root)]
+async fn write_failing(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<()>> {
+    FAILING_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
+    FileSystem::root(*fs)
+        .await?
+        .join("blocker/out.txt")?
+        .write(FileContent::Content(File::from("unreachable")).cell())
+        .await?;
+    Ok(Vc::cell(()))
+}
+
+/// A failed write is reported by publication as the write's error, without re-executing the write
+/// task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_write_is_reported_once() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run { tt, _dir, root, .. } = run()?;
+    fs::write(
+        std::path::Path::new(root.as_str()).join("blocker"),
+        "a file",
+    )?;
+    let result = tt
+        .run_once(async move {
+            let fs_vc = disk(root).resolve().strongly_consistent().await?;
+            let published = tokio::time::timeout(
+                Duration::from_secs(5),
+                read_strongly_consistent_and_apply_effects(capture(write_failing(fs_vc)), |e| e),
+            )
+            .await?;
+            anyhow::Ok(published.map(|_| ()).map_err(|err| format!("{err:#}")))
+        })
+        .await;
+    tt.stop_and_wait().await;
+    let err = result?.expect_err("the write can't succeed");
+    assert!(err.contains("failed to write"), "{err}");
+    assert_eq!(FAILING_EXECUTIONS.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// Equal bytes with different permissions are different content.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permissions_are_part_of_the_content() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = SERIAL.lock().await;
+    let Run { tt, _dir, root, .. } = run()?;
+    let file = std::path::PathBuf::from(root.as_str()).join("mode.txt");
+    let result = tt
+        .run_once({
+            let file = file.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let mut modes = Vec::new();
+                for permissions in [0, 1, 0] {
+                    read_strongly_consistent_and_apply_effects(
+                        capture(write_content_at(
+                            fs_vc,
+                            "mode.txt".into(),
+                            Some("same".into()),
+                            permissions,
+                        )),
+                        |e| e,
+                    )
+                    .await?;
+                    modes.push(fs::metadata(&file)?.permissions().mode() & 0o777);
+                }
+                anyhow::Ok(modes)
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    assert_eq!(result?, [0o444, 0o664, 0o444]);
+    Ok(())
+}
+
+/// An output changed outside of turbo-tasks after it was written is written again by the next
+/// publication, whether one task or several write it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn outputs_changed_outside_are_rewritten() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run { tt, _dir, root, .. } = run()?;
+    let dir = std::path::PathBuf::from(root.as_str());
+    let result = tt
+        .run_once({
+            let dir = dir.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let publish = |op: OperationVc<Effects>| async move {
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    anyhow::Ok(())
+                };
+
+                // One writer.
+                let single = capture(write_text(fs_vc, "single.txt".into(), "single".into()));
+                publish(single).await?;
+                fs::write(dir.join("single.txt"), "SINGLE")?;
+                publish(single).await?;
+                let single_edited = fs::read_to_string(dir.join("single.txt"))?;
+                fs::remove_file(dir.join("single.txt"))?;
+                publish(single).await?;
+                let single_removed = fs::read_to_string(dir.join("single.txt"))?;
+
+                // Two writers of equal content.
+                let first = capture(write_text(fs_vc, "shared.txt".into(), "shared".into()));
+                publish(first).await?;
+                let second = capture(write_content_at(
+                    fs_vc,
+                    "shared.txt".into(),
+                    Some("shared".into()),
+                    1,
+                ));
+                publish(second).await?;
+                fs::write(dir.join("shared.txt"), "SHARED")?;
+                publish(second).await?;
+                let shared_edited = fs::read_to_string(dir.join("shared.txt"))?;
+                fs::remove_file(dir.join("shared.txt"))?;
+                publish(second).await?;
+                let shared_removed = fs::read_to_string(dir.join("shared.txt"))?;
+                anyhow::Ok([single_edited, single_removed, shared_edited, shared_removed])
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    assert_eq!(result?, ["single", "single", "shared", "shared"]);
+    Ok(())
+}
+
+/// Publishing unchanged outputs again doesn't rewrite them, whether one task or several write
+/// them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unchanged_outputs_are_not_rewritten() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run { tt, _dir, root, .. } = run()?;
+    let dir = std::path::PathBuf::from(root.as_str());
+    let identity = move |name: &str| -> Result<(std::time::SystemTime, u64)> {
+        let metadata = fs::metadata(dir.join(name))?;
+        #[cfg(unix)]
+        let id = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let id = metadata.len();
+        Ok((metadata.modified()?, id))
+    };
+    let result = tt
+        .run_once({
+            let identity = identity.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let publish = |op: OperationVc<Effects>| async move {
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    anyhow::Ok(())
+                };
+                let single = capture(write_text(fs_vc, "single.txt".into(), "single".into()));
+                publish(single).await?;
+                let shared = capture(write_text(fs_vc, "shared.txt".into(), "shared".into()));
+                publish(shared).await?;
+                let other = capture(write_content_at(
+                    fs_vc,
+                    "shared.txt".into(),
+                    Some("shared".into()),
+                    1,
+                ));
+                publish(other).await?;
+                let before = (identity("single.txt")?, identity("shared.txt")?);
+                for _ in 0..3 {
+                    publish(single).await?;
+                    publish(other).await?;
+                }
+                anyhow::Ok((before, (identity("single.txt")?, identity("shared.txt")?)))
+            }
+        })
+        .await;
+    tt.stop_and_wait().await;
+    let (before, after) = result?;
+    assert_eq!(before, after, "an unchanged output was rewritten");
+    Ok(())
+}
+
+/// Another writer restages the path after a publication captured its staged file and before it
+/// installs it. Publication doesn't install the other content: it publishes from the persisted
+/// content instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restaged_file_is_published_from_persisted_content() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let Run {
+        tt,
+        _dir,
+        out,
+        root,
+        ..
+    } = run()?;
+    let armed = Arc::new(AtomicBool::new(false));
+    let result = tt
+        .run_once({
+            let out = out.clone();
+            let armed = armed.clone();
+            async move {
+                let fs_vc = disk(root).resolve().strongly_consistent().await?;
+                let a = capture(write_text(fs_vc, "out.txt".into(), "a".into()));
+                a.read_strongly_consistent().await?;
+                let b = capture(write_text(fs_vc, "out.txt".into(), "b".into()));
+                armed.store(true, Ordering::SeqCst);
+                publication_test_hooks::set(Some(Arc::new(move |point| {
+                    let restage = point == publication_test_hooks::Point::Claimed
+                        && armed.swap(false, Ordering::SeqCst);
+                    async move {
+                        if restage {
+                            // B's write task stages its file in the slot A captured.
+                            b.read_strongly_consistent().await.unwrap();
+                        }
+                    }
+                    .boxed()
+                })));
+                let published = read_strongly_consistent_and_apply_effects(a, |e| e).await;
+                publication_test_hooks::set(None);
+                published?;
+                anyhow::Ok(fs::read_to_string(&out)?)
+            }
+        })
+        .await;
+    publication_test_hooks::set(None);
+    tt.stop_and_wait().await;
+    assert_eq!(result?, "a");
     Ok(())
 }
