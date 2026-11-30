@@ -7,6 +7,7 @@ module.exports = function () {
 module.exports.pitch = function () {
   const value = path.join(__dirname, 'value.cjs')
   const configured = path.join(__dirname, '../fixtures/plain.configured.js')
+  const outsideRoot = path.resolve('/', '__next_inline_loader_outside_root__')
   const exportedResources = {
     root: 'inline-conditions-loader',
     rootQuery: 'inline-conditions-loader?q=1',
@@ -85,8 +86,15 @@ module.exports.pitch = function () {
     let jsonLoader;
     try { require("!!inline-main-loader/json-only!./identity.js") }
     catch { jsonLoader = "missing" }
+    let outsideRootResource;
+    try { require(${JSON.stringify(`!!${value}!${path.join(outsideRoot, 'missing.js')}`)}) }
+    catch { outsideRootResource = "missing" }
+    let outsideRootLoader;
+    try { require(${JSON.stringify(`!!${path.join(outsideRoot, 'loader.cjs')}!./identity.js`)}) }
+    catch { outsideRootLoader = "missing" }
     export default {
       relative, absolute, optional, unexportedLoader, jsonLoader,
+      outsideRootResource, outsideRootLoader,
       exportedResources: (() => {
         const results = {};
         ${Object.entries(exportedResources)

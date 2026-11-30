@@ -53,6 +53,8 @@ describe('webpack-loader-inline-requests', () => {
     optional: 'missing',
     unexportedLoader: 'missing',
     jsonLoader: 'missing',
+    outsideRootResource: 'missing',
+    outsideRootLoader: 'missing',
     packageLoader: {
       entry: 'loader-condition',
       options: { label: 'package-query' },

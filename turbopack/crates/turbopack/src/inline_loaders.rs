@@ -104,23 +104,35 @@ impl Source for InlineLoaderSource {
 }
 
 /// Convert absolute filesystem paths to relative requests, preserving queries and fragments.
-async fn resource_request(lookup_path: &FileSystemPath, request: &str) -> Result<RcStr> {
+/// Returns `None` for an absolute path that can't be reached from `lookup_path`, which callers
+/// report as unresolved so that the reference's error mode (e.g. an optional `require`) applies.
+async fn resource_request(lookup_path: &FileSystemPath, request: &str) -> Result<Option<RcStr>> {
     let end = request.find(['?', '#']).unwrap_or(request.len());
     let (path, suffix) = request.split_at(end);
     if !Path::new(path).is_absolute() {
-        return Ok(request.into());
+        return Ok(Some(request.into()));
     }
-    let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(lookup_path.fs)
-        .context("Inline request origin must use a disk filesystem")?;
-    let target = fs
+    let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(lookup_path.fs) else {
+        return Ok(None);
+    };
+    let Some(target) = fs
         .await?
         .try_from_sys_path_across_roots(fs, Path::new(path), lookup_path)
         .await?
-        .context("Inline request is outside configured filesystem roots")?;
-    let relative = lookup_path
+    else {
+        return Ok(None);
+    };
+    Ok(lookup_path
         .get_relative_request_to(&target)
-        .context("Inline request is on a different filesystem")?;
-    Ok(format!("{relative}{suffix}").into())
+        .map(|relative| format!("{relative}{suffix}").into()))
+}
+
+fn unresolved(affecting_sources: Vec<ResolvedVc<Box<dyn Source>>>) -> Vc<ResolveResult> {
+    ResolveResult {
+        primary: Default::default(),
+        affecting_sources: affecting_sources.into_boxed_slice(),
+    }
+    .cell()
 }
 
 pub(crate) async fn resolve_inline_request(
@@ -158,7 +170,10 @@ pub(crate) async fn resolve_inline_request(
     for loader in loader_requests {
         let end = loader.find(['?', '#']).unwrap_or(loader.len());
         let (path, suffix) = loader.split_at(end);
-        let loader_request = Request::parse(resource_request(&parent, path).await?.into());
+        let Some(loader_request) = resource_request(&parent, path).await? else {
+            return Ok(Some(unresolved(affecting_sources)));
+        };
+        let loader_request = Request::parse(loader_request.into());
         let resolved = resolve(
             parent.clone(),
             ReferenceType::Loader,
@@ -169,13 +184,7 @@ pub(crate) async fn resolve_inline_request(
         affecting_sources.extend(resolved.affecting_sources.iter().copied());
         let Some(source) = resolved.first_source() else {
             // Preserve lookup dependencies and let the caller handle optional requires.
-            return Ok(Some(
-                ResolveResult {
-                    primary: Default::default(),
-                    affecting_sources: affecting_sources.into_boxed_slice(),
-                }
-                .cell(),
-            ));
+            return Ok(Some(unresolved(affecting_sources)));
         };
         let path = project
             .get_relative_request_to(&source.ident().await?.path)
@@ -187,7 +196,10 @@ pub(crate) async fn resolve_inline_request(
     }
     let has_inline_loaders = !loaders.is_empty();
     let loaders = loader_items(loaders).to_resolved().await?;
-    let resource = Request::parse(resource_request(&parent, resource).await?.into());
+    let Some(resource) = resource_request(&parent, resource).await? else {
+        return Ok(Some(unresolved(affecting_sources)));
+    };
+    let resource = Request::parse(resource.into());
     let mut result = resolve(parent, reference_type.clone(), resource, options)
         .owned()
         .await?;
