@@ -30,6 +30,7 @@ import { api, getTracerInstance } from './otel-api'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp, toHrTime } from './utils'
 import { AppRenderSpan } from './constants'
+import { recordSpanError } from './tracer'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -527,10 +528,7 @@ export class LocalRecordingSpan implements Span {
   recordError(error: unknown): void {
     try {
       if (this.onError) this.onError(this, error)
-      else {
-        this.recordException(error as Error)
-        this.setStatus({ code: SPAN_STATUS_ERROR })
-      }
+      else recordSpanError(this, error as Error)
     } catch {
       // A throwing getter on the error must not replace the error the caller
       // rethrows.
