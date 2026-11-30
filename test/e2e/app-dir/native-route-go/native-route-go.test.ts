@@ -1489,6 +1489,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
               '/adapter-static',
               '/adapter-base/native/original?via=rewrite',
               {
+                route: 'app/adapter-static',
                 path: '/adapter-base/native/original',
                 requestURI: '/adapter-base/native/original?via=rewrite',
                 query: 'via=rewrite',
