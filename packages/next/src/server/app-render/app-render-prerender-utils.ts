@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream'
 import { InvariantError } from '../../shared/lib/invariant-error'
+import { createSnapshot } from './async-local-storage'
 import {
   encodeTextChunk,
   nodeToWebByteStream,
@@ -149,6 +150,21 @@ export class ReplayableNodeStream {
    * captures the empty ALS context. By deferring to _read(), chunks are only
    * delivered when the consumer reads, which happens inside the correct ALS
    * scope (e.g. during Fizz's performWork).
+   *
+   * Nothing is pushed before the consumer's first read. Chunks that the source
+   * emits between createReplayStream() and that read are held back with the
+   * buffered ones and pushed after them, in the order the source emitted them.
+   * Pushing them right away would put them ahead of the buffered chunks.
+   *
+   * Chunks that arrive after the first read are forwarded from the source's
+   * 'data' event, which runs in the async context of whoever produces the
+   * source (e.g. the RSC render), and a flowing Readable emits 'data'
+   * synchronously from push(). To keep the consumer's listeners in the
+   * consumer's context, the first _read() takes a snapshot of it, and every
+   * later chunk, the end and an error are delivered inside that snapshot.
+   * Without this, the Flight client that Fizz reads from parses late rows
+   * outside of Fizz's request scope, and the resource hints for client
+   * reference chunks (`<script async>`) are dropped.
    */
   createReplayStream(): Readable {
     if (this._chunks === null) {
@@ -176,26 +192,30 @@ export class ReplayableNodeStream {
       }
     }
 
-    const bufferedChunks = this._chunks.slice()
-    let bufferIndex = 0
-    let bufferDrained = false
-    const isDone = this._done
+    // What the consumer's first read has to push: the chunks buffered so far,
+    // followed by whatever the source emits before that read. As for push(),
+    // `null` stands for the end of the source.
+    const pending: Array<string | Uint8Array | null> = this._chunks.slice()
+    if (this._done) {
+      pending.push(null)
+    }
     const sourceError = this._error
+
+    // Runs a function in the consumer's async context. It is `null` until the
+    // consumer's first read, which is where that context is captured.
+    let runInConsumerContext: ReturnType<typeof createSnapshot> | null = null
 
     const stream = new ReadableCtor({
       // Replay the source representation, including the original boundaries
       // that the Node Flight reader uses to frame text rows.
       objectMode: this._objectMode,
       read() {
-        if (!bufferDrained) {
-          bufferDrained = true
-          for (let i = bufferIndex; i < bufferedChunks.length; i++) {
-            this.push(bufferedChunks[i])
+        if (runInConsumerContext === null) {
+          runInConsumerContext = createSnapshot()
+          for (const chunk of pending) {
+            this.push(chunk)
           }
-          bufferIndex = bufferedChunks.length
-          if (isDone) {
-            this.push(null)
-          }
+          pending.length = 0
         }
       },
     })
@@ -205,19 +225,29 @@ export class ReplayableNodeStream {
       return stream
     }
 
-    if (isDone) {
+    if (this._done) {
       return stream
     }
 
+    const push = (chunk: string | Uint8Array | null) => {
+      if (runInConsumerContext === null) {
+        pending.push(chunk)
+      } else {
+        runInConsumerContext(() => stream.push(chunk))
+      }
+    }
+
     const subscriber: ReplayableStreamSubscriber = {
-      onChunk: (chunk) => {
-        stream.push(chunk)
-      },
-      onEnd: () => {
-        stream.push(null)
-      },
+      onChunk: push,
+      onEnd: () => push(null),
       onError: (err) => {
-        stream.destroy(err)
+        // An error is not held back for the first read. As with any stream,
+        // destroying it discards the chunks that were not read yet.
+        if (runInConsumerContext === null) {
+          stream.destroy(err)
+        } else {
+          runInConsumerContext(() => stream.destroy(err))
+        }
       },
     }
     this._subscribers.add(subscriber)

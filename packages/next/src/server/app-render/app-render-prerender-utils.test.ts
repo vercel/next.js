@@ -1,3 +1,7 @@
+// This has to come first. It puts `AsyncLocalStorage` on `globalThis`, where
+// 'async-local-storage.ts' looks for it when it is imported.
+import '../node-environment-baseline'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { PassThrough } from 'node:stream'
 import { ReplayableNodeStream } from './app-render-prerender-utils'
 
@@ -134,6 +138,77 @@ describe('ReplayableNodeStream', () => {
       expect(collected).toEqual([
         [1, 2],
         [3, 4],
+      ])
+    })
+
+    it('keeps chunks that arrive before the first read behind the buffered ones', async () => {
+      const source = new PassThrough()
+      const replayable = new ReplayableNodeStream(source)
+
+      source.write(new Uint8Array([1, 2]))
+      await tick()
+
+      const replay = replayable.createReplayStream()
+
+      // The source emits again before anything has read from the replay.
+      source.write(new Uint8Array([3, 4]))
+      source.end()
+      await tick()
+
+      const collected = await collectBytes(replay)
+      expect(collected).toEqual([
+        [1, 2],
+        [3, 4],
+      ])
+    })
+
+    it('delivers live chunks, end and error in the async context of the consumer', async () => {
+      const storage = new AsyncLocalStorage<string>()
+
+      async function consume(finish: 'end' | 'error') {
+        const source = new PassThrough()
+        const replayable = new ReplayableNodeStream(source)
+        const replay = replayable.createReplayStream()
+
+        const seen: Array<string | undefined> = []
+        const recordContext = () => {
+          seen.push(storage.getStore())
+        }
+        const finished = new Promise<void>((resolve) => {
+          storage.run('consumer', () => {
+            replay.on('data', recordContext)
+            replay.on(finish, () => {
+              recordContext()
+              resolve()
+            })
+          })
+        })
+
+        // Let the consumer's first read happen, so that the following chunks
+        // are forwarded live from the source's 'data' event.
+        await tick()
+
+        storage.run('producer', () => source.write(new Uint8Array([1])))
+        await tick()
+        storage.run('producer', () => source.write(new Uint8Array([2])))
+        await tick()
+        storage.run('producer', () => {
+          if (finish === 'end') {
+            source.end()
+          } else {
+            source.destroy(new Error('source failed'))
+          }
+        })
+
+        await finished
+        return seen
+      }
+
+      expect(await consume('end')).toEqual(['consumer', 'consumer', 'consumer'])
+      expect(await consume('error')).toEqual([
+        'consumer',
+        'consumer',
+        'consumer',
       ])
     })
 
