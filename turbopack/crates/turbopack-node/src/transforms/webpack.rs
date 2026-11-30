@@ -1,4 +1,7 @@
-use std::{mem::take, path::Path};
+use std::{
+    mem::take,
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -251,6 +254,15 @@ async fn webpack_loaders_executor(
 }
 
 async fn try_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<FileSystemPath>> {
+    // Join relative paths lexically. Reading the filesystem would make the calling task depend on
+    // the project's location, which breaks reusing the persistent cache after moving the project.
+    let sys_path = Path::new(path);
+    if !sys_path.has_root()
+        && !matches!(sys_path.components().next(), Some(Component::Prefix(_)))
+        && let Some(path) = cwd.try_join(&sys_to_unix(path))
+    {
+        return Ok(Some(path));
+    }
     let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(cwd.fs)
         .context("webpack loader working directory must be on a disk filesystem")?;
     fs.await?
