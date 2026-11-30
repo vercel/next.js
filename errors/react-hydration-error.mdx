@@ -4,7 +4,7 @@ title: Text content does not match server-rendered HTML
 
 ## Why This Error Occurred
 
-The first render in the browser produced different content from the server-rendered HTML. React can recover by replacing the HTML inside the nearest Suspense boundary.
+While rendering your application, there was a difference between the React tree that was prerendered from the server and the React tree that was rendered during the first render in the browser (hydration).
 
 [Hydration](https://react.dev/reference/react-dom/client/hydrateRoot) is when React converts the prerendered HTML from the server into a fully interactive application by attaching event handlers.
 
