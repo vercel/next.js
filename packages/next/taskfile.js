@@ -8,7 +8,10 @@ const nodeProcess = require('process')
 const recast = require('recast')
 const { createConverter, childPages, docsPath } = require('./taskfile-docs')
 
-const { createDocLinkRewriter } = require('./taskfile-doc-links')
+const {
+  bundledDocPath,
+  createDocLinkRewriter,
+} = require('./taskfile-doc-links')
 const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
 
 export async function next__polyfill_nomodule(task, opts) {
@@ -66,17 +69,15 @@ export async function copy_docs(task, opts) {
     { mdx: false }
   )
   const toMarkdown = await createConverter()
-  const asMarkdown = (root) =>
+  const asMarkdown = (root, prefix) =>
     // eslint-disable-next-line require-yield
     function* (file) {
-      if (!file.base.endsWith('.mdx')) return
       const relativePath = relative(root, join(file.dir, file.base))
       // Taskr evaluates this file without a `Buffer` global.
       try {
         const source = file.data.toString('utf8')
-        const bundledPath =
-          (root === errorsSource ? 'messages/' : '') + relativePath
-        index.push(docIndexEntry(bundledPath, source))
+        const sourcePath = prefix + relativePath
+        index.push(docIndexEntry(sourcePath, source))
         const markdown = toMarkdown(source, {
           relativePath,
           readSource,
@@ -86,21 +87,23 @@ export async function copy_docs(task, opts) {
               ? childPages(relativePath, docsFiles, readDoc)
               : [],
         })
-        file.data = require('buffer').Buffer.from(
-          rewrite(markdown, bundledPath)
-        )
+        file.data = require('buffer').Buffer.from(rewrite(markdown, sourcePath))
+        const installed = bundledDocPath(sourcePath).slice(prefix.length)
+        file.dir = join(root, dirname(installed))
+        file.base = basename(installed)
       } catch (cause) {
         throw new Error(
           'Cannot bundle ' + join(file.dir, file.base) + ': ' + cause.message,
           { cause }
         )
       }
-      file.base = file.base.replace(/\.mdx$/, '.md')
     }
 
+  // Do not leave stale pages (including the old numbered tree) on incremental builds.
+  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
   await task
-    .source(join(docsSource, '**/*'))
-    .run({ every: true }, asMarkdown(docsSource))
+    .source(join(docsSource, '**/*.mdx'))
+    .run({ every: true }, asMarkdown(docsSource, ''))
     .target('dist/docs')
 
   // Errors and warnings link to nextjs.org/docs/messages/<name>. Ship those
@@ -108,7 +111,7 @@ export async function copy_docs(task, opts) {
   // offline and matches the installed version.
   await task
     .source(join(errorsSource, '**/*.mdx'))
-    .run({ every: true }, asMarkdown(errorsSource))
+    .run({ every: true }, asMarkdown(errorsSource, 'messages/'))
     .target('dist/docs/messages')
 
   await fs.writeFile(

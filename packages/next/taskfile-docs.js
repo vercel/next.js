@@ -22,6 +22,7 @@
 // line of a paired sample.
 
 const { load, JSON_SCHEMA } = require('js-yaml')
+const { bundledDocPath } = require('./taskfile-doc-links')
 
 const KEPT_BY_ROUTER = { app: 'AppOnly', pages: 'PagesOnly' }
 const ROUTER_TAGS = new Set(['AppOnly', 'PagesOnly'])
@@ -36,11 +37,7 @@ function routerOf(relativePath) {
 
 /** `01-app/02-guides/forms.mdx` as the path pages refer to it by: `app/guides/forms`. */
 function docsPath(relativePath) {
-  return relativePath
-    .replace(/\.mdx?$/, '')
-    .split(/[/\\]/)
-    .map((part) => part.replace(/^\d+-/, ''))
-    .join('/')
+  return bundledDocPath(relativePath).replace(/\.md$/, '')
 }
 
 /** `---` frontmatter and what follows it. */

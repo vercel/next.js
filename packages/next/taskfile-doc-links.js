@@ -3,28 +3,28 @@
 // messages/ prefix on error pages.
 const { posix } = require('path')
 
+// Only docs source paths have ordering prefixes. Error slugs are public names.
+function bundledDocPath(sourcePath) {
+  const path = sourcePath.replaceAll('\\', '/').replace(/\.mdx$/, '.md')
+  return path.startsWith('messages/') ? path : path.replace(/(^|\/)\d+-/g, '$1')
+}
+
 async function createDocLinkRewriter(files, { mdx = true } = {}) {
   const { unified } = await import('unified')
   const { default: remarkParse } = await import('remark-parse')
   const parser = unified().use(remarkParse)
   if (mdx) parser.use((await import('remark-mdx')).default)
 
-  const pages = new Map()
-  for (const path of files) {
-    const file = path.replaceAll('\\', '/').replace(/\.mdx$/, '.md')
-    const slug = file
-      .replace(/\.md$/, '')
-      .split('/')
-      .map((part) => part.replace(/^\d+-/, ''))
-      .join('/')
-    pages.set('/docs/' + slug, file)
-    if (slug === 'index' || slug.endsWith('/index'))
-      pages.set(('/docs/' + slug).slice(0, -6), file)
+  const pages = new Set()
+  for (const source of files) {
+    const file = bundledDocPath(source)
+    if (pages.has(file)) throw new Error('Duplicate bundled docs path: ' + file)
+    pages.add(file)
   }
 
   return function rewrite(source, current) {
     if (!source.includes('/')) return source
-    const from = current.replaceAll('\\', '/').replace(/\.mdx$/, '.md')
+    const from = bundledDocPath(current)
     const frontmatter =
       source.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? ''
     const body = source.slice(frontmatter.length)
@@ -35,7 +35,13 @@ async function createDocLinkRewriter(files, { mdx = true } = {}) {
       if (!url.startsWith('/') || url.startsWith('//')) return
       // Leave the original query, fragment, title and quoting untouched.
       const pathname = url.split(/[?#]/, 1)[0]
-      const file = pages.get(pathname.replace(/\/$/, ''))
+      const docs = /^\/docs(?:\/(.*?))?\/?$/.exec(pathname)
+      const slug = docs?.[1] || ''
+      const file =
+        docs &&
+        [slug + '.md', posix.join(slug, 'index.md')].find((candidate) =>
+          pages.has(candidate)
+        )
       const replacement = file
         ? posix.relative(posix.dirname(from), file)
         : 'https://nextjs.org' + pathname
@@ -74,4 +80,4 @@ async function createDocLinkRewriter(files, { mdx = true } = {}) {
   }
 }
 
-module.exports = { createDocLinkRewriter }
+module.exports = { bundledDocPath, createDocLinkRewriter }

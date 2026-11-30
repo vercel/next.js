@@ -55,6 +55,7 @@ async function main() {
     })),
   ]
   const {
+    bundledDocPath,
     createDocLinkRewriter,
   } = require('../../packages/next/taskfile-doc-links')
   const files = pages.map((page) => page.file)
@@ -76,10 +77,7 @@ async function main() {
       // The docs PR job checks the files produced by the real copy_docs task.
       output: process.env.NEXT_TEST_BUNDLED_DOCS_DIR
         ? readFileSync(
-            join(
-              process.env.NEXT_TEST_BUNDLED_DOCS_DIR,
-              file.replace(/\.mdx$/, '.md')
-            ),
+            join(process.env.NEXT_TEST_BUNDLED_DOCS_DIR, bundledDocPath(file)),
             'utf8'
           )
         : rewrite(

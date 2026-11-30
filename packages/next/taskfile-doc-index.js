@@ -1,7 +1,8 @@
 const { load, JSON_SCHEMA } = require('js-yaml')
+const { bundledDocPath } = require('./taskfile-doc-links')
 
 function docIndexEntry(file, source) {
-  const path = file.replaceAll('\\', '/').replace(/\.mdx$/, '.md')
+  const path = bundledDocPath(file)
   const yaml = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
   const data = yaml ? load(yaml[1], { schema: JSON_SCHEMA }) : null
   if (String(data?.version).trim().toLowerCase() === 'draft') return null
@@ -25,9 +26,9 @@ function renderDocIndex(entries) {
   for (const { path, title, description } of entries
     .filter(Boolean)
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    const group = /^(?:\d+-)?app\//.test(path)
+    const group = path.startsWith('app/')
       ? 'App Router'
-      : /^(?:\d+-)?pages\//.test(path)
+      : path.startsWith('pages/')
         ? 'Pages Router'
         : path.startsWith('messages/')
           ? 'Errors and warnings'
