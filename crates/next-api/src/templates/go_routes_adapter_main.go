@@ -15,6 +15,7 @@ func main() {
 	routes := map[string]http.HandlerFunc{
 		// __NEXT_GO_ROUTES__
 	}
+	// __NEXT_GO_PRERENDER__
 	handler := nextGoMatchedPathHandler(routes)
 	port := os.Getenv("PORT")
 	number, err := strconv.Atoi(port)

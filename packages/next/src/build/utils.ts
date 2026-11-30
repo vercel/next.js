@@ -88,6 +88,7 @@ import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import { mapNftFileEntries, type NftJson, resolveNftOutputPath } from './nft'
+import { isPrerenderedGoRoute } from '../server/lib/route-cache-key'
 
 // Modules only needed when collecting page data / static paths (which runs in
 // build workers) are required lazily, so the main `next build` process doesn't
@@ -856,7 +857,7 @@ export async function isPageStatic({
   deploymentId,
   clientAssetToken,
   sriEnabled,
-  isNativeRoute = false,
+  nativeRouteConfig,
 }: {
   dir: string
   page: string
@@ -886,7 +887,7 @@ export async function isPageStatic({
   deploymentId: string
   clientAssetToken: string
   sriEnabled: boolean
-  isNativeRoute?: boolean
+  nativeRouteConfig?: { prerender?: true }
 }): Promise<PageIsStaticResult> {
   // Skip page data collection for synthetic _global-error routes
   if (page === UNDERSCORE_GLOBAL_ERROR_ROUTE) {
@@ -925,16 +926,18 @@ export async function isPageStatic({
         httpAgentOptions,
       })
 
-      if (isNativeRoute) {
+      if (nativeRouteConfig) {
         return {
-          isStatic: false,
+          isStatic: Boolean(nativeRouteConfig.prerender),
           isRoutePPREnabled: false,
           prerenderedRoutes: undefined,
           prerenderRouteMatchers: undefined,
           paramMatching: undefined,
           prerenderFallbackMode: undefined,
           rootParamKeys: undefined,
-          appConfig: { dynamic: 'force-dynamic', revalidate: 0 },
+          appConfig: nativeRouteConfig.prerender
+            ? { dynamic: 'force-static' }
+            : { dynamic: 'force-dynamic', revalidate: 0 },
         }
       }
       let componentsResult: LoadComponentsReturnType
@@ -1435,7 +1438,8 @@ export async function copyTracedFiles(
   middlewareManifest: MiddlewareManifest,
   middlewareConfig: FunctionsConfigManifest['functions'][string] | undefined,
   hasInstrumentationHook: boolean,
-  staticPages: Set<string>
+  staticPages: Set<string>,
+  prerenderManifest: PrerenderManifest
 ) {
   const outputPath = path.join(distDir, 'standalone')
 
@@ -1666,6 +1670,16 @@ export async function copyTracedFiles(
       }
       const nativeEntry = appPathsManifest[page]
       if (nativeEntry?.endsWith('.native.json')) {
+        const pathname = normalizeAppPath(page)
+        if (
+          isPrerenderedGoRoute(
+            pathname,
+            page,
+            prerenderManifest.routes[pathname]
+          )
+        ) {
+          continue
+        }
         const descriptorFile = path.join(distDir, 'server', nativeEntry)
         await handleTraceFiles(`${descriptorFile}.nft.json`)
         continue

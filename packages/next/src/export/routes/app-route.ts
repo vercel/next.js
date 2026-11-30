@@ -34,6 +34,27 @@ export const enum ExportedAppRouteFiles {
   META = 'META',
 }
 
+export function writeAppRouteResponse(
+  fileWriter: MultiFileWriter,
+  htmlFilepath: string,
+  {
+    body,
+    ...meta
+  }: {
+    status: number
+    headers: Record<string, string | number | string[] | undefined>
+    body: Buffer
+    routeCache?: RouteCacheMetadata
+  }
+) {
+  fileWriter.append(htmlFilepath.replace(/\.html$/, NEXT_BODY_SUFFIX), body)
+  fileWriter.append(
+    htmlFilepath.replace(/\.html$/, NEXT_META_SUFFIX),
+    JSON.stringify(meta)
+  )
+  return meta
+}
+
 export async function exportAppRoute(
   req: MockedRequest,
   res: MockedResponse,
@@ -155,16 +176,12 @@ export async function exportAppRoute(
       headers['content-type'] = blob.type
     }
 
-    // Writing response body to a file.
-    const body = Buffer.from(await blob.arrayBuffer())
-    fileWriter.append(htmlFilepath.replace(/\.html$/, NEXT_BODY_SUFFIX), body)
-
-    // Write the request metadata to a file.
-    const meta = { status: response.status, headers, routeCache }
-    fileWriter.append(
-      htmlFilepath.replace(/\.html$/, NEXT_META_SUFFIX),
-      JSON.stringify(meta)
-    )
+    const meta = writeAppRouteResponse(fileWriter, htmlFilepath, {
+      body: Buffer.from(await blob.arrayBuffer()),
+      status: response.status,
+      headers,
+      routeCache,
+    })
 
     return {
       cacheControl: { revalidate, expire },

@@ -3,7 +3,11 @@ import path from 'path'
 import type { NextConfigComplete, NextConfigRuntime } from '../config-shared'
 import type { setupFsCheck } from './router-utils/filesystem'
 import { INSTRUMENTATION_HOOK_FILENAME } from '../../lib/constants'
+import { PRERENDER_MANIFEST } from '../../shared/lib/constants'
 import { RouteKind } from '../route-kind'
+import type { PrerenderManifest } from '../../build'
+import { loadManifest } from '../load-manifest.external'
+import { isPrerenderedGoRoute } from './route-cache-key'
 
 /**
  * The route table Node sends Switchyard (src/server/switchyard/routing). It
@@ -139,12 +143,19 @@ export type SwitchyardConfig = Pick<
 export function collectSwitchyardRouteTable(
   opts: Readonly<{
     dir: string
+    dev: boolean
     config: SwitchyardConfig
     fsChecker: SwitchyardFsChecker
   }>
 ): SwitchyardRouteTable {
   const { config, fsChecker } = opts
   const serverDir = path.join(opts.dir, config.distDir, 'server')
+  const prerenderManifest =
+    !opts.dev && config.experimental.goRoutes
+      ? loadManifest<PrerenderManifest>(
+          path.join(opts.dir, config.distDir, PRERENDER_MANIFEST)
+        )
+      : undefined
   return buildSwitchyardRouteTable({
     goRoutes: Boolean(config.experimental.goRoutes),
     basePath: config.basePath,
@@ -168,7 +179,19 @@ export function collectSwitchyardRouteTable(
     publicFiles: fsChecker.publicFolderItems,
     appFiles: fsChecker.appFiles,
     pageFiles: fsChecker.pageFiles,
-    appRoute: (pathname) =>
-      fsChecker.getRouteDefinition('appFile', pathname, undefined),
+    appRoute: (pathname) => {
+      const route = fsChecker.getRouteDefinition('appFile', pathname, undefined)
+      if (
+        route?.kind === RouteKind.APP_ROUTE_GO &&
+        isPrerenderedGoRoute(
+          pathname,
+          route.page,
+          prerenderManifest?.routes[pathname]
+        )
+      ) {
+        return undefined
+      }
+      return route
+    },
   })
 }

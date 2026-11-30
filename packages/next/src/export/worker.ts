@@ -36,7 +36,9 @@ import { removeTrailingSlash } from '../shared/lib/router/utils/remove-trailing-
 import { createRequestResponseMocks } from '../server/lib/mock-request'
 import { isAppRouteRoute } from '../lib/is-app-route-route'
 import { hasNextSupport } from '../server/ci-info'
-import { exportAppRoute } from './routes/app-route'
+import { exportAppRoute, writeAppRouteResponse } from './routes/app-route'
+import { RouteKind } from '../server/route-kind'
+import { encodeURIPath } from '../shared/lib/encode-uri-path'
 import { exportAppPage } from './routes/app-page'
 import { exportPagesPage } from './routes/pages'
 import { getParams } from './helpers/get-params'
@@ -127,6 +129,7 @@ async function exportPageImpl(
   const {
     path,
     page,
+    _nativeRoute: nativeRoute,
 
     // The parameters that are currently unknown.
     _fallbackRouteParams = [],
@@ -267,6 +270,39 @@ async function exportPageImpl(
   } else if (path === '/') {
     // If the path is the root, just use index.html
     htmlFilename = 'index.html'
+  }
+
+  if (nativeRoute) {
+    const { NativeRouteManager } =
+      require('../server/lib/native-route.external') as typeof import('../server/lib/native-route.external')
+    const owner = { kind: RouteKind.APP_ROUTE, sourceRoute: page }
+    const routeCache =
+      commonRenderOpts.nextConfigOutput !== 'export'
+        ? { key: getRouteCacheKey(path, owner), owner, isFallback: false }
+        : undefined
+    const filepath =
+      useScopedBuildArtifacts && routeCache
+        ? join(distDir, 'server', `${routeCache.key}.html`)
+        : join(outDir, htmlFilename)
+    await fs.mkdir(dirname(filepath), { recursive: true })
+    const manager = new NativeRouteManager(distDir, false)
+    try {
+      const response = await manager.prerender(
+        page,
+        nativeRoute,
+        encodeURIPath(commonRenderOpts.basePath + requestUrl),
+        AbortSignal.timeout(commonRenderOpts.staticPageGenerationTimeout * 1000)
+      )
+      return {
+        cacheControl: { revalidate: false, expire: undefined },
+        metadata: writeAppRouteResponse(fileWriter, filepath, {
+          ...response,
+          routeCache,
+        }),
+      }
+    } finally {
+      await manager.close()
+    }
   }
 
   const components = await loadComponents({
