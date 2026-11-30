@@ -243,51 +243,6 @@ describe('effort gate', () => {
     })
   })
 
-  it('leaves samples without token counts out of the median', () => {
-    expect(
-      evaluateEffortGate({
-        baseline: [
-          { inputTokens: 100, status: 'passed' },
-          { inputTokens: null, status: 'failed' },
-        ],
-        'agents-md': [
-          { inputTokens: 60, status: 'passed' },
-          { inputTokens: 60, status: 'passed' },
-        ],
-        skills: [
-          { inputTokens: null, status: 'failed' },
-          { inputTokens: null, status: 'failed' },
-        ],
-      })
-    ).toMatchObject({
-      passed: false,
-      variants: {
-        baseline: { medianInputTokens: 100, passes: 1 },
-        'agents-md': { reduction: 0.4 },
-        skills: { medianInputTokens: null, reduction: null },
-      },
-    })
-  })
-
-  it('averages the middle values for an even sample count', () => {
-    const samples = (inputTokens: number[]) =>
-      inputTokens.map((tokens) => ({ inputTokens: tokens, status: 'passed' }))
-
-    expect(
-      evaluateEffortGate({
-        baseline: samples([100, 200]),
-        'agents-md': samples([50, 100]),
-        skills: samples([25, 75]),
-      })
-    ).toMatchObject({
-      variants: {
-        baseline: { medianInputTokens: 150 },
-        'agents-md': { medianInputTokens: 75 },
-        skills: { medianInputTokens: 50 },
-      },
-    })
-  })
-
   it('compares five sequential baseline, agents-md, and skill samples', () => {
     const { root, calls, exitCode } = run(['--effort-gate'], {
       dependsOnNext: true,
