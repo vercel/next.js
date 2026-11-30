@@ -70,7 +70,7 @@ use turbopack_core::{
     asset::AssetContent,
     changed::content_changed,
     chunk::{
-        ChunkType, ChunkingContext, EvaluatableAssets, MangleType, UnusedReferences,
+        ChunkType, ChunkingContext, EvaluatableAssets, UnusedReferences,
         chunk_id_strategy::{ModuleIdFallback, ModuleIdStrategy},
     },
     code_builder::{CodeBuilder, SectionMap},
@@ -111,6 +111,7 @@ use turbopack_core::{
 use turbopack_css::minify::minify_css;
 use turbopack_ecmascript::{
     async_chunk::proxy::{activation_key_from_chunk_path, lazy_compilation_state},
+    emit_options::EcmascriptEmitOptions,
     minify::minify,
 };
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
@@ -3741,10 +3742,19 @@ async fn minify_emitted_file(
         let maps = SourceMaps::new(map.map(SectionMap::Raw), None);
         let mut builder = CodeBuilder::new(false, maps.generation_options());
         builder.push_source(file.content(), maps)?;
+        let options = if mangle {
+            EcmascriptEmitOptions::builder().preset_minify_optimal_size()
+        } else {
+            EcmascriptEmitOptions::builder().preset_minify_no_mangle()
+        }
+        .build();
         let code = minify(
             builder.build(),
             has_map,
-            mangle.then_some(MangleType::OptimalSize),
+            options
+                .swc_minify_options
+                .as_ref()
+                .context("minify preset sets SWC options")?,
         )?;
         let map = has_map
             .then(|| code.generate_source_map_ref(None, SourceMapType::Full))
