@@ -1,3 +1,4 @@
+import { unwrapTypeExpression } from './unwrap-type-expression'
 import type {
   Node,
   Program,
@@ -30,25 +31,6 @@ function getDirective(body: Program['body']) {
   }
 }
 
-// TypeScript assertions don't change the value being exported.
-const typeWrappers = new Set([
-  'TSAsExpression',
-  'TSSatisfiesExpression',
-  'TSTypeAssertion',
-  'TSNonNullExpression',
-  'TSInstantiationExpression',
-])
-function unwrap(node: Node): Node {
-  while (
-    typeWrappers.has(node.type) &&
-    'expression' in node &&
-    typeof node.expression === 'object'
-  ) {
-    node = node.expression
-  }
-  return node
-}
-
 function getExportedNodes(program: Program) {
   const cached = new Set<Node>()
 
@@ -56,7 +38,7 @@ function getExportedNodes(program: Program) {
   const names = new Set<string>()
   for (const statement of program.body) {
     if (statement.type === 'ExportDefaultDeclaration') {
-      const value = unwrap(statement.declaration)
+      const value = unwrapTypeExpression(statement.declaration)
       if (value.type === 'Identifier') names.add(value.name)
       else cached.add(value)
     } else if (
@@ -87,7 +69,7 @@ function getExportedNodes(program: Program) {
           id.type === 'Identifier' &&
           (exported || names.has(id.name))
         ) {
-          cached.add(unwrap(init))
+          cached.add(unwrapTypeExpression(init))
         }
       }
     }

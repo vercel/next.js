@@ -14,6 +14,7 @@ import noHeadElement from './rules/no-head-element'
 import noHeadImportInDocument from './rules/no-head-import-in-document'
 import noHtmlLinkForPages from './rules/no-html-link-for-pages'
 import noImgElement from './rules/no-img-element'
+import noInvalidCacheLife from './rules/no-invalid-cache-life'
 import noLocationAssign from './rules/no-location-assign-relative-destination'
 import noPageCustomFont from './rules/no-page-custom-font'
 import noRequestApisInUseCache from './rules/no-request-apis-in-use-cache'
@@ -36,6 +37,7 @@ const recommendedRules = {
   '@next/next/no-head-element': 'warn',
   '@next/next/no-html-link-for-pages': 'warn',
   '@next/next/no-img-element': 'warn',
+  '@next/next/no-invalid-cache-life': 'warn',
   '@next/next/no-location-assign-relative-destination': 'warn',
   '@next/next/no-page-custom-font': 'warn',
   '@next/next/no-request-apis-in-use-cache': 'warn',
@@ -78,6 +80,7 @@ const plugin = {
     'no-head-import-in-document': noHeadImportInDocument,
     'no-html-link-for-pages': noHtmlLinkForPages,
     'no-img-element': noImgElement,
+    'no-invalid-cache-life': noInvalidCacheLife,
     'no-location-assign-relative-destination': noLocationAssign,
     'no-page-custom-font': noPageCustomFont,
     'no-request-apis-in-use-cache': noRequestApisInUseCache,
