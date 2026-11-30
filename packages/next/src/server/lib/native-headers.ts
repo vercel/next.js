@@ -26,7 +26,8 @@ export function distinctHeaders(
 // Restore repeated fields only while their normalized value is unchanged, so
 // request-header overrides still take precedence over the original wire fields.
 export function prepareNativeRequestHeaders(
-  req: Pick<IncomingMessage, 'headers' | 'rawHeaders'>
+  req: Pick<IncomingMessage, 'headers' | 'rawHeaders'>,
+  omitHeader?: string
 ) {
   const rawValues = distinctHeaders(req)
   const connection = String(req.headers.connection || '').toLowerCase()
@@ -35,11 +36,13 @@ export function prepareNativeRequestHeaders(
     : undefined
   const headers: typeof req.headers = Object.create(null)
   for (const name in req.headers) {
+    const lowerName = name.toLowerCase()
     if (
       !Object.hasOwn(req.headers, name) ||
-      HOP_BY_HOP_HEADERS.has(name) ||
-      connectionHeaders?.has(name) ||
-      name.startsWith('x-next-internal-')
+      HOP_BY_HOP_HEADERS.has(lowerName) ||
+      connectionHeaders?.has(lowerName) ||
+      lowerName.startsWith('x-next-internal-') ||
+      lowerName === omitHeader
     ) {
       continue
     }
