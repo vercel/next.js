@@ -109,6 +109,7 @@ export function getRequestInsightStatusCode(
 export function getRequestInsightIsRsc(
   request: RequestInsight
 ): boolean | undefined {
+  // Missing or non-boolean next.rsc means the representation is unknown.
   return getCanonicalThenAnySpanAttribute(
     request,
     'next.rsc',
