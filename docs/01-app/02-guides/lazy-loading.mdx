@@ -356,7 +356,7 @@ This is useful for:
 
 ## `next/dynamic`
 
-`next/dynamic` lazy loads a component and renders a `loading` component while its code loads. See the [`next/dynamic` API reference](/docs/pages/api-reference/functions/next-dynamic) for its options and return value.
+The `next/dynamic` function lazy loads a component and renders its `loading` component, if set, while the code loads. See the [`next/dynamic` API reference](/docs/pages/api-reference/functions/next-dynamic) for its options and return value.
 
 In the example below, by using `next/dynamic`, the header component will not be included in the page's initial JavaScript bundle. The page will render the `loading` component first, followed by the `Header` component when its code has loaded.
 

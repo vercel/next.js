@@ -178,7 +178,7 @@ const Chart = dynamic(() => import('../components/chart'), {
 })
 ```
 
-Without `loading`, nothing renders in place of the component while the code loads, or when the load fails.
+Without `loading`, nothing renders in place of the component while the code loads. In production, nothing renders when the load fails either.
 
 </PagesOnly>
 
@@ -193,7 +193,7 @@ Set `ssr` to `false` to render the component only in the browser. The server ren
 
 import dynamic from 'next/dynamic'
 
-const Map = dynamic(() => import('../components/map'), {
+const MapView = dynamic(() => import('../components/map'), {
   ssr: false,
 })
 ```
@@ -203,7 +203,7 @@ const Map = dynamic(() => import('../components/map'), {
 
 import dynamic from 'next/dynamic'
 
-const Map = dynamic(() => import('../components/map'), {
+const MapView = dynamic(() => import('../components/map'), {
   ssr: false,
 })
 ```
@@ -224,7 +224,7 @@ With `ssr: false`, the server neither renders the component nor imports its modu
 ```tsx filename="pages/index.tsx" highlight={4} switcher
 import dynamic from 'next/dynamic'
 
-const Map = dynamic(() => import('../components/map'), {
+const MapView = dynamic(() => import('../components/map'), {
   ssr: false,
 })
 ```
@@ -232,7 +232,7 @@ const Map = dynamic(() => import('../components/map'), {
 ```jsx filename="pages/index.js" highlight={4} switcher
 import dynamic from 'next/dynamic'
 
-const Map = dynamic(() => import('../components/map'), {
+const MapView = dynamic(() => import('../components/map'), {
   ssr: false,
 })
 ```
@@ -269,12 +269,12 @@ Chart.preload()
 | ----------- | --------------- | ------------------------------------------------------------------------ |
 | `preload()` | `Promise<void>` | Resolves when the code has loaded. Rejects with the error from `loader`. |
 
-- Calling `preload()` more than once, or rendering the component afterwards, reuses the same load.
+- Calling `preload()` more than once, or rendering the component afterwards, reuses the same load, including one that failed.
 - With `ssr: false`, calling `preload()` on the server resolves without loading the module.
 
 <AppOnly>
 
-A preloaded component can still suspend when it first renders. If the component sets `loading` or `ssr: false`, render it from a [transition](https://react.dev/reference/react/useTransition) so React shows it without the fallback. See [Preloading before interaction](/docs/app/guides/lazy-loading#preloading-before-interaction).
+A preloaded component can still suspend when it first renders. If the component sets `loading` or `ssr: false` and its code has already loaded, render it from a [transition](https://react.dev/reference/react/useTransition) so React shows it without the fallback. See [Preloading before interaction](/docs/app/guides/lazy-loading#preloading-before-interaction).
 
 </AppOnly>
 
@@ -292,12 +292,12 @@ After the Promise resolves, the component renders without showing `loading`. See
 
 In the App Router, `next/dynamic` is [`React.lazy`](https://react.dev/reference/react/lazy) with an optional [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary.
 
-| Options                    | Boundary rendered by `next/dynamic` | While the code loads                                        |
-| -------------------------- | ----------------------------------- | ----------------------------------------------------------- |
-| None                       | No                                  | The closest `<Suspense>` boundary above shows its fallback. |
-| `loading`                  | Yes                                 | `loading` renders in place of the component.                |
-| `ssr: false`               | Yes                                 | Nothing renders in place of the component.                  |
-| `ssr: false` and `loading` | Yes                                 | `loading` renders in place of the component.                |
+| Options                    | Boundary rendered by `next/dynamic` | While the code loads on the client                                                             |
+| -------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------- |
+| None                       | No                                  | The closest `<Suspense>` boundary above shows its fallback, unless the render is a transition. |
+| `loading`                  | Yes                                 | `loading` renders in place of the component.                                                   |
+| `ssr: false`               | Yes                                 | Nothing renders in place of the component.                                                     |
+| `ssr: false` and `loading` | Yes                                 | `loading` renders in place of the component.                                                   |
 
 When the boundary shows its fallback, React reveals the component with its next batch of suspended content, which can be later than the moment the code finishes loading. See the [Suspense caveats](https://react.dev/reference/react/Suspense#caveats).
 
