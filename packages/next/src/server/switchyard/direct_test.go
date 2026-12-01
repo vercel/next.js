@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,7 +77,7 @@ func startDirectWithTimeout(t *testing.T, worker http.HandlerFunc, requestTimeou
 	public := ln.Addr().(*net.TCPAddr)
 	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
 	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, requestTimeout, 16<<10)
-	go srv.Serve(ln)
+	go srv.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
@@ -439,6 +440,55 @@ func TestADirectUploadThatHitsTheRequestTimeoutGets408(t *testing.T) {
 	case <-fx.worker:
 	default:
 		t.Error("the upload went to Node, want the worker")
+	}
+}
+
+func TestADirectEarlyAnswerLetsTheUploadFinishAndKeepsTheConnection(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		// Answers before reading the upload, as Node's worker can.
+		http.NewResponseController(w).EnableFullDuplex()
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "no")
+		w.(http.Flusher).Flush()
+	})
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const size = 100 << 10
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: "+strconv.Itoa(size)+"\r\n\r\n")
+	reader := bufio.NewReader(conn)
+	done := make(chan error, 1)
+	go func() {
+		chunk := strings.Repeat("x", 1<<10)
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := io.WriteString(conn, chunk); err != nil {
+				done <- err
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		done <- nil
+	}()
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if res.StatusCode != http.StatusForbidden || res.Close {
+		t.Errorf("got %d with Close=%v, want 403 keeping the connection", res.StatusCode, res.Close)
+	}
+	// Node reads and discards the rest of the upload, so the client finishes
+	// sending and can use the connection again.
+	if err := <-done; err != nil {
+		t.Fatalf("upload cut off after the answer: %v", err)
+	}
+	io.WriteString(conn, "GET /api/echo HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	if _, err := http.ReadResponse(reader, nil); err != nil {
+		t.Errorf("connection not kept after the answer: %v", err)
 	}
 }
 
