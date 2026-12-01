@@ -36,23 +36,29 @@ describe('dev restart on a warm Turbopack dev cache', () => {
   const RESTART_CYCLES = 6
   const OBSERVE_MS = 8_000
 
-  /** Latest modification time of any file in the Turbopack persistent cache. */
-  async function latestCacheWrite(): Promise<number> {
+  /**
+   * Latest modification time of a non-empty persisted table (`.sst`) in the
+   * Turbopack dev cache, or 0 if there is none. Metadata files such as
+   * `CURRENT` or `LOG` don't count, since they exist before any snapshot.
+   */
+  async function latestSnapshotWrite(
+    dir = path.join(next.testDir, '.next', 'dev', 'cache', 'turbopack')
+  ): Promise<number> {
+    // Walk the tree manually: `Dirent.parentPath` is missing on some of the
+    // Node.js versions the tests run on.
     let latest = 0
     const entries = await fs
-      .readdir(path.join(next.testDir, '.next'), {
-        recursive: true,
-        withFileTypes: true,
-      })
+      .readdir(dir, { withFileTypes: true })
       .catch(() => [])
     for (const entry of entries) {
-      const dir = entry.parentPath
-      if (!entry.isFile() || !dir.includes(`cache${path.sep}turbopack`)) {
-        continue
-      }
-      const stat = await fs.stat(path.join(dir, entry.name)).catch(() => null)
-      if (stat) {
-        latest = Math.max(latest, stat.mtimeMs)
+      const entryPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        latest = Math.max(latest, await latestSnapshotWrite(entryPath))
+      } else if (entry.isFile() && entry.name.endsWith('.sst')) {
+        const stat = await fs.stat(entryPath).catch(() => null)
+        if (stat && stat.size > 0) {
+          latest = Math.max(latest, stat.mtimeMs)
+        }
       }
     }
     return latest
@@ -62,6 +68,7 @@ describe('dev restart on a warm Turbopack dev cache', () => {
     for (let cycle = 1; cycle <= RESTART_CYCLES; cycle++) {
       // Build up the cached session: a full load, client-side navigations,
       // then another full load.
+      const sessionStart = Date.now()
       const session = await next.browser('/')
       try {
         // Wait for hydration, so the links below navigate client-side.
@@ -83,15 +90,15 @@ describe('dev restart on a warm Turbopack dev cache', () => {
 
       // Let the persistent cache write this session, then stop gracefully. A
       // snapshot is written once the server has been idle for the configured
-      // 1 s, so wait past that and until the cache has stopped changing.
-      await waitFor(2_000)
+      // 1 s: wait for a table written during this session, and until the
+      // cache has stopped changing.
       await retry(
         async () => {
-          const latest = await latestCacheWrite()
-          expect(latest).toBeGreaterThan(0)
-          expect(Date.now() - latest).toBeGreaterThan(1_000)
+          const latest = await latestSnapshotWrite()
+          expect(latest).toBeGreaterThan(sessionStart)
+          expect(Date.now() - latest).toBeGreaterThan(1_500)
         },
-        10_000,
+        15_000,
         250
       )
       await next.stop('SIGTERM')
