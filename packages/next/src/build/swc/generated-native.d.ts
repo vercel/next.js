@@ -465,10 +465,10 @@ export interface NapiProjectOptions {
    */
   trackBuildWrites?: boolean
   /**
-   * Where the previous build's outputs were moved to, relative to the dist dir, with
-   * `track_build_writes`.
+   * Where the previous build's outputs were moved to, each a directory directly below the dist
+   * dir, with `track_build_writes`.
    */
-  previousOutputsDir?: RcStr
+  previousOutputsDirs?: Array<RcStr>
 }
 
 /** Keep in sync with [`next_core::next_config::Rewrite`] */
@@ -777,8 +777,7 @@ export declare function projectUpdateInfoSubscribe(
  */
 export declare function projectBuildWrites(
   project: { __napiType: 'Project' },
-  step: 'begin' | 'reconcile' | 'resume' | 'finish',
-  previousOutputsDir?: string | undefined | null
+  step: 'begin' | 'reconcile' | 'resume' | 'finish'
 ): Promise<void>
 
 export declare function projectWriteAllEntrypointsToDisk(

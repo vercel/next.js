@@ -348,7 +348,7 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
                 let disk = fs_op.read_strongly_consistent().await?;
                 disk.begin_build_writes(
                     &*dist_path(fs_vc).read_strongly_consistent().await?,
-                    previous.as_ref(),
+                    previous.as_slice(),
                 );
                 read_strongly_consistent_and_apply_effects(
                     capture(write_dist_output(fs_vc)),

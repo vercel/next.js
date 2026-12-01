@@ -92,10 +92,10 @@ export const NextBuildContext: Partial<{
   debugPrerender: boolean
   analyze: boolean
   /**
-   * Where the previous build's outputs were moved to, relative to the dist dir, see
-   * `moveOutputsAside`.
+   * Where the previous build's outputs were moved to, each a directory directly below the dist
+   * dir, see `moveOutputsAside`.
    */
-  turbopackPreviousOutputsDir?: string
+  turbopackPreviousOutputsDirs?: string[]
   debugBuildPaths?: {
     app: string[]
     pages: string[]

@@ -7,25 +7,49 @@ import path from 'path'
  * lock of, rather than in a directory that may link elsewhere (e.g. `cache`). It's visible in the
  * dist dir until the Turbopack build finished, e.g. to `onBeforeDeferredEntries`.
  */
-export const PREVIOUS_OUTPUTS_DIR = 'turbopack-previous-outputs'
+const PREVIOUS_OUTPUTS_DIR = 'turbopack-previous-outputs'
+
+/**
+ * Where a Turbopack build keeps outputs that it deletes after using them, until the next build,
+ * see `retainOutput`. In the cache, which isn't part of the build's output.
+ */
+const RETAINED_OUTPUTS_DIR = path.join('cache', 'turbopack-retained-outputs')
+
+/**
+ * The directory below the dist dir that a Turbopack build moves `RETAINED_OUTPUTS_DIR` to before
+ * it builds, like `PREVIOUS_OUTPUTS_DIR`.
+ */
+const PREVIOUS_RETAINED_OUTPUTS_DIR = 'turbopack-previous-retained-outputs'
+
+/** Whether `dir` is a directory, not a link to one. */
+async function isDirectory(dir: string): Promise<boolean> {
+  const stat = await fs.lstat(dir).catch(() => undefined)
+  return stat?.isDirectory() ?? false
+}
 
 /**
  * Cleans `distDir` like deleting everything but `keep`, but moves it to `PREVIOUS_OUTPUTS_DIR`
- * instead, with the same layout. Outputs that the build restores from its persistent cache take
- * the previous build's file from there if it has the content they want, instead of computing it
- * again.
+ * instead, with the same layout, and moves the outputs that the previous build retained (see
+ * `retainOutput`) to `PREVIOUS_RETAINED_OUTPUTS_DIR`. Outputs that the build would compute again
+ * take the previous build's file from there if it has the content they want. Returns those
+ * directories.
  */
 export async function moveOutputsAside(
   distDir: string,
   keep: Set<string>
-): Promise<void> {
+): Promise<string[]> {
+  await deletePreviousOutputs(distDir)
   const previous = path.join(distDir, PREVIOUS_OUTPUTS_DIR)
-  await fs.rm(previous, { recursive: true, force: true })
   await fs.mkdir(previous)
   const entries = await fs.readdir(distDir)
   await Promise.all(
     entries
-      .filter((entry) => !keep.has(entry) && entry !== PREVIOUS_OUTPUTS_DIR)
+      .filter(
+        (entry) =>
+          !keep.has(entry) &&
+          entry !== PREVIOUS_OUTPUTS_DIR &&
+          entry !== PREVIOUS_RETAINED_OUTPUTS_DIR
+      )
       .map(async (entry) => {
         const from = path.join(distDir, entry)
         try {
@@ -36,37 +60,25 @@ export async function moveOutputsAside(
         }
       })
   )
-  // Outputs that the previous build deleted after using them, see `retainOutput`.
+  const dirs = [PREVIOUS_OUTPUTS_DIR]
+  // Only from a cache that's a directory of the dist dir, not a link to another one.
   const retained = path.join(distDir, RETAINED_OUTPUTS_DIR)
-  const retainedStat = await fs.lstat(retained).catch(() => undefined)
-  if (retainedStat?.isDirectory()) {
-    const retainedEntries = await fs.readdir(retained, {
-      recursive: true,
-      withFileTypes: true,
-    })
-    for (const entry of retainedEntries) {
-      // Not through links, which can lead out of them.
-      if (!entry.isFile()) {
-        continue
-      }
-      const from = path.join(entry.parentPath, entry.name)
-      const to = path.join(previous, path.relative(retained, from))
-      try {
-        await fs.mkdir(path.dirname(to), { recursive: true })
-        await fs.rename(from, to)
-      } catch {
-        // Not reusable then.
-      }
+  if (
+    (await isDirectory(path.join(distDir, 'cache'))) &&
+    (await isDirectory(retained))
+  ) {
+    try {
+      await fs.rename(
+        retained,
+        path.join(distDir, PREVIOUS_RETAINED_OUTPUTS_DIR)
+      )
+      dirs.push(PREVIOUS_RETAINED_OUTPUTS_DIR)
+    } catch {
+      // Not reusable then.
     }
   }
-  await fs.rm(retained, { recursive: true, force: true })
+  return dirs
 }
-
-/**
- * Where a Turbopack build keeps outputs that it deletes after using them, until the next build
- * moves them to `PREVIOUS_OUTPUTS_DIR`, see `retainOutput`.
- */
-const RETAINED_OUTPUTS_DIR = path.join('cache', 'turbopack-retained-outputs')
 
 /**
  * Deletes `file`, an output in `distDir` that the build doesn't need anymore (e.g. the server
@@ -77,23 +89,29 @@ export async function retainOutput(
   distDir: string,
   file: string
 ): Promise<void> {
-  const retained = path.join(
-    distDir,
-    RETAINED_OUTPUTS_DIR,
-    path.relative(distDir, file)
-  )
-  try {
-    await fs.mkdir(path.dirname(retained), { recursive: true })
-    await fs.rename(file, retained)
-  } catch {
-    await fs.unlink(file)
+  const root = path.join(distDir, RETAINED_OUTPUTS_DIR)
+  // Only in a cache that's a directory of the dist dir, not a link to another one.
+  if (await isDirectory(path.join(distDir, 'cache'))) {
+    try {
+      await fs.mkdir(root, { recursive: true })
+      if (await isDirectory(root)) {
+        const retained = path.join(root, path.relative(distDir, file))
+        await fs.mkdir(path.dirname(retained), { recursive: true })
+        await fs.rename(file, retained)
+        return
+      }
+    } catch {
+      // Deleted instead.
+    }
   }
+  await fs.rm(file, { force: true })
 }
 
 /** Deletes what the build didn't reuse of the previous build's outputs. */
 export async function deletePreviousOutputs(distDir: string): Promise<void> {
-  await fs.rm(path.join(distDir, PREVIOUS_OUTPUTS_DIR), {
-    recursive: true,
-    force: true,
-  })
+  await Promise.all(
+    [PREVIOUS_OUTPUTS_DIR, PREVIOUS_RETAINED_OUTPUTS_DIR].map((dir) =>
+      fs.rm(path.join(distDir, dir), { recursive: true, force: true })
+    )
+  )
 }

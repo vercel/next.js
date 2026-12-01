@@ -224,7 +224,6 @@ import type { UseCacheTrackerKey } from './webpack/plugins/telemetry-plugin/use-
 import { turbopackBuild } from './turbopack-build'
 import {
   moveOutputsAside,
-  PREVIOUS_OUTPUTS_DIR,
   retainOutput,
 } from './turbopack-build/previous-outputs'
 import { formatWarningsHeader } from './print-build-errors'
@@ -1392,7 +1391,7 @@ export default async function build(
         'next build'
       )
 
-      NextBuildContext.turbopackPreviousOutputsDir = undefined
+      NextBuildContext.turbopackPreviousOutputsDirs = undefined
       if (config.cleanDistDir && !isGenerateMode) {
         const keep = new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
         await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
@@ -1402,8 +1401,8 @@ export default async function build(
           ) {
             // Kept aside, so that the build can reuse the outputs that its persistent cache would
             // otherwise compute again.
-            await moveOutputsAside(distDir, keep)
-            NextBuildContext.turbopackPreviousOutputsDir = PREVIOUS_OUTPUTS_DIR
+            NextBuildContext.turbopackPreviousOutputsDirs =
+              await moveOutputsAside(distDir, keep)
           } else {
             await recursiveDeleteSyncWithAsyncRetries(distDir, keep)
           }

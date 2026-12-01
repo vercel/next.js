@@ -239,9 +239,9 @@ pub struct NapiProjectOptions {
     /// Tracks the dist dir's outputs from the start, see [`project_build_writes`]. Only for
     /// `next build`, which owns the dist dir exclusively (it holds its lock) until `finish`.
     pub track_build_writes: Option<bool>,
-    /// Where the previous build's outputs were moved to, relative to the dist dir, with
-    /// `track_build_writes`.
-    pub previous_outputs_dir: Option<RcStr>,
+    /// Where the previous build's outputs were moved to, each a directory directly below the dist
+    /// dir, with `track_build_writes`.
+    pub previous_outputs_dirs: Option<Vec<RcStr>>,
 }
 
 /// The subset of [`NapiProjectOptions`] that may change without restarting the process. Used by
@@ -336,7 +336,7 @@ impl NapiProjectOptions {
             ensure_shallow_source_maps,
             // Used when creating the project.
             track_build_writes: _,
-            previous_outputs_dir: _,
+            previous_outputs_dirs: _,
         } = val;
         ProjectOptions {
             root_path,
@@ -661,7 +661,7 @@ pub fn project_new<'env>(
             }
 
             let track_build_writes = options.track_build_writes.unwrap_or(false) && !options.dev;
-            let previous_outputs_dir = options.previous_outputs_dir.clone();
+            let previous_outputs_dirs = options.previous_outputs_dirs.clone().unwrap_or_default();
             let options = options.into_project_options();
             let is_dev = options.dev;
             let root_path = options.root_path.clone();
@@ -681,7 +681,7 @@ pub fn project_new<'env>(
                         let node_root = project_node_root_operation(container)
                             .read_strongly_consistent()
                             .await?;
-                        output_fs.begin_build_writes(&node_root, previous_outputs_dir.as_ref());
+                        output_fs.begin_build_writes(&node_root, &previous_outputs_dirs);
                     }
                     // Write the files of the dist dir that don't belong to any entrypoint before
                     // anything is executed from the dist dir.
@@ -3021,9 +3021,8 @@ fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<Fi
 /// [`DiskFileSystem::begin_build_writes`]. `step` is one of:
 ///
 /// - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
-///   holds its lock) until `finish`. `previous_outputs_dir` is where the previous build's outputs
-///   were moved to, relative to the dist dir, so that outputs restored from the persistent cache
-///   can reuse them.
+///   holds its lock) until `finish`. Usually done when creating the project instead, see
+///   `NapiProjectOptions::track_build_writes`.
 /// - `reconcile`: remove what was written but not published so far, before reading the outputs.
 ///   Writes stay deferred until `resume`.
 /// - `resume`: let writes be written early again, for another phase that publishes outputs.
@@ -3032,7 +3031,6 @@ fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<Fi
 pub async fn project_build_writes(
     #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
     #[napi(ts_arg_type = "'begin' | 'reconcile' | 'resume' | 'finish'")] step: String,
-    previous_outputs_dir: Option<String>,
 ) -> napi::Result<()> {
     let container = project.container;
     project
@@ -3047,10 +3045,7 @@ pub async fn project_build_writes(
                     let node_root = project_node_root_operation(container)
                         .read_strongly_consistent()
                         .await?;
-                    output_fs.begin_build_writes(
-                        &node_root,
-                        previous_outputs_dir.map(RcStr::from).as_ref(),
-                    );
+                    output_fs.begin_build_writes(&node_root, &[]);
                 }
                 "reconcile" => output_fs.reconcile_build_writes().await?,
                 "resume" => output_fs.resume_build_writes(),

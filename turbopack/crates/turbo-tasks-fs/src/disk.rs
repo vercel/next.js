@@ -480,10 +480,10 @@ struct InstalledOutputs(parking_lot::Mutex<FxHashMap<PathBuf, Fingerprint>>);
 struct BuildWrites {
     /// Only outputs below this path are tracked.
     scope: PathBuf,
-    /// Where the outputs of the previous build were moved to, with the same layout as `scope`.
-    /// A restored write whose output is missing takes the previous build's file if it has the
-    /// write's content, instead of executing its write task again.
-    previous: Option<PathBuf>,
+    /// Where the outputs of the previous build were moved to, each with the same layout as
+    /// `scope`. A write whose output is missing takes the previous build's file if it has the
+    /// write's content, instead of computing it again.
+    previous: Vec<PathBuf>,
     state: parking_lot::Mutex<BuildWritesState>,
     /// Notified when the last admitted early write finished.
     drained: tokio::sync::Notify,
@@ -565,13 +565,19 @@ impl BuildWrites {
         state.sealed || state.desired.contains_key(path)
     }
 
-    /// Where the previous build left the output at `path`.
-    fn previous(&self, path: &Path) -> Option<PathBuf> {
-        Some(
-            self.previous
-                .as_ref()?
-                .join(path.strip_prefix(&self.scope).ok()?),
-        )
+    /// Where the previous build may have left the output at `path`: for each root of previous
+    /// outputs, the root and the candidate in it. None for an output in one of them.
+    fn previous(&self, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let Ok(relative) = path.strip_prefix(&self.scope) else {
+            return Vec::new();
+        };
+        if self.previous.iter().any(|root| path.starts_with(root)) {
+            return Vec::new();
+        }
+        self.previous
+            .iter()
+            .map(|root| (root.clone(), root.join(relative)))
+            .collect()
     }
 
     /// Whether the previous build left something at `path` that may be reused for `content_hash`.
@@ -583,7 +589,8 @@ impl BuildWrites {
             .contains(&(path.to_path_buf(), content_hash))
             && self
                 .previous(path)
-                .is_some_and(|previous| std::fs::symlink_metadata(previous).is_ok())
+                .iter()
+                .any(|(_, previous)| std::fs::symlink_metadata(previous).is_ok())
     }
 
     fn journal(&self, path: &Path, installed: Installed) {
@@ -661,9 +668,9 @@ async fn adopt_in_place(
     let on_disk = {
         let full_path = full_path.clone();
         retry_blocking(move || hash_disk_content(&full_path)).await
-    }
-    .with_context(|| format!("failed to read {full_path:?}"))?;
-    let Some((hash, fingerprint)) = on_disk else {
+    };
+    // An output that can't be read is written instead.
+    let Ok(Some((hash, fingerprint))) = on_disk else {
         return Ok(false);
     };
     if hash != content_hash || fingerprint == Fingerprint::Absent {
@@ -691,47 +698,49 @@ async fn reuse_previous(
     full_path: &Arc<PathBuf>,
     content_hash: u128,
 ) -> Result<bool> {
-    let (Some(previous), Some(previous_root)) = (
-        build_writes.previous(full_path),
-        build_writes.previous.clone(),
-    ) else {
-        return Ok(false);
-    };
-    if full_path.starts_with(&previous_root) {
-        return Ok(false);
-    }
+    let candidates = build_writes.previous(full_path);
     let _lock = inner.lock_path(full_path.clone()).await;
+    let scope = build_writes.scope.clone();
     let moved = retry_blocking({
         let full_path = full_path.clone();
         move || {
-            // Only a file in the previous outputs themselves: not through a link, which can lead
-            // out of them.
-            let relative = previous
-                .strip_prefix(&previous_root)
-                .map_err(|_| ErrorKind::InvalidInput)?;
-            let mut ancestor = previous_root.clone();
-            if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
-                return Ok(None);
-            }
-            let mut components = relative.components().peekable();
-            while let Some(component) = components.next() {
-                if components.peek().is_none() {
-                    break;
+            for (root, previous) in &candidates {
+                // Only a file in the previous outputs themselves: every directory from the scope
+                // down to it is a directory, not a link, which can lead out of them.
+                let Ok(relative) = previous.strip_prefix(&scope) else {
+                    continue;
+                };
+                if !root.starts_with(&scope) {
+                    continue;
                 }
-                ancestor.push(component);
-                if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
-                    return Ok(None);
+                let mut ancestor = scope.clone();
+                let mut components = relative.components().peekable();
+                let mut confined = true;
+                while let Some(component) = components.next() {
+                    if components.peek().is_none() {
+                        break;
+                    }
+                    ancestor.push(component);
+                    if !std::fs::symlink_metadata(&ancestor).is_ok_and(|metadata| metadata.is_dir())
+                    {
+                        confined = false;
+                        break;
+                    }
                 }
+                if !confined {
+                    continue;
+                }
+                // Hashed rather than trusted by its metadata: it's from another session.
+                let verified = match hash_disk_content(previous) {
+                    Ok(Some((hash, fingerprint))) if hash == content_hash => fingerprint,
+                    _ => continue,
+                };
+                let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
+                std::fs::create_dir_all(parent)?;
+                std::fs::rename(previous, &*full_path)?;
+                return io::Result::Ok(Some(verified));
             }
-            // Hashed rather than trusted by its metadata: it's from another session.
-            let verified = match hash_disk_content(&previous)? {
-                Some((hash, fingerprint)) if hash == content_hash => fingerprint,
-                _ => return Ok(None),
-            };
-            let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
-            std::fs::create_dir_all(parent)?;
-            std::fs::rename(&previous, &*full_path)?;
-            io::Result::Ok(Some(verified))
+            Ok(None)
         }
     })
     .instrument(tracing::info_span!("reuse previous output", name = ?full_path))
@@ -1626,15 +1635,15 @@ impl DiskFileSystem {
     /// Starts tracking the outputs below `scope` for a build that owns `scope` exclusively until
     /// [`Self::finish_build_writes`]: nothing else may publish or write there in the meantime.
     ///
-    /// `previous` is a directory directly below `scope` that the outputs of the previous build
-    /// were moved to before this one, with the same layout as `scope`. Outputs that this build
-    /// restores from the persistent cache take the previous build's file if it has the content
-    /// they want, instead of computing it again.
-    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: Option<&RcStr>) {
+    /// `previous` are directories directly below `scope` that outputs of the previous build were
+    /// moved to before this one, each with the same layout as `scope`. Outputs that this build
+    /// would compute again take the previous build's file if it has the content they want.
+    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: &[RcStr]) {
         let scope = self.to_sys_path_raw(scope);
-        // In the same representation as the outputs' paths. Only a directory directly below
-        // `scope`, not one a name like `..` leads elsewhere.
+        // In the same representation as the outputs' paths. Only directories directly below
+        // `scope`, not ones a name like `..` leads elsewhere.
         let previous = previous
+            .iter()
             .filter(|previous| {
                 let mut components = Path::new(&***previous).components();
                 matches!(
@@ -1642,7 +1651,8 @@ impl DiskFileSystem {
                     (Some(Component::Normal(_)), None)
                 )
             })
-            .map(|previous| scope.join(&**previous));
+            .map(|previous| scope.join(&**previous))
+            .collect();
         *self.inner.build_writes.lock() = Some(Arc::new(BuildWrites {
             scope,
             previous,

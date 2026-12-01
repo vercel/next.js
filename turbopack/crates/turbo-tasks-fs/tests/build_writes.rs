@@ -116,7 +116,7 @@ async fn unpublished_early_maps_are_removed() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 let old = capture(write_map(fs_vc, "old.js.map".into(), "old".into(), 0));
                 old.read_strongly_consistent().await?;
@@ -177,7 +177,7 @@ async fn early_writes_in_progress_are_drained() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 let late = capture(write_map(fs_vc, "late.js.map".into(), "late".into(), 0));
                 let drive = async {
@@ -231,7 +231,7 @@ async fn published_identical_map_is_kept() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 // The unpublished writer lands first, then the published one replaces it.
                 capture(write_map(fs_vc, "first.js.map".into(), "same".into(), 0))
@@ -285,7 +285,7 @@ async fn second_writer_does_not_replace_an_early_write() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 let selected =
                     capture(write_map(fs_vc, "page.js.map".into(), "selected".into(), 0));
@@ -347,7 +347,7 @@ async fn published_output_is_not_written_early_again() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
                 let op = capture(copy_source(fs_vc));
                 publish(op).await?;
                 fs::write(path.join("source.txt"), "b")?;
@@ -382,7 +382,7 @@ async fn reconciling_cleans_up_before_the_next_phase() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
                 publish(capture(write_map(
                     fs_vc,
                     "kept.txt".into(),
@@ -468,7 +468,7 @@ async fn map_applied_by_a_rejected_attempt_is_removed() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
                 let edit = {
@@ -548,7 +548,7 @@ async fn publish_v1_then_rejected_v2(replace: bool) -> Result<(Result<()>, Strin
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
                 publish(capture(write_map(
                     fs_vc,
                     "page.js.map".into(),
@@ -659,7 +659,7 @@ async fn kept_file_that_the_build_did_not_install_is_not_removed() -> Result<()>
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
 
                 let op = capture(write_x_while_b(fs_vc));
                 op.read_strongly_consistent().await?;
@@ -740,7 +740,7 @@ async fn selected_link_over_an_early_map_is_kept() -> Result<()> {
                 let fs_op = disk(root);
                 let fs_vc = fs_op.resolve().strongly_consistent().await?;
                 let disk = fs_op.read_strongly_consistent().await?;
-                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, None);
+                disk.begin_build_writes(&*root_path(fs_vc).read_strongly_consistent().await?, &[]);
                 capture(write_map(fs_vc, "p.js.map".into(), "map".into(), 0))
                     .read_strongly_consistent()
                     .await?;

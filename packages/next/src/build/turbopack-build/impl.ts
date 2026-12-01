@@ -105,7 +105,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     isPersistentCachingEnabled: persistentCaching,
     // `next build` holds the dist dir's lock, so nothing else writes there until it's done.
     trackBuildWrites: true,
-    previousOutputsDir: NextBuildContext.turbopackPreviousOutputsDir,
+    previousOutputsDirs: NextBuildContext.turbopackPreviousOutputsDirs,
     deferredEntries: config.experimental.deferredEntries,
     nextVersion: process.env.__NEXT_VERSION as string,
   }
@@ -303,7 +303,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
       await project.writeAnalyzeData(appDirOnly)
     }
     await project.buildWrites('finish')
-    if (NextBuildContext.turbopackPreviousOutputsDir) {
+    if (NextBuildContext.turbopackPreviousOutputsDirs) {
       await deletePreviousOutputs(distDir)
     }
 

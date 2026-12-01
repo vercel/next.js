@@ -336,10 +336,7 @@ export interface Project {
    * `reconcile` before reading outputs, `resume` before publishing more, and `finish` after the
    * last write.
    */
-  buildWrites(
-    step: 'begin' | 'reconcile' | 'resume' | 'finish',
-    previousOutputsDir?: string
-  ): Promise<void>
+  buildWrites(step: 'begin' | 'reconcile' | 'resume' | 'finish'): Promise<void>
 
   getAllCompilationIssues(): Promise<TurbopackResult<void>>
 
