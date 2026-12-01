@@ -5,7 +5,13 @@ import { createServer } from 'node:http'
 import httpProxy from 'http-proxy'
 import process from 'node:process'
 
-const dir = dirname(fileURLToPath(import.meta.url))
+// The app directory defaults to this fixture's source directory, which is what
+// the standalone build.mjs/start.mjs debugging scripts use. The test passes
+// its isolated copy instead so that concurrent runs of the suite (e.g. flake
+// detection) don't overwrite each other's builds. Commands run with the app
+// directory as cwd so that `next` resolves from the app's own install, which
+// keeps a single copy of React.
+const defaultDir = dirname(fileURLToPath(import.meta.url))
 
 function getEnv(id, mode) {
   const base = {
@@ -37,8 +43,9 @@ function getEnv(id, mode) {
   }
 }
 
-async function spawnNext(id, mode, port, extraEnv = {}) {
+async function spawnNext(id, mode, port, extraEnv, dir) {
   const child = spawn('pnpm', ['next', 'start', '-p', port, dir], {
+    cwd: dir,
     env: {
       ...getEnv(id, mode),
       ...extraEnv,
@@ -65,23 +72,25 @@ async function spawnNext(id, mode, port, extraEnv = {}) {
   })
 }
 
-export function buildNext(id, mode) {
+export function buildNext(id, mode, dir = defaultDir) {
   spawnSync('pnpm', ['next', 'build', dir], {
+    cwd: dir,
     env: getEnv(id, mode),
     stdio: 'inherit',
   })
 }
 
-export function build(mode) {
-  buildNext('1', mode)
-  buildNext('2', mode)
+export function build(mode, dir = defaultDir) {
+  buildNext('1', mode, dir)
+  buildNext('2', mode, dir)
 }
 
 export async function start(
   mainPort = 3000,
   nextPort1 = mainPort + 1,
   nextPort2 = mainPort + 2,
-  mode = 'BUILD_ID'
+  mode = 'BUILD_ID',
+  dir = defaultDir
 ) {
   const extraEnv = {
     TEST_PROXY_ORIGIN: `http://localhost:${mainPort}`,
@@ -90,8 +99,8 @@ export async function start(
   // Start two different Next.js servers, one with BUILD_ID=1 and one
   // with BUILD_ID=2
   const [next1, next2] = await Promise.all([
-    spawnNext('1', mode, nextPort1, extraEnv),
-    spawnNext('2', mode, nextPort2, extraEnv),
+    spawnNext('1', mode, nextPort1, extraEnv, dir),
+    spawnNext('2', mode, nextPort2, extraEnv, dir),
   ])
 
   // Create a proxy server. If search params include `deployment=2`, proxy to

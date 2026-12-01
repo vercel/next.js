@@ -36,11 +36,17 @@ describe('segment cache (deployment skew)', () => {
 
     describe('with BUILD_ID', () => {
       beforeAll(async () => {
-        build('BUILD_ID')
+        build('BUILD_ID', next.testDir)
         const proxyPort = (port = await findPort())
         const nextPort1 = await findPort()
         const nextPort2 = await findPort()
-        cleanup = await start(proxyPort, nextPort1, nextPort2, 'BUILD_ID')
+        cleanup = await start(
+          proxyPort,
+          nextPort1,
+          nextPort2,
+          'BUILD_ID',
+          next.testDir
+        )
       })
 
       afterAll(async () => {
@@ -52,11 +58,17 @@ describe('segment cache (deployment skew)', () => {
 
     describe('with NEXT_DEPLOYMENT_ID', () => {
       beforeAll(async () => {
-        build('DEPLOYMENT_ID')
+        build('DEPLOYMENT_ID', next.testDir)
         const proxyPort = (port = await findPort())
         const nextPort1 = await findPort()
         const nextPort2 = await findPort()
-        cleanup = await start(proxyPort, nextPort1, nextPort2, 'DEPLOYMENT_ID')
+        cleanup = await start(
+          proxyPort,
+          nextPort1,
+          nextPort2,
+          'DEPLOYMENT_ID',
+          next.testDir
+        )
       })
 
       afterAll(async () => {
