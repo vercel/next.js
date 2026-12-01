@@ -145,6 +145,15 @@ impl ModuleResolveResultItem {
 pub struct BindingUsage {
     pub import: ImportUsage,
     pub export: ExportUsage,
+    /// The referencing module needs the target to be evaluated, so this edge must be kept even
+    /// when the target's side-effect metadata says it could be removed.
+    ///
+    /// For example, with module fragments a module in a `"sideEffects": false` package that runs
+    /// `state.push('ready')` at the top level is split into fragments. The fragment exporting
+    /// `readState` imports the `state.push` fragment only to run it first, through an
+    /// [`ExportUsage::Evaluation`] edge. Dropping that edge would let `readState()` observe
+    /// uninitialized state.
+    pub required: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -181,16 +190,9 @@ pub enum ExportUsage {
     /// This means the whole content of the module is used.
     #[default]
     All,
-    /// Only side effects are used. The reference can be removed if the target is side-effect-free.
+    /// Only side effects are used. The reference can be removed if the target is side-effect-free,
+    /// unless it is [`BindingUsage::required`].
     Evaluation,
-    /// Evaluation is required by the referencing module, but no exports are used. Unlike
-    /// `Evaluation`, this dependency cannot be removed based on the target's side-effect metadata.
-    ///
-    /// For example, with module fragments a module in a `"sideEffects": false` package that runs
-    /// `state.push('ready')` at the top level is split into fragments. The fragment exporting
-    /// `readState` imports the `state.push` fragment only to run it first. Dropping that edge
-    /// would let `readState()` observe uninitialized state.
-    RequiredEvaluation,
     /// Use the same exports that are used from the referencing module. This is used by transparent
     /// module proxies and re-exports that forward their export surface to another module.
     ///
@@ -219,7 +221,6 @@ impl Display for ExportUsage {
             }
             ExportUsage::All => write!(f, "all"),
             ExportUsage::Evaluation => write!(f, "evaluation"),
-            ExportUsage::RequiredEvaluation => write!(f, "required evaluation"),
             ExportUsage::Passthrough {
                 namespace_object_may_escape,
                 ..
@@ -246,11 +247,6 @@ impl ExportUsage {
     #[turbo_tasks::function]
     pub fn evaluation() -> Vc<Self> {
         Self::Evaluation.cell()
-    }
-
-    #[turbo_tasks::function]
-    pub fn required_evaluation() -> Vc<Self> {
-        Self::RequiredEvaluation.cell()
     }
 
     #[turbo_tasks::function]

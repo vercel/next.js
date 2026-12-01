@@ -529,7 +529,7 @@ struct EsmReferenceExtras {
     /// records whether this edge itself exposes the target namespace's original property names.
     export_usage_passthrough: Option<bool>,
     /// The target is an internal module fragment imported only to run it before this one
-    /// (reported as `ExportUsage::RequiredEvaluation`).
+    /// (reported as a required `ExportUsage::Evaluation`, see `BindingUsage::required`).
     evaluation_only: bool,
     /// The single binding this edge reads from an internal module fragment or the `exports`
     /// fragment (reported as `ExportUsage::Named`).
@@ -826,15 +826,14 @@ impl ModuleReference for EsmAssetReference {
             .extras
             .as_deref()
             .and_then(|extras| extras.export_usage_passthrough);
+        let evaluation_only = self.extras.as_deref().is_some_and(|e| e.evaluation_only);
         BindingUsage {
             import: self.import_usage.clone(),
             export: match (&self.export_name, export_usage_passthrough) {
                 // Evaluation references preserve their side-effect-only semantics even when the
                 // corresponding import forwards export usage.
                 (Some(ModulePart::Evaluation), _) => ExportUsage::Evaluation,
-                _ if self.extras.as_deref().is_some_and(|e| e.evaluation_only) => {
-                    ExportUsage::RequiredEvaluation
-                }
+                _ if evaluation_only => ExportUsage::Evaluation,
                 _ if let Some(binding) = self
                     .extras
                     .as_deref()
@@ -862,6 +861,7 @@ impl ModuleReference for EsmAssetReference {
                 }
                 _ => ExportUsage::All,
             },
+            required: evaluation_only,
         }
     }
 

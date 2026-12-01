@@ -149,16 +149,14 @@ impl ModuleReference for EcmascriptModulePartReference {
                 _ => ImportUsage::TopLevel,
             },
             export: self.export_usage.clone(),
+            required: false,
         }
     }
 }
 
 impl EcmascriptModulePartReference {
     pub(crate) fn is_evaluation_only(&self) -> bool {
-        matches!(
-            self.export_usage,
-            ExportUsage::Evaluation | ExportUsage::RequiredEvaluation
-        )
+        matches!(self.export_usage, ExportUsage::Evaluation)
     }
 
     pub async fn code_generation(
@@ -214,7 +212,6 @@ impl EcmascriptModulePartReference {
                         ExportUsage::PartialNamespaceObject(_)
                         | ExportUsage::All
                         | ExportUsage::Evaluation
-                        | ExportUsage::RequiredEvaluation
                         | ExportUsage::Passthrough { .. } => None,
                     },
                     scope_hoisting_context,
