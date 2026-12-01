@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -983,6 +985,18 @@ func TestAChunkedAnswerSentMidUploadEndsAtOnce(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("response ended after %v", elapsed)
 	}
+	// The client sends nothing more. The connection closes with the
+	// response, not after the rest of a body that never comes.
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); !isClosed(err) {
+		t.Errorf("connection still open after the answer: %v", err)
+	}
+}
+
+// isClosed reports whether err from reading a connection means the other end
+// closed it: the end of the stream, or a reset when unread bytes were left.
+func isClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 func TestClosesARequestWhoseBodyNeverFinishes(t *testing.T) {
@@ -1323,8 +1337,8 @@ func TestClosesTheConnectionAfterAnAnswerThatCameBeforeTheBodyEnded(t *testing.T
 	io.WriteString(conn, "0\r\n\r\nGET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
 	// Switchyard may close the connection before these bytes arrive, so the
 	// client sees either the end of the stream or a reset.
-	if b, err := reader.ReadByte(); err == nil {
-		t.Errorf("connection still open after the answer: read %q", b)
+	if _, err := reader.ReadByte(); !isClosed(err) {
+		t.Errorf("connection still open after the answer: %v", err)
 	}
 	<-seen
 	select {
