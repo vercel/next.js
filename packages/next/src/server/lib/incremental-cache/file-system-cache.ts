@@ -342,7 +342,7 @@ export default class FileSystemCache implements CacheHandler {
             try {
               markdown = await this.fs.readFile(
                 this.getFilePath(
-                  `${key}${MARKDOWN_CACHE_SUFFIX}`,
+                  `${readKey}${MARKDOWN_CACHE_SUFFIX}`,
                   IncrementalCacheKind.APP_PAGE
                 ),
                 'utf8'
@@ -593,6 +593,12 @@ export default class FileSystemCache implements CacheHandler {
             }))
           ))
         )
+        if (typeof value.markdown === 'string') {
+          ancillaryFiles.push({
+            path: this.getFilePath(`${key}${MARKDOWN_CACHE_SUFFIX}`, kind),
+            data: value.markdown,
+          })
+        }
       }
 
       const writer = new MultiFileWriter(this.fs)
