@@ -567,6 +567,7 @@ async fn node_modules_lookup_changed(
                     return Ok(Completion::new());
                 }
                 // Node skips a candidate that lacks the requested file.
+                // DETERMINISM: Only read to track the listing; entry order is not used.
                 path.read_dir().await?;
             }
         }
