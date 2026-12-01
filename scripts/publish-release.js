@@ -18,12 +18,37 @@ const publishRetryDelaySeconds = 15
 const workspacePublishRetryDelaySeconds = 60
 
 // npm rejects publishing a version that already exists with one of these
-// messages (compared lowercase). The 409 "staged" variant is returned shortly
-// after the version was published.
+// messages. The 409 "staged" variant is returned shortly after the version
+// was published.
 const alreadyPublishedErrors = [
   'cannot publish over the previously published versions',
   'cannot publish over previously staged version',
 ]
+
+/**
+ * pnpm prints publish errors in a box and wraps them, splitting the messages
+ * above across lines, e.g.:
+ *
+ *   × Failed to publish package @next/swc-darwin-x64@16.5.0-rc.3 (status 403
+ *   │ Forbidden): {"success":false,"error":"You cannot publish over the
+ *   │ previously published versions: 16.5.0-rc.3."}
+ *
+ * Remove ANSI escapes and the box characters, collapse whitespace and
+ * lowercase the output so the messages can be matched wherever it wraps.
+ *
+ * @param {string} output
+ */
+const isAlreadyPublishedOutput = (output) => {
+  const normalizedOutput = output
+    // eslint-disable-next-line no-control-regex -- strips ANSI color escapes
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/[│×]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+  return alreadyPublishedErrors.some((message) =>
+    normalizedOutput.includes(message)
+  )
+}
 
 ;(async function () {
   if (dryRun) {
@@ -103,11 +128,7 @@ const alreadyPublishedErrors = [
         err
       )
 
-      const lowerCaseOutput = output.toLowerCase()
-      const isAlreadyPublishedError = alreadyPublishedErrors.some((message) =>
-        lowerCaseOutput.includes(message)
-      )
-      if (isAlreadyPublishedError && ignoreAlreadyPublished) {
+      if (ignoreAlreadyPublished && isAlreadyPublishedOutput(output)) {
         console.error('Ignoring already published error', label)
         return
       }
