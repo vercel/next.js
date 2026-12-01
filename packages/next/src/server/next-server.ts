@@ -82,6 +82,10 @@ import type { LoadComponentsReturnType } from './load-components'
 import isError, { getProperError } from '../lib/is-error'
 import { splitCookiesString, toNodeOutgoingHttpHeaders } from './web/utils'
 import { getMiddlewareRouteMatcher } from '../shared/lib/router/utils/middleware-route-matcher'
+import {
+  getGoProxyMatcher,
+  InvalidGoProxyRequestError,
+} from './lib/native-proxy-matcher'
 import { loadEnvConfig } from '@next/env'
 import { urlQueryToSearchParams } from '../shared/lib/router/utils/querystring'
 import { removeTrailingSlash } from '../shared/lib/router/utils/remove-trailing-slash'
@@ -231,6 +235,9 @@ export default class NextNodeServer extends BaseServer<
     if (this.renderOpts.nextScriptWorkers) {
       process.env.__NEXT_SCRIPT_WORKERS = JSON.stringify(true)
     }
+    // Precompiled app-render bundles do not receive the app's build-time defines.
+    process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING =
+      this.nextConfig.experimental.sequentialTaskScheduling ?? 'unstable_timer'
     if (
       (isDev || process.env.__NEXT_DEV_SERVER) &&
       this.nextConfig.experimental.requestInsights
@@ -641,7 +648,8 @@ export default class NextNodeServer extends BaseServer<
     req: NodeNextRequest,
     res: NodeNextResponse,
     paramsResult: import('./image-optimizer').ImageParamsResult,
-    previousCacheEntry?: IncrementalResponseCacheEntry | null
+    previousCacheEntry?: IncrementalResponseCacheEntry | null,
+    signal?: AbortSignal
   ): Promise<{
     buffer: Buffer
     contentType: string
@@ -701,20 +709,23 @@ export default class NextNodeServer extends BaseServer<
             href,
             this.nextConfig.images.dangerouslyAllowLocalIP,
             this.nextConfig.images.maximumResponseBody,
-            this.nextConfig.images.maximumRedirects
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
         : await fetchInternalImage(
             href,
             req.originalRequest,
             res.originalResponse,
             handleInternalReq,
-            this.nextConfig.images
+            this.nextConfig.images,
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
 
       return imageOptimizer(
         imageUpstream,
         paramsResult,
-        getImageOptimizerTransformOptions(this.nextConfig),
+        { ...getImageOptimizerTransformOptions(this.nextConfig), signal },
         { isDev: this.dev, previousCacheEntry }
       )
     }
@@ -962,19 +973,21 @@ export default class NextNodeServer extends BaseServer<
       }
 
       const cacheKey = ImageOptimizerCache.getCacheKey(paramsResult)
+      const signal = signalFromNodeResponse(res.originalResponse)
 
       try {
         const { getExtension } =
           require('./serve-static') as typeof import('./serve-static')
         const cacheEntry = await this.imageResponseCache.get(
           cacheKey,
-          async ({ previousCacheEntry }) => {
+          async ({ previousCacheEntry, signal: optimizeSignal }) => {
             const { buffer, contentType, maxAge, upstreamEtag, etag } =
               await this.imageOptimizer(
                 req,
                 res,
                 paramsResult,
-                previousCacheEntry
+                previousCacheEntry,
+                optimizeSignal
               )
 
             return {
@@ -992,6 +1005,13 @@ export default class NextNodeServer extends BaseServer<
             routeKind: RouteKind.IMAGE,
             incrementalCache: imageOptimizerCache,
             isFallback: false,
+            // Passing a signal tells the response cache that the work can be
+            // aborted, which is only true for nsio. sharp can't be
+            // interrupted, so aborting it would only let another request
+            // start a duplicate.
+            signal: this.nextConfig.experimental.imgOptSafeMode?.nextImage
+              ? signal
+              : undefined,
           }
         )
 
@@ -1003,6 +1023,11 @@ export default class NextNodeServer extends BaseServer<
           throw new Error(
             'invariant did not get entry from image response cache'
           )
+        }
+
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
         }
 
         sendResponse(
@@ -1020,6 +1045,10 @@ export default class NextNodeServer extends BaseServer<
         )
         return true
       } catch (err) {
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
+        }
         if (err instanceof ImageError) {
           res.statusCode = err.statusCode
           res.body(err.message).send()
@@ -1529,7 +1558,7 @@ export default class NextNodeServer extends BaseServer<
         { regexp: '.*', originalSource: '/:path*' },
       ]
       return {
-        match: getMiddlewareRouteMatcher(matchers),
+        match: getGoProxyMatcher(matchers),
         matchers,
         page: '/',
         runtime: 'go',
@@ -1832,7 +1861,12 @@ export default class NextNodeServer extends BaseServer<
               ? (request: Request) =>
                   // proxy.go normalizes the URL itself, so it receives the
                   // URL from before the adapter's proxy.ts normalization.
-                  this.nativeProxy!.invokeMiddleware(nativeEntry, request, url)
+                  this.nativeProxy!.invokeMiddleware(
+                    nativeEntry,
+                    request,
+                    url,
+                    params.request.originalRequest.rawHeaders
+                  )
               : undefined) ||
             middlewareModule.proxy ||
             middlewareModule.middleware ||
@@ -1941,13 +1975,22 @@ export default class NextNodeServer extends BaseServer<
       /* non-fatal we can't decode so can't match it */
     }
 
-    if (
-      !(
-        middleware.match(normalizedPathname, req, parsedUrl.query) ||
-        middleware.match(maybeDecodedPathname, req, parsedUrl.query)
-      )
-    ) {
-      return handleFinished()
+    try {
+      if (
+        !(
+          middleware.match(normalizedPathname, req, parsedUrl.query) ||
+          middleware.match(maybeDecodedPathname, req, parsedUrl.query)
+        )
+      ) {
+        return handleFinished()
+      }
+    } catch (error) {
+      if (error instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.body('Bad Request').send()
+        return true
+      }
+      throw error
     }
 
     let result: Awaited<

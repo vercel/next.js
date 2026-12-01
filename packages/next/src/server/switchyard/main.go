@@ -1,7 +1,8 @@
-// switchyard owns `next start`'s public port and forwards every request,
-// unchanged, to the Node server on a private loopback port. Node also tells
-// it the app's route table and its route.go workers (direct.go), so that
-// later stages can send those requests to the workers directly.
+// switchyard owns `next start`'s public port and forwards requests, unchanged,
+// to the Node server on a private loopback port. Once Node sends it a route
+// table, it sends route.go requests that Node would pass on unchanged straight
+// to their Go workers instead (direct.go, and the routing package for the
+// decision).
 //
 // Contract with Node (packages/next/src/server/lib/switchyard.ts):
 //
@@ -164,7 +165,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	f := newSwitchyard(newProxy(cfg.upstream, addr, cfg.upstreamIdle, token))
+	f := newSwitchyard(newProxy(cfg.upstream, addr, cfg.upstreamIdle, token), addr, cfg.upstreamIdle)
 	srv := newServer(f, cfg.idleTimeout, cfg.headerTimeout, cfg.requestTimeout, cfg.maxHeaderBytes)
 
 	fmt.Printf("NEXT_SWITCHYARD_READY %d\n", addr.Port)
@@ -295,62 +296,24 @@ func stopRequested(apply func(controlMessage)) <-chan struct{} {
 // response reason phrases use Go's built-in text. The options below compensate
 // for other defaults in Go's server and proxy.
 func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, token string) http.Handler {
-	publicPort := strconv.Itoa(public.Port)
-	// The Host Node sees for a request that came without one (HTTP/1.0
-	// allows that). Go would otherwise fill in Node's private address, which
-	// would end up in request.url and redirects. Without Switchyard, Node
-	// falls back to its own hostname, localhost unless one was given.
-	publicHost := net.JoinHostPort(public.IP.String(), publicPort)
-	if public.IP.IsUnspecified() {
-		publicHost = net.JoinHostPort("localhost", publicPort)
-	}
-	// Go reports an IPv4 client as plain IPv4 (10.0.0.5), but Node, listening
-	// on all interfaces, reports it as IPv4-mapped IPv6 (::ffff:10.0.0.5).
-	// clientIP uses Node's form when this is set, so Node sees the same
-	// X-Forwarded-For value as without Switchyard.
-	mapIPv4 := public.IP.To4() == nil
+	fw := newForwarding(public)
 
 	proxy := &httputil.ReverseProxy{
 		// Rewrite builds the request to Node (pr.Out) from the one the client
 		// sent (pr.In). It runs once per request, before anything goes to Node.
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			// Connect to Node.
-			pr.Out.URL.Scheme = "http"
-			// Node sees the client's address on the socket it reads the request
+			fw.rewrite(pr)
+			// Connect to Node. Node sees the client's address on the socket it reads the request
 			// from (restoreSwitchyardConnection), so a connection to Node must
 			// only ever carry one client's requests. Each client connection has
 			// its own transport for that (clientTransport); using the client's
 			// address as the URL host keeps the shared fallback transport
 			// keyed the same way. DialContext below always connects to Node.
 			pr.Out.URL.Host = pr.In.RemoteAddr
-			// Keep the client's Host header. pr.Out starts as a copy of
-			// pr.In, so it already has it; this guards against ProxyRequest's
-			// SetURL helper, which would clear it and make Go send Node's
-			// address instead. For a target in absolute form
-			// ("GET http://other.example/p"), Go's server has already replaced
-			// the Host header with the target's host, and Node gets the path
-			// ("/p") as the target; the client's own Host header can't be
-			// recovered here.
-			pr.Out.Host = pr.In.Host
-			if pr.Out.Host == "" {
-				pr.Out.Host = publicHost
-			}
-			// Go re-escapes some request paths and drops query parameters it
-			// can't parse; keepRequestTarget sends the target as the client
-			// did, so Node sees the same URL as without Switchyard.
-			keepRequestTarget(pr.Out, pr.In.RequestURI)
-			// With Rewrite, Go deletes the client's forwarded headers before
-			// this function runs; put them back, so Node sees them as before.
-			restoreForwardedHeaders(pr.Out.Header, pr.In.Header)
 			_, remotePort, _ := net.SplitHostPort(pr.In.RemoteAddr)
 			// Always replace caller-supplied metadata, including headers named
 			// in Connection. Node authenticates and removes this before routing.
-			pr.Out.Header.Set(connectionHeader, token+";"+net.JoinHostPort(clientIP(pr.In.RemoteAddr, mapIPv4), remotePort))
-			// Node now sees Switchyard's connection (127.0.0.1 and its private
-			// port) instead of the client's, so pass on the client's address
-			// and the public port when no proxy in front of us already did.
-			setIfMissing(pr.Out.Header, "X-Forwarded-For", clientIP(pr.In.RemoteAddr, mapIPv4))
-			setIfMissing(pr.Out.Header, "X-Forwarded-Port", publicPort)
+			pr.Out.Header.Set(connectionHeader, token+";"+net.JoinHostPort(clientIP(pr.In.RemoteAddr, fw.mapIPv4), remotePort))
 		},
 		// By default the proxy only passes response bytes on when Go's write
 		// buffer fills or the response ends (except for event streams and
@@ -358,6 +321,11 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// soon as Node sends it, as without Switchyard.
 		FlushInterval: -1,
 		Transport:     newClientTransport(upstream, upstreamIdle),
+		// The proxy copies each response body through a buffer. Without a
+		// pool it allocates a new 32 KB buffer per response, most of what
+		// Switchyard allocates, and Go's garbage collector then spends CPU
+		// freeing them. The pool hands finished buffers to later responses.
+		BufferPool: &bufferPool{pool: sync.Pool{}},
 		// Node can answer before the client has finished sending the request
 		// body. If the body hasn't been read cleanly to its end by then, the
 		// rest of it is still on the client connection, and Go's server could
@@ -420,6 +388,31 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		}
 		proxy.ServeHTTP(&clientWriter{w}, r)
 	})
+}
+
+// bufferPool reuses the proxy's 32 KB copy buffers (the size the proxy
+// allocates without a pool). sync.Pool lets the garbage collector free
+// buffers that sit unused, so an idle Switchyard doesn't keep them.
+type bufferPool struct{ pool sync.Pool }
+
+func (b *bufferPool) Get() []byte {
+	if buf, ok := b.pool.Get().(*[]byte); ok {
+		return *buf
+	}
+	return make([]byte, 32*1024)
+}
+
+// Put zeroes the buffer before shelving it, so bytes from one response never
+// sit in a buffer that a later response, possibly another client's, is handed.
+// The proxy only ever writes out the bytes it just read into the buffer, so
+// the old bytes aren't sent today; clearing keeps it that way if that code
+// changes. It costs about 0.2 µs per response for 32 KB (a new zeroed buffer
+// from make costs about 3 µs plus garbage collection), so most of the pool's
+// saving remains. If the proxy's copy can be shown never to expose bytes past
+// what it read, removing the clear saves that 0.2 µs.
+func (b *bufferPool) Put(buf []byte) {
+	clear(buf)
+	b.pool.Put(&buf)
 }
 
 // clientWriter is the client's ResponseWriter as the proxy sees it.
@@ -547,17 +540,26 @@ func (k *keptUpstreams) take() bool {
 
 // keptConn is a connection to Node. slotted reports whether it still holds a
 // slot; release gives the slot back once, however often it is called.
+// upgraded reports whether it now carries an upgraded protocol.
 type keptConn struct {
 	net.Conn
-	kept    *keptUpstreams
-	once    sync.Once
-	slotted atomic.Bool
+	kept     *keptUpstreams
+	once     sync.Once
+	slotted  atomic.Bool
+	upgraded atomic.Bool
 }
 
 func newKeptConn(conn net.Conn, kept *keptUpstreams) *keptConn {
-	c := &keptConn{Conn: conn, kept: kept, once: sync.Once{}, slotted: atomic.Bool{}}
+	c := &keptConn{Conn: conn, kept: kept, once: sync.Once{}, slotted: atomic.Bool{}, upgraded: atomic.Bool{}}
 	c.slotted.Store(kept.take())
 	return c
+}
+
+// upgrade marks the connection as carrying an upgraded protocol, such as a
+// WebSocket. It is never reused for HTTP, so its slot goes back.
+func (c *keptConn) upgrade() {
+	c.upgraded.Store(true)
+	c.release()
 }
 
 func (c *keptConn) release() {
@@ -569,8 +571,28 @@ func (c *keptConn) release() {
 	}
 }
 
+// Close ends the connection with a TCP reset instead of the usual FIN
+// handshake. After a FIN close, the side that closed first keeps the
+// connection's address pair in TIME_WAIT for up to a few minutes, and
+// Switchyard is nearly always that side. Every client connection gets its own
+// connections to Node, so clients that connect, send one request and leave
+// would each leave behind a loopback port that can't be used to reach Node
+// again for that long, and enough of them use up the range. A reset leaves no
+// TIME_WAIT, so the port is free again at once.
+//
+// Switchyard closes a connection to Node when it is idle (its client left, it
+// sat idle too long, or it holds no slot), when its request was abandoned, or
+// after Node closed its side, so nothing it still had to send is lost. Node
+// sees the same reset it sees when a client resets its connection to Node
+// without Switchyard. A connection carrying an upgraded protocol is the
+// exception: the reset could drop the last bytes the client sent through the
+// tunnel, so it closes as usual.
 func (c *keptConn) Close() error {
 	c.release()
+	if tcp, ok := c.Conn.(*net.TCPConn); ok && !c.upgraded.Load() {
+		// An error leaves the default close, which is still correct.
+		_ = tcp.SetLinger(0)
+	}
 	return c.Conn.Close()
 }
 
@@ -659,7 +681,7 @@ func (t clientTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		// WebSocket, and is never reused for HTTP, so its slot goes back. The
 		// connection itself stays open until the tunnel ends.
 		if c := conn.Load(); c != nil {
-			c.release()
+			c.upgrade()
 		}
 	}
 	return res, err
@@ -701,6 +723,65 @@ func setIfMissing(h http.Header, name, value string) {
 	if _, ok := h[name]; !ok && value != "" {
 		h[name] = []string{value}
 	}
+}
+
+// forwarding holds what both of Switchyard's proxies, to Node and to route.go
+// workers, need from Switchyard's public address to forward a request as the
+// client sent it.
+type forwarding struct {
+	publicPort string
+	// The Host to send for a request that came without one (HTTP/1.0
+	// allows that). Go would otherwise fill in the upstream's private
+	// address, which would end up in request.url and redirects. Without
+	// Switchyard, Node falls back to its own hostname, localhost unless one
+	// was given.
+	publicHost string
+	// Go reports an IPv4 client as plain IPv4 (10.0.0.5), but Node, listening
+	// on all interfaces, reports it as IPv4-mapped IPv6 (::ffff:10.0.0.5).
+	// clientIP uses Node's form when this is set, so X-Forwarded-For has the
+	// same value as without Switchyard.
+	mapIPv4 bool
+}
+
+func newForwarding(public *net.TCPAddr) forwarding {
+	port := strconv.Itoa(public.Port)
+	host := net.JoinHostPort(public.IP.String(), port)
+	if public.IP.IsUnspecified() {
+		host = net.JoinHostPort("localhost", port)
+	}
+	return forwarding{publicPort: port, publicHost: host, mapIPv4: public.IP.To4() == nil}
+}
+
+// rewrite does the part of a ReverseProxy's Rewrite that both proxies share:
+// it builds the outgoing request (pr.Out) from the client's (pr.In) with the
+// client's Host, target and forwarded headers, and fills in the
+// X-Forwarded-For and X-Forwarded-Port the upstream would have set itself.
+// The caller then sets where the request goes (pr.Out.URL.Host).
+func (fw forwarding) rewrite(pr *httputil.ProxyRequest) {
+	pr.Out.URL.Scheme = "http"
+	// Keep the client's Host header. pr.Out starts as a copy of pr.In, so it
+	// already has it; this guards against ProxyRequest's SetURL helper, which
+	// would clear it and make Go send the upstream's address instead. For a
+	// target in absolute form ("GET http://other.example/p"), Go's server has
+	// already replaced the Host header with the target's host, and the
+	// upstream gets the path ("/p") as the target; the client's own Host
+	// header can't be recovered here.
+	pr.Out.Host = pr.In.Host
+	if pr.Out.Host == "" {
+		pr.Out.Host = fw.publicHost
+	}
+	// Go re-escapes some request paths and drops query parameters it can't
+	// parse; keepRequestTarget sends the target as the client did, so the
+	// upstream sees the same URL as without Switchyard.
+	keepRequestTarget(pr.Out, pr.In.RequestURI)
+	// With Rewrite, Go deletes the client's forwarded headers before this
+	// function runs; put them back, as without Switchyard.
+	restoreForwardedHeaders(pr.Out.Header, pr.In.Header)
+	// The upstream now sees Switchyard's connection (127.0.0.1 and a private
+	// port) instead of the client's, so pass on the client's address and the
+	// public port when no proxy in front of us already did.
+	setIfMissing(pr.Out.Header, "X-Forwarded-For", clientIP(pr.In.RemoteAddr, fw.mapIPv4))
+	setIfMissing(pr.Out.Header, "X-Forwarded-Port", fw.publicPort)
 }
 
 // clientIP formats the client address the way Node reports

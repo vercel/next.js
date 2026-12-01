@@ -1,4 +1,4 @@
-package main
+package route
 
 import (
 	"embed"
@@ -31,6 +31,10 @@ func GET(w http.ResponseWriter, r *http.Request) {
 	serveNative(w, r)
 }
 
+func POST(w http.ResponseWriter, r *http.Request) {
+	post(w, r)
+}
+
 func serveNative(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("crash") == "1" {
 		os.Exit(2)
@@ -60,6 +64,6 @@ func serveNative(w http.ResponseWriter, r *http.Request) {
 		"repeated": r.Header.Values("X-Repeated"),
 		"path":     r.URL.EscapedPath(), "requestURI": r.RequestURI,
 		"address":         r.Context().Value(http.LocalAddrContextKey).(net.Addr).String(),
-		"privateMetadata": r.Header.Get("x-next-internal-go-token") != "" || r.Header.Get("x-next-internal-test") != "",
+		"privateMetadata": r.Header.Get("x-next-internal-go-token") != "" || r.Header.Get("x-next-internal-test") != "" || r.Header.Get("x-matched-path") != "",
 	})
 }
