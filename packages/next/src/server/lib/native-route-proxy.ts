@@ -4,17 +4,8 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'http'
+import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-])
 // These fields use list syntax (Set-Cookie instead preserves separate field lines).
 const MERGED_RESPONSE_HEADERS = new Set([
   'set-cookie',
@@ -27,14 +18,20 @@ const MERGED_RESPONSE_HEADERS = new Set([
   'cache-control',
 ])
 
-function distinctHeaders(message: IncomingMessage): Record<string, string[]> {
-  // Node's headersDistinct getter throws for names inherited from Object.prototype.
-  const headers: Record<string, string[]> = Object.create(null)
-  for (let i = 0; i < message.rawHeaders.length; i += 2) {
-    const name = message.rawHeaders[i].toLowerCase()
-    ;(headers[name] ||= []).push(message.rawHeaders[i + 1])
-  }
-  return headers
+/**
+ * The header that names the route a production Go executable serves, as
+ * Vercel's routing sets it for the Next.js server in minimal mode.
+ */
+export const NATIVE_ROUTE_HEADER = 'x-matched-path'
+
+/**
+ * The x-matched-path value that selects a route ID: its UTF-8 bytes, not
+ * percent-encoded, as the platform sends it and as the executable reads it. A
+ * Node header value is written as one byte per character, so each byte is
+ * given as one character.
+ */
+export function nativeRouteHeaderValue(route: string): string {
+  return Buffer.from(route, 'utf8').toString('latin1')
 }
 
 /** Forwards an admitted request to an authenticated worker's HTTP listener. */
@@ -42,46 +39,21 @@ export function proxyNativeRequest(
   req: IncomingMessage,
   res: ServerResponse,
   url: string,
-  target: { port: number; agent: Agent; token: string }
+  target: { port: number; agent: Agent; token: string },
+  route: string
 ): Promise<void> {
-  // Discard client-supplied internal Next.js headers.
-  // Authenticate forwarded requests with this Go worker's token.
-  // Use normalized headers so proxy.ts request-header mutations are respected.
-  const rawValues = distinctHeaders(req)
-  const connection = String(req.headers.connection || '').toLowerCase()
-  const connectionHeaders = connection
-    ? new Set(connection.split(',').map((name) => name.trim()))
-    : undefined
-  const headers: typeof req.headers = Object.create(null)
-  for (const name in req.headers) {
-    if (
-      !Object.hasOwn(req.headers, name) ||
-      HOP_BY_HOP_HEADERS.has(name) ||
-      connectionHeaders?.has(name) ||
-      name.startsWith('x-next-internal-')
-    ) {
-      continue
-    }
-    const value = req.headers[name]
-    const raw = rawValues[name]
-    headers[name] =
-      raw &&
-      raw.length > 1 &&
-      value === raw.join(name === 'cookie' ? '; ' : ', ')
-        ? raw
-        : value
-  }
+  const { headers, hasBody } = prepareNativeRequestHeaders(
+    req,
+    NATIVE_ROUTE_HEADER
+  )
   // Header overrides can remove Content-Length. Transfer-Encoding is hop-by-hop,
   // so regenerate framing for the admitted body instead of relying on Node's
   // method-specific defaults (DELETE and OPTIONS do not default to chunking).
-  if (
-    headers['content-length'] === undefined &&
-    (rawValues['transfer-encoding'] ||
-      rawValues['content-length']?.some((value) => Number(value) > 0))
-  ) {
+  if (headers['content-length'] === undefined && hasBody) {
     headers['transfer-encoding'] = 'chunked'
   }
   headers['x-next-internal-go-token'] = target.token
+  headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
       hostname: '127.0.0.1',
