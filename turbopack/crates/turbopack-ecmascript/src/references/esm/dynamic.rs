@@ -121,7 +121,6 @@ impl ModuleReference for EsmAsyncAssetReference {
         BindingUsage {
             import: Default::default(),
             export: self.export_usage.clone(),
-            required: false,
         }
     }
 

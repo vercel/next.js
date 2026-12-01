@@ -163,7 +163,6 @@ impl ModuleReference for LazyCompilationReference {
         BindingUsage {
             import: ImportUsage::TopLevel,
             export: ExportUsage::All,
-            required: false,
         }
     }
 }

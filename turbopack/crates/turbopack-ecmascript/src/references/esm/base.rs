@@ -529,7 +529,7 @@ struct EsmReferenceExtras {
     /// records whether this edge itself exposes the target namespace's original property names.
     export_usage_passthrough: Option<bool>,
     /// The target is an internal module fragment imported only to run it before this one
-    /// (reported as a required `ExportUsage::Evaluation`, see `BindingUsage::required`).
+    /// (reported as `ExportUsage::Evaluation`).
     evaluation_only: bool,
     /// The single binding this edge reads from an internal module fragment or the `exports`
     /// fragment (reported as `ExportUsage::Named`).
@@ -861,7 +861,6 @@ impl ModuleReference for EsmAssetReference {
                 }
                 _ => ExportUsage::All,
             },
-            required: evaluation_only,
         }
     }
 

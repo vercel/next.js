@@ -149,7 +149,6 @@ impl ModuleReference for EcmascriptModulePartReference {
                 _ => ImportUsage::TopLevel,
             },
             export: self.export_usage.clone(),
-            required: false,
         }
     }
 }
