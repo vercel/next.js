@@ -44,6 +44,7 @@ allowBuilds:
 blockExoticSubdeps: true
 minimumReleaseAge: 2880 # 48 hrs
 minimumReleaseAgeExclude:
+  - '@cnc-tools/storm'
   - '@mswjs/interceptors@0.42.6'
   - '@next/*'
   - '@turbo/*'

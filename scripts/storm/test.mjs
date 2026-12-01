@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+// Local launcher for running Next.js test suites horizontally across Storm runner sandboxes.
+//
+// Examples:
+//   pnpm test-storm --sandboxes 14 --type e2e
+//   pnpm test-storm --sandboxes 14 --test-pattern "^test/(development|e2e)/"
+//   pnpm test-storm --sandboxes 5 --test-pattern "^test/e2e/.*(cache-components|use-cache)"
+//   pnpm test-storm --sandboxes 4 --mode start --bundler turbo --type e2e
+//   pnpm test-storm test/e2e/app-dir/actions/
+//   pnpm test-storm --plan-only --sandboxes 14 --type e2e
+
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(__dirname, '../..')
+
+const STORM_VALUE_FLAGS = new Set([
+  '--sandboxes',
+  '--scope',
+  '--project',
+  '-p',
+  '--credential',
+  '--keep-sandbox',
+  '--runner',
+])
+const STORM_BOOL_FLAGS = new Set(['--plan-only', '--show-output', '--verbose'])
+
+const TEST_VALUE_FLAGS = new Set([
+  '--mode',
+  '--bundler',
+  '--type',
+  '--test-pattern',
+  '--timings-file',
+])
+const TEST_BOOL_FLAGS = new Set(['--experimental'])
+
+function printHelp() {
+  console.log(`Usage: pnpm test-storm [storm options] [test options] [test paths...]
+
+Storm options (forwarded to \`storm exec\`):
+  --sandboxes <N>       Run across N runner sandboxes in parallel (1-32)
+  --plan-only           Print the run plan without starting sandboxes
+  --keep-sandbox <dur>  Keep single runner sandbox alive after exit (e.g. 30m)
+  --show-output         Stream step output (single-sandbox runs only)
+  --verbose             Verbose Storm output
+  --scope <team>        Override Vercel team scope
+  --project <name>      Override Vercel project
+  --credential <src>    Credential source (mint | github-actions | vercel-oidc)
+  --runner <kind>       Override runner (launch-machine)
+
+Test options (forwarded to scripts/storm/run-tests.mjs):
+  --mode <dev|start>              Test mode (default: dev)
+  --bundler <turbo|webpack|rspack> Bundler (default: turbo)
+  --type <e2e|development|production> Test suite type
+  --test-pattern <regex>          Regex matched against repo-relative test paths
+  --timings-file <path>           Timings JSON (default: storm-test-timings.json)
+  --experimental                  Enable __NEXT_CACHE_COMPONENTS=true
+
+Examples:
+  pnpm test-storm --sandboxes 14 --type e2e
+  pnpm test-storm --sandboxes 5 --test-pattern "^test/e2e/.*(cache-components|use-cache)"
+  pnpm test-storm test/e2e/app-dir/no-duplicate-headers-next-config/no-duplicate-headers-next-config.test.ts`)
+}
+
+function main() {
+  const argv = process.argv.slice(2)
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+    printHelp()
+    process.exit(0)
+  }
+
+  const stormArgs = ['exec']
+  const testArgs = []
+  let hasSandboxes = false
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (STORM_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) {
+        console.error(`Missing value for ${arg}`)
+        process.exit(2)
+      }
+      if (arg === '--sandboxes') hasSandboxes = true
+      stormArgs.push(arg, value)
+    } else if (STORM_BOOL_FLAGS.has(arg)) {
+      stormArgs.push(arg)
+    } else if (TEST_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) {
+        console.error(`Missing value for ${arg}`)
+        process.exit(2)
+      }
+      testArgs.push(arg, value)
+    } else if (TEST_BOOL_FLAGS.has(arg)) {
+      testArgs.push(arg)
+    } else if (arg === '--') {
+      testArgs.push('--', ...argv.slice(i + 1))
+      break
+    } else if (arg.startsWith('-')) {
+      console.error(`Unknown option: ${arg}`)
+      process.exit(2)
+    } else {
+      testArgs.push(arg)
+    }
+  }
+
+  if (hasSandboxes) {
+    testArgs.unshift('--group', '{sandbox+1}/{sandboxes}')
+  }
+
+  const stormBin = path.join(REPO_ROOT, 'node_modules/.bin/storm')
+  const finalArgs = [
+    ...stormArgs,
+    '--',
+    'node',
+    'scripts/storm/run-tests.mjs',
+    ...testArgs,
+  ]
+
+  const res = spawnSync(stormBin, finalArgs, {
+    cwd: REPO_ROOT,
+    stdio: 'inherit',
+  })
+
+  if (res.signal) {
+    process.kill(process.pid, res.signal)
+  }
+  process.exit(res.status ?? 1)
+}
+
+main()
