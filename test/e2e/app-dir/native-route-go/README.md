@@ -2,9 +2,9 @@
 
 On Vercel, the deploy tests run with the adapter builder, which provisions Go.
 They verify method dispatch, automatic and explicit `HEAD` and `OPTIONS`, and
-parameter decoding. The cases that assert a merged `Vary` header or rewrites to
-dynamic Go routes still run locally because those behaviors differ on the hosted
-builder.
+parameter decoding. The two dynamic Go rewrite tests run as expected failures
+on Vercel so they can flag an unexpected pass. The merged `Vary` header test
+still runs only locally.
 
 The main suite verifies public HTTP behavior in dev and start modes. Its start-mode
 adapter test copies each emitted executable and its assets into an isolated

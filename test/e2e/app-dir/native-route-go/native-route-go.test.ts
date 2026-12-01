@@ -237,7 +237,7 @@ describe('native-route-go', () => {
     )
   })
   // Rewrites to dynamic Go routes return 404 on Vercel adapter previews.
-  // @force-gate !deploy
+  // @gate !vercel
   it('uses Node routing, rewrites and proxy exactly once and coexists with JS and Pages', async () => {
     expect(await data('/rewritten/rewritten')).toMatchObject({
       id: 'rewritten',
@@ -293,7 +293,7 @@ describe('native-route-go', () => {
     }
   })
   // Rewrites to dynamic Go routes return 404 on Vercel adapter previews.
-  // @force-gate !deploy
+  // @gate !vercel
   it('passes the rewritten destination URL and derives parameters from it', async () => {
     for (const [source, destination, id] of [
       ['/alias', '/native/123', '123'],
