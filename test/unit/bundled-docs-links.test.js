@@ -89,10 +89,25 @@ it('indexes published pages from both routers and error pages by their installed
     ),
     docIndexEntry('01-app/draft.mdx', '---\nversion: draft\n---\n'),
     page('01-app\\02-guides\\forms.mdx', 'Forms'),
+    page('01-app/01-getting-started/08-caching.mdx', 'Caching'),
+    page(
+      '01-app\\01-getting-started\\02-project-structure.mdx',
+      'Project Structure'
+    ),
+    page('01-app/01-getting-started/01-installation.mdx', 'Installation'),
   ]
   const index = renderDocIndex(entries)
   expect(index).toBe(renderDocIndex(entries.reverse()))
-  expect(index).toContain('## App Router\n\n- [Forms](app/guides/forms.md)')
+  expect(index).toContain(
+    [
+      '## App Router',
+      '',
+      '- [Installation](app/getting-started/installation.md)',
+      '- [Project Structure](app/getting-started/project-structure.md)',
+      '- [Caching](app/getting-started/caching.md)',
+      '- [Forms](app/guides/forms.md)',
+    ].join('\n')
+  )
   expect(index).toContain(
     '## Pages Router\n\n- [Forms](pages/guides/forms.md): Handle submissions on the server.'
   )
