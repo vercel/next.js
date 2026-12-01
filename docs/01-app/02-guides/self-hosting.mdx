@@ -48,7 +48,7 @@ To read runtime environment variables, we recommend using `getServerSideProps` o
 
 You safely read environment variables on the server during dynamic rendering.
 
-```tsx filename="app/page.ts" switcher
+```tsx filename="app/page.tsx" switcher
 import { connection } from 'next/server'
 
 export default async function Component() {
@@ -269,6 +269,8 @@ For detailed guidance on CDN caching behavior, graceful degradation, and cache v
 [`after`](/docs/app/api-reference/functions/after) is fully supported when self-hosting with `next start`.
 
 When stopping the server, ensure a graceful shutdown by sending `SIGINT` or `SIGTERM` signals and waiting. The Next.js server will finish in-flight requests and execute any pending `after()` callbacks before exiting. Platforms should allow a configurable drain period (10-30 seconds is recommended) to ensure all background work completes.
+
+Callbacks that are still running when the drain period ends are lost. For work that must complete, see [Background Jobs](/docs/app/guides/background-jobs).
 
 </AppOnly>
 
