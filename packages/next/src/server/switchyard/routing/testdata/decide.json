@@ -40,8 +40,23 @@
       "maxHeaderBytes": 16384,
       "compress": false,
       "nodePrefixes": ["/_next/"],
-      "nodeExact": [],
+      "nodeExact": ["/api/users/new"],
       "goExact": { "/": "/route", "/api/echo": "/api/echo/route" },
+      "dynamic": [
+        {
+          "path": ["api", "users", { "param": "id" }],
+          "go": "/api/users/[id]/route"
+        }
+      ]
+    },
+    "oddbase": {
+      "contract": { "version": 1 },
+      "basePath": "/a//b",
+      "maxHeaderBytes": 16384,
+      "compress": false,
+      "nodePrefixes": ["/_next/"],
+      "nodeExact": [],
+      "goExact": { "/api/echo": "/api/echo/route" },
       "dynamic": []
     },
     "proxy": { "contract": { "version": 1 }, "reason": "proxy.ts" },
@@ -367,6 +382,21 @@
       "table": "base",
       "target": "/shop/_next/static/x.js",
       "node": "node prefix /_next/"
+    },
+    {
+      "table": "base",
+      "target": "/shop/api/users/42",
+      "route": "/api/users/[id]/route"
+    },
+    {
+      "table": "base",
+      "target": "/shop/api/users/new",
+      "node": "exact Node route"
+    },
+    {
+      "table": "oddbase",
+      "target": "/a//b/api/echo",
+      "node": "app: basePath segments"
     },
 
     { "table": "proxy", "target": "/api/echo", "node": "app: proxy.ts" }
