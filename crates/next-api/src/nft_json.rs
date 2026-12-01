@@ -309,12 +309,19 @@ fn prerender_manifest_path(
         // Not route modules, they never load one.
         None
     } else if page_name.starts_with("pages/") {
-        // Pages routes get one each, in a directory named after the page next to its output.
-        let last_segment = page_name.rsplit('/').next().unwrap();
+        // Pages routes get one each, in a directory named after the page's output file (e.g.
+        // `pages/foo.js` -> `pages/foo/`), which is `normalizePagePath(page)`. Derive it from the
+        // `.nft.json` file name rather than `page_name`, which can have a trailing `/index`.
+        let file_name = nft_path.file_name();
+        let Some(output_name) = file_name.strip_suffix(".js.nft.json") else {
+            return Some(Err(anyhow::anyhow!(
+                "Unexpected NFT file name for page {page_name}: {file_name}"
+            )));
+        };
         Some(
             nft_path
                 .parent()
-                .join(&format!("{last_segment}/{PRERENDER_MANIFEST}")),
+                .join(&format!("{output_name}/{PRERENDER_MANIFEST}")),
         )
     } else {
         None
