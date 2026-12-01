@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { getDevIndicatorPosition } from './utils'
+import { expectLogoToStayAnchored, getDevIndicatorPosition } from './utils'
 
 describe('devtools-position-bottom-left', () => {
   const { next } = nextTestSetup({
@@ -16,5 +16,9 @@ describe('devtools-position-bottom-left', () => {
     const style = await getDevIndicatorPosition(browser)
     expect(style).toContain('bottom: 20px')
     expect(style).toContain('left: 20px')
+  })
+
+  it('keeps the logo anchored when collapsing and reopening on the left', async () => {
+    await expectLogoToStayAnchored(await next.browser('/'))
   })
 })
