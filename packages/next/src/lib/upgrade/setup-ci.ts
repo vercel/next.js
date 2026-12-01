@@ -548,7 +548,8 @@ export async function setupUpgradeCI({
         )
       ) {
         throw new SetupError(
-          `The workspace at the directory you ran setup from does not include ${member}. Add it to the workspace packages, or run setup where the app's lockfile is.`,
+          // The app path is not validated yet, so the message does not print it.
+          "The workspace at the directory you ran setup from does not include the app. Add it to the workspace packages, or run setup where the app's lockfile is.",
           'blocked'
         )
       }
@@ -1031,10 +1032,10 @@ export async function setupUpgradeCI({
       }
 
       if (listedInstall !== (installRoot === directory ? '' : installPath)) {
-        const place = (path: string) =>
-          path === '.' ? 'the repository root' : path
+        // The listed install-path comes from the repository unchecked, so the
+        // message names only the validated app.
         throw new SetupError(
-          `${WORKFLOW} installs ${listedInstall === '' ? 'each app from its own directory' : `dependencies from ${place(listedInstall)}`}, but ${appPath} ${installRoot === directory ? 'has its own lockfile' : `installs from ${place(installPath)}`}. Set up apps that share one install root in one workflow.`,
+          `${WORKFLOW} installs its apps from a different directory than ${appPath}. Set up apps that share one install root in one workflow.`,
           'blocked'
         )
       }
