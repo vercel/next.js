@@ -489,25 +489,45 @@ export async function setupUpgradeCI({
           platform: process.platform,
         })
       ) {
-        const yaml = readProjectText({ root, path: pnpmWorkspace })
-        const list =
-          /^packages\s*:[ \t]*(?:\[([^\]]*)\]|\n((?:[ \t]+-.*\n?|[ \t]*#.*\n?|[ \t]*\n)*))/m.exec(
-            yaml
-          )
-        patterns = list
-          ? (list[1] !== undefined
-              ? list[1].split(',')
-              : list[2]
-                  .split('\n')
-                  .filter((line) => /^\s*-/.test(line))
-                  .map((line) => line.replace(/^\s*-/, ''))
-            ).map((entry) =>
-              entry
-                .replace(/#.*$/, '')
-                .trim()
-                .replace(/^(['"])(.*)\1$/, '$2')
-            )
-          : []
+        // pnpm accepts a block list at any indentation, a flow list, and CRLF.
+        const lines = readProjectText({ root, path: pnpmWorkspace })
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .map((line) => line.replace(/\s+#.*$/, '').replace(/^\s*#.*$/, ''))
+        const key = lines.findIndex((line) =>
+          /^["']?packages["']?\s*:/.test(line)
+        )
+        const inline = key < 0 ? '' : lines[key].replace(/^[^:]*:/, '').trim()
+        const entries: string[] = []
+        if (inline.startsWith('[')) {
+          let flow = inline
+          for (
+            let index = key + 1;
+            !flow.includes(']') && index < lines.length;
+            index++
+          ) {
+            flow += lines[index]
+          }
+
+          entries.push(...flow.replace(/^\[|\].*$/g, '').split(','))
+        } else if (key >= 0 && inline === '') {
+          for (const line of lines.slice(key + 1)) {
+            if (line.trim() === '') {
+              continue
+            }
+
+            const item = /^\s*-\s*(.*)$/.exec(line)
+            if (!item) {
+              break
+            }
+
+            entries.push(item[1])
+          }
+        }
+
+        patterns = entries
+          .map((entry) => entry.trim().replace(/^(['"])(.*)\1$/, '$2'))
+          .filter(Boolean)
       } else if (lockfiles[0] !== 'pnpm-lock.yaml') {
         let parsed: unknown = null
         const rootManifest = join(cwd, 'package.json')
