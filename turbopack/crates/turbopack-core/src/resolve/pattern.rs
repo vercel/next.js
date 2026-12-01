@@ -10,10 +10,7 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{
-    NonLocalValue, ReadRef, TaskInput, ValueToString, Vc, debug::ValueDebugFormat,
-    trace::TraceRawVcs,
-};
+use turbo_tasks::{NonLocalValue, ReadRef, TaskInput, ValueToString, Vc, debug::ValueDebugFormat};
 use turbo_tasks_fs::{
     FileSystemEntryType, FileSystemPath, LinkContent, RawDirectoryContent, RawDirectoryEntry,
 };
@@ -147,6 +144,28 @@ impl Pattern {
             Pattern::Alternatives(list) | Pattern::Concatenation(list) => {
                 list.iter().any(|p| p.has_dynamic_parts())
             }
+        }
+    }
+
+    /// Returns the alternatives that contain no dynamic parts.
+    ///
+    /// The pattern is expected to be normalized so that alternatives are at the top level.
+    pub fn filter_static(&self) -> Option<Pattern> {
+        if let Pattern::Alternatives(list) = self {
+            let mut static_alternatives = list
+                .iter()
+                .filter(|alternative| !alternative.has_dynamic_parts())
+                .cloned()
+                .collect::<Vec<_>>();
+            match static_alternatives.len() {
+                0 => None,
+                1 => static_alternatives.pop(),
+                _ => Some(Pattern::Alternatives(static_alternatives)),
+            }
+        } else if self.has_dynamic_parts() {
+            None
+        } else {
+            Some(self.clone())
         }
     }
 
@@ -1484,9 +1503,7 @@ impl Pattern {
     }
 }
 
-#[derive(
-    Debug, PartialEq, Eq, Clone, TraceRawVcs, ValueDebugFormat, NonLocalValue, Encode, Decode,
-)]
+#[derive(Debug, PartialEq, Eq, Clone, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub enum PatternMatch {
     File(RcStr, FileSystemPath),
     Directory(RcStr, FileSystemPath),
@@ -1521,8 +1538,12 @@ pub struct PatternMatches(Vec<PatternMatch>);
 ///
 /// A path that cannot be resolved (a dangling or cyclic link) is read as-is, which yields
 /// [`RawDirectoryContent::NotFound`] just as it did before.
+///
+/// DETERMINISM: Result is in random order. Either sort result or do not
+/// depend on the order.
 async fn raw_read_dir_resolved(path: &FileSystemPath) -> Result<ReadRef<RawDirectoryContent>> {
     let resolved = path.realpath().await?.unwrap_or_else(|_| path.clone());
+    // DETERMINISM: Forward the unordered result; callers must sort or ignore entry order.
     resolved.raw_read_dir().await
 }
 
@@ -1588,6 +1609,8 @@ pub async fn read_matches(
                                 lookup_dir.try_join(parent_path)
                             };
                             if let Some(path) = path_option {
+                                // DETERMINISM: The directory listing is only ever queried with
+                                // entries.get(last_segment), not iterated.
                                 Some(e.insert((raw_read_dir_resolved(&path).await?, path)))
                             } else {
                                 None
@@ -1755,6 +1778,7 @@ pub async fn read_matches(
                 prefix.pop();
                 prefix.pop();
             }
+            // DETERMINISM: `results` is sorted before returning.
             match &*raw_read_dir_resolved(&lookup_dir).await? {
                 RawDirectoryContent::Entries(map) => {
                     for (key, entry) in map.iter() {
@@ -1860,9 +1884,14 @@ pub async fn read_matches(
                                             FileSystemEntryType::Directory
                                         )
                                     {
-                                        results.push((
+                                        nested.push((
                                             pos,
-                                            PatternMatch::Directory(prefix.clone().into(), fs_path),
+                                            read_matches(
+                                                target.file_system_path().clone(),
+                                                prefix.clone().into(),
+                                                true,
+                                                pattern,
+                                            ),
                                         ));
                                     }
                                 }
@@ -2022,6 +2051,43 @@ mod tests {
 
             assert_eq!(p, Pattern::Dynamic);
         }
+    }
+
+    #[test]
+    fn filter_static() {
+        let static_a = Pattern::Constant(rcstr!("./next-i18next.config.js"));
+        let static_b = Pattern::Constant(rcstr!("./i18next.config.js"));
+
+        assert_eq!(static_a.filter_static(), Some(static_a.clone()));
+        assert_eq!(Pattern::Dynamic.filter_static(), None);
+        assert_eq!(Pattern::DynamicNoSlash.filter_static(), None);
+
+        let pattern = Pattern::Alternatives(vec![
+            static_a.clone(),
+            static_b.clone(),
+            Pattern::Dynamic,
+            Pattern::Concatenation(vec![Pattern::Dynamic, Pattern::Constant(rcstr!("/suffix"))]),
+            Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("/prefix/")),
+                Pattern::Dynamic,
+            ]),
+        ]);
+        assert_eq!(
+            pattern.filter_static(),
+            Some(Pattern::Alternatives(vec![static_a, static_b]))
+        );
+
+        assert_eq!(
+            Pattern::Alternatives(vec![
+                Pattern::Dynamic,
+                Pattern::Concatenation(vec![
+                    Pattern::Constant(rcstr!("/prefix/")),
+                    Pattern::Dynamic,
+                ]),
+            ])
+            .filter_static(),
+            None
+        );
     }
 
     #[test]

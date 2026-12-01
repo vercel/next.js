@@ -2,26 +2,24 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use next_core::emit_assets;
 use rustc_hash::{FxHashMap, FxHashSet};
+use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
     FxIndexSet, GcRoot, NonLocalValue, OperationValue, OperationVc, ResolvedVc, State,
-    TryFlatJoinIterExt, TryJoinIterExt, Vc, debug::ValueDebugFormat, trace::TraceRawVcs,
-    turbo_tasks, turbobail,
+    TryFlatJoinIterExt, TryJoinIterExt, Vc, debug::ValueDebugFormat, turbo_tasks, turbobail,
 };
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     output::{ExpandedOutputAssets, OptionOutputAsset, OutputAsset},
-    source_map::GenerateSourceMap,
+    source_map::{GenerateSourceMap, SourceMapType},
     version::OptionVersionedContent,
 };
 use turbopack_nodejs::ecmascript::node::entry::chunk_list_content::EcmascriptBuildNodeChunkListContent;
 
 use crate::aggregate_hmr::{ServerHmrChunkList, ServerHmrChunkLists};
 
-#[derive(
-    Clone, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, Encode, Decode)]
 struct MapEntry {
     assets_operation: OperationVc<ExpandedOutputAssets>,
     /// Precomputed map for quick access to output asset by filepath
@@ -34,7 +32,7 @@ unsafe impl OperationValue for MapEntry {}
 #[turbo_tasks::value(transparent, operation)]
 struct OptionMapEntry(Option<MapEntry>);
 
-#[derive(Clone, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
 pub struct PathToOutputOperation(
     /// We need to use an operation for outputs as it's stored for later usage and we want to
     /// reconnect this operation when it's received from the map again.
@@ -46,16 +44,14 @@ pub struct PathToOutputOperation(
 );
 
 /// The operations that produce the assets at one path.
-#[derive(Clone, Default, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
+#[derive(Clone, Default, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
 struct ExpandedOutputAssetsOperationSet(FxIndexSet<GcRoot<ExpandedOutputAssets>>);
 
 // HACK: This is technically incorrect because the map's key contains a `ResolvedVc`...
 unsafe impl OperationValue for PathToOutputOperation {}
 
 /// The pinned assets operation and the compute entry derived from it.
-#[derive(
-    Clone, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, OperationValue,
-)]
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, OperationValue)]
 struct ComputeEntry {
     assets_operation: GcRoot<ExpandedOutputAssets>,
     compute_entry: GcRoot<OptionMapEntry>,
@@ -102,11 +98,13 @@ impl VersionedContentMap {
 
 #[turbo_tasks::value_impl]
 impl VersionedContentMap {
-    /// Lists the aggregate-HMR *entry* chunks under `root` with their
-    /// [`VersionedContent`], sorted by path. Only Node.js chunk-list content is
-    /// returned. Callers scope which
-    /// entries are included by narrowing `root` (e.g. the aggregate server-HMR
-    /// subscription passes `server/app` to include App Router entries only).
+    /// Lists the aggregate-HMR *entry* chunks under `root` whose path relative to `root` is one of
+    /// `entry_paths`, with their
+    /// [`VersionedContent`](turbopack_core::version::VersionedContent), sorted by path. Only
+    /// Node.js chunk-list content is returned.
+    ///
+    /// Paths are filtered before any asset is read, so a pull only depends on the requested
+    /// entries' assets, not on every server asset written so far.
     ///
     /// `map_path_to_op` is an `FxHashMap`, whose iteration order depends on
     /// bucket layout rather than insertion order, so the same set of paths can
@@ -118,6 +116,7 @@ impl VersionedContentMap {
     pub async fn server_hmr_chunks_in_path(
         self: Vc<Self>,
         root: FileSystemPath,
+        entry_paths: FrozenSet<RcStr>,
     ) -> Result<Vc<ServerHmrChunkLists>> {
         let this = self.await?;
         // `State::get` returns a lock guard, which can't be held across the
@@ -130,8 +129,8 @@ impl VersionedContentMap {
         let mut chunks = paths
             .into_iter()
             .filter_map(|path| {
-                let rel = root.get_path_to(&path)?;
-                Some((RcStr::from(rel), path))
+                let rel = RcStr::from(root.get_path_to(&path)?);
+                entry_paths.contains(&rel).then_some((rel, path))
             })
             .map(async |(name, path)| {
                 // Skip Redirect assets: they're symlinks with no file content,
@@ -281,6 +280,7 @@ impl VersionedContentMap {
         self: Vc<Self>,
         path: FileSystemPath,
         section: Option<RcStr>,
+        ty: SourceMapType,
     ) -> Result<Vc<FileContent>> {
         let Some(asset) = &*self.get_asset(path.clone()).await? else {
             return Ok(FileContent::NotFound.cell());
@@ -290,9 +290,9 @@ impl VersionedContentMap {
             ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(*asset)
         {
             Ok(if let Some(section) = section {
-                generate_source_map.by_section(section)
+                generate_source_map.by_section(section, ty)
             } else {
-                generate_source_map.generate_source_map()
+                generate_source_map.generate_source_map(ty)
             })
         } else {
             turbobail!("no source map for path {path}");

@@ -1,25 +1,29 @@
 use std::{
-    cmp::Ordering,
     fmt::Display,
     mem::take,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use bitfield::bitfield;
 use byteorder::{BE, ReadBytesExt};
+#[cfg(feature = "mmap")]
 use fs_err::File;
+#[cfg(feature = "mmap")]
 use memmap2::{Mmap, MmapOptions};
-use smallvec::SmallVec;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Ref, big_endian as be};
 
+#[cfg(feature = "mmap")]
+use crate::mmap_helper::advise_mmap_for_persistence;
 use crate::{
     AccessMode, Compression, FamilyConfig, QueryKey,
+    db::BatchGetResolved,
     lookup_entry::LookupValue,
-    mmap_helper::advise_mmap_for_persistence,
+    shard::ShardBits,
     static_sorted_file::{BlockCache, SstLookupResult, StaticSortedFile, StaticSortedFileMetaData},
+    unreadable::MarkUnreadable,
 };
 
 bitfield! {
@@ -28,25 +32,31 @@ bitfield! {
     impl Debug;
     impl From<u32>;
     /// The SST file was compacted and none of the entries have been accessed recently.
+    /// Only relevant for bottom files
     pub cold, set_cold: 0;
     /// The SST file was freshly written and has not been compacted yet.
     pub fresh, set_fresh: 1;
+    /// The SST file is part of the bottom run of its shard.
+    pub bottom, set_bottom: 2;
 }
 
 impl MetaEntryFlags {
-    pub const FRESH: MetaEntryFlags = MetaEntryFlags(0b10);
-    pub const COLD: MetaEntryFlags = MetaEntryFlags(0b01);
-    pub const WARM: MetaEntryFlags = MetaEntryFlags(0b00);
+    pub const FRESH: MetaEntryFlags = MetaEntryFlags(0b010);
+    pub const COMPACTED: MetaEntryFlags = MetaEntryFlags(0b000);
+    pub const COLD_BOTTOM: MetaEntryFlags = MetaEntryFlags(0b101);
+    pub const HOT_BOTTOM: MetaEntryFlags = MetaEntryFlags(0b100);
 }
 
 impl Display for MetaEntryFlags {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.fresh() {
             f.pad_integral(true, "", "fresh")
-        } else if self.cold() {
-            f.pad_integral(true, "", "cold")
+        } else if self.bottom() && self.cold() {
+            f.pad_integral(true, "", "cold bottom")
+        } else if self.bottom() {
+            f.pad_integral(true, "", "hot bottom")
         } else {
-            f.pad_integral(true, "", "warm")
+            f.pad_integral(true, "", "compacted")
         }
     }
 }
@@ -56,7 +66,8 @@ pub(crate) const META_FILE_MAGIC: u32 = 0xFE4ADA4A;
 
 /// On-disk layout of a single entry header in the `.meta` file.
 ///
-/// Fields are big-endian to match the existing wire format written by [`MetaFileBuilder`].
+/// Fields are big-endian to match the existing wire format written by
+/// [`MetaFileBuilder`](crate::meta_file_builder::MetaFileBuilder).
 #[repr(C, packed)]
 #[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Clone, Copy)]
 pub(crate) struct EntryHeader {
@@ -66,6 +77,8 @@ pub(crate) struct EntryHeader {
     max_hash: be::U64,
     size: be::U64,
     flags: be::U32,
+    entry_count: be::U32,
+    tombstone_count: be::U32,
     amqf_end_offset: be::U32,
 }
 
@@ -77,6 +90,8 @@ impl EntryHeader {
         max_hash: u64,
         size: u64,
         flags: MetaEntryFlags,
+        entry_count: u32,
+        tombstone_count: u32,
         amqf_end_offset: u32,
     ) -> Self {
         Self {
@@ -86,6 +101,8 @@ impl EntryHeader {
             max_hash: be::U64::new(max_hash),
             size: be::U64::new(size),
             flags: be::U32::new(flags.0),
+            entry_count: be::U32::new(entry_count),
+            tombstone_count: be::U32::new(tombstone_count),
             amqf_end_offset: be::U32::new(amqf_end_offset),
         }
     }
@@ -107,6 +124,10 @@ pub struct MetaEntry {
     size: u64,
     /// The status flags for this entry.
     flags: MetaEntryFlags,
+    /// The number of entries in the SST file.
+    entry_count: u32,
+    /// The number of tombstone entries in the SST file.
+    tombstone_count: u32,
     /// Byte offset range of the raw AMQF data within the backing, used for carrying forward
     /// serialized bytes during compaction without re-serializing.
     amqf_data_offset: std::ops::Range<u32>,
@@ -117,8 +138,12 @@ pub struct MetaEntry {
     amqf: qfilter::FilterRef<'static>,
     /// Compression recorded in this entry's meta file.
     compression: Compression,
-    /// The static sorted file that is lazily loaded
-    sst: OnceLock<StaticSortedFile>,
+    /// The static sorted file, opened eagerly in the background (see [`EagerSstOpen`]) or lazily
+    /// by the first lookup that needs it, whichever comes first.
+    ///
+    /// Shared with the background open, which fills the slot even if this entry is dropped in the
+    /// meantime.
+    sst: Arc<OnceLock<StaticSortedFile>>,
 }
 
 // Safety: FilterRef is a read-only view into stable backing bytes which are Send+Sync.
@@ -136,6 +161,16 @@ impl MetaEntry {
 
     pub fn flags(&self) -> MetaEntryFlags {
         self.flags
+    }
+
+    /// The number of entries in the SST file.
+    pub fn entry_count(&self) -> u32 {
+        self.entry_count
+    }
+
+    /// The number of tombstone entries (`KeyDeleted` and `KeyValueDeleted`) in the SST file.
+    pub fn tombstone_count(&self) -> u32 {
+        self.tombstone_count
     }
 
     pub fn amqf_size(&self) -> u32 {
@@ -165,6 +200,7 @@ impl MetaEntry {
                     meta.sequence_number()
                 )
             })
+            .mark_unreadable(|| format!("{:08}.sst", self.sst_data.sequence_number))
         })
     }
 
@@ -179,10 +215,34 @@ impl MetaEntry {
     }
 }
 
+/// A pending background open of the SST file of a [`MetaEntry`], collected by
+/// [`MetaFile::collect_eager_sst_opens`] and run on a blocking thread with [`EagerSstOpen::run`].
+///
+/// It holds a strong reference to the entry's SST slot, so every open runs to completion: an entry
+/// dropped in the meantime (e.g. retired by compaction) keeps only its slot alive, and the opened
+/// file is closed again when the open finishes.
+pub(crate) struct EagerSstOpen {
+    slot: Arc<OnceLock<StaticSortedFile>>,
+    sst_data: StaticSortedFileMetaData,
+    compression: Compression,
+    access_mode: AccessMode,
+}
+
+impl EagerSstOpen {
+    /// Opens the SST file into its entry's slot, unless a lookup opened it already.
+    ///
+    /// Opening is best-effort: on failure the slot stays empty, so the next lookup that needs the
+    /// file opens it lazily and reports the error itself. A lookup that needs the file while it is
+    /// being opened here waits for this open instead of starting a second one.
+    pub(crate) fn run(self, db_path: &Path) {
+        let _ = self.slot.get_or_try_init(|| {
+            StaticSortedFile::open(db_path, self.sst_data, self.compression, self.access_mode)
+        });
+    }
+}
+
 /// The result of a lookup operation.
 pub enum MetaLookupResult {
-    /// The key was not found because it is from a different key family.
-    FamilyMiss,
     /// The key was not found because it is out of the range of this SST file. But it was the
     /// correct key family.
     RangeMiss,
@@ -195,9 +255,6 @@ pub enum MetaLookupResult {
 /// The result of a batch lookup operation.
 #[derive(Default)]
 pub struct MetaBatchLookupResult {
-    /// The key was not found because it is from a different key family.
-    #[cfg(feature = "stats")]
-    pub family_miss: bool,
     /// The key was not found because it is out of the range of this SST file. But it was the
     /// correct key family.
     #[cfg(feature = "stats")]
@@ -229,8 +286,15 @@ impl StaticSortedFileRange {
 }
 
 enum MetaFileBacking {
+    #[cfg(feature = "mmap")]
     Mmap(Mmap),
-    Bytes(Box<[u8]>),
+    /// Heap bytes for [`AccessMode::File`].
+    ///
+    /// This is an `Arc<[u8]>` rather than a `Box<[u8]>` so that moving the backing into
+    /// [`MetaFile`] does not reborrow the bytes: a `Box` is a unique pointer, so the move
+    /// invalidates the `FilterRef`s that already borrow from it, which Miri reports as undefined
+    /// behavior under Stacked Borrows. An `Arc` moves its handle without retagging the allocation.
+    Bytes(Arc<[u8]>),
 }
 
 impl Deref for MetaFileBacking {
@@ -238,6 +302,7 @@ impl Deref for MetaFileBacking {
 
     fn deref(&self) -> &Self::Target {
         match self {
+            #[cfg(feature = "mmap")]
             MetaFileBacking::Mmap(mmap) => mmap,
             MetaFileBacking::Bytes(bytes) => bytes,
         }
@@ -269,6 +334,8 @@ pub struct MetaFile {
     /// Byte offset within the backing where the AMQF data region starts.
     /// Entry AMQF offsets and used-keys offsets are relative to this position.
     amqf_data_start: u32,
+    /// The shards the SST files of this meta file were split with.
+    shard_bits: ShardBits,
     /// The offset of the start of the "used keys" AMQF data relative to the AMQF data region.
     start_of_used_keys_amqf_data_offset: u32,
     /// The offset of the end of the "used keys" AMQF data relative to the AMQF data region.
@@ -307,6 +374,7 @@ impl MetaFile {
         access_mode: AccessMode,
     ) -> Result<Self> {
         let backing = match access_mode {
+            #[cfg(feature = "mmap")]
             AccessMode::Mmap => {
                 let file = File::open(path)?;
                 let mmap = unsafe { MmapOptions::new().map(file.file()) }
@@ -317,7 +385,7 @@ impl MetaFile {
                 advise_mmap_for_persistence(&mmap)?;
                 MetaFileBacking::Mmap(mmap)
             }
-            AccessMode::File => MetaFileBacking::Bytes(fs_err::read(path)?.into_boxed_slice()),
+            AccessMode::File => MetaFileBacking::Bytes(fs_err::read(path)?.into()),
         };
         // Parse the header from stable backing bytes via ReadBytesExt on &[u8].
         let mut reader: &[u8] = &backing;
@@ -331,6 +399,9 @@ impl MetaFile {
             value if value == Compression::Zstd3 as u8 => Compression::Zstd3,
             value => bail!("Invalid compression algorithm {value}"),
         };
+        let shard_bits = reader.read_u8()?;
+        let shard_bits = ShardBits::try_new(shard_bits)
+            .with_context(|| format!("Invalid shard bits {shard_bits}"))?;
         if let Some(configs) = family_configs {
             let configured = configs
                 .get(family as usize)
@@ -374,6 +445,8 @@ impl MetaFile {
             let max_hash = header.max_hash.get();
             let size = header.size.get();
             let flags = MetaEntryFlags(header.flags.get());
+            let entry_count = header.entry_count.get();
+            let tombstone_count = header.tombstone_count.get();
             let end_of_amqf_data_offset = header.amqf_end_offset.get();
 
             let amqf_bytes = amqf_data
@@ -396,10 +469,12 @@ impl MetaFile {
                 sst_data,
                 size,
                 flags,
+                entry_count,
+                tombstone_count,
                 amqf_data_offset: start_of_amqf_data_offset..end_of_amqf_data_offset,
                 amqf,
                 compression,
-                sst: OnceLock::new(),
+                sst: Default::default(),
             });
             start_of_amqf_data_offset = end_of_amqf_data_offset;
         }
@@ -417,6 +492,7 @@ impl MetaFile {
             obsolete_entries: Vec::new(),
             obsolete_sst_files,
             amqf_data_start,
+            shard_bits,
             start_of_used_keys_amqf_data_offset,
             end_of_used_keys_amqf_data_offset,
             access_mode,
@@ -426,18 +502,34 @@ impl MetaFile {
 
     pub fn clear_cache(&mut self) {
         for entry in self.entries.iter_mut() {
-            entry.sst.take();
+            // Replace the slot instead of taking its value: a background open that is still
+            // pending holds the old slot, so it can't re-populate the cleared cache.
+            entry.sst = Default::default();
         }
     }
 
-    pub fn prepare_sst_cache(&self) {
-        for entry in self.entries.iter() {
-            let _ = entry.sst(self);
-        }
+    /// Appends an [`EagerSstOpen`] for every entry whose SST file isn't open yet.
+    pub(crate) fn collect_eager_sst_opens(&self, opens: &mut Vec<EagerSstOpen>) {
+        opens.extend(
+            self.entries
+                .iter()
+                .filter(|entry| entry.sst.get().is_none())
+                .map(|entry| EagerSstOpen {
+                    slot: entry.sst.clone(),
+                    sst_data: entry.sst_data,
+                    compression: entry.compression,
+                    access_mode: self.access_mode,
+                }),
+        );
     }
 
     pub fn sequence_number(&self) -> u32 {
         self.sequence_number
+    }
+
+    /// The shards the SST files of this meta file were split with.
+    pub fn shard_bits(&self) -> ShardBits {
+        self.shard_bits
     }
 
     pub fn family(&self) -> u32 {
@@ -481,6 +573,8 @@ impl MetaFile {
         &self.backing[self.amqf_data_start as usize..]
     }
 
+    /// The hashes of the keys that were read in the session that wrote this meta file, if it was
+    /// written by a commit.
     pub fn deserialize_used_key_hashes_amqf(&self) -> Result<Option<qfilter::FilterRef<'_>>> {
         if self.start_of_used_keys_amqf_data_offset == self.end_of_used_keys_amqf_data_offset {
             return Ok(None);
@@ -535,170 +629,147 @@ impl MetaFile {
         &self.obsolete_sst_files
     }
 
-    /// Looks up a key in this meta file.
+    /// Looks up a key in the SST file of the entry `entry_index`. The caller checks the hash range,
+    /// e.g. with [`crate::shard::ShardIndex`].
     ///
     /// If `FIND_ALL` is false, returns after finding the first match.
-    /// If `FIND_ALL` is true, returns all entries with the same key from all SST files
+    /// If `FIND_ALL` is true, returns all entries with the same key in the SST file
     /// (useful for keyspaces where keys are hashes and collisions are possible).
-    pub fn lookup<K: QueryKey, const FIND_ALL: bool>(
+    pub(crate) fn lookup_entry<K: QueryKey, const FIND_ALL: bool>(
         &self,
-        key_family: u32,
+        entry_index: u32,
         key_hash: u64,
         key: &K,
         key_block_cache: &BlockCache,
         value_block_cache: &BlockCache,
     ) -> Result<MetaLookupResult> {
-        if key_family != self.family {
-            return Ok(MetaLookupResult::FamilyMiss);
+        let entry = &self.entries[entry_index as usize];
+        if !entry.amqf.contains_fingerprint(key_hash) {
+            return Ok(MetaLookupResult::QuickFilterMiss);
         }
-        let mut miss_result = MetaLookupResult::RangeMiss;
-        let mut all_results: SmallVec<[LookupValue; 1]> = SmallVec::new();
-
-        for (index, range) in self.hash_ranges.iter().enumerate().rev() {
-            if !range.contains(key_hash) {
-                continue;
-            }
-            let entry = &self.entries[index];
-            if !entry.amqf.contains_fingerprint(key_hash) {
-                miss_result = MetaLookupResult::QuickFilterMiss;
-                continue;
-            }
-
-            let result = entry.sst(self)?.lookup::<K, FIND_ALL>(
+        Ok(MetaLookupResult::SstLookup(
+            entry.sst(self)?.lookup::<K, FIND_ALL>(
                 key_hash,
                 key,
                 key_block_cache,
                 value_block_cache,
-            )?;
-
-            match result {
-                SstLookupResult::NotFound => {
-                    // continue searching other sst files
-                }
-                SstLookupResult::Found(values) => {
-                    if !FIND_ALL {
-                        // Return immediately with the first result
-                        return Ok(MetaLookupResult::SstLookup(SstLookupResult::Found(values)));
-                    }
-                    // A key tombstone stops the search across older SSTs within this meta file.
-                    // It sorts last within a key group, so it is the last value if present.
-                    // Key-value tombstones do not stop the search: they delete a single value,
-                    // and older SSTs may hold others for this key.
-                    let has_tombstone =
-                        values.last().is_some_and(|v| *v == LookupValue::KeyDeleted);
-                    all_results.extend(values);
-                    if has_tombstone {
-                        return Ok(MetaLookupResult::SstLookup(SstLookupResult::Found(
-                            all_results,
-                        )));
-                    }
-                }
-            }
-        }
-
-        if FIND_ALL && !all_results.is_empty() {
-            return Ok(MetaLookupResult::SstLookup(SstLookupResult::Found(
-                all_results,
-            )));
-        }
-
-        Ok(miss_result)
+            )?,
+        ))
     }
 
-    pub fn batch_lookup<K: QueryKey>(
+    /// Looks up the keys of `cells` in the SST file of the entry `entry_index`, whose hash range is
+    /// `range`. `cells` holds `(key hash, key index)` pairs and must be sorted by key hash. Only
+    /// cells whose position is not in `resolved` yet are looked up. When a key is found, its
+    /// position is added to `resolved`, `resolved_count` is incremented and `on_found` is called
+    /// with the position of the cell and the value. `resolved_count` must be the number of
+    /// positions in `resolved`.
+    ///
+    /// `is_last` must be set for the last (oldest) SST file that can contain the keys. Then
+    /// `on_miss` is called with the position of every cell that is still unresolved after this
+    /// file: cells outside `range` are reported without a lookup. Otherwise `on_miss` is never
+    /// called, since an older file may still contain the key.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn batch_lookup_entry<K: QueryKey>(
         &self,
-        key_family: u32,
+        entry_index: u32,
+        range: &StaticSortedFileRange,
+        is_last: bool,
         keys: &[K],
-        cells: &mut [(u64, usize, Option<LookupValue>)],
-        empty_cells: &mut usize,
+        cells: &[(u64, u32)],
+        resolved: &mut BatchGetResolved,
+        resolved_count: &mut usize,
         key_block_cache: &BlockCache,
         value_block_cache: &BlockCache,
+        mut on_found: impl FnMut(usize, LookupValue) -> Result<()>,
+        mut on_miss: impl FnMut(usize) -> Result<()>,
     ) -> Result<MetaBatchLookupResult> {
-        if key_family != self.family {
-            #[cfg(feature = "stats")]
-            return Ok(MetaBatchLookupResult {
-                family_miss: true,
-                ..Default::default()
-            });
-            #[cfg(not(feature = "stats"))]
-            return Ok(MetaBatchLookupResult {});
-        }
         debug_assert!(
-            cells.is_sorted_by_key(|(hash, _, _)| *hash),
+            cells.is_sorted_by_key(|(hash, _)| *hash),
             "Cells must be sorted by key hash"
         );
         #[allow(unused_mut, reason = "It's used when stats are enabled")]
         let mut lookup_result = MetaBatchLookupResult::default();
-        for (entry_index, range) in self.hash_ranges.iter().enumerate().rev() {
-            let start_index = cells
-                .binary_search_by(|(hash, _, _)| hash.cmp(&range.min_hash).then(Ordering::Greater))
-                .err()
-                .unwrap();
-            if start_index >= cells.len() {
+        let start_index = cells.partition_point(|&(hash, _)| hash < range.min_hash);
+        if !is_last && start_index >= cells.len() {
+            // Every key hash is below the range: skip computing `end_index`. The last file can't
+            // return early, since it still has to report the misses.
+            #[cfg(feature = "stats")]
+            {
+                lookup_result.range_misses += 1;
+            }
+            return Ok(lookup_result);
+        }
+        let end_index = cells.partition_point(|&(hash, _)| hash <= range.max_hash);
+        if start_index >= end_index {
+            #[cfg(feature = "stats")]
+            {
+                lookup_result.range_misses += 1;
+            }
+            if !is_last {
+                return Ok(lookup_result);
+            }
+        }
+        // The last file reports every unresolved cell, so it walks all of them; other files only
+        // walk the cells in their range.
+        let (walk_start, walk_end) = if is_last {
+            (0, cells.len())
+        } else {
+            (start_index, end_index)
+        };
+        let entry = &self.entries[entry_index as usize];
+        for (position, &(hash, index)) in cells.iter().enumerate().take(walk_end).skip(walk_start) {
+            // `batch_get` has at most `u32::MAX` keys, so positions fit in a `u32`.
+            let bit = position as u32;
+            if resolved.contains(bit) {
+                continue;
+            }
+            if position < start_index || position >= end_index {
+                // Only reachable for the last file: the key is outside its range.
+                debug_assert!(is_last && !range.contains(hash));
+                on_miss(position)?;
+                continue;
+            }
+            debug_assert!(range.contains(hash), "Key hash out of range");
+            if !entry.amqf.contains_fingerprint(hash) {
                 #[cfg(feature = "stats")]
                 {
-                    lookup_result.range_misses += 1;
+                    lookup_result.quick_filter_misses += 1;
+                }
+                if is_last {
+                    on_miss(position)?;
                 }
                 continue;
             }
-            let end_index = cells
-                .binary_search_by(|(hash, _, _)| hash.cmp(&range.max_hash).then(Ordering::Less))
-                .err()
-                .unwrap()
-                .checked_sub(1);
-            let Some(end_index) = end_index else {
+            let sst_result = entry.sst(self)?.lookup::<_, false>(
+                hash,
+                &keys[index as usize],
+                key_block_cache,
+                value_block_cache,
+            )?;
+            if let SstLookupResult::Found(mut values) = sst_result {
+                // find_all=false guarantees exactly one result
+                debug_assert!(values.len() == 1);
+                let Some(value) = values.pop() else {
+                    unreachable!()
+                };
+                let inserted = resolved.insert(bit);
+                debug_assert!(inserted);
+                *resolved_count += 1;
                 #[cfg(feature = "stats")]
                 {
-                    lookup_result.range_misses += 1;
+                    lookup_result.hits += 1;
                 }
-                continue;
-            };
-            if start_index > end_index {
+                on_found(position, value)?;
+                if *resolved_count == cells.len() {
+                    return Ok(lookup_result);
+                }
+            } else {
                 #[cfg(feature = "stats")]
                 {
-                    lookup_result.range_misses += 1;
+                    lookup_result.sst_misses += 1;
                 }
-                continue;
-            }
-            let entry = &self.entries[entry_index];
-            for (hash, index, result) in &mut cells[start_index..=end_index] {
-                debug_assert!(range.contains(*hash), "Key hash out of range");
-                if result.is_some() {
-                    continue;
-                }
-                if !entry.amqf.contains_fingerprint(*hash) {
-                    #[cfg(feature = "stats")]
-                    {
-                        lookup_result.quick_filter_misses += 1;
-                    }
-                    continue;
-                }
-                let sst_result = entry.sst(self)?.lookup::<_, false>(
-                    *hash,
-                    &keys[*index],
-                    key_block_cache,
-                    value_block_cache,
-                )?;
-                if let SstLookupResult::Found(mut values) = sst_result {
-                    // find_all=false guarantees exactly one result
-                    debug_assert!(values.len() == 1);
-                    let Some(value) = values.pop() else {
-                        unreachable!()
-                    };
-                    *result = Some(value);
-                    *empty_cells -= 1;
-                    #[cfg(feature = "stats")]
-                    {
-                        lookup_result.hits += 1;
-                    }
-                    if *empty_cells == 0 {
-                        return Ok(lookup_result);
-                    }
-                } else {
-                    #[cfg(feature = "stats")]
-                    {
-                        lookup_result.sst_misses += 1;
-                    }
+                if is_last {
+                    on_miss(position)?;
                 }
             }
         }

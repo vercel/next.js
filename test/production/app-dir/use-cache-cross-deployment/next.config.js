@@ -13,8 +13,9 @@ const nextConfig = {
       }
     : undefined,
   experimental: {
-    durableUseCacheEntries:
-      process.env.DURABLE_USE_CACHE_ENTRIES === '1' ? true : undefined,
+    // The file-backed remote handler does not support concurrent writers.
+    cpus: 1,
+    durableUseCacheEntries: process.env.DURABLE_USE_CACHE_ENTRIES === '1',
   },
 }
 

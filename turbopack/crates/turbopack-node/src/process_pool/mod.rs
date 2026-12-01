@@ -1,10 +1,12 @@
 use std::{
     collections::VecDeque,
     future::Future,
+    hash::{Hash, Hasher},
     mem::take,
+    ops::Deref,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -13,7 +15,7 @@ use bytes::Bytes;
 use futures::join;
 use owo_colors::OwoColorize;
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::{
     io::{
         AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Stderr,
@@ -30,16 +32,20 @@ use turbo_tasks::{FxIndexSet, ResolvedVc, Vc, duration_span};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_ecmascript::magic_identifier::unmangle_identifiers;
 
+#[cfg(test)]
+use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
-    evaluate::{EvaluateOperation, EvaluatePool, Operation},
+    evaluate::{EvaluateOperation, EvaluatePool, NodeJsConnectError, Operation},
     format::FormattingMode,
-    pool_stats::{AcquiredPermits, NodeJsPoolStats, PoolStatsSnapshot},
+    pool_stats::{AcquiredPermits, NodeJsPoolStats},
     source_map::apply_source_mapping,
 };
 
 mod heap_queue;
+#[cfg(test)]
+mod tests;
 use heap_queue::HeapQueue;
 
 struct NodeJsPoolProcess {
@@ -85,6 +91,10 @@ impl PartialEq for NodeJsPoolProcess {
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Exit code used by the child process when it cannot connect to the port we
+/// listen on (see `js/src/child_process/index.ts`).
+const CONNECT_FAILED_EXIT_CODE: i32 = 69;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct OutputEntry {
     data: Arc<[u8]>,
@@ -123,7 +133,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> OutputStreamHandler<R, W> {
     /// lines that has beem emitted by other [OutputStreamHandler] instances
     /// with the same `shared` before.
     /// Returns when one operation is done.
-    pub async fn handle_operation(&mut self) -> Result<()> {
+    async fn handle_operation(&mut self) -> Result<()> {
         let Self {
             stream,
             shared,
@@ -311,7 +321,7 @@ impl NodeJsPoolProcess {
         shared_stderr: SharedOutputSet,
         debug: bool,
     ) -> Result<Self> {
-        let guard = duration_span!("Node.js process startup");
+        let guard = duration_span!("Node.js process startup", blocking = false);
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .context("binding to a port")?;
@@ -380,6 +390,9 @@ impl NodeJsPoolProcess {
                 match status {
                     Ok(status) => {
                         let (stdout, stderr) = get_output(&mut child).await?;
+                        if status.code() == Some(CONNECT_FAILED_EXIT_CODE) {
+                            return Err(NodeJsConnectError { stderr }.into());
+                        }
                         bail!("node process exited before we could connect to it with {status}\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
                     }
                     Err(err) => {
@@ -437,7 +450,7 @@ impl NodeJsPoolProcess {
 
         drop(guard);
 
-        let guard = duration_span!("Node.js initialization");
+        let guard = duration_span!("Node.js initialization", blocking = false);
         let ready_signal = process.recv().await?;
 
         if !ready_signal.is_empty() {
@@ -563,11 +576,91 @@ impl NodeJsPoolProcess {
     }
 }
 
-type IdleProcessQueues = Mutex<Vec<Arc<HeapQueue<NodeJsPoolProcess>>>>;
+/// A pool's queue of idle processes. Compared and hashed by address, so that [`ACTIVE_POOLS`] can
+/// hold the queues in a set.
+#[derive(Clone)]
+struct IdleProcessQueue(Arc<HeapQueue<NodeJsPoolProcess>>);
 
-/// All non-empty `IdleProcessQueues`s of the whole application.
+impl IdleProcessQueue {
+    fn new() -> Self {
+        Self(Arc::new(HeapQueue::new()))
+    }
+
+    /// A reference that doesn't keep the queue alive.
+    #[cfg(test)]
+    fn downgrade(&self) -> std::sync::Weak<HeapQueue<NodeJsPoolProcess>> {
+        Arc::downgrade(&self.0)
+    }
+}
+
+impl Deref for IdleProcessQueue {
+    type Target = HeapQueue<NodeJsPoolProcess>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for IdleProcessQueue {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for IdleProcessQueue {}
+
+impl Hash for IdleProcessQueue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+/// The idle process queues of all live [`ChildProcessPool`]s of the whole application.
 /// This is used to scale down processes globally.
-static ACTIVE_POOLS: LazyLock<IdleProcessQueues> = LazyLock::new(Default::default);
+///
+/// A pool registers its queue when it is created, and its [`IdleProcessQueueHandle`] unregisters it
+/// when the pool is dropped.
+static ACTIVE_POOLS: Mutex<FxHashSet<IdleProcessQueue>> =
+    Mutex::new(FxHashSet::with_hasher(FxBuildHasher));
+
+/// The idle process queues of all live pools. Collected so that `ACTIVE_POOLS` isn't locked while
+/// the queues are scaled down.
+fn active_pools() -> Vec<IdleProcessQueue> {
+    ACTIVE_POOLS.lock().iter().cloned().collect()
+}
+
+/// Owns a pool's idle process queue, and publishes it in [`ACTIVE_POOLS`] for as long as the pool
+/// is alive. Derefs to the queue.
+///
+/// The pool is owned by its `EvaluatePool` cell. When the cell is dropped (e.g. replaced after an
+/// invalidation, evicted, or dropped when turbo-tasks shuts down), this unregisters the queue and
+/// closes it: its idle processes are killed, and processes that in-flight operations or pre-warming
+/// return to it later are killed instead of being kept.
+struct IdleProcessQueueHandle(IdleProcessQueue);
+
+impl IdleProcessQueueHandle {
+    fn new() -> Self {
+        let queue = IdleProcessQueue::new();
+        ACTIVE_POOLS.lock().insert(queue.clone());
+        Self(queue)
+    }
+}
+
+impl Deref for IdleProcessQueueHandle {
+    type Target = IdleProcessQueue;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for IdleProcessQueueHandle {
+    fn drop(&mut self) {
+        ACTIVE_POOLS.lock().remove(&self.0);
+        // Close the queue after releasing `ACTIVE_POOLS`: dropping the idle processes kills them.
+        self.0.close();
+    }
+}
 
 /// Arguments needed to spawn a new Node.js process. Extracted so that
 /// `pre_warm` can clone them once instead of cloning each pool field
@@ -618,35 +711,36 @@ impl ProcessArgs {
     eq = "manual",
     shared
 )]
-pub struct ChildProcessPool {
+struct ChildProcessPool {
     cwd: PathBuf,
     entrypoint: PathBuf,
     env: FxHashMap<RcStr, RcStr>,
-    pub assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
-    pub assets_root: FileSystemPath,
-    pub project_dir: FileSystemPath,
-    #[turbo_tasks(trace_ignore, debug_ignore)]
-    idle_processes: Arc<HeapQueue<NodeJsPoolProcess>>,
+    assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
+    assets_root: FileSystemPath,
+    project_dir: FileSystemPath,
+    /// This pool's idle processes, registered in [`ACTIVE_POOLS`] until the pool is dropped.
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
+    idle_processes: IdleProcessQueueHandle,
     /// Semaphore to limit the number of concurrent operations in general
-    #[turbo_tasks(trace_ignore, debug_ignore)]
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
     /// Semaphore to limit the number of concurrently booting up processes
     /// (excludes one-off processes)
-    #[turbo_tasks(trace_ignore, debug_ignore)]
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
     bootup_semaphore: Arc<Semaphore>,
-    #[turbo_tasks(trace_ignore, debug_ignore)]
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
     shared_stdout: SharedOutputSet,
-    #[turbo_tasks(trace_ignore, debug_ignore)]
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
     shared_stderr: SharedOutputSet,
     debug: bool,
-    #[turbo_tasks(trace_ignore, debug_ignore)]
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
     stats: Arc<Mutex<NodeJsPoolStats>>,
 }
 
 impl ChildProcessPool {
     /// * debug: Whether to automatically enable Node's `--inspect-brk` when spawning it. Note:
     ///   automatically overrides concurrency to 1.
-    pub fn create(
+    fn create(
         cwd: PathBuf,
         entrypoint: PathBuf,
         env: FxHashMap<RcStr, RcStr>,
@@ -656,26 +750,52 @@ impl ChildProcessPool {
         concurrency: usize,
         debug: bool,
     ) -> EvaluatePool {
+        Self::new(
+            cwd,
+            entrypoint,
+            env,
+            assets_for_source_mapping,
+            assets_root,
+            project_dir,
+            concurrency,
+            debug,
+        )
+        .into_evaluate_pool()
+    }
+
+    fn new(
+        cwd: PathBuf,
+        entrypoint: PathBuf,
+        env: FxHashMap<RcStr, RcStr>,
+        assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
+        assets_root: FileSystemPath,
+        project_dir: FileSystemPath,
+        concurrency: usize,
+        debug: bool,
+    ) -> Self {
+        Self {
+            cwd,
+            entrypoint,
+            env,
+            assets_for_source_mapping,
+            assets_root,
+            project_dir,
+            concurrency_semaphore: Arc::new(Semaphore::new(if debug { 1 } else { concurrency })),
+            bootup_semaphore: Arc::new(Semaphore::new(1)),
+            idle_processes: IdleProcessQueueHandle::new(),
+            shared_stdout: Arc::new(Mutex::new(FxIndexSet::default())),
+            shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
+            debug,
+            stats: Default::default(),
+        }
+    }
+
+    fn into_evaluate_pool(self) -> EvaluatePool {
+        let assets_for_source_mapping = self.assets_for_source_mapping;
+        let assets_root = self.assets_root.clone();
+        let project_dir = self.project_dir.clone();
         EvaluatePool::new(
-            Box::new(Self {
-                cwd,
-                entrypoint,
-                env,
-                assets_for_source_mapping,
-                assets_root: assets_root.clone(),
-                project_dir: project_dir.clone(),
-                concurrency_semaphore: Arc::new(Semaphore::new(if debug {
-                    1
-                } else {
-                    concurrency
-                })),
-                bootup_semaphore: Arc::new(Semaphore::new(1)),
-                idle_processes: Arc::new(HeapQueue::new()),
-                shared_stdout: Arc::new(Mutex::new(FxIndexSet::default())),
-                shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
-                debug,
-                stats: Default::default(),
-            }),
+            Box::new(self),
             assets_for_source_mapping,
             assets_root,
             project_dir,
@@ -739,12 +859,12 @@ impl EvaluateOperation for ChildProcessPool {
         // Acquire a running process (handles concurrency limits, boots up the process)
 
         let operation = {
-            let _guard = duration_span!("Node.js operation");
+            let _guard = duration_span!("Node.js operation", blocking = true);
             let (process, permits) = self.acquire_process().await?;
             ChildProcessOperation {
                 process: Some(process),
                 permits,
-                idle_processes: self.idle_processes.clone(),
+                idle_processes: IdleProcessQueue::clone(&self.idle_processes),
                 start: Instant::now(),
                 stats: self.stats.clone(),
                 allow_process_reuse: true,
@@ -755,6 +875,7 @@ impl EvaluateOperation for ChildProcessPool {
     }
 
     /// Returns a snapshot of the pool's internal statistics.
+    #[cfg(test)]
     fn stats(&self) -> PoolStatsSnapshot {
         self.stats.lock().snapshot()
     }
@@ -766,7 +887,7 @@ impl EvaluateOperation for ChildProcessPool {
     fn pre_warm(&self) {
         let args = self.process_args();
         let bootup_semaphore = self.bootup_semaphore.clone();
-        let idle_processes = self.idle_processes.clone();
+        let idle_processes = IdleProcessQueue::clone(&self.idle_processes);
         let stats = self.stats.clone();
 
         tokio::spawn(async move {
@@ -784,7 +905,9 @@ impl EvaluateOperation for ChildProcessPool {
                         s.finished_booting_worker();
                     }
                     drop(bootup_permit);
-                    idle_processes.push(process, &ACTIVE_POOLS);
+                    // If the pool was dropped in the meantime, the queue is closed and this kills
+                    // the process.
+                    idle_processes.push(process);
                 }
                 Err(_e) => {
                     let mut s = stats.lock();
@@ -812,7 +935,7 @@ impl ChildProcessPool {
         };
 
         select! {
-            idle_process_result = self.idle_processes.pop(&ACTIVE_POOLS) => {
+            idle_process_result = self.idle_processes.pop() => {
                 let process = idle_process_result.context("acquiring idle process permit")?;
                 Ok((process, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
             },
@@ -856,27 +979,25 @@ impl ChildProcessPool {
             .context("creating new process")
     }
 
-    pub fn scale_down() {
-        let pools = ACTIVE_POOLS.lock().clone();
-        for pool in pools {
+    fn scale_down() {
+        for pool in active_pools() {
             pool.reduce_to_one();
         }
     }
 
-    pub fn scale_zero() {
-        let pools = ACTIVE_POOLS.lock().clone();
-        for pool in pools {
-            pool.reduce_to_zero(&ACTIVE_POOLS);
+    fn scale_zero() {
+        for pool in active_pools() {
+            pool.reduce_to_zero();
         }
     }
 }
 
-pub struct ChildProcessOperation {
+struct ChildProcessOperation {
     process: Option<NodeJsPoolProcess>,
     // This is used for drop
     #[allow(dead_code)]
     permits: AcquiredPermits,
-    idle_processes: Arc<HeapQueue<NodeJsPoolProcess>>,
+    idle_processes: IdleProcessQueue,
     start: Instant,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     allow_process_reuse: bool,
@@ -971,7 +1092,9 @@ impl Drop for ChildProcessOperation {
             }
             if self.allow_process_reuse {
                 process.cpu_time_invested += elapsed;
-                self.idle_processes.push(process, &ACTIVE_POOLS);
+                // If the pool was dropped in the meantime, the queue is closed and this kills the
+                // process.
+                self.idle_processes.push(process);
             }
         }
     }

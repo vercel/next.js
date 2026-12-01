@@ -1,24 +1,26 @@
-use std::fmt::Display;
+use std::{fmt::Display, future::Future};
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
 use itertools::Itertools;
-use next_core::app_structure::FileSystemPathVec;
+use next_core::{
+    app_structure::FileSystemPathVec, next_app::ClientReferencesChunks,
+    next_client_reference::ClientReferenceGraphResult,
+};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Completion, FxIndexMap, FxIndexSet, JoinIterExt, NonLocalValue, OperationVc, ResolvedVc,
-    TryJoinIterExt, Vc, debug::ValueDebugFormat, trace::TraceRawVcs,
+    Completion, FxIndexSet, JoinIterExt, NonLocalValue, OperationVc, OrderedAutoMap, ResolvedVc,
+    TryJoinIterExt, Vc, debug::ValueDebugFormat,
 };
 use turbopack_core::{
+    module::Module,
     module_graph::{GraphEntries, ModuleGraph},
     output::OutputAssets,
 };
 
 use crate::{operation::OptionEndpoint, paths::AssetPath, project::Project};
 
-#[derive(
-    TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode)]
 pub struct AppPageRoute {
     pub original_name: RcStr,
     pub html_endpoint: ResolvedVc<Box<dyn Endpoint>>,
@@ -36,6 +38,10 @@ pub enum Route {
         endpoint: ResolvedVc<Box<dyn Endpoint>>,
     },
     AppPage(Vec<AppPageRoute>),
+    AppGoRoute {
+        original_name: RcStr,
+        endpoint: ResolvedVc<Box<dyn Endpoint>>,
+    },
     AppRoute {
         original_name: RcStr,
         endpoint: ResolvedVc<Box<dyn Endpoint>>,
@@ -46,6 +52,40 @@ pub enum Route {
 
 #[turbo_tasks::value(transparent)]
 pub struct ModuleGraphs(Vec<ResolvedVc<ModuleGraph>>);
+
+/// Client-side modules associated with an endpoint.
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug, Default)]
+pub struct AnalyzeClientEntries {
+    /// Server entry modules established by this endpoint's build graph.
+    pub server_modules: Vec<ResolvedVc<Box<dyn Module>>>,
+    /// Client entry modules used to bootstrap this endpoint, not observed requests.
+    pub bootstrap_modules: Vec<ResolvedVc<Box<dyn Module>>>,
+    /// Client references discovered from the endpoint's server graph.
+    pub references: Vec<AnalyzeClientReference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct AnalyzeClientReference {
+    /// The referenced client module, with its bundler identity and variants intact.
+    pub module: ResolvedVc<Box<dyn Module>>,
+    /// Producer reference category (for example ECMAScript or CSS), not a load trigger.
+    pub kind: RcStr,
+}
+
+/// Direct emitted assets of a build-time chunk group. Groups may overlap: an
+/// App layout group can include chunks shared with other client references.
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct AnalyzeChunkGroup {
+    pub kind: RcStr,
+    pub trigger: Option<ResolvedVc<Box<dyn Module>>>,
+    pub assets: ResolvedVc<OutputAssets>,
+    /// Only Pages HTML endpoints inherit the shared _app client group.
+    pub pages_html: bool,
+}
+
+#[turbo_tasks::value(transparent)]
+pub struct AnalyzeChunkGroups(Vec<AnalyzeChunkGroup>);
 
 #[turbo_tasks::value_trait]
 pub trait Endpoint {
@@ -59,6 +99,16 @@ pub trait Endpoint {
     /// The entry modules for the modules graph.
     #[turbo_tasks::function]
     fn entries(self: Vc<Self>) -> Vc<GraphEntries>;
+    /// Build-time client bootstrap and client-reference modules for analysis.
+    #[turbo_tasks::function]
+    fn analyze_client_entries(self: Vc<Self>) -> Vc<AnalyzeClientEntries> {
+        AnalyzeClientEntries::default().cell()
+    }
+    /// Build-time client chunk groups, not observed browser requests.
+    #[turbo_tasks::function]
+    fn analyze_chunk_groups(self: Vc<Self>) -> Vc<AnalyzeChunkGroups> {
+        Vc::cell(vec![])
+    }
     /// Additional entry modules for the module graph.
     /// This may read the module graph and return additional modules.
     #[turbo_tasks::function]
@@ -78,9 +128,7 @@ pub trait Endpoint {
     fn traced_files(self: Vc<Self>) -> Vc<FileSystemPathVec>;
 }
 
-#[derive(
-    TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode)]
 pub enum EndpointGroupKey {
     Instrumentation,
     InstrumentationEdge,
@@ -119,17 +167,13 @@ impl Display for EndpointGroupKey {
     }
 }
 
-#[derive(
-    TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode)]
 pub struct EndpointGroupEntry {
     pub endpoint: ResolvedVc<Box<dyn Endpoint>>,
     pub sub_name: Option<RcStr>,
 }
 
-#[derive(
-    TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(PartialEq, Eq, ValueDebugFormat, Clone, Debug, NonLocalValue, Encode, Decode)]
 pub struct EndpointGroup {
     pub primary: Vec<EndpointGroupEntry>,
     pub additional: Vec<EndpointGroupEntry>,
@@ -223,19 +267,23 @@ pub struct Endpoints(Vec<ResolvedVc<Box<dyn Endpoint>>>);
 pub async fn endpoint_write_to_disk(
     endpoint: ResolvedVc<Box<dyn Endpoint>>,
 ) -> Result<Vc<EndpointOutputPaths>> {
+    Ok(*endpoint_write_to_disk_output(*endpoint).await?.output_paths)
+}
+
+#[turbo_tasks::function]
+async fn endpoint_write_to_disk_output(
+    endpoint: ResolvedVc<Box<dyn Endpoint>>,
+) -> Result<Vc<EndpointOutput>> {
     let output_op = output_assets_operation(endpoint);
-    let EndpointOutput {
-        project,
-        output_paths,
-        ..
-    } = *output_op.connect().await?;
+    let output = output_op.connect();
+    let project = output.await?.project;
 
     project
         .emit_all_output_assets(endpoint_output_assets_operation(output_op))
         .as_side_effect()
         .await?;
 
-    Ok(*output_paths)
+    Ok(output)
 }
 
 #[turbo_tasks::function(operation)]
@@ -253,11 +301,20 @@ async fn endpoint_output_assets_operation(
 #[turbo_tasks::function(operation, root)]
 pub async fn endpoint_write_to_disk_operation(
     endpoint: OperationVc<OptionEndpoint>,
-) -> Result<Vc<EndpointOutputPaths>> {
+) -> Result<Vc<WrittenEndpoint>> {
     Ok(if let Some(endpoint) = *endpoint.connect().await? {
-        endpoint_write_to_disk(*endpoint)
+        let output = endpoint_write_to_disk_output(*endpoint).await?;
+        WrittenEndpoint {
+            output_paths: (*output.output_paths.await?).clone(),
+            native_build: output.native_build.clone(),
+        }
+        .cell()
     } else {
-        EndpointOutputPaths::NotFound.cell()
+        WrittenEndpoint {
+            output_paths: EndpointOutputPaths::NotFound,
+            native_build: None,
+        }
+        .cell()
     })
 }
 
@@ -289,11 +346,35 @@ pub struct EndpointOutput {
     pub output_assets: ResolvedVc<OutputAssets>,
     pub output_paths: ResolvedVc<EndpointOutputPaths>,
     pub project: ResolvedVc<Project>,
+    /// Live Go input validation is independent of stable endpoint path metadata.
+    pub native_build: Option<turbopack_go::GoBundleResult>,
+    /// The chunks the endpoint's page loads on first load, for the route bundle stats of
+    /// production builds. `None` for endpoints that don't render a page, and outside of production
+    /// builds.
+    pub first_load_chunks: Option<FirstLoadChunks>,
+}
+
+/// The already computed values the chunks a page loads on first load are derived from. See
+/// [`crate::route_bundle_stats`].
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub enum FirstLoadChunks {
+    /// An App Router page.
+    AppPage {
+        client_references: ResolvedVc<ClientReferenceGraphResult>,
+        client_references_chunks: ResolvedVc<ClientReferencesChunks>,
+        client_shared_chunks: ResolvedVc<OutputAssets>,
+    },
+    /// A Pages Router page: the chunks listed in its build manifest.
+    PagesPage(ResolvedVc<OutputAssets>),
 }
 
 #[turbo_tasks::value(shared)]
 #[derive(Debug, Clone)]
 pub enum EndpointOutputPaths {
+    Native {
+        /// The descriptor has a stable path; it names the content-addressed executable.
+        entry_path: RcStr,
+    },
     NodeJs {
         /// Relative to the root_path
         server_entry_path: RcStr,
@@ -308,7 +389,35 @@ pub enum EndpointOutputPaths {
     NotFound,
 }
 
+/// A publication result, including live validation state that must not invalidate path metadata.
+#[turbo_tasks::value(shared)]
+#[derive(Debug, Clone)]
+pub struct WrittenEndpoint {
+    pub output_paths: EndpointOutputPaths,
+    pub native_build: Option<turbopack_go::GoBundleResult>,
+}
+
+impl WrittenEndpoint {
+    pub fn native_build_succeeded(&self) -> bool {
+        self.native_build
+            .as_ref()
+            .is_some_and(|build| matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_)))
+    }
+}
+
 /// The routes as map from pathname to route. (pathname includes the leading
 /// slash)
 #[turbo_tasks::value(transparent)]
-pub struct Routes(#[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<RcStr, Route>);
+pub struct Routes(OrderedAutoMap<RcStr, Route>);
+
+/// Accept endpoint output using the native compiler's live-input validation contract.
+/// JavaScript and edge output require no additional validation.
+pub async fn read_with_validated_endpoint<T, F: Future<Output = Result<T>>>(
+    read: impl FnMut() -> F,
+    get_output: impl Fn(&T) -> Option<&WrittenEndpoint>,
+) -> Result<T> {
+    turbopack_go::read_with_validated_inputs(read, |value| {
+        get_output(value).and_then(|output| output.native_build.as_ref())
+    })
+    .await
+}

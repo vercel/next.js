@@ -34,7 +34,7 @@ Next.js can start as a static site or even a strict SPA where everything is rend
 
 ## Build common SPA patterns
 
-The following examples cover common patterns for building an SPA with Next.js. The companion [demo](https://next-spa-patterns.labs.vercel.dev) ([source](https://github.com/vercel-labs/next-spa-patterns)) shows each pattern in action.
+The following examples cover common patterns for building an SPA with Next.js. The companion [demo](https://next-spa-patterns.labs.vercel.dev) ([source](https://github.com/nextjs/next-spa-patterns)) shows each pattern in action.
 
 ### Using React's `use` within a Context Provider
 
@@ -118,7 +118,7 @@ export function UserProvider({
 }
 ```
 
-```js filename="app/user-provider.js" switcher
+```jsx filename="app/user-provider.js" switcher
 'use client'
 
 import { createContext, useContext } from 'react'
@@ -200,25 +200,27 @@ export default function Page() {
 
 The component that consumes the Promise (e.g. `Profile` above) suspends while the Promise resolves, so you see the streamed, prerendered HTML before JavaScript has finished loading.
 
-See the [live demo](https://next-spa-patterns.labs.vercel.dev/use-context) and its [source code](https://github.com/vercel-labs/next-spa-patterns/tree/main/app/use-context).
+See the [live demo](https://next-spa-patterns.labs.vercel.dev/use-context) and its [source code](https://github.com/nextjs/next-spa-patterns/tree/main/app/use-context).
 
 ### Rendering components only in the browser
 
-Client components are [prerendered](https://github.com/reactwg/server-components/discussions/4) during `next build`. If you want to disable prerendering for a Client Component and only load it in the browser environment, you can use [`next/dynamic`](/docs/app/guides/lazy-loading#nextdynamic):
+Client Components can render on the server during [prerendering](/docs/app/glossary#prerendering) and request-time rendering. If you want to disable prerendering for a Client Component and render it only in the browser, call `use(browser())` in the component and wrap the component in a `<Suspense>` boundary.
 
-```jsx
-import dynamic from 'next/dynamic'
+Which API to use depends on what else the component needs:
 
-const ClientOnlyComponent = dynamic(() => import('./component'), {
-  ssr: false,
-})
-```
+| You want to skip prerendering, and                             | Use                                  |
+| -------------------------------------------------------------- | ------------------------------------ |
+| the component's code can load with the rest of the route       | `use(browser())` inside `<Suspense>` |
+| a module it imports reads `window` or `document` when imported | `next/dynamic` with `ssr: false`     |
+| its code should load separately, when the component renders    | `next/dynamic` with `ssr: false`     |
 
-This can be useful for third-party libraries that rely on browser APIs like `window` or `document`. You can also add a `useEffect` that checks for the existence of these APIs, and if they do not exist, return `null` or a loading state which would be prerendered.
+A component that renders only after an interaction is already left out of prerendering. Use these APIs when the component would otherwise be prerendered, or when it must render only in the browser however it is gated.
 
-React 19.3 includes the [`browser`](https://react.dev/reference/react-dom/browser) API. Use `use(browser())` only when a Client Component's first browser render cannot match server-rendered HTML.
+To decide whether a component's code should load separately, see [Choosing what to lazy load](/docs/app/guides/lazy-loading#choosing-what-to-lazy-load).
 
-During prerendering, `use(browser())` suspends to the closest `<Suspense>` boundary. The fallback becomes the component's initial HTML, so crawlers that don't execute JavaScript see the fallback instead of the component. Keep content that should be indexed outside the browser-only boundary.
+React 19.3 includes the [`browser`](https://react.dev/reference/react-dom/browser) API. Use `use(browser())` only when a Client Component's first browser render cannot match server-rendered HTML. A `<Suspense>` boundary alone does not disable server rendering; `use(browser())` makes the component suspend on the server.
+
+During prerendering, `use(browser())` suspends to the closest `<Suspense>` boundary. The fallback becomes the component's initial HTML, so crawlers that don't execute JavaScript see the fallback instead of the component. Keep content that should be indexed outside the browser-only boundary. If the client-specific value needs to be visible before React loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
 For example, this editor reads a saved draft from `localStorage`:
 
@@ -258,9 +260,28 @@ export default function Page() {
 }
 ```
 
-In the browser, `browser()` returns `undefined`, and the editor renders with the saved draft.
+In the browser, `browser()` returns `undefined`, and the editor renders with the saved draft in place of the fallback.
 
-See both approaches in the [live demo](https://next-spa-patterns.labs.vercel.dev/browser-only). The [demo source](https://github.com/vercel-labs/next-spa-patterns/tree/main/app/browser-only) contains the complete examples.
+Calling `use(browser())` guards the component's render. The component's module is still imported during prerendering, so code that reads `window` or `document` at the top level of a module, as some third-party libraries do, throws before the component renders.
+
+To keep a module out of prerendering, or to lazy load the component's JavaScript, use [`next/dynamic`](/docs/app/guides/lazy-loading#nextdynamic) with `ssr: false`. It uses `React.lazy` with the dynamic `import()` you pass, so the browser downloads the JavaScript only when the component renders. With `ssr: false`, the server skips both rendering the component and importing its module:
+
+```jsx
+import dynamic from 'next/dynamic'
+
+const ClientOnlyComponent = dynamic(() => import('./component'), {
+  ssr: false,
+  loading: () => <p>Loading…</p>,
+})
+```
+
+The `loading` component is included in the initial HTML as a placeholder. Without it, `next/dynamic` renders nothing until the component loads.
+
+The component appears after the browser downloads its JavaScript. React reveals suspended content in batches, so components that become ready close together appear at once instead of one at a time. See the [Suspense caveats](https://react.dev/reference/react/Suspense#caveats).
+
+If the component is likely to be the page's [Largest Contentful Paint](https://web.dev/articles/lcp) element, prerender it when possible. Remove the `ssr: false` and `loading` options so the initial HTML includes the component. If you still want to render the component only in the browser, provide a `loading` component that resembles the final content.
+
+See both approaches in the [live demo](https://next-spa-patterns.labs.vercel.dev/browser-only). The [demo source](https://github.com/nextjs/next-spa-patterns/tree/main/app/browser-only) contains the complete examples.
 
 ### Shallow routing on the client
 
@@ -268,18 +289,14 @@ If you are migrating from a strict SPA like [Create React App](/docs/app/guides/
 
 Next.js lets you use the native [`window.history.pushState`](https://developer.mozilla.org/en-US/docs/Web/API/History/pushState) and [`window.history.replaceState`](https://developer.mozilla.org/en-US/docs/Web/API/History/replaceState) methods to update the browser's history stack without reloading the page.
 
-The `pushState` and `replaceState` calls integrate into the Next.js Router, allowing you to sync with [`usePathname`](/docs/app/api-reference/functions/use-pathname) and [`useSearchParams`](/docs/app/api-reference/functions/use-search-params).
+Next.js integrates `pushState` and `replaceState` calls into the router, so components that render with [`usePathname`](/docs/app/api-reference/functions/use-pathname) or [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) update when the URL changes. When an event handler is the only place a component needs the URL, read `window.location` in the handler instead of calling `usePathname` or `useSearchParams`. Both hooks affect [prerendering](/docs/app/api-reference/functions/use-search-params#prerendering).
 
 ```tsx filename="app/ui/sort-products.tsx" switcher
 'use client'
 
-import { useSearchParams } from 'next/navigation'
-
 export default function SortProducts() {
-  const searchParams = useSearchParams()
-
   function updateSorting(sortOrder: string) {
-    const urlSearchParams = new URLSearchParams(searchParams.toString())
+    const urlSearchParams = new URLSearchParams(window.location.search)
     urlSearchParams.set('sort', sortOrder)
     window.history.pushState(null, '', `?${urlSearchParams.toString()}`)
   }
@@ -296,13 +313,9 @@ export default function SortProducts() {
 ```jsx filename="app/ui/sort-products.js" switcher
 'use client'
 
-import { useSearchParams } from 'next/navigation'
-
 export default function SortProducts() {
-  const searchParams = useSearchParams()
-
   function updateSorting(sortOrder) {
-    const urlSearchParams = new URLSearchParams(searchParams.toString())
+    const urlSearchParams = new URLSearchParams(window.location.search)
     urlSearchParams.set('sort', sortOrder)
     window.history.pushState(null, '', `?${urlSearchParams.toString()}`)
   }
@@ -318,7 +331,7 @@ export default function SortProducts() {
 
 Learn more about how [routing and navigation](/docs/app/getting-started/linking-and-navigating#how-navigation-works) work in Next.js.
 
-See the [live demo](https://next-spa-patterns.labs.vercel.dev/shallow-routing) and its [source code](https://github.com/vercel-labs/next-spa-patterns/tree/main/app/shallow-routing).
+See the [live demo](https://next-spa-patterns.labs.vercel.dev/shallow-routing) and its [source code](https://github.com/nextjs/next-spa-patterns/tree/main/app/shallow-routing).
 
 ### Mutating data with Server Actions
 
@@ -569,7 +582,7 @@ export function TodoList({ initialTodos }) {
 
 The optimistic update shows instantly, while `useActionState`'s pending flag lets you display a subtle indicator (such as `Syncing to server…`) until the Server Action resolves.
 
-See the [live demo](https://next-spa-patterns.labs.vercel.dev/mutations) and its [source code](https://github.com/vercel-labs/next-spa-patterns/tree/main/app/mutations).
+See the [live demo](https://next-spa-patterns.labs.vercel.dev/mutations) and its [source code](https://github.com/nextjs/next-spa-patterns/tree/main/app/mutations).
 
 To learn more about adding interactivity on top of server-rendered apps so they feel like SPAs, see the [Building interactive apps](/docs/app/guides/interactive-apps) guide and its runnable demo.
 

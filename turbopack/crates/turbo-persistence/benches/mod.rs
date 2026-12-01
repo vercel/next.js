@@ -1,3 +1,5 @@
+#![cfg(feature = "mmap")]
+
 use std::{cell::UnsafeCell, path::Path, sync::LazyLock, time::Duration};
 
 use anyhow::Result;
@@ -12,7 +14,8 @@ use tempfile::TempDir;
 use turbo_persistence::{
     ArcBytes, BlockCache, CompactConfig, Compression, DbConfig as TpDbConfig, Entry, EntryValue,
     FamilyConfig, FamilyKind, MetaEntryFlags, SerialScheduler, StaticSortedFile,
-    StaticSortedFileMetaData, TurboPersistence, hash_key, write_static_stored_file,
+    StaticSortedFileMetaData, TurboPersistence, hash_key, shard::ShardBits,
+    write_static_stored_file,
 };
 use turbo_tasks_malloc::TurboMalloc;
 
@@ -177,7 +180,7 @@ fn prefill_database(path: &Path, config: &DbConfig) -> Result<Vec<Box<[u8]>>> {
         }
     }
 
-    db.shutdown()?;
+    db.shutdown();
     keys.shuffle(&mut rng);
     Ok(keys)
 }
@@ -188,6 +191,8 @@ fn setup_prefilled_db(config: &DbConfig, id: &str) -> Result<(TempDir, Vec<Box<[
     let keys = prefill_database(tempdir.path(), config)?;
     // Measure disk usage of the database and print it for informational purposes.
     let entry_count = scaled(config.entry_count);
+    // This is std::path::Path::read_dir, not turbo_tasks_fs.
+    // ast-grep-ignore: read-dir-determinism-comment
     let db_size = tempdir
         .path()
         .read_dir()?
@@ -205,8 +210,8 @@ fn setup_prefilled_db(config: &DbConfig, id: &str) -> Result<(TempDir, Vec<Box<[
 }
 
 fn prepare_db_for_benchmarking(db: &TurboPersistence<SerialScheduler, 1>) {
+    // SST files stay open: they were opened eagerly in the background when the database opened.
     db.clear_block_caches();
-    db.prepare_all_sst_caches();
 }
 
 fn iter_batched_with_init<'a, T, O>(
@@ -330,7 +335,7 @@ fn bench_write(c: &mut Criterion) {
 
                             db.commit_write_batch(batch).unwrap();
                         }
-                        db.shutdown().unwrap();
+                        db.shutdown();
                         tempdir
                     },
                     BatchSize::PerIteration,
@@ -552,8 +557,11 @@ fn bench_read_batch_get(c: &mut Criterion) {
                                 .collect::<Vec<_>>()
                         },
                         |keys| {
-                            let result = db.batch_get(0, &keys).unwrap();
-                            black_box(result)
+                            db.batch_get(0, &keys, |index, value| {
+                                black_box((index, value));
+                                Ok(())
+                            })
+                            .unwrap()
                         },
                         BatchSize::NumBatches(1),
                     );
@@ -582,8 +590,11 @@ fn bench_read_batch_get(c: &mut Criterion) {
                                 .collect::<Vec<_>>()
                         },
                         |keys| {
-                            let result = db.batch_get(0, &keys).unwrap();
-                            black_box(result)
+                            db.batch_get(0, &keys, |index, value| {
+                                black_box((index, value));
+                                Ok(())
+                            })
+                            .unwrap()
                         },
                         BatchSize::NumBatches(1),
                     );
@@ -623,6 +634,7 @@ fn prefill_multi_value_database(
             name: "test",
             kind: FamilyKind::MultiValue,
             compression: Compression::Lz4,
+            initial_shard_bits: ShardBits::new(0),
         }],
         ..TpDbConfig::new()
     };
@@ -664,7 +676,7 @@ fn prefill_multi_value_database(
         }
     }
 
-    db.shutdown()?;
+    db.shutdown();
     keys.shuffle(&mut rng);
     Ok(keys)
 }
@@ -677,6 +689,8 @@ fn setup_prefilled_multi_value_db(
     let tempdir = tempfile::tempdir()?;
     let keys = prefill_multi_value_database(tempdir.path(), config)?;
     let entry_count = scaled(config.entry_count);
+    // This is std::path::Path::read_dir, not turbo_tasks_fs.
+    // ast-grep-ignore: read-dir-determinism-comment
     let db_size = tempdir
         .path()
         .read_dir()?
@@ -699,6 +713,7 @@ fn open_multi_value_db(path: &Path) -> TurboPersistence<SerialScheduler, 1> {
             name: "test",
             kind: FamilyKind::MultiValue,
             compression: Compression::Lz4,
+            initial_shard_bits: ShardBits::new(0),
         }],
         ..TpDbConfig::new()
     };
@@ -860,6 +875,7 @@ fn bench_family_sharding(c: &mut Criterion) {
                     name,
                     kind: FamilyKind::SingleValue,
                     compression: Compression::Lz4,
+                    initial_shard_bits: ShardBits::new(0),
                 }
             }),
             ..TpDbConfig::new()
@@ -908,11 +924,23 @@ fn bench_family_sharding(c: &mut Criterion) {
     });
     group.bench_function("batch_get/hit_64", |b| {
         let (_, db) = &*db;
-        b.iter(|| black_box(db.batch_get(2, black_box(&batch_hits)).unwrap()))
+        b.iter(|| {
+            db.batch_get(2, black_box(&batch_hits), |index, value| {
+                black_box((index, value));
+                Ok(())
+            })
+            .unwrap()
+        })
     });
     group.bench_function("batch_get/miss_64", |b| {
         let (_, db) = &*db;
-        b.iter(|| black_box(db.batch_get(2, black_box(&batch_misses)).unwrap()))
+        b.iter(|| {
+            db.batch_get(2, black_box(&batch_misses), |index, value| {
+                black_box((index, value));
+                Ok(())
+            })
+            .unwrap()
+        })
     });
     group.finish();
 }
@@ -966,13 +994,12 @@ fn bench_compaction(c: &mut Criterion) {
                     |(_tempdir, db)| {
                         // Timed: run normal compaction
                         db.compact(&CompactConfig {
-                            min_merge_count: 3,
-                            optimal_merge_count: 8,
-                            max_merge_count: 64,
-                            max_merge_bytes: 512 * MB,
-                            min_merge_duplication_bytes: 50 * MB,
-                            optimal_merge_duplication_bytes: 100 * MB,
-                            max_merge_segment_count: 16,
+                            max_space_amplification_percent: 50,
+                            min_bottom_merge_bytes: 1024 * 1024,
+                            max_files_above_bottom: 6,
+                            rewrite_per_fresh_byte: 3.0,
+                            size_ratio_percent: 100,
+                            max_merge_jobs: 16,
                         })
                         .unwrap();
                         black_box(db)
@@ -1046,6 +1073,7 @@ fn bench_write_multi_value(c: &mut Criterion) {
                                 name: "test",
                                 kind: FamilyKind::MultiValue,
                                 compression: Compression::Lz4,
+                                initial_shard_bits: ShardBits::new(0),
                             }],
                             ..TpDbConfig::new()
                         };
@@ -1061,7 +1089,7 @@ fn bench_write_multi_value(c: &mut Criterion) {
                             batch.put(0, &**key, value.into()).unwrap();
                         }
                         db.commit_write_batch(batch).unwrap();
-                        db.shutdown().unwrap();
+                        db.shutdown();
                         tempdir
                     },
                     BatchSize::PerIteration,

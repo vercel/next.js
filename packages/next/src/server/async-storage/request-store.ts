@@ -28,7 +28,6 @@ import type { ServerComponentsHmrCache } from '../response-cache'
 import type { ResumeDataCache } from '../resume-data-cache/resume-data-cache'
 import type { Params } from '../request/params'
 import type { ImplicitTags } from '../lib/implicit-tags'
-import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
 
 /**
  * Internal request headers that userland `headers()` must not expose. They stay
@@ -146,7 +145,7 @@ export type RequestStoreInputs = {
    * edit, for every client, regardless of whether it runs the HMR client.
    */
   hmrRefreshHash: string | undefined
-  stagedFallbackParams: OpaqueFallbackRouteParams | null | undefined
+  stagedFallbackParams: ReadonlySet<string> | null | undefined
 }
 
 /**
@@ -183,7 +182,7 @@ function mergeMiddlewareCookies(
 }
 
 export function createRequestStoreForRender(
-  req: RequestContext['req'],
+  headers: IncomingHttpHeaders,
   res: RequestContext['res'],
   url: RequestContext['url'],
   rootParams: Params,
@@ -193,13 +192,13 @@ export function createRequestStoreForRender(
   isHmrRefresh: RequestContext['isHmrRefresh'],
   serverComponentsHmrCache: RequestContext['serverComponentsHmrCache'],
   resumeDataCache: ResumeDataCache | null,
-  stagedFallbackParams: OpaqueFallbackRouteParams | null,
+  stagedFallbackParams: ReadonlySet<string> | null,
   hmrRefreshHash: string | undefined
 ): RequestStore {
   return createRequestStore({
     // Pages start in render phase by default
     phase: 'render',
-    headers: req.headers,
+    headers,
     onUpdateCookies:
       onUpdateCookies ??
       (res
@@ -345,9 +344,12 @@ export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
     isHmrRefresh,
     serverComponentsHmrCache:
       serverComponentsHmrCache ||
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (globalThis as any).__serverComponentsHmrCache,
     hmrRefreshHash,
     stagedFallbackParams,
+    usedDynamic: false,
   }
 }
 

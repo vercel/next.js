@@ -4,9 +4,8 @@ use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use either::Either;
 use next_core::{get_next_package, next_server::get_tracing_compile_time_info};
-use serde_json::json;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc, trace::TraceRawVcs};
+use turbo_tasks::{ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{
     DirectoryContent, DirectoryEntry, File, FileContent, FileSystemPath,
     glob::{Glob, GlobOptions},
@@ -16,15 +15,18 @@ use turbopack::externals_tracing_module_context;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     context::AssetContext,
+    file_source::FileSource,
     module::{Module, Modules},
-    module_graph::{GraphEntries, ModuleGraph, SingleModuleGraph},
+    module_graph::{GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph},
     output::{OutputAsset, OutputAssets, OutputAssetsReference},
     reference_type::CommonJsReferenceSubType,
-    resolve::{ResolveErrorMode, origin::PlainResolveOrigin, parse::Request},
+    resolve::{
+        FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
+    },
 };
 use turbopack_resolve::ecmascript::cjs_resolve;
 
-use crate::{nft::traced_modules_for_entries, project::Project};
+use crate::{nft::traced_modules_for_entries, nft_json_builder::NftJsonBuilder, project::Project};
 
 /// The modules `next/dist/server/require-hook` resolves its aliased requests to at runtime
 /// (currently all of styled-jsx), so that the Pages Router renderer and user code share a single
@@ -73,12 +75,10 @@ pub(crate) async fn require_hook_modules(
 /// graph. Include the renderer as an explicit Pages trace entry so that its runtime closure is
 /// available when the endpoint initializes.
 #[turbo_tasks::function]
-pub(crate) async fn pages_renderer_modules(project_path: FileSystemPath) -> Result<Vc<Modules>> {
-    let asset_context = Vc::upcast(externals_tracing_module_context(
-        get_tracing_compile_time_info(),
-        false,
-        None,
-    ));
+pub(crate) async fn pages_renderer_modules(
+    project_path: FileSystemPath,
+    asset_context: Vc<Box<dyn AssetContext>>,
+) -> Result<Vc<Modules>> {
     let next_resolve_origin = Vc::upcast(PlainResolveOrigin::new(
         asset_context,
         get_next_package(project_path).await?.join("_")?,
@@ -102,7 +102,7 @@ pub(crate) async fn pages_renderer_modules(project_path: FileSystemPath) -> Resu
 }
 
 #[turbo_tasks::task_input]
-#[derive(PartialEq, Eq, TraceRawVcs, Debug, Clone, Hash, Encode, Decode)]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
 enum ServerNftType {
     Minimal,
     Full,
@@ -187,17 +187,20 @@ impl Asset for ServerNftJsonAsset {
         let this = self.await?;
 
         // Example: [project]/apps/my-website/.next/
-        let base_dir = this
-            .project
-            .project_root_path()
-            .await?
-            .join(&this.project.node_root().await?.path)?;
+        let nft_path = self.path().owned().await?;
+        let mut nft_json = NftJsonBuilder::new(this.project, &nft_path).await?;
 
         let module_graph = ModuleGraph::from_graphs(
             vec![SingleModuleGraph::new_with_entries(
                 GraphEntries::new(vec![], self.entries().owned().await?).resolved_cell(),
-                true,
-                false,
+                ModuleGraphOptions {
+                    include_ident_strings: false,
+                    include_side_effects: false,
+                    include_mergeable: false,
+                    include_traced: true,
+                    include_binding_usage: false,
+                    force_activated: false,
+                },
             )],
             None,
         )
@@ -205,7 +208,7 @@ impl Asset for ServerNftJsonAsset {
 
         let hash_salt = this.project.next_config().output_hash_salt();
 
-        let mut server_output_assets = traced_modules_for_entries(
+        let server_output_assets = traced_modules_for_entries(
             module_graph,
             Modules::empty(),
             self.entries(),
@@ -215,35 +218,39 @@ impl Asset for ServerNftJsonAsset {
         .await?
         .iter()
         .map(async |m| {
+            let path = m.ident().await?.path.clone();
+            let source = m.source().await?.context("NFT module has no content")?;
+            let content = source.content();
             Ok((
-                base_dir
-                    .get_relative_path_to(&m.ident().await?.path)
-                    .context("failed to compute relative path for server NFT JSON")?,
-                m.source()
-                    .await?
-                    .context("NFT module has no content")?
-                    .content()
+                path,
+                content
                     .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
+                    .owned()
                     .await?,
+                content.await?,
             ))
         })
         .try_join()
         .await?;
 
+        for (path, hash, content) in server_output_assets {
+            nft_json.add(path, hash, &content)?;
+        }
+
         let next_dir = get_next_package(this.project.project_path().owned().await?).await?;
         for ty in ["app-page", "pages"] {
             let dir = next_dir.join(&format!("dist/server/route-modules/{ty}"))?;
             let module_path = dir.join("module.compiled.js")?;
-            server_output_assets.push((
-                base_dir
-                    .get_relative_path_to(&module_path)
-                    .context("failed to compute relative path for server NFT JSON")?,
-                module_path
-                    .hash_file(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
-                    .await?,
-            ));
+            let content = FileSource::new(module_path.clone()).content();
+            let hash = content
+                .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
+                .owned()
+                .await?;
+            let content = content.await?;
+            nft_json.add(module_path, hash, &content)?;
 
             let contexts_dir = dir.join("vendored/contexts")?;
+            // DETERMINISM: NftJsonBuilder sorts and deduplicates asset locations.
             let DirectoryContent::Entries(contexts_files) = &*contexts_dir.read_dir().await? else {
                 bail!(
                     "Expected contexts directory to be a directory, found: {:?}",
@@ -255,32 +262,21 @@ impl Asset for ServerNftJsonAsset {
                     continue;
                 };
                 if file.extension() == Some("js") {
-                    server_output_assets.push((
-                        base_dir
-                            .get_relative_path_to(file)
-                            .context("failed to compute relative path for server NFT JSON")?,
-                        file.hash_file(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
-                            .await?,
-                    ))
+                    let content = FileSource::new(file.clone()).content();
+                    let hash = content
+                        .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
+                        .owned()
+                        .await?;
+                    let content = content.await?;
+                    nft_json.add(file.clone(), hash, &content)?;
                 }
             }
         }
 
-        server_output_assets.sort_unstable();
-        // Dedupe as some entries may be duplicates: a file might be referenced multiple times,
-        // e.g. as a RawModule (from an FS operation) and as an EcmascriptModuleAsset because it
-        // was required.
-        server_output_assets.dedup();
-
-        let (files, file_hashes): (Vec<_>, Vec<_>) = server_output_assets.into_iter().unzip();
-        let json = json!({
-            "version": 1,
-            "files": files,
-            "fileHashes": file_hashes
-        });
+        let json = serde_json::to_string(&nft_json.into_json(None))?;
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(json.to_string())).cell(),
+            FileContent::Content(File::from(json)).cell(),
         ))
     }
 }
@@ -291,6 +287,8 @@ fn next_owned_ignores(
     ty: &ServerNftType,
     has_next_support: bool,
     is_standalone: bool,
+    has_native_routes: bool,
+    img_opt_safe_mode_enabled: bool,
 ) -> Vec<RcStr> {
     let mut globs = vec![
         rcstr!("**/node_modules/react{,-dom,-server-dom-turbopack}/**/*.development.js"),
@@ -301,6 +299,8 @@ fn next_owned_ignores(
         rcstr!("**/next/dist/compiled/webpack/*"),
         rcstr!("**/node_modules/webpack5/**/*"),
         rcstr!("**/next/dist/server/lib/route-resolver*"),
+        // Upgrade workflows are CLI-only and are not needed by production servers.
+        rcstr!("**/next/dist/lib/upgrade/**/*"),
         // The testmode interceptors bundle reads its HTTP parser WASM with a
         // dynamic path, making the tracer include the bundle's whole
         // directory. Test proxying is not supported in standalone output, so
@@ -309,7 +309,6 @@ fn next_owned_ignores(
         rcstr!("**/next/dist/compiled/@mswjs/interceptors/ClientRequest/LICENSE"),
         rcstr!("**/next/dist/compiled/@mswjs/interceptors/ClientRequest/llhttp/**"),
         rcstr!("**/next/dist/compiled/semver/semver/**/*.js"),
-        rcstr!("**/next/dist/compiled/jest-worker/**/*"),
         // -- The following were added for Turbopack specifically --
         // client/components/use-action-queue.ts has a process.env.NODE_ENV guard, but we can't set that due to React: https://github.com/vercel/next.js/pull/75254
         rcstr!("**/next/dist/next-devtools/userspace/use-app-dev-rendering-indicator.js"),
@@ -325,6 +324,21 @@ fn next_owned_ignores(
         rcstr!("**/next/dist/compiled/browserslist/**"),
     ];
 
+    if !has_native_routes {
+        globs.push(rcstr!("**/next/dist/server/lib/native-route*.js"));
+    }
+
+    // `image-optimizer/nsio.js` requires this, but it's only used with
+    // `experimental.imgOptSafeMode`. Keep the large platform-specific binary out of other builds.
+    // The package path itself is also ignored, or the pnpm symlink to it would be copied and left
+    // dangling.
+    if !img_opt_safe_mode_enabled {
+        globs.push(rcstr!("**/node_modules/@next/safe-image-optimization*"));
+        globs.push(rcstr!(
+            "**/node_modules/@next/safe-image-optimization*/**/*"
+        ));
+    }
+
     // only ignore image-optimizer code when
     // this is being handled outside of next-server
     if has_next_support {
@@ -339,6 +353,9 @@ fn next_owned_ignores(
         globs.extend([
             rcstr!("**/*/next/dist/server/next.js"),
             rcstr!("**/*/next/dist/bin/next"),
+            // The worker pool's child entrypoints are only needed when the
+            // standalone server spawns workers (matches `collect-build-traces.ts`).
+            rcstr!("**/next/dist/lib/worker/worker-*-child*"),
         ]);
     }
 
@@ -353,6 +370,21 @@ fn next_owned_ignores(
     globs
 }
 
+#[turbo_tasks::function]
+async fn has_native_routes(project: ResolvedVc<Project>) -> Result<Vc<bool>> {
+    if *project.next_config().go_routes().await? {
+        if let FindContextFileResult::Found(path, _) = &*project.find_middleware().await?
+            && path.file_name() == "proxy.go"
+        {
+            return Ok(Vc::cell(true));
+        }
+        if let Some(app) = *project.app_project().await? {
+            return Ok(app.has_go_routes());
+        }
+    }
+    Ok(Vc::cell(false))
+}
+
 #[turbo_tasks::value_impl]
 impl ServerNftJsonAsset {
     #[turbo_tasks::function]
@@ -364,6 +396,12 @@ impl ServerNftJsonAsset {
                 &self.ty,
                 *self.project.ci_has_next_support().await?,
                 is_standalone,
+                *has_native_routes(*self.project).await?,
+                *self
+                    .project
+                    .next_config()
+                    .img_opt_safe_mode_enabled()
+                    .await?,
             )
             .into_iter()
             .map(|g| Glob::new(g, GlobOptions::default()))
@@ -374,8 +412,9 @@ impl ServerNftJsonAsset {
 
         let asset_context = Vc::upcast(externals_tracing_module_context(
             get_tracing_compile_time_info(),
-            false,
-            Some((self.project.project_root_path().owned().await?, prune)),
+            /* resolve_typescript */ false,
+            /* prune */ Some((self.project.project_root_path().owned().await?, prune)),
+            /* trace_file_references */ true,
         ));
 
         let project_path = self.project.project_path().owned().await?;
@@ -469,11 +508,21 @@ impl ServerNftJsonAsset {
         // `traced_modules_for_entries` inserts entries without consulting the glob (the
         // `parent == None` arm in `nft.rs`), whereas pruning one would delete it and everything
         // reachable only through it.
-        let server_ignores_glob = next_owned_ignores(&self.ty, has_next_support, is_standalone)
-            .into_iter()
-            .chain(additional_ignores)
-            .map(|g| Glob::new(g, Default::default()))
-            .collect::<Vec<_>>();
+        let server_ignores_glob = next_owned_ignores(
+            &self.ty,
+            has_next_support,
+            is_standalone,
+            *has_native_routes(*self.project).await?,
+            *self
+                .project
+                .next_config()
+                .img_opt_safe_mode_enabled()
+                .await?,
+        )
+        .into_iter()
+        .chain(additional_ignores)
+        .map(|g| Glob::new(g, Default::default()))
+        .collect::<Vec<_>>();
 
         Ok(Glob::alternatives(server_ignores_glob))
     }
