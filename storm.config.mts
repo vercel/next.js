@@ -129,14 +129,25 @@ const NATIVE: RunnerStep = {
 }
 
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
-// Turbo's local cache is preserved in the snapshot.
+// Turbo's local cache is preserved in the snapshot, and we also warm an incremental TypeScript
+// buildinfo file outside the repo working tree so per-run edits inside `packages/next/src/`
+// avoid both a full non-incremental `tsc` pass (~31-43s) and a Turbo global-hash cache bust
+// across unrelated workspace packages (root `package.json` depends on `next: workspace:*`).
+const NEXT_TSBUILDINFO = '$HOME/.cache/storm-next/next-build.tsbuildinfo'
+const NEXT_INCREMENTAL_TYPES_CMD = `pnpm exec tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --incremental --tsBuildInfoFile "${NEXT_TSBUILDINFO}" --declarationDir dist`
 const NEXT_BUILD = [
   'export NEXT_TELEMETRY_DISABLED=1',
   "pnpm build --filter='!@turbopack/nft'",
 ]
 const BUILD: RunnerStep = {
-  label: 'Building Next.js (pnpm build)',
-  script: script(...NEXT_BUILD),
+  label: 'Building Next.js (pnpm build) and warming TS buildinfo',
+  script: script(
+    ...NEXT_BUILD,
+    `mkdir -p "$(dirname "${NEXT_TSBUILDINFO}")"`,
+    "TIMEFORMAT='Warming next incremental tsbuildinfo took %R seconds'",
+    `time (cd packages/next && ${NEXT_INCREMENTAL_TYPES_CMD})`,
+    `ls -lh "${NEXT_TSBUILDINFO}"`
+  ),
 }
 
 // Paths that affect `next-napi-bindings` (workspace Rust crates, cargo/toolchain config, and
@@ -152,8 +163,21 @@ const NATIVE_BUILD_PATHS = [
   'packages/next/package.json',
 ].join(' ')
 
+// Workspace paths that can affect `pnpm build` outputs.
+const WORKSPACE_BUILD_PATHS = [
+  'packages/',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'turbo.json',
+  'tsconfig.json',
+  'docs/',
+].join(' ')
+
 // Run incremental native (only when Rust inputs changed since the snapshot's base) + JS builds.
 // Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink of `next-napi-bindings`.
+// When only added/modified files under `packages/next/src/` changed, run `taskr compile` and
+// incremental `tsc` in parallel without wiping `dist/` or rebuilding unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
@@ -163,7 +187,24 @@ const RUN_BUILD: RunnerStep = {
     'else',
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
     'fi',
-    ...NEXT_BUILD
+    'export NEXT_TELEMETRY_DISABLED=1',
+    `JS_CHANGED="$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${WORKSPACE_BUILD_PATHS})"`,
+    `NEXT_OUTSIDE_SRC="$(printf '%s\\n' "$JS_CHANGED" | grep -v '^$' | grep -v '^packages/next/src/' || true)"`,
+    `NEXT_DELETED="$(git diff --diff-filter=DR --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- packages/next/src/)"`,
+    `if [ -n "$JS_CHANGED" ] && [ -z "$NEXT_OUTSIDE_SRC" ] && [ -z "$NEXT_DELETED" ] && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
+    "  echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
+    '  (cd packages/next && pnpm exec taskr precompile)',
+    "  (cd packages/next && TIMEFORMAT='[storm-build] next compile finished in %Rs' && time pnpm exec taskr compile) &",
+    '  COMPILE_PID=$!',
+    `  (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
+    '  TYPES_PID=$!',
+    '  BUILD_STATUS=0',
+    '  wait "$COMPILE_PID" || BUILD_STATUS=$?',
+    '  wait "$TYPES_PID" || BUILD_STATUS=$?',
+    '  exit "$BUILD_STATUS"',
+    'else',
+    "  pnpm build --filter='!@turbopack/nft'",
+    'fi'
   ),
 }
 
