@@ -1,6 +1,7 @@
 import { availableParallelism } from 'os'
 import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
 import { getHeader, rawRequest, type RawResponse } from '../switchyard/raw-http'
 
@@ -354,25 +355,31 @@ describe('switchyard-go', () => {
       expect(getHeader(res, 'link')).toBe('</style.css>; rel=preload; as=style')
       expect(getHeader(res, 'trailer')).toBe('X-Checksum')
       expect(getHeader(res, 'content-encoding')).toBeUndefined()
+      // Node's compression varies a compressible response even when it
+      // doesn't compress it, early hint or not.
+      expect(getHeader(res, 'vary')).toBe('Accept-Encoding')
     })
 
     it('passes on the hop-by-hop headers the handler sets', async () => {
-      // The first request starts the worker through Node; the second can go
-      // to the worker directly.
+      // The first request starts the worker through Node; a later one goes
+      // to the worker directly once Switchyard has heard the worker is
+      // ready, which can take a moment after Node answered.
       await send('/go/hop')
-      const res = await send('/go/hop')
-      expect(res.status).toBe(200)
-      expect(Object.fromEntries(res.headers)).toMatchObject({
-        'keep-alive': 'timeout=7',
-        'proxy-authenticate': 'Basic realm="switchyard"',
-        'proxy-authorization': 'Basic c3dpdGNoeWFyZA==',
-        'proxy-connection': 'keep-alive',
-        te: 'trailers',
-        upgrade: 'h2c',
-        'x-hop': 'listed',
+      await retry(async () => {
+        const res = await send('/go/hop')
+        expect(res.status).toBe(200)
+        expect(Object.fromEntries(res.headers)).toMatchObject({
+          'keep-alive': 'timeout=7',
+          'proxy-authenticate': 'Basic realm="switchyard"',
+          'proxy-authorization': 'Basic c3dpdGNoeWFyZA==',
+          'proxy-connection': 'keep-alive',
+          te: 'trailers',
+          upgrade: 'h2c',
+          'x-hop': 'listed',
+        })
+        expect(getHeader(res, 'connection')).toBe('close')
+        expect(res.body.toString()).toBe('hop')
       })
-      expect(getHeader(res, 'connection')).toBe('close')
-      expect(res.body.toString()).toBe('hop')
     })
 
     it('drops the trailer values the handler sends', async () => {

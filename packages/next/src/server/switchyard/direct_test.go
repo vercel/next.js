@@ -427,14 +427,51 @@ func TestADirectUploadThatHitsTheRequestTimeoutGets408(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connection not closed by the server: %v", err)
 	}
-	// Node answers a request that hits its requestTimeout with 408.
+	// Node answers a request that hits its requestTimeout with 408, from its
+	// HTTP server, outside the compression middleware: no Vary.
 	if !strings.HasPrefix(string(answer), "HTTP/1.1 408 Request Timeout\r\n") {
 		t.Errorf("answered %q, want 408 Request Timeout", answer)
+	}
+	if strings.Contains(string(answer), "Vary:") {
+		t.Errorf("answered %q, want no Vary", answer)
 	}
 	select {
 	case <-fx.worker:
 	default:
 		t.Error("the upload went to Node, want the worker")
+	}
+}
+
+func TestABrokenDirectUploadGets400AsFromNode(t *testing.T) {
+	for name, upload := range map[string]string{
+		// The client stops after 4 of the 10 bytes it announced.
+		"short body": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabcd",
+		// "zz" isn't a chunk length.
+		"bad chunk": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabcd\r\n0\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+				io.ReadAll(r.Body)
+				io.WriteString(w, "worker")
+			})
+			conn, err := net.Dial("tcp", fx.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, upload)
+			conn.(*net.TCPConn).CloseWrite()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			answer, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("connection not closed by the server: %v", err)
+			}
+			// Node's HTTP server answers a body it can't read with 400 and
+			// closes the connection.
+			if !strings.HasPrefix(string(answer), "HTTP/1.1 400 Bad Request\r\n") || !strings.Contains(string(answer), "Connection: close\r\n") {
+				t.Errorf("answered %q, want 400 Bad Request and Connection: close", answer)
+			}
+		})
 	}
 }
 
@@ -576,6 +613,27 @@ func TestADirectResponseDropsEarlyHintsAsNodeDoes(t *testing.T) {
 	}
 }
 
+func TestACompressedResponseAfterEarlyHintsKeepsItsVary(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Vary", "Origin")
+		io.WriteString(w, strings.Repeat("x", 4096))
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1\r\nAccept-Encoding: gzip")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.Contains(res, "Content-Encoding: gzip\r\n") {
+		t.Fatalf("response %q, want a gzip 200", res)
+	}
+	// Node's compression adds Vary: Accept-Encoding to a compressible
+	// response whether or not there was an early hint; the worker's own Vary
+	// stays too.
+	head, _, _ := strings.Cut(res, "\r\n\r\n")
+	if !strings.Contains(head, "Vary: Accept-Encoding\r\n") || !strings.Contains(head, "Vary: Origin") {
+		t.Errorf("headers %q, want Vary: Accept-Encoding and Origin", head)
+	}
+}
+
 func TestDirectCompressionVary(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -617,33 +675,70 @@ func TestDirectWorkerResponseHeaderLimit(t *testing.T) {
 
 func TestDirectWorkerResponseBelowNodeHeaderLimit(t *testing.T) {
 	const date = "Wed, 18 Nov 2026 10:00:00 GMT"
-	// Node counts 16383 bytes; wire delimiters put this over Go's raw limit.
+	// Node counts 16383 bytes, one under its limit. Counting the wire
+	// delimiters too would put it over.
 	const padding = 16384 - (len("OK") + len("X-Large") + len("Date") + len(date) + len("Content-Type") + len("application/json") + len("Content-Length") + len("2")) - 1
-	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Date", date)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "2")
-		w.Header().Set("X-Large", strings.Repeat("x", padding))
-		io.WriteString(w, `{}`)
-	})
-	res := fx.raw(t, "GET /api/echo HTTP/1.1")
-	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(res, `{}`) {
-		t.Fatal("rejected a response below Node's header limit")
+	for name, extra := range map[string]int{"one under": 0, "at the limit": 1} {
+		t.Run(name, func(t *testing.T) {
+			fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Date", date)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "2")
+				w.Header().Set("X-Large", strings.Repeat("x", padding+extra))
+				io.WriteString(w, `{}`)
+			})
+			res := fx.raw(t, "GET /api/echo HTTP/1.1")
+			// Like Node, the check fails at exactly the limit.
+			want := "HTTP/1.1 200 OK\r\n"
+			if extra == 1 {
+				want = "HTTP/1.1 500 "
+			}
+			if !strings.HasPrefix(res, want) {
+				t.Fatalf("response %q, want %q", res, want)
+			}
+		})
 	}
 }
 
-func TestReasonPhrasesTrailersAndEarlyHints(t *testing.T) {
+func TestDirectHeaderLimitCountsTheFieldsGoMovesOutOfTheHeader(t *testing.T) {
+	const date = "Wed, 18 Nov 2026 10:00:00 GMT"
+	// With Transfer-Encoding: chunked and Trailer: X-Checksum, which Go's
+	// Transport moves out of the header map, Node counts exactly its limit.
+	const padding = 16384 - (len("OK") + len("X-Large") + len("Date") + len(date) + len("Content-Type") + len("application/json") + len("Transfer-Encoding") + len("chunked") + len("Trailer") + len("X-Checksum"))
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", date)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Trailer", "X-Checksum")
+		w.Header().Set("X-Large", strings.Repeat("x", padding))
+		io.WriteString(w, `{}`)
+		w.Header().Set("X-Checksum", "abc")
+	})
+	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 500 ") {
+		t.Fatalf("response %q, want 500", res)
+	}
+}
+
+func TestDirectHeaderLimitAppliesToEarlyHints(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", strings.Repeat("x", 17*1024))
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		io.WriteString(w, "worker response")
+	})
+	// Node's client fails on the oversized 103 before the final response.
+	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 500 ") || strings.Contains(res, "worker response") {
+		t.Fatalf("response %q, want 500", res)
+	}
+}
+
+func TestADirectResponseDropsTrailerValuesAsNodeDoes(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("case") {
-		case "413":
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		case "extras":
-			w.Header().Set("Link", "</a.css>; rel=preload")
-			w.WriteHeader(http.StatusEarlyHints)
-			w.Header().Set("Trailer", "X-Checksum")
-			w.WriteHeader(http.StatusOK)
+		case "announced":
+			w.Header().Set("Trailer", "x-b, x-a")
 			io.WriteString(w, "body")
-			w.Header().Set("X-Checksum", "abc")
+			w.Header().Set("X-A", "first-value")
+			w.Header().Set("X-B", "second-value")
 		case "unannounced":
 			io.WriteString(w, "body")
 			w.(http.Flusher).Flush()
@@ -654,18 +749,29 @@ func TestReasonPhrasesTrailersAndEarlyHints(t *testing.T) {
 	if res := fx.raw(t, "GET /api/echo?case=unannounced HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || strings.Contains(res, "secret-value") {
 		t.Errorf("unannounced trailer reached the client: %q", res)
 	}
-	if res := fx.raw(t, "GET /api/echo?case=413 HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 413 Request Entity Too Large\r\n") {
-		t.Errorf("413: %q", res)
+	// The Trailer header stays, its names sorted (Go canonicalizes them);
+	// the values don't come.
+	for i := 0; i < 5; i++ {
+		res := fx.raw(t, "GET /api/echo?case=announced HTTP/1.1")
+		if !strings.Contains(res, "Trailer: X-A, X-B\r\n") || strings.Contains(res, "-value") {
+			t.Fatalf("trailers: %q", res)
+		}
 	}
-	res := fx.raw(t, "GET /api/echo?case=extras HTTP/1.1")
-	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") {
-		t.Errorf("early hints reached the client: %q", res)
+}
+
+func TestADirectTrailerSectionUpToNodesLimitDoesNotCutTheResponse(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Trailer", "X-Big")
+		io.WriteString(w, "whole body")
+		// Larger than Go's default 4 KiB read buffer, below Node's 16 KiB.
+		w.Header().Set("X-Big", strings.Repeat("x", 6*1024))
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.Contains(res, "whole body") || !strings.HasSuffix(res, "0\r\n\r\n") {
+		t.Errorf("response %q, want the whole chunked body", res)
 	}
-	if !strings.Contains(res, "Trailer: X-Checksum\r\n") || strings.Contains(res, "abc") {
-		t.Errorf("trailers: %q", res)
-	}
-	if !strings.Contains(res, "Link: </a.css>; rel=preload\r\n") {
-		t.Errorf("link: %q", res)
+	if strings.Contains(res, "xxxx") {
+		t.Errorf("trailer value reached the client: %q", res)
 	}
 }
 
