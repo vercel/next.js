@@ -193,9 +193,65 @@ export function NextPost({ slug }) {
 }
 ```
 
-The prefetch renders the code below `navigation()`, so the comments appear as soon as the user navigates. Uncached content, such as code after `connection()`, still waits for the navigation.
+On the post page, the prefetch reaches past `navigation()`, but not past uncached data:
 
-When the deferred content reads request data, such as cookies or a param that was not prerendered, each of these prefetches is a server render for one user and one link. Next.js does not cache it on the server, and the navigation renders the content again, so weigh it against how often users follow the link.
+```tsx filename="app/post/[slug]/page.tsx" highlight={7,10} switcher
+import { Suspense } from 'react'
+
+export default function Page({ params }: PageProps<'/post/[slug]'>) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        <Comments params={params} /> {/* in the prefetch */}
+      </Suspense>
+      <Suspense fallback={<p>Loading views...</p>}>
+        <ViewCount params={params} /> {/* renders on navigation */}
+      </Suspense>
+    </>
+  )
+}
+
+async function ViewCount({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  const views = await getViewCount(slug)
+  return <p>{views} views</p>
+}
+
+async function getViewCount(slug: string) {
+  return db.views.count({ slug }) // uncached, read on every request
+}
+```
+
+```jsx filename="app/post/[slug]/page.js" highlight={7,10} switcher
+import { Suspense } from 'react'
+
+export default function Page({ params }) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        <Comments params={params} /> {/* in the prefetch */}
+      </Suspense>
+      <Suspense fallback={<p>Loading views...</p>}>
+        <ViewCount params={params} /> {/* renders on navigation */}
+      </Suspense>
+    </>
+  )
+}
+
+async function ViewCount({ params }) {
+  const { slug } = await params
+  const views = await getViewCount(slug)
+  return <p>{views} views</p>
+}
+
+async function getViewCount(slug) {
+  return db.views.count({ slug }) // uncached, read on every request
+}
+```
+
+The comments come from the `Comments` component in the [example above](#usage), which awaits `navigation()` before reading its data, so they appear as soon as the user navigates. The view count is uncached, so it still renders on the navigation.
+
+When the deferred content reads request data, such as cookies or a param that was not prerendered, each of these prefetches is a server render for one user and one link, so weigh it against how often users follow the link.
 
 Deferred content that reads no request data is already in the build's static output, so any link loads it without the opt-in. To require that for the whole route, set [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation).
 
