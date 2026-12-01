@@ -143,7 +143,10 @@ impl WorkerThreadPool {
                 }
                 let worker_id = create_worker(self.worker_options.clone()).await?;
                 // The worker hasn't run an evaluation yet, so it belongs to the current
-                // generation even if the pool discarded all workers while it was booting.
+                // generation even if the pool discarded all workers while it was booting. Unlike
+                // child processes, worker threads only import the evaluated module (and run its
+                // `init`) on their first task (see `js/src/worker_thread/evaluate.ts`), so booting
+                // doesn't load any code that could be outdated.
                 let generation = self.state.generation();
 
                 {

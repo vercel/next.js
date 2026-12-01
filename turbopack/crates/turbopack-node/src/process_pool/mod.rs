@@ -60,10 +60,10 @@ struct NodeJsPoolProcess {
     recent_stderr: RecentLines,
     debug: bool,
     cpu_time_invested: Duration,
-    /// The generation of the idle queue (see [`HeapQueue::generation`]) this process belongs to.
-    /// Set when the process is ready to run its first evaluation, and kept while it's returned to
-    /// the idle queue for the same generation, so a process that ran an evaluation before a
-    /// `discard_all_workers` keeps an older generation.
+    /// The generation of the idle queue (see [`HeapQueue::generation`]) this process belongs to:
+    /// the generation that was current when the process started booting, since booting already
+    /// runs code (e.g. the module's `init`, which can load plugins and configs). A process whose
+    /// generation is outdated is killed instead of being returned to the idle queue.
     generation: u64,
 }
 
@@ -900,24 +900,28 @@ impl EvaluateOperation for ChildProcessPool {
             let Ok(bootup_permit) = bootup_semaphore.clone().acquire_owned().await else {
                 return;
             };
+            // Capture the generation before booting (and before the booting worker shows up in the
+            // stats), see `NodeJsPoolProcess::generation`.
+            let generation = idle_processes.generation();
             {
                 stats.lock().add_booting_worker();
             }
             match args.create_process().await {
-                Ok((process, bootup_time)) => {
+                Ok((mut process, bootup_time)) => {
                     {
                         let mut s = stats.lock();
                         s.add_bootup_time(bootup_time);
                         s.finished_booting_worker();
                     }
                     drop(bootup_permit);
-                    // The process hasn't run an evaluation yet, so it belongs to the current
-                    // generation even if the pool discarded all workers while it was booting. If
-                    // the pool was dropped in the meantime, the queue is closed and this kills the
-                    // process.
-                    idle_processes.push_current(process, |process, generation| {
-                        process.generation = generation
-                    });
+                    process.generation = generation;
+                    // If the pool was dropped in the meantime, the queue is closed and this kills
+                    // the process.
+                    if idle_processes.push(process, generation).is_err() {
+                        // The pool discarded all workers while the process was booting, so it might
+                        // have loaded outdated code. Dropping the process kills it.
+                        stats.lock().remove_worker();
+                    }
                 }
                 Err(_e) => {
                     let mut s = stats.lock();
@@ -961,13 +965,25 @@ impl ChildProcessPool {
             },
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
+                // Capture the generation before booting (and before the booting worker shows up in
+                // the stats), see `NodeJsPoolProcess::generation`.
+                let mut generation = self.idle_processes.generation();
                 {
                     self.stats.lock().add_booting_worker();
                 }
-                let (mut process, bootup_time) = self.create_process().await?;
-                // The process hasn't run an evaluation yet, so it belongs to the current
-                // generation even if the pool discarded all workers while it was booting.
-                process.generation = self.idle_processes.generation();
+                let (mut process, bootup_time) = loop {
+                    let (process, bootup_time) = self.create_process().await?;
+                    let current_generation = self.idle_processes.generation();
+                    if current_generation == generation {
+                        break (process, bootup_time);
+                    }
+                    // The pool discarded all workers while the process was booting, so it might
+                    // have loaded outdated code. Dropping the process kills it; boot another one.
+                    self.stats.lock().add_bootup_time(bootup_time);
+                    drop(process);
+                    generation = current_generation;
+                };
+                process.generation = generation;
                 // Update the worker count
                 {
                     let mut stats = self.stats.lock();

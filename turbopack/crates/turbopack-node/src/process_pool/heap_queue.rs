@@ -56,18 +56,6 @@ impl<T: Ord> HeapQueue<T> {
         Ok(())
     }
 
-    /// Queues `item` for the current generation, after passing the generation to `set_generation`.
-    /// If the queue is closed, `item` is dropped instead.
-    pub(super) fn push_current(&self, mut item: T, set_generation: impl FnOnce(&mut T, u64)) {
-        let mut state = self.state.lock();
-        set_generation(&mut item, state.generation);
-        let Some(heap) = state.heap.as_mut() else {
-            return;
-        };
-        heap.push(item);
-        self.semaphore.add_permits(1);
-    }
-
     /// Waits for an item and takes it out of the queue. Fails once the queue is closed.
     pub(super) async fn pop(&self) -> Result<T> {
         let Ok(permit) = self.semaphore.acquire().await else {
