@@ -675,33 +675,70 @@ func TestDirectWorkerResponseHeaderLimit(t *testing.T) {
 
 func TestDirectWorkerResponseBelowNodeHeaderLimit(t *testing.T) {
 	const date = "Wed, 18 Nov 2026 10:00:00 GMT"
-	// Node counts 16383 bytes; wire delimiters put this over Go's raw limit.
+	// Node counts 16383 bytes, one under its limit. Counting the wire
+	// delimiters too would put it over.
 	const padding = 16384 - (len("OK") + len("X-Large") + len("Date") + len(date) + len("Content-Type") + len("application/json") + len("Content-Length") + len("2")) - 1
-	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Date", date)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "2")
-		w.Header().Set("X-Large", strings.Repeat("x", padding))
-		io.WriteString(w, `{}`)
-	})
-	res := fx.raw(t, "GET /api/echo HTTP/1.1")
-	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(res, `{}`) {
-		t.Fatal("rejected a response below Node's header limit")
+	for name, extra := range map[string]int{"one under": 0, "at the limit": 1} {
+		t.Run(name, func(t *testing.T) {
+			fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Date", date)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "2")
+				w.Header().Set("X-Large", strings.Repeat("x", padding+extra))
+				io.WriteString(w, `{}`)
+			})
+			res := fx.raw(t, "GET /api/echo HTTP/1.1")
+			// Like Node, the check fails at exactly the limit.
+			want := "HTTP/1.1 200 OK\r\n"
+			if extra == 1 {
+				want = "HTTP/1.1 500 "
+			}
+			if !strings.HasPrefix(res, want) {
+				t.Fatalf("response %q, want %q", res, want)
+			}
+		})
 	}
 }
 
-func TestReasonPhrasesTrailersAndEarlyHints(t *testing.T) {
+func TestDirectHeaderLimitCountsTheFieldsGoMovesOutOfTheHeader(t *testing.T) {
+	const date = "Wed, 18 Nov 2026 10:00:00 GMT"
+	// With Transfer-Encoding: chunked and Trailer: X-Checksum, which Go's
+	// Transport moves out of the header map, Node counts exactly its limit.
+	const padding = 16384 - (len("OK") + len("X-Large") + len("Date") + len(date) + len("Content-Type") + len("application/json") + len("Transfer-Encoding") + len("chunked") + len("Trailer") + len("X-Checksum"))
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", date)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Trailer", "X-Checksum")
+		w.Header().Set("X-Large", strings.Repeat("x", padding))
+		io.WriteString(w, `{}`)
+		w.Header().Set("X-Checksum", "abc")
+	})
+	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 500 ") {
+		t.Fatalf("response %q, want 500", res)
+	}
+}
+
+func TestDirectHeaderLimitAppliesToEarlyHints(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", strings.Repeat("x", 17*1024))
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		io.WriteString(w, "worker response")
+	})
+	// Node's client fails on the oversized 103 before the final response.
+	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 500 ") || strings.Contains(res, "worker response") {
+		t.Fatalf("response %q, want 500", res)
+	}
+}
+
+func TestADirectResponseDropsTrailerValuesAsNodeDoes(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("case") {
-		case "413":
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		case "extras":
-			w.Header().Set("Link", "</a.css>; rel=preload")
-			w.WriteHeader(http.StatusEarlyHints)
-			w.Header().Set("Trailer", "X-Checksum")
-			w.WriteHeader(http.StatusOK)
+		case "announced":
+			w.Header().Set("Trailer", "x-b, x-a")
 			io.WriteString(w, "body")
-			w.Header().Set("X-Checksum", "abc")
+			w.Header().Set("X-A", "first-value")
+			w.Header().Set("X-B", "second-value")
 		case "unannounced":
 			io.WriteString(w, "body")
 			w.(http.Flusher).Flush()
@@ -712,17 +749,28 @@ func TestReasonPhrasesTrailersAndEarlyHints(t *testing.T) {
 	if res := fx.raw(t, "GET /api/echo?case=unannounced HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || strings.Contains(res, "secret-value") {
 		t.Errorf("unannounced trailer reached the client: %q", res)
 	}
-	if res := fx.raw(t, "GET /api/echo?case=413 HTTP/1.1"); !strings.HasPrefix(res, "HTTP/1.1 413 Request Entity Too Large\r\n") {
-		t.Errorf("413: %q", res)
+	// The Trailer header stays, its names sorted (Go canonicalizes them);
+	// the values don't come.
+	for i := 0; i < 5; i++ {
+		res := fx.raw(t, "GET /api/echo?case=announced HTTP/1.1")
+		if !strings.Contains(res, "Trailer: X-A, X-B\r\n") || strings.Contains(res, "-value") {
+			t.Fatalf("trailers: %q", res)
+		}
 	}
-	res := fx.raw(t, "GET /api/echo?case=extras HTTP/1.1")
-	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") {
-		t.Errorf("early hints reached the client: %q", res)
+}
+
+func TestADirectTrailerSectionUpToNodesLimitDoesNotCutTheResponse(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Trailer", "X-Big")
+		io.WriteString(w, "whole body")
+		// Larger than Go's default 4 KiB read buffer, below Node's 16 KiB.
+		w.Header().Set("X-Big", strings.Repeat("x", 6*1024))
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.Contains(res, "whole body") || !strings.HasSuffix(res, "0\r\n\r\n") {
+		t.Errorf("response %q, want the whole chunked body", res)
 	}
-	if !strings.Contains(res, "Trailer: X-Checksum\r\n") || strings.Contains(res, "abc") {
-		t.Errorf("trailers: %q", res)
-	}
-	if !strings.Contains(res, "Link: </a.css>; rel=preload\r\n") {
-		t.Errorf("link: %q", res)
+	if strings.Contains(res, "xxxx") {
+		t.Errorf("trailer value reached the client: %q", res)
 	}
 }

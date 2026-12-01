@@ -234,6 +234,15 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	// may still have read it.
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(httptrace.WroteRequestInfo) { attempt.sent.Store(true) },
+		// Node parity: Node's client applies its header limit to each 1xx
+		// response too (nodeHeaderLimitTransport checks the final one).
+		// Returning an error ends the request, as Node's parser does.
+		Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
+			if nodeHeaderSize(http.StatusText(code), header) >= s.maxHeaderBytes {
+				return errNodeHeaderLimit(s.maxHeaderBytes)
+			}
+			return nil
+		},
 	})
 	// Node never guesses a Content-Type (see newProxy).
 	w.Header()["Content-Type"] = nil
@@ -318,6 +327,12 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// Node's client doesn't ask the worker for compression either.
 			DisableCompression:    true,
 			ExpectContinueTimeout: 1 * time.Second,
+			// Node parity: Go's Transport rejects a trailer section longer
+			// than its read buffer (4 KiB by default) and cuts the response
+			// short; Node reads trailers up to its header limit (16 KiB by
+			// default) and drops them. Known difference: an app that raises
+			// that limit above 64 KiB still has longer trailers cut short here.
+			ReadBufferSize: 64 << 10,
 		}},
 		ModifyResponse: func(res *http.Response) error {
 			skipCompression(res)
@@ -330,6 +345,16 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// http.TrailerPrefix), so every chunked body is wrapped.
 			if len(res.Trailer) > 0 || len(res.TransferEncoding) > 0 {
 				res.Body = &trailerDropper{ReadCloser: res.Body, res: res}
+			}
+			// Go's Transport has already turned the worker's Trailer header
+			// into res.Trailer's names, and the proxy would write them back
+			// joined in map order, which changes between responses. Writing
+			// them sorted keeps the header stable. Known difference: Node
+			// passes the worker's value as sent, while here the names are in
+			// Go's canonical case and sorted.
+			if len(res.Trailer) > 0 {
+				res.Header["Trailer"] = []string{strings.Join(slices.Sorted(maps.Keys(res.Trailer)), ", ")}
+				res.Trailer = nil
 			}
 			closeIfBodyUnread(res)
 			return nil
@@ -398,10 +423,12 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 	}
 }
 
-// Node's parser counts status text, header names and values, excluding wire
-// delimiters. Go's MaxResponseHeaderBytes includes those delimiters, so using
-// it would reject responses below Node's limit. Check before ReverseProxy
-// removes hop-by-hop headers, and retain Transport's existing raw-byte cap.
+// nodeHeaderLimitTransport applies Node's limit on a worker's response
+// headers (Node parity): Node's parser counts the status text and every header
+// name and value, without the wire delimiters, and fails at the limit. Go's
+// MaxResponseHeaderBytes counts the delimiters too, so it would reject
+// responses Node accepts; it stays at Go's default (10 MB), far above Node's
+// limit, and this check runs before ReverseProxy removes hop-by-hop headers.
 //
 // The count is close, not exact: it sees the headers after Go's Transport
 // parsed them, which can add a field (Cache-Control for a bare Pragma:
@@ -420,12 +447,7 @@ func (t nodeHeaderLimitTransport) RoundTrip(r *http.Request) (*http.Response, er
 	attempt := attemptOf(r.Context())
 	limit := attempt.state.maxHeaderBytes
 	_, statusText, _ := strings.Cut(res.Status, " ")
-	size := int64(len(statusText))
-	for name, values := range res.Header {
-		for _, value := range values {
-			size += int64(len(name) + len(value))
-		}
-	}
+	size := nodeHeaderSize(statusText, res.Header)
 	// Transport moves these fields out of Header while parsing the response.
 	if len(res.TransferEncoding) > 0 {
 		size += int64(len("Transfer-Encoding") + len(strings.Join(res.TransferEncoding, ", ")))
@@ -438,9 +460,25 @@ func (t nodeHeaderLimitTransport) RoundTrip(r *http.Request) (*http.Response, er
 	}
 	if size >= limit {
 		res.Body.Close()
-		return nil, fmt.Errorf("route.go response headers reach Node's %d-byte limit", limit)
+		return nil, errNodeHeaderLimit(limit)
 	}
 	return res, nil
+}
+
+// nodeHeaderSize counts a response head as Node's parser does: the status
+// text plus every header name and value, without delimiters.
+func nodeHeaderSize(statusText string, header map[string][]string) int64 {
+	size := int64(len(statusText))
+	for name, values := range header {
+		for _, value := range values {
+			size += int64(len(name) + len(value))
+		}
+	}
+	return size
+}
+
+func errNodeHeaderLimit(limit int64) error {
+	return fmt.Errorf("route.go response headers reach Node's %d-byte limit", limit)
 }
 
 // writeInternalError is Switchyard's own answer when a worker fails after it
@@ -522,7 +560,8 @@ func (a *directAttempt) Flush() {
 func (a *directAttempt) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 // trailerDropper clears the response's trailer fields once the body ends, so
-// the proxy has none to send on.
+// the proxy has none to send on (Node parity: Node never passes a worker's
+// trailer fields on).
 type trailerDropper struct {
 	io.ReadCloser
 	res *http.Response
