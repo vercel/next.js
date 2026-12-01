@@ -144,13 +144,16 @@ const NEXT_BUILD = [
   "pnpm build --filter='!@turbopack/nft'",
 ]
 const BUILD: RunnerStep = {
-  label: 'Building Next.js (pnpm build) and warming TS buildinfo',
+  label:
+    'Building Next.js (pnpm build), warming TS buildinfo, and packing isolated test tarballs',
   script: script(
     ...NEXT_BUILD,
     `mkdir -p "$(dirname "${NEXT_TSBUILDINFO}")"`,
     "TIMEFORMAT='Warming next incremental tsbuildinfo took %R seconds'",
     `time (cd packages/next && ${NEXT_INCREMENTAL_TYPES_CMD})`,
-    `ls -lh "${NEXT_TSBUILDINFO}"`
+    `ls -lh "${NEXT_TSBUILDINFO}"`,
+    "TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'",
+    'time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream'
   ),
 }
 
@@ -194,10 +197,16 @@ const WORKSPACE_BUILD_PATHS = [
   'docs/',
 ].join(' ')
 
+// Subtrees under `packages/next/src/` that emit only CommonJS `dist/` outputs and are never
+// bundled into the 18 Rspack runtime/devtools bundles (`next_bundle`).
+const NEXT_NON_BUNDLE_SRC_REGEX =
+  '^packages/next/src/(cli|bin|telemetry|trace|diagnostics|experimental/(testing|testmode))/'
+
 // Run incremental native (only when Rust inputs changed since the snapshot's base) + JS builds.
 // Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink of `next-napi-bindings`.
-// When only added/modified files under `packages/next/src/` changed, run `taskr compile` and
-// incremental `tsc` in parallel without wiping `dist/` or rebuilding unrelated workspace packages.
+// When only added/modified files under `packages/next/src/` changed, run `taskr compile` (or
+// `taskr next_compile` when only non-bundled subtrees changed) and incremental `tsc` in parallel
+// without wiping `dist/` or rebuilding unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
@@ -215,9 +224,16 @@ const RUN_BUILD: RunnerStep = {
     `  rm -f "${STORM_STARTER_MANIFEST}"`,
     'fi',
     `if [ -n "$JS_CHANGED" ] && [ -z "$NEXT_OUTSIDE_SRC" ] && [ -z "$NEXT_DELETED" ] && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
-    "  echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
+    `  NEXT_NEEDS_BUNDLE="$(printf '%s\\n' "$JS_CHANGED" | grep -v '^$' | grep -Ev '${NEXT_NON_BUNDLE_SRC_REGEX}' || true)"`,
+    '  if [ -n "$NEXT_NEEDS_BUNDLE" ]; then',
+    '    NEXT_TASK="compile"',
+    "    echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
+    '  else',
+    '    NEXT_TASK="next_compile"',
+    "    echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
+    '  fi',
     '  (cd packages/next && pnpm exec taskr precompile)',
-    "  (cd packages/next && TIMEFORMAT='[storm-build] next compile finished in %Rs' && time pnpm exec taskr compile) &",
+    '  (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
     '  COMPILE_PID=$!',
     `  (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
     '  TYPES_PID=$!',
