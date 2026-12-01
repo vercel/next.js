@@ -23,15 +23,15 @@ use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
+    idle_timeout::NodePoolOptions,
     pool_stats::AcquiredPermits,
     worker_pool::{
         operation::{
-            TaskChannels, WORKER_POOL_OPERATION, WORKER_POOLS, WorkerOperation, WorkerOptions,
-            terminate_pool_worker, terminate_worker,
+            TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
         },
         worker_thread::create_worker,
     },
-    worker_pool_state::PoolRegistration,
+    worker_pool_state::PoolStateOwner,
 };
 
 mod operation;
@@ -52,10 +52,10 @@ struct WorkerThreadPool {
     assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
     assets_root: FileSystemPath,
     project_dir: FileSystemPath,
-    /// This pool's state, registered in [`WORKER_POOLS`] until the pool is dropped. Derefs to the
-    /// state. Each pool has its own state, even if another pool has the same `worker_options`.
+    /// This pool's state, closed when the pool is dropped. Derefs to the state. Each pool has its
+    /// own state, even if another pool has the same `worker_options`.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    state: PoolRegistration<Arc<WorkerOptions>>,
+    state: PoolStateOwner<Arc<WorkerOptions>>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
@@ -73,11 +73,13 @@ impl WorkerThreadPool {
         project_dir: FileSystemPath,
         concurrency: usize,
         debug: bool,
+        pool_options: NodePoolOptions,
     ) -> EvaluatePool {
         let cwd: RcStr = cwd.to_string_lossy().into();
         let filename: RcStr = entrypoint.to_string_lossy().into();
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
-        let state = WORKER_POOLS.register(worker_options.clone(), terminate_pool_worker);
+        let state =
+            PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
         EvaluatePool::new(
             Box::new(Self {
                 worker_options,
@@ -152,8 +154,11 @@ impl WorkerThreadPool {
     }
 }
 
+/// Runs Node.js code in pools of worker threads.
 #[turbo_tasks::value(shared)]
-pub(crate) struct WorkerThreadsBackend;
+pub(crate) struct WorkerThreadsBackend {
+    pub(crate) pool_options: NodePoolOptions,
+}
 
 #[turbo_tasks::value_impl]
 impl NodeBackend for WorkerThreadsBackend {
@@ -166,6 +171,7 @@ impl NodeBackend for WorkerThreadsBackend {
     }
 
     fn create_pool(&self, options: CreatePoolOptions) -> CreatePoolFuture {
+        let pool_options = self.pool_options;
         Box::pin(async move {
             let CreatePoolOptions {
                 cwd,
@@ -187,28 +193,9 @@ impl NodeBackend for WorkerThreadsBackend {
                 project_dir,
                 concurrency,
                 debug,
+                pool_options,
             ))
         })
-    }
-
-    fn scale_down(&self) -> Result<()> {
-        WorkerThreadPool::scale_down();
-        Ok(())
-    }
-
-    fn scale_zero(&self) -> Result<()> {
-        WorkerThreadPool::scale_zero();
-        Ok(())
-    }
-}
-
-impl WorkerThreadPool {
-    fn scale_down() {
-        let _ = WORKER_POOL_OPERATION.scale_down();
-    }
-
-    fn scale_zero() {
-        let _ = WORKER_POOL_OPERATION.scale_zero();
     }
 }
 
