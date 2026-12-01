@@ -254,19 +254,19 @@ import dynamic from 'next/dynamic'
 
 const ReplyBox = dynamic(() => import('../components/reply-box'))
 
+function preloadReplyBox() {
+  // A failed load also surfaces when <ReplyBox /> renders
+  ReplyBox.preload().catch(() => {})
+}
+
 export default function Page() {
   const [open, setOpen] = useState(false)
-
-  function preload() {
-    // A failed load also surfaces when <ReplyBox /> renders
-    ReplyBox.preload().catch(() => {})
-  }
 
   return (
     <div>
       <button
-        onMouseEnter={preload}
-        onFocus={preload}
+        onMouseEnter={preloadReplyBox}
+        onFocus={preloadReplyBox}
         onClick={() => startTransition(() => setOpen(true))}
       >
         Reply
