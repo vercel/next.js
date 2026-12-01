@@ -128,6 +128,8 @@ For an app in a workspace, run the command from the directory with the lockfile,
 npx next@canary upgrade apps/web --ci
 ```
 
+To upgrade another app in the same workspace, run the command again with its path. The CLI opens a pull request that adds the app to the `app-paths` list in the same workflow, and each app gets its own upgrade pull requests.
+
 The command uses the [GitHub CLI](https://cli.github.com) to open a pull request that adds the workflow to your repository. If a setup pull request is already open or the workflow is already installed, the CLI gives you a link to it.
 
 Setup requires:
