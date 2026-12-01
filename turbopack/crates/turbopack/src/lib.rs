@@ -65,7 +65,9 @@ use turbopack_resolve::{
     resolve::resolve_options, resolve_options_context::ResolveOptionsContext,
     typescript::type_resolve,
 };
-use turbopack_static::{css::StaticUrlCssModule, ecma::StaticUrlJsModule};
+use turbopack_static::{
+    css::StaticUrlCssModule, ecma::StaticUrlJsModule, output_asset::StaticOutputAsset,
+};
 use turbopack_wasm::{module_asset::WebAssemblyModuleAsset, source::WebAssemblySource};
 
 use crate::{
@@ -1204,7 +1206,14 @@ impl AssetContext for ModuleAssetContext {
 #[turbo_tasks::function]
 pub async fn emit_asset(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
     let path = asset.path().owned().await?;
+    // A static asset's path includes the hash of its content, which is read separately from the
+    // content written here: after an edit, the two can disagree. Its write is only published.
+    let content_addressed =
+        ResolvedVc::try_downcast_type::<StaticOutputAsset>(asset.to_resolved().await?).is_some();
     match &*asset.content().await? {
+        AssetContent::File(file) if content_addressed => {
+            path.write(**file).as_side_effect().await?;
+        }
         // Read in this task, which derived the path, to bind the content to it.
         AssetContent::File(file) => {
             path.write_bound(**file).await?.as_side_effect().await?;
