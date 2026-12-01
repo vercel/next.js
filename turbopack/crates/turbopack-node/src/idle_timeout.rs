@@ -66,7 +66,7 @@ pub(crate) trait IdleQueue: Send + Sync + 'static {
     ) -> Option<ExpiredIdle<Self::Item>>;
 
     /// Notified (with [`Notify::notify_waiters`]) whenever something becomes idle, and when the
-    /// pool is closed.
+    /// pool is closed or dropped.
     fn idle_changed(&self) -> &Arc<Notify>;
 }
 

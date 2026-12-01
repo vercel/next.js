@@ -1,6 +1,5 @@
 use std::{cmp::Ordering, collections::BinaryHeap, pin::pin, sync::Arc};
 
-use anyhow::{Result, bail};
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
 
@@ -31,12 +30,10 @@ impl<T: Ord> Eq for Idle<T> {}
 
 /// A queue of idle items that hands out the greatest item first.
 ///
-/// The queue can be [closed](Self::close): this drops every queued item, and items pushed
-/// afterwards are dropped immediately instead of being queued.
+/// Dropping the queue drops its items, and wakes the idle reaper so that it ends.
 pub(super) struct HeapQueue<T> {
-    /// `None` once the queue is closed.
-    heap: Mutex<Option<BinaryHeap<Idle<T>>>>,
-    /// Notified when an item is pushed and when the queue is closed. Both [`Self::pop`] and the
+    heap: Mutex<BinaryHeap<Idle<T>>>,
+    /// Notified when an item is pushed and when the queue is dropped. Both [`Self::pop`] and the
     /// idle reaper (see [`IdleQueue::idle_changed`]) wait on it.
     idle_changed: Arc<Notify>,
 }
@@ -44,52 +41,40 @@ pub(super) struct HeapQueue<T> {
 impl<T: Ord> HeapQueue<T> {
     pub(super) fn new() -> Self {
         Self {
-            heap: Mutex::new(Some(BinaryHeap::new())),
+            heap: Mutex::new(BinaryHeap::new()),
             idle_changed: Arc::new(Notify::new()),
         }
     }
 
-    /// Queues `item`. If the queue is closed, `item` is dropped instead.
+    /// Queues `item`.
     pub(super) fn push(&self, item: T) {
-        {
-            let mut heap = self.heap.lock();
-            let Some(heap) = heap.as_mut() else {
-                return;
-            };
-            heap.push(Idle::now(item));
-        }
+        self.heap.lock().push(Idle::now(item));
         self.idle_changed.notify_waiters();
     }
 
-    /// Waits for an item and takes it out of the queue. Fails once the queue is closed.
+    /// Waits for an item and takes it out of the queue.
     ///
     /// Every waiting `pop` is woken when an item is pushed. One of them takes it, and the others
     /// wait again.
-    pub(super) async fn pop(&self) -> Result<T> {
+    pub(super) async fn pop(&self) -> T {
         loop {
             let mut notified = pin!(self.idle_changed.notified());
             // Register before checking the heap, so that a push between the check and the await
             // isn't missed.
             notified.as_mut().enable();
-            match self.heap.lock().as_mut() {
-                None => bail!("the idle queue was closed"),
-                Some(heap) => {
-                    if let Some(Idle { item, .. }) = heap.pop() {
-                        return Ok(item);
-                    }
-                }
+            if let Some(Idle { item, .. }) = self.heap.lock().pop() {
+                return item;
             }
             notified.await;
         }
     }
+}
 
-    /// Closes the queue: drops every queued item and makes [`Self::push`] drop the items it is
-    /// given from now on.
-    pub(super) fn close(&self) {
-        let items = self.heap.lock().take();
+impl<T> Drop for HeapQueue<T> {
+    fn drop(&mut self) {
+        // The idle reaper only holds a weak reference to the queue: wake it so that it notices the
+        // queue is gone and ends. The queued items are dropped with the heap.
         self.idle_changed.notify_waiters();
-        // Drop the items outside of the lock.
-        drop(items);
     }
 }
 
@@ -99,13 +84,12 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
     /// Keeps the greatest items, which [`Self::pop`] hands out first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
         let mut heap = self.heap.lock();
-        let heap = heap.as_mut()?;
         // `pop` takes items under the same lock, so every item in the heap is free to expire.
         let SplitIdle {
             expired,
             kept,
             next_expiry,
-        } = split_expired(std::mem::take(heap).into_sorted_vec(), options, now);
+        } = split_expired(std::mem::take(&mut *heap).into_sorted_vec(), options, now);
         heap.extend(kept);
         Some(ExpiredIdle {
             expired: expired.into_iter().map(|idle| idle.item).collect(),
@@ -122,9 +106,10 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use tokio::{task::JoinSet, time::timeout};
+    use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 
     use super::HeapQueue;
+    use crate::idle_timeout::{NodePoolOptions, spawn_idle_reaper};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -134,9 +119,9 @@ mod tests {
         queue.push(1);
         queue.push(3);
         queue.push(2);
-        assert_eq!(queue.pop().await.unwrap(), 3);
-        assert_eq!(queue.pop().await.unwrap(), 2);
-        assert_eq!(queue.pop().await.unwrap(), 1);
+        assert_eq!(queue.pop().await, 3);
+        assert_eq!(queue.pop().await, 2);
+        assert_eq!(queue.pop().await, 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -146,7 +131,7 @@ mod tests {
         let mut pops = JoinSet::new();
         for _ in 0..COUNT {
             let queue = queue.clone();
-            pops.spawn(async move { queue.pop().await.unwrap() });
+            pops.spawn(async move { queue.pop().await });
         }
         for item in 0..COUNT {
             queue.push(item);
@@ -158,17 +143,31 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn close_fails_waiting_pops() {
+    async fn dropping_the_queue_ends_the_idle_reaper() {
         let queue = Arc::new(HeapQueue::<u32>::new());
-        let pop = tokio::spawn({
-            let queue = queue.clone();
-            async move { queue.pop().await }
+        let options = NodePoolOptions {
+            idle_timeout: Duration::ZERO,
+            min_idle: 0,
+        };
+        // The reaper task owns `on_expired`, and with it `expired_tx`, until it ends.
+        let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
+        spawn_idle_reaper(&queue, options, move |expired| {
+            expired_tx.send(expired).unwrap();
         });
-        tokio::task::yield_now().await;
-        queue.close();
-        assert!(timeout(WAIT, pop).await.unwrap().unwrap().is_err());
-        // Items pushed after closing are dropped instead of being queued.
         queue.push(1);
-        assert!(queue.pop().await.is_err());
+        // Once the reaper has expired the item, nothing else can expire, so it waits without a
+        // deadline until it is notified.
+        assert_eq!(
+            timeout(WAIT, expired_rx.recv()).await.unwrap(),
+            Some(vec![1])
+        );
+
+        drop(queue);
+        assert_eq!(
+            timeout(WAIT, expired_rx.recv())
+                .await
+                .expect("the idle reaper is still running after the queue was dropped"),
+            None
+        );
     }
 }

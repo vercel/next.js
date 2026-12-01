@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Weak, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -59,7 +63,7 @@ async fn create_pool_with_queue(
             min_idle: 0,
         },
     );
-    let idle_processes = pool.idle_processes.downgrade();
+    let idle_processes = Arc::downgrade(&pool.idle_processes);
     Ok((pool.into_evaluate_pool(), idle_processes))
 }
 
@@ -317,9 +321,9 @@ async fn test_pool_drop_during_pre_warm() {
         pool.pre_warm();
         drop(pool);
 
-        // Pre-warming keeps the queue alive until the process has booted. It then pushes the
-        // process into the queue, which was closed when the pool was dropped, so the process is
-        // dropped (killing it) and nothing references the queue anymore.
+        // Dropping the pool drops its idle queue: pre-warming and the idle reaper only hold weak
+        // references to it. The pre-warmed process is killed once it has booted, because it can't
+        // be returned to the queue anymore.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while idle_processes.strong_count() > 0 {
             assert!(

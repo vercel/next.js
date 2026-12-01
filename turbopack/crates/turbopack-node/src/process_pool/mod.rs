@@ -2,10 +2,9 @@ use std::{
     collections::VecDeque,
     future::Future,
     mem::take,
-    ops::Deref,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -577,53 +576,22 @@ impl NodeJsPoolProcess {
 }
 
 /// A pool's queue of idle processes.
-#[derive(Clone)]
-struct IdleProcessQueue(Arc<HeapQueue<NodeJsPoolProcess>>);
-
-impl IdleProcessQueue {
-    fn new() -> Self {
-        Self(Arc::new(HeapQueue::new()))
-    }
-
-    fn arc(&self) -> &Arc<HeapQueue<NodeJsPoolProcess>> {
-        &self.0
-    }
-
-    /// A reference that doesn't keep the queue alive.
-    #[cfg(test)]
-    fn downgrade(&self) -> std::sync::Weak<HeapQueue<NodeJsPoolProcess>> {
-        Arc::downgrade(&self.0)
-    }
-}
-
-impl Deref for IdleProcessQueue {
-    type Target = HeapQueue<NodeJsPoolProcess>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// Owns a pool's idle process queue, and closes it when the pool is dropped. Derefs to the queue.
 ///
-/// The pool is owned by its `EvaluatePool` cell. When the cell is dropped (e.g. replaced after an
-/// invalidation, evicted, or dropped when turbo-tasks shuts down), this closes the queue: its idle
-/// processes are killed, and processes that in-flight operations or pre-warming return to it later
-/// are killed instead of being kept.
-struct IdleProcessQueueHandle(IdleProcessQueue);
+/// Only the pool holds it strongly. Operations, pre-warming and the idle reaper hold a
+/// [`WeakIdleProcessQueue`], so the queue is dropped together with the pool. The pool is owned by
+/// its `EvaluatePool` cell: when the cell is dropped (e.g. replaced after an invalidation, evicted,
+/// or dropped when turbo-tasks shuts down), the idle processes are killed, and processes that
+/// in-flight operations or pre-warming return later are killed instead of being kept.
+type IdleProcessQueue = Arc<HeapQueue<NodeJsPoolProcess>>;
 
-impl Deref for IdleProcessQueueHandle {
-    type Target = IdleProcessQueue;
+/// A reference to a pool's [`IdleProcessQueue`] that doesn't keep it alive.
+type WeakIdleProcessQueue = Weak<HeapQueue<NodeJsPoolProcess>>;
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for IdleProcessQueueHandle {
-    fn drop(&mut self) {
-        // Dropping the idle processes kills them.
-        self.0.close();
+/// Returns `process` to its pool's idle queue. Once the pool is dropped, `process` is dropped
+/// instead, which kills it.
+fn return_idle_process(idle_processes: &WeakIdleProcessQueue, process: NodeJsPoolProcess) {
+    if let Some(idle_processes) = idle_processes.upgrade() {
+        idle_processes.push(process);
     }
 }
 
@@ -683,9 +651,10 @@ struct ChildProcessPool {
     assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
     assets_root: FileSystemPath,
     project_dir: FileSystemPath,
-    /// This pool's idle processes, closed when the pool is dropped.
+    /// This pool's idle processes, dropped with the pool. Never clone it: other owners would keep
+    /// idle processes alive after the pool is dropped. Hand out [`Arc::downgrade`]s instead.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    idle_processes: IdleProcessQueueHandle,
+    idle_processes: IdleProcessQueue,
     /// Semaphore to limit the number of concurrent operations in general
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
@@ -743,9 +712,9 @@ impl ChildProcessPool {
         debug: bool,
         pool_options: NodePoolOptions,
     ) -> Self {
-        let idle_processes = IdleProcessQueueHandle(IdleProcessQueue::new());
+        let idle_processes: IdleProcessQueue = Arc::new(HeapQueue::new());
         let stats: Arc<Mutex<NodeJsPoolStats>> = Default::default();
-        spawn_idle_reaper(idle_processes.arc(), pool_options, {
+        spawn_idle_reaper(&idle_processes, pool_options, {
             let stats = stats.clone();
             move |expired: Vec<NodeJsPoolProcess>| {
                 {
@@ -844,7 +813,7 @@ impl EvaluateOperation for ChildProcessPool {
             ChildProcessOperation {
                 process: Some(process),
                 permits,
-                idle_processes: IdleProcessQueue::clone(&self.idle_processes),
+                idle_processes: Arc::downgrade(&self.idle_processes),
                 start: Instant::now(),
                 stats: self.stats.clone(),
                 allow_process_reuse: true,
@@ -867,7 +836,7 @@ impl EvaluateOperation for ChildProcessPool {
     fn pre_warm(&self) {
         let args = self.process_args();
         let bootup_semaphore = self.bootup_semaphore.clone();
-        let idle_processes = IdleProcessQueue::clone(&self.idle_processes);
+        let idle_processes = Arc::downgrade(&self.idle_processes);
         let stats = self.stats.clone();
 
         tokio::spawn(async move {
@@ -885,9 +854,8 @@ impl EvaluateOperation for ChildProcessPool {
                         s.finished_booting_worker();
                     }
                     drop(bootup_permit);
-                    // If the pool was dropped in the meantime, the queue is closed and this kills
-                    // the process.
-                    idle_processes.push(process);
+                    // If the pool was dropped in the meantime, this kills the process.
+                    return_idle_process(&idle_processes, process);
                 }
                 Err(_e) => {
                     let mut s = stats.lock();
@@ -915,9 +883,8 @@ impl ChildProcessPool {
         };
 
         select! {
-            idle_process_result = self.idle_processes.pop() => {
-                let process = idle_process_result.context("acquiring idle process permit")?;
-                Ok((process, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
+            idle_process = self.idle_processes.pop() => {
+                Ok((idle_process, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
             },
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
@@ -965,7 +932,7 @@ struct ChildProcessOperation {
     // This is used for drop
     #[allow(dead_code)]
     permits: AcquiredPermits,
-    idle_processes: IdleProcessQueue,
+    idle_processes: WeakIdleProcessQueue,
     start: Instant,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     allow_process_reuse: bool,
@@ -1060,9 +1027,8 @@ impl Drop for ChildProcessOperation {
             }
             if self.allow_process_reuse {
                 process.cpu_time_invested += elapsed;
-                // If the pool was dropped in the meantime, the queue is closed and this kills the
-                // process.
-                self.idle_processes.push(process);
+                // If the pool was dropped in the meantime, this kills the process.
+                return_idle_process(&self.idle_processes, process);
             }
         }
     }
