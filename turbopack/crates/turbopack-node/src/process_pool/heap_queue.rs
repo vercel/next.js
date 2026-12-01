@@ -71,20 +71,22 @@ impl<T: Ord> HeapQueue<T> {
         self.semaphore.add_permits(1);
     }
 
-    pub(super) fn reduce_to_zero(&self) {
+    /// Removes all items and returns how many were removed.
+    pub(super) fn reduce_to_zero(&self) -> usize {
         // Drain the semaphore permits
         let n = self.semaphore.forget_permits(usize::MAX);
         if n == 0 {
-            return;
+            return 0;
         }
         let mut heap = self.heap.lock();
         let Some(heap) = heap.as_mut() else {
-            return;
+            return 0;
         };
         // We must only pop n items even if there are more since we only have n permits
         for _ in 0..n {
             heap.pop();
         }
+        n
     }
 
     /// Closes the queue: drops every queued item and makes [`Self::push`] drop the items it is

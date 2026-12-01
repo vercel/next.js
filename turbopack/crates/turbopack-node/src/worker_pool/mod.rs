@@ -225,6 +225,10 @@ impl EvaluateOperation for WorkerThreadPool {
                 panic!("Node.js operation task id overflow")
             }
 
+            // Read before acquiring, so that a worker that is spawned or popped concurrently to
+            // `kill_all_workers` is not reused. After a kill, the idle workers only contain
+            // workers returned for the new generation.
+            let generation = self.state.generation();
             let (worker_id, permits) = self.acquire_worker().await?;
 
             let state = Arc::clone(&self.state);
@@ -238,9 +242,9 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_id,
                 state: state.clone(),
                 on_drop: Some(Box::new(move |worker_id| {
-                    // If the pool was dropped in the meantime, the worker is terminated instead of
-                    // being kept idle.
-                    if let Some(worker_id) = state.return_worker(worker_id) {
+                    // If the pool killed all workers during this operation, or was dropped in the
+                    // meantime, the worker is terminated instead of being kept idle.
+                    if let Some(worker_id) = state.return_worker(worker_id, generation) {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
                 })),
@@ -260,5 +264,12 @@ impl EvaluateOperation for WorkerThreadPool {
 
     fn pre_warm(&self) {
         // TODO: This is a no-op for worker_pool right now, only process_pool implements it
+    }
+
+    fn kill_all_workers(&self) {
+        // Workers that are currently in use are terminated when their operation finishes.
+        for worker_id in self.state.kill_all_workers() {
+            let _ = terminate_worker(self.worker_options.clone(), worker_id);
+        }
     }
 }

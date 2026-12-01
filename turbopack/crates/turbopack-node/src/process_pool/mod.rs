@@ -735,6 +735,11 @@ struct ChildProcessPool {
     debug: bool,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     stats: Arc<Mutex<NodeJsPoolStats>>,
+    /// Incremented by [`EvaluateOperation::kill_all_workers`]. Processes acquired or spawned for
+    /// an older generation are not returned to the idle queue. The lock is held while comparing
+    /// the generation and returning a process, so that a concurrent kill can't miss it.
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
+    generation: Arc<Mutex<u64>>,
 }
 
 impl ChildProcessPool {
@@ -787,6 +792,7 @@ impl ChildProcessPool {
             shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
             debug,
             stats: Default::default(),
+            generation: Default::default(),
         }
     }
 
@@ -860,6 +866,10 @@ impl EvaluateOperation for ChildProcessPool {
 
         let operation = {
             let _guard = duration_span!("Node.js operation", blocking = true);
+            // Read before acquiring, so that a process that is spawned or popped concurrently to
+            // `kill_all_workers` is not reused. After a kill, the idle queue only contains
+            // processes returned for the new generation.
+            let generation = *self.generation.lock();
             let (process, permits) = self.acquire_process().await?;
             ChildProcessOperation {
                 process: Some(process),
@@ -868,6 +878,8 @@ impl EvaluateOperation for ChildProcessPool {
                 start: Instant::now(),
                 stats: self.stats.clone(),
                 allow_process_reuse: true,
+                generation,
+                pool_generation: self.generation.clone(),
             }
         };
 
@@ -889,6 +901,8 @@ impl EvaluateOperation for ChildProcessPool {
         let bootup_semaphore = self.bootup_semaphore.clone();
         let idle_processes = IdleProcessQueue::clone(&self.idle_processes);
         let stats = self.stats.clone();
+        let pool_generation = self.generation.clone();
+        let generation = *pool_generation.lock();
 
         tokio::spawn(async move {
             let Ok(bootup_permit) = bootup_semaphore.clone().acquire_owned().await else {
@@ -905,9 +919,17 @@ impl EvaluateOperation for ChildProcessPool {
                         s.finished_booting_worker();
                     }
                     drop(bootup_permit);
-                    // If the pool was dropped in the meantime, the queue is closed and this kills
-                    // the process.
-                    idle_processes.push(process);
+                    let current_generation = pool_generation.lock();
+                    if *current_generation == generation {
+                        // If the pool was dropped in the meantime, the queue is closed and this
+                        // kills the process.
+                        idle_processes.push(process);
+                    } else {
+                        drop(current_generation);
+                        // The pool killed all workers while this one was booting. Dropping the
+                        // process kills it.
+                        stats.lock().remove_worker();
+                    }
                 }
                 Err(_e) => {
                     let mut s = stats.lock();
@@ -916,6 +938,20 @@ impl EvaluateOperation for ChildProcessPool {
                 }
             }
         });
+    }
+
+    fn kill_all_workers(&self) {
+        // Processes that are currently in use are killed when their operation finishes.
+        let killed = {
+            let mut generation = self.generation.lock();
+            *generation += 1;
+            // Dropping the processes kills them.
+            self.idle_processes.reduce_to_zero()
+        };
+        let mut stats = self.stats.lock();
+        for _ in 0..killed {
+            stats.remove_worker();
+        }
     }
 }
 
@@ -1001,6 +1037,9 @@ struct ChildProcessOperation {
     start: Instant,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     allow_process_reuse: bool,
+    /// The pool generation when this operation was started.
+    generation: u64,
+    pool_generation: Arc<Mutex<u64>>,
 }
 
 #[async_trait::async_trait]
@@ -1091,10 +1130,18 @@ impl Drop for ChildProcessOperation {
                 }
             }
             if self.allow_process_reuse {
-                process.cpu_time_invested += elapsed;
-                // If the pool was dropped in the meantime, the queue is closed and this kills the
-                // process.
-                self.idle_processes.push(process);
+                let current_generation = self.pool_generation.lock();
+                if *current_generation == self.generation {
+                    process.cpu_time_invested += elapsed;
+                    // If the pool was dropped in the meantime, the queue is closed and this kills
+                    // the process.
+                    self.idle_processes.push(process);
+                } else {
+                    drop(current_generation);
+                    // The pool killed all workers during this operation. Dropping the process
+                    // kills it.
+                    self.stats.lock().remove_worker();
+                }
             }
         }
     }

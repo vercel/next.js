@@ -23,8 +23,13 @@ pub(crate) struct PoolState {
     pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
     /// Operations waiting for a worker to become idle.
     ///
-    /// Lock order: `waiters` before `idle_workers`.
+    /// Lock order: `generation` before `waiters` before `idle_workers`.
     waiters: Mutex<Vec<oneshot::Sender<u32>>>,
+    /// Incremented by [`Self::kill_all_workers`]. Workers acquired or spawned for an older
+    /// generation are terminated instead of being returned to the idle workers. The lock is held
+    /// while comparing the generation and returning a worker, so that a concurrent kill can't miss
+    /// it.
+    generation: Mutex<u64>,
 }
 
 impl Default for PoolState {
@@ -59,11 +64,25 @@ impl PoolState {
         None
     }
 
+    /// The current generation, see [`Self::kill_all_workers`].
+    pub(crate) fn generation(&self) -> u64 {
+        *self.generation.lock()
+    }
+
     /// Hands a worker that finished an operation to a waiting operation, or makes it idle.
+    /// `generation` is the [generation](Self::generation) read when the operation started.
     ///
-    /// Returns the worker id back if the pool is closed: the caller must terminate the worker.
+    /// Returns the worker id back if the pool killed all workers since then, or if the pool is
+    /// closed: the caller must terminate the worker.
     #[must_use]
-    pub(crate) fn return_worker(&self, worker_id: u32) -> Option<u32> {
+    pub(crate) fn return_worker(&self, worker_id: u32, generation: u64) -> Option<u32> {
+        let current_generation = self.generation.lock();
+        if *current_generation != generation {
+            drop(current_generation);
+            self.stats.lock().remove_worker();
+            return Some(worker_id);
+        }
+        // Keep holding the generation lock while returning the worker.
         let mut waiters = self.waiters.lock();
         while let Some(waiter) = waiters.pop() {
             // Fails if the waiting operation was canceled; try the next one then.
@@ -78,8 +97,30 @@ impl PoolState {
         }
         drop(idle_workers);
         drop(waiters);
+        drop(current_generation);
         self.stats.lock().remove_worker();
         Some(worker_id)
+    }
+
+    /// Increments the generation and removes all idle workers, and returns the removed ones: the
+    /// caller must terminate them. Workers that are currently in use are handed back for
+    /// termination by [`Self::return_worker`] when their operation finishes.
+    #[must_use]
+    pub(crate) fn kill_all_workers(&self) -> Vec<u32> {
+        let workers = {
+            let mut generation = self.generation.lock();
+            *generation += 1;
+            self.idle_workers
+                .lock()
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+        };
+        let mut stats = self.stats.lock();
+        for _ in &workers {
+            stats.remove_worker();
+        }
+        workers
     }
 
     /// Removes idle workers so that at most `max_idle` remain, and returns the removed ones: the
@@ -277,8 +318,8 @@ mod tests {
         let state = Arc::clone(&registration);
         assert!(registry.contains(&state));
 
-        assert_eq!(state.return_worker(10), None);
-        assert_eq!(state.return_worker(11), None);
+        assert_eq!(state.return_worker(10, 0), None);
+        assert_eq!(state.return_worker(11, 0), None);
         assert_eq!(terminated(1), Vec::<u32>::new());
 
         drop(registration);
@@ -295,7 +336,7 @@ mod tests {
 
         drop(registration);
         // An operation that was still running when the pool was dropped returns its worker.
-        assert_eq!(state.return_worker(20), Some(20));
+        assert_eq!(state.return_worker(20, 0), Some(20));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
         assert_eq!(state.pop_idle(), None);
     }
@@ -312,7 +353,7 @@ mod tests {
         assert_eq!(state.pop_idle_or_wait(canceled_tx), None);
         drop(canceled_rx);
 
-        assert_eq!(state.return_worker(30), None);
+        assert_eq!(state.return_worker(30, 0), None);
         assert_eq!(rx.try_recv(), Ok(30));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
     }
@@ -324,8 +365,8 @@ mod tests {
         let registration_b = registry.register(5, record_termination);
         let state_a = Arc::clone(&registration_a);
         let state_b = Arc::clone(&registration_b);
-        assert_eq!(state_a.return_worker(40), None);
-        assert_eq!(state_b.return_worker(50), None);
+        assert_eq!(state_a.return_worker(40, 0), None);
+        assert_eq!(state_b.return_worker(50, 0), None);
 
         drop(registration_a);
         assert!(!registry.contains(&state_a));
@@ -341,9 +382,9 @@ mod tests {
         let registration_a = registry.register(6, record_termination);
         let registration_b = registry.register(7, record_termination);
         for worker_id in [60, 61, 62] {
-            assert_eq!(registration_a.return_worker(worker_id), None);
+            assert_eq!(registration_a.return_worker(worker_id, 0), None);
         }
-        assert_eq!(registration_b.return_worker(70), None);
+        assert_eq!(registration_b.return_worker(70, 0), None);
 
         let mut removed = registry.reduce_to(1);
         removed.sort_unstable();
@@ -354,5 +395,26 @@ mod tests {
         let mut removed = registry.reduce_to(0);
         removed.sort_unstable();
         assert_eq!(removed, vec![(6, 60), (7, 70)]);
+    }
+
+    #[test]
+    fn kill_all_workers_retires_idle_and_in_use_workers() {
+        let registry = leak_registry();
+        let registration = registry.register(8, record_termination);
+        let state: &Arc<PoolState> = &registration;
+        let old_generation = state.generation();
+        assert_eq!(state.return_worker(80, old_generation), None);
+
+        // The idle worker is handed back for termination.
+        assert_eq!(state.kill_all_workers(), vec![80]);
+        assert_eq!(state.idle_workers(), Vec::<u32>::new());
+
+        // A worker of an operation that started before the kill is handed back for termination.
+        assert_eq!(state.return_worker(81, old_generation), Some(81));
+        assert_eq!(state.idle_workers(), Vec::<u32>::new());
+
+        // A worker of an operation that started after the kill is kept.
+        assert_eq!(state.return_worker(82, state.generation()), None);
+        assert_eq!(state.idle_workers(), vec![82]);
     }
 }
