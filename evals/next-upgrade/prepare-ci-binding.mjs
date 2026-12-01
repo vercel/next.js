@@ -52,14 +52,38 @@ if (published.status === 404) {
   const previewSha = /-preview-([a-f0-9]{7,40})-\d{8}$/.exec(
     manifest.version
   )?.[1]
-  if (
-    manifest.name !== name ||
-    !previewSha ||
-    !commitSha.startsWith(previewSha)
-  ) {
+  if (manifest.name !== name || !previewSha) {
     throw new Error(
       `Expected ${name} built for ${commitSha}, got ${manifest.name}@${manifest.version}`
     )
+  }
+  if (!commitSha.startsWith(previewSha)) {
+    // PR previews are keyed by the head SHA but can be built from GitHub's
+    // test merge. Only use that build when the entire source tree matches.
+    const merge = JSON.parse(
+      execFileSync(
+        'gh',
+        [
+          'api',
+          `repos/${process.env.GITHUB_REPOSITORY}/commits/${previewSha}`,
+          '--jq',
+          '{tree: .commit.tree.sha, parents: [.parents[].sha]}',
+        ],
+        { encoding: 'utf8' }
+      )
+    )
+    const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], {
+      encoding: 'utf8',
+    }).trim()
+    if (
+      merge.parents.length !== 2 ||
+      merge.parents[1] !== commitSha ||
+      merge.tree !== tree
+    ) {
+      throw new Error(
+        `Compiler preview ${previewSha} does not match the source of ${commitSha}; sync the PR with its base before retrying.`
+      )
+    }
   }
   appendFileSync(
     process.env.GITHUB_ENV,
