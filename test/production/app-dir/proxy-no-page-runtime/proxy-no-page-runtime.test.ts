@@ -81,11 +81,20 @@ describe('proxy-no-page-runtime', () => {
       findRequiredServerFiles(Object.keys(proxy.assetsHashes ?? {}))
     ).toBeOneOf([[], ['.next/package.json']])
 
-    // Route handlers still get them.
+    // Route handlers still get them, except the global prerender manifest:
+    // each route loads its own per-route prerender manifest instead.
     for (const output of outputs.appPages) {
-      expect(findRequiredServerFiles(Object.keys(output.assets))).toContain(
+      const assets = Object.keys(output.assets).map(normalize)
+      const routeRequiredServerFiles = findRequiredServerFiles(assets)
+      expect(routeRequiredServerFiles).toContain('.next/routes-manifest.json')
+      expect(routeRequiredServerFiles).not.toContain(
         '.next/prerender-manifest.json'
       )
+      expect(
+        assets.some((file) =>
+          /\.next\/server\/app\/(.+\/)?prerender-manifest\.json$/.test(file)
+        )
+      ).toBe(true)
     }
   })
 })
