@@ -23,6 +23,7 @@ const MERGED_RESPONSE_HEADERS = new Set([
  * Vercel's routing sets it for the Next.js server in minimal mode.
  */
 export const NATIVE_ROUTE_HEADER = 'x-matched-path'
+const NATIVE_ROUTE_PATH_HEADER = 'x-nextjs-go-route-path'
 
 /**
  * The x-matched-path value that selects a route ID: its UTF-8 bytes, not
@@ -40,7 +41,8 @@ export function proxyNativeRequest(
   res: ServerResponse,
   url: string,
   target: { port: number; agent: Agent; token: string },
-  route: string
+  route: string,
+  routePath: string
 ): Promise<void> {
   const { headers, hasBody } = prepareNativeRequestHeaders(
     req,
@@ -54,6 +56,7 @@ export function proxyNativeRequest(
   }
   headers['x-next-internal-go-token'] = target.token
   headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
+  headers[NATIVE_ROUTE_PATH_HEADER] = nativeRouteHeaderValue(routePath)
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
       hostname: '127.0.0.1',

@@ -16,6 +16,8 @@ import (
 // the platform, or Next.js under next start, sends in x-matched-path after
 // routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
+const nextGoAcceptsAdapterRoutePath = __NEXT_GO_ADAPTER_ROUTE_PATH__
+const nextGoRoutePathHeader = "X-Nextjs-Go-Route-Path"
 
 type nextGoParamsKey struct{}
 
@@ -91,20 +93,28 @@ func nextGoMatchParams(path string) (map[string][]string, bool, error) {
 // NextInternalGoHandler is called by the entrypoint that Next.js generates. It is
 // not part of the route API.
 func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
-	// The adapter already selected the handler. Like route.ts, a static Go route
-	// can handle a rewrite even if the adapter forwards the original pathname.
-	// Dynamic handlers still need the destination pathname to resolve params.
+	// Static adapter outputs already have a selected handler and no params.
 	requiresPathMatch := fromNextServer || slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
 		return strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]")
 	})
-	return nextGoHandler(requiresPathMatch)
+	return nextGoHandler(requiresPathMatch, fromNextServer || nextGoAcceptsAdapterRoutePath)
 }
 
-func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
+func nextGoHandler(requiresPathMatch, acceptsRoutePath bool) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
 		if requiresPathMatch {
-			params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
+			pathname := r.URL.EscapedPath()
+			if acceptsRoutePath {
+				if values := r.Header.Values(nextGoRoutePathHeader); len(values) != 0 {
+					if len(values) != 1 || !strings.HasPrefix(values[0], "/") || strings.ContainsAny(values[0], "?#") {
+						http.Error(w, "Invalid route parameters", http.StatusBadRequest)
+						return
+					}
+					pathname = values[0]
+				}
+			}
+			params, matched, err := nextGoMatchParams(pathname)
 			if err != nil {
 				http.Error(w, "Invalid route parameters", http.StatusBadRequest)
 				return
@@ -121,6 +131,7 @@ func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 		// Handlers do not see the private transport and routing metadata.
 		r.Header.Del("x-next-internal-go-token")
 		r.Header.Del("x-matched-path")
+		r.Header.Del(nextGoRoutePathHeader)
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				fmt.Fprintln(os.Stderr, "native route panic:", recovered)

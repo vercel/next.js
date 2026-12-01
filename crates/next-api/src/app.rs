@@ -46,6 +46,7 @@ use turbo_tasks::{
     Completion, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
     ValueToString, Vc, fxindexset,
 };
+use turbo_tasks_env::ProcessEnv;
 use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{
@@ -1935,7 +1936,7 @@ async fn analyze_go_package(
     };
 
     let (route_id, handler, dispatch) =
-        generate_go_package_sources(project.next_config(), kind, &analysis).await?;
+        generate_go_package_sources(*project, kind, &analysis).await?;
     Ok(GoPackageAnalysis::Ready(GoPackage {
         sources,
         directory,
@@ -1974,7 +1975,7 @@ async fn go_package_failure(
 }
 
 async fn generate_go_package_sources(
-    next_config: Vc<NextConfig>,
+    project: Vc<Project>,
     kind: &GoEndpointKind,
     analysis: &GoDeclarations,
 ) -> Result<(String, String, String)> {
@@ -1996,16 +1997,32 @@ async fn generate_go_package_sources(
     let dispatch = include_str!("templates/go_route_dispatch.go")
         .replace("__NEXT_GO_PACKAGE__", package)
         .replace("\t// __NEXT_GO_ROUTE_METHODS__", &declarations);
+    let next_config = project.next_config();
     let base_path = next_config.base_path().await?;
     let base_path = base_path.as_deref().unwrap_or("");
     let (route_id, handler) = match kind {
         GoEndpointKind::Route { page } => {
             let id = AppPath::from(page.clone()).to_string();
             let pattern = format!("{base_path}{id}");
-            let handler = include_str!("templates/go_route_handler.go").replace(
-                "\"__NEXT_GO_ROUTE_PATTERN__\"",
-                &serde_json::to_string(&pattern)?,
-            );
+            let accepts_adapter_route_path = project
+                .env()
+                .read(rcstr!("NEXT_PRIVATE_GO_ROUTE_PATH_HEADER"))
+                .await?
+                .as_deref()
+                == Some("1");
+            let handler = include_str!("templates/go_route_handler.go")
+                .replace(
+                    "\"__NEXT_GO_ROUTE_PATTERN__\"",
+                    &serde_json::to_string(&pattern)?,
+                )
+                .replace(
+                    "__NEXT_GO_ADAPTER_ROUTE_PATH__",
+                    if accepts_adapter_route_path {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                );
             (id, handler)
         }
         GoEndpointKind::Proxy => (

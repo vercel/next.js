@@ -371,7 +371,8 @@ export class NativeRouteManager {
     entry: string,
     req: IncomingMessage,
     res: ServerResponse,
-    url: string
+    url: string,
+    routePath: string
   ): Promise<void> {
     const { worker, route } = await this.getWorker(page, entry)
     // Production builds compile every route.go into one executable. Its worker
@@ -384,7 +385,7 @@ export class NativeRouteManager {
     if (req.aborted || res.destroyed) return
     worker.active++
     try {
-      await proxyNativeRequest(req, res, url, worker, route)
+      await proxyNativeRequest(req, res, url, worker, route, routePath)
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)

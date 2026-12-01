@@ -94,7 +94,7 @@ Use `r` to read the incoming request:
 | `r.Body`                 | Read the streamed request body.                                           |
 | `r.Context().Done()`     | Observe cancellation when the client disconnects.                         |
 
-In development and self-hosted deployments, Next.js selects the handler after routing, rewrites, and [`proxy.ts`](/docs/app/api-reference/file-conventions/proxy) processing. The handler receives the final destination URL, including its query and any `basePath`. For example, `/alias?sort=asc` rewritten to `/users/123` reaches Go as `/users/123?sort=asc`. `r.URL`, `r.RequestURI`, and dynamic parameters reflect that destination.
+Next.js selects the handler after routing, rewrites, and [`proxy.ts`](/docs/app/api-reference/file-conventions/proxy) processing. As with `route.ts`, the request URL retains its original pathname, while route parameters come from the destination. For example, if `/alias?sort=asc` rewrites to `/users/123`, `r.RequestURI` is `/alias?sort=asc` and `r.PathValue("id")` returns `"123"`. Adapter deployments require an adapter that supports [forwarding route metadata](/docs/app/api-reference/adapters/invoking-entrypoints#go-runtime-runtime-go) to preserve the original pathname.
 
 ### `ParamValues`
 
