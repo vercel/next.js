@@ -1,6 +1,6 @@
 import { createRequestTracker } from '../lib/e2e-utils/request-tracker'
 
-type Listener = (arg: any) => void
+type Listener = (arg: any) => unknown
 
 // The tracker only uses `on`/`off` of the browser, so a minimal fake is enough.
 type TrackerBrowser = Parameters<typeof createRequestTracker>[0]
@@ -17,8 +17,9 @@ function createFakeBrowser() {
     off(event: 'request' | 'response', cb: Listener) {
       listeners[event].delete(cb)
     },
-    emit(event: 'request' | 'response', arg: unknown) {
-      listeners[event].forEach((cb) => cb(arg))
+    // Resolves once every listener, including async ones, has finished.
+    async emit(event: 'request' | 'response', arg: unknown) {
+      await Promise.all([...listeners[event]].map((cb) => cb(arg)))
     },
     get listenerCount() {
       return listeners.request.size + listeners.response.size
@@ -30,6 +31,13 @@ const fakeRequest = {
   url: () => 'https://example.com/form',
   method: () => 'POST',
   headers: () => ({}),
+}
+
+// Node reports an unhandled rejection after the microtask queue has drained,
+// before the next macrotask runs. Waiting for one `setImmediate` turn lets any
+// rejection from the tracker's internal promise chain surface.
+function nextEventLoopTurn() {
+  return new Promise((resolve) => setImmediate(resolve))
 }
 
 describe('createRequestTracker', () => {
@@ -56,7 +64,7 @@ describe('createRequestTracker', () => {
     await expect(
       tracker.captureResponse(
         async () => {
-          browser.emit('request', fakeRequest)
+          await browser.emit('request', fakeRequest)
         },
         { request: { pathname: '/form', method: 'POST' }, timeoutMs: 20 }
       )
@@ -64,8 +72,7 @@ describe('createRequestTracker', () => {
       'Did not intercept a response within 20ms of the action callback finishing'
     )
 
-    // Let any rejection from the tracker's internal promise chain surface.
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await nextEventLoopTurn()
 
     expect(unhandled).toEqual([])
     expect(browser.listenerCount).toBe(0)
@@ -78,14 +85,14 @@ describe('createRequestTracker', () => {
 
     const [result, response] = await tracker.captureResponse(
       async () => {
-        browser.emit('request', fakeRequest)
-        // Request matching is async, so let it finish before the response.
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        browser.emit('response', fakeResponse)
+        await browser.emit('request', fakeRequest)
+        await browser.emit('response', fakeResponse)
         return 'done'
       },
       { request: { pathname: '/form', method: 'POST' }, timeoutMs: 1000 }
     )
+
+    await nextEventLoopTurn()
 
     expect(result).toBe('done')
     expect(response).toBe(fakeResponse)
