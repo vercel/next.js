@@ -101,7 +101,7 @@ describe('html to markdown', () => {
     const md = renderActionsMarkdown(actions, '/about.md')
     expect(md).toContain("curl -X POST '/about'")
     expect(md).toContain('$ACTION_ID_abc123def')
-    expect(md).not.toContain('javascript:')
+    expect(md).not.toMatch(/javascript:/i)
     expect(md).not.toContain('POST /about.md')
   })
 })

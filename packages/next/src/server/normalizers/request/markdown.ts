@@ -4,7 +4,7 @@ import type { NegotiatedType } from '../../lib/markdown-for-agents/accept'
 
 export type MarkdownSuffixMatch = {
   pathname: string
-  representation: NegotiatedType
+  representation: Exclude<NegotiatedType, 'html'>
 }
 
 /**

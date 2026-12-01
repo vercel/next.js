@@ -95,9 +95,10 @@ export function negotiateRepresentation(
 
   if (best) return best.type
 
-  // Client sent Accept but every available type is q=0 or unmatched.
+  // Client sent Accept but every available type is q=0 or unmatched. An
+  // explicit `type;q=0` still counts as listing that type.
   const listedNonWildcard = entries.some(
-    (e) => e.type !== '*/*' && !e.type.endsWith('/*') && e.q > 0
+    (e) => e.type !== '*/*' && !e.type.endsWith('/*')
   )
   if (listedNonWildcard) return null
   return available.includes('html') ? 'html' : (available[0] ?? null)
