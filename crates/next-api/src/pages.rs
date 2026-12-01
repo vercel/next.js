@@ -323,6 +323,7 @@ impl PagesProject {
         let is_export = *self.project().next_config().output().await? == Some(OutputType::Export);
         Ok(next_core::pages_structure::development_discovery(
             self.pages_structure(),
+            self.project().project_path().owned().await?,
             is_export,
         ))
     }

@@ -170,13 +170,14 @@ export function createTurbopackDevRouteSnapshot(
   // Compilation may use built-in fallback endpoints. Presence queries must
   // report authored specials only, rather than these always-present defaults.
   for (const page of BLOCKED_PAGES) {
-    pageIdentitiesByPage.set(page, {
+    const identity: RouteIdentity = {
       kind: RouteKind.PAGES,
       pathname: page,
       page,
       bundlePath: path.posix.join('pages', page),
-    })
-    identitiesByPathname.set(page, pageIdentitiesByPage.get(page)!)
+    }
+    pageIdentitiesByPage.set(page, identity)
+    identitiesByPathname.set(page, identity)
   }
   for (const page of entrypoints.development?.authoredPagesSpecialRoutes ??
     []) {

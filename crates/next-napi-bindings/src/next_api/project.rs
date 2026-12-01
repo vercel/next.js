@@ -1294,15 +1294,14 @@ impl NapiInstrumentation {
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Default)]
 pub struct NapiEntrypoints {
-    pub routes: Option<Vec<NapiRoute>>,
+    pub routes: Vec<NapiRoute>,
     pub development: Option<NapiDevelopmentDiscovery>,
     pub middleware: Option<NapiMiddleware>,
     pub instrumentation: Option<NapiInstrumentation>,
-    pub pages_document_endpoint: Option<External<ExternalEndpoint>>,
-    pub pages_app_endpoint: Option<External<ExternalEndpoint>>,
-    pub pages_error_endpoint: Option<External<ExternalEndpoint>>,
+    pub pages_document_endpoint: External<ExternalEndpoint>,
+    pub pages_app_endpoint: External<ExternalEndpoint>,
+    pub pages_error_endpoint: External<ExternalEndpoint>,
 }
 
 impl NapiEntrypoints {
@@ -1344,13 +1343,13 @@ impl NapiEntrypoints {
             entrypoints.pages_error_endpoint,
         )));
         Ok(NapiEntrypoints {
-            routes: Some(routes),
+            routes,
             development,
             middleware,
             instrumentation,
-            pages_document_endpoint: Some(pages_document_endpoint),
-            pages_app_endpoint: Some(pages_app_endpoint),
-            pages_error_endpoint: Some(pages_error_endpoint),
+            pages_document_endpoint,
+            pages_app_endpoint,
+            pages_error_endpoint,
         })
     }
 }

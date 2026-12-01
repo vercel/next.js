@@ -1,5 +1,4 @@
 import path from 'path'
-import qs from 'querystring'
 import Watchpack from 'next/dist/compiled/watchpack'
 import type {
   AuthoredLayout,
@@ -9,7 +8,6 @@ import type {
 import { createDefineEnv } from '../../../build/swc'
 import { createClientRouterFilter } from '../../../lib/create-client-router-filter'
 import { normalizeAppPath } from '../../../shared/lib/router/utils/app-paths'
-import { generateInterceptionRoutesRewrites } from '../../../lib/generate-interception-routes-rewrites'
 import {
   getPossibleInstrumentationHookFilenames,
   getPossibleMiddlewareFilenames,
@@ -17,7 +15,7 @@ import {
 import * as Log from '../../../build/output/log'
 import type { RouteInfo } from '../../../build/file-classifier'
 import type { NextJsHotReloaderInterface } from '../../dev/hot-reloader-types'
-import { buildCustomRoute } from './filesystem'
+import { getExportPathMapRoutes } from './filesystem'
 import { createTurbopackDevRouteSnapshot } from './dev-route-snapshot'
 import {
   createMiddlewareCandidates,
@@ -31,6 +29,7 @@ import {
 import { writeCacheLifeTypes } from './cache-life-type-utils'
 import { writeRootParamsTypes } from './root-params-type-utils'
 import {
+  DEV_ENV_FILES,
   propagateServerField,
   verifyTypeScript,
   type ServerFields,
@@ -62,33 +61,10 @@ export async function createTurbopackRoutePublisher(
   // Keep Next's one-time TypeScript setup scan. Subsequent discoveries come
   // from the native inventory, including unimported helpers and private folders.
   let enabledTypeScript = await verifyTypeScript(opts)
-  const configuredBeforeFiles = [...opts.fsChecker.rewrites.beforeFiles]
 
   async function updateExportPathMap() {
-    if (typeof nextConfig.exportPathMap !== 'function') return
-    const entries = Object.entries(
-      (await nextConfig.exportPathMap(
-        {},
-        {
-          dev: true,
-          dir,
-          outDir: null,
-          distDir,
-          buildId: 'development',
-        }
-      )) || {}
-    )
-    opts.fsChecker.exportPathMapRoutes = entries.map(([source, value]) =>
-      buildCustomRoute(
-        'before_files_rewrite',
-        {
-          source,
-          destination: `${value.page}${value.query ? '?' : ''}${qs.stringify(value.query)}`,
-        },
-        nextConfig.basePath,
-        nextConfig.experimental.caseSensitiveRoutes
-      )
-    )
+    const routes = await getExportPathMapRoutes({ dir, distDir, nextConfig })
+    if (routes) opts.fsChecker.exportPathMapRoutes = routes
   }
 
   async function writeTooling(entrypoints: RawEntrypoints) {
@@ -247,31 +223,18 @@ export async function createTurbopackRoutePublisher(
         )
       }
       const snapshot = createTurbopackDevRouteSnapshot(entrypoints, nextConfig)
-      const interceptionRoutes = generateInterceptionRoutesRewrites(
-        Object.keys(snapshot.appPathRoutes),
-        nextConfig.basePath
-      ).map((route) =>
-        buildCustomRoute(
-          'before_files_rewrite',
-          route,
-          nextConfig.basePath,
-          nextConfig.experimental.caseSensitiveRoutes
-        )
-      )
       // Finish all route validation before replacing the last valid inventory.
       // Invalid routes are recoverable when the user fixes the next file edit.
+      // The rewrites are generated before either is replaced, so a failure
+      // leaves both as they were.
+      opts.fsChecker.replaceInterceptionRewrites(
+        Object.keys(snapshot.appPathRoutes)
+      )
       opts.fsChecker.replaceDevRoutes(snapshot.routes)
       sortedRoutes = snapshot.sortedRoutes
       serverFields.appPathRoutes = snapshot.appPathRoutes
       serverFields.hasAppNotFound =
         entrypoints.development?.hasRootNotFound ?? false
-      // Replace generated rewrites instead of appending another copy on edits.
-      opts.fsChecker.rewrites.beforeFiles.splice(
-        0,
-        Infinity,
-        ...configuredBeforeFiles,
-        ...interceptionRoutes
-      )
       return snapshot
     },
     async publish(
@@ -306,12 +269,7 @@ export async function createTurbopackRoutePublisher(
       if (isStartup) await tooling
     },
     async watchConfig(hotReloader: NextJsHotReloaderInterface) {
-      const envFiles = [
-        '.env.development.local',
-        '.env.local',
-        '.env.development',
-        '.env',
-      ].map((file) => path.join(dir, file))
+      const envFiles = DEV_ENV_FILES.map((file) => path.join(dir, file))
       const tsconfigFile = path.join(
         dir,
         nextConfig.typescript.tsconfigPath || 'tsconfig.json'

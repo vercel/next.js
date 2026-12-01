@@ -13,11 +13,10 @@ import type { LocaleRouteDefinition } from '../../route-definitions/locale-route
 import { installBindings } from '../../../build/swc/install-bindings'
 import fs from 'fs'
 import path from 'path'
-import qs from 'querystring'
 import Watchpack from 'next/dist/compiled/watchpack'
 import findUp from 'next/dist/compiled/find-up'
 import { cyan } from '../../../lib/picocolors'
-import { buildCustomRoute } from './filesystem'
+import { getExportPathMapRoutes } from './filesystem'
 import * as Log from '../../../build/output/log'
 import { setGlobal } from '../../../trace/shared'
 import type { Telemetry } from '../../../telemetry/storage'
@@ -43,7 +42,6 @@ import { normalizePagePath } from '../../../shared/lib/page-path/normalize-page-
 import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-sep'
 import { createClientRouterFilter } from '../../../lib/create-client-router-filter'
 import { absolutePathToPage } from '../../../shared/lib/page-path/absolute-path-to-page'
-import { generateInterceptionRoutesRewrites } from '../../../lib/generate-interception-routes-rewrites'
 
 import {
   CLIENT_STATIC_FILES_PATH,
@@ -159,6 +157,14 @@ export interface DevRoutesManifest {
   i18n: RoutesManifest['i18n']
   skipProxyUrlNormalize: RoutesManifest['skipProxyUrlNormalize']
 }
+
+/** The env files `next dev` loads and watches. */
+export const DEV_ENV_FILES = [
+  '.env.development.local',
+  '.env.local',
+  '.env.development',
+  '.env',
+] as const
 
 export type ServerFields = {
   actualMiddlewareFile?: string | undefined
@@ -408,7 +414,6 @@ async function startWatcher(
     })
   })
 
-  const configuredBeforeFiles = [...opts.fsChecker.rewrites.beforeFiles]
   let resolved = false
   let prevSortedRoutes: string[] = []
   let hasComputedSortedRoutes = false
@@ -464,12 +469,7 @@ async function startWatcher(
     ]
     let nestedMiddleware: string[] = []
 
-    const envFiles = [
-      '.env.development.local',
-      '.env.local',
-      '.env.development',
-      '.env',
-    ].map((file) => path.join(dir, file))
+    const envFiles = DEV_ENV_FILES.map((file) => path.join(dir, file))
 
     files.push(...envFiles)
 
@@ -1304,24 +1304,7 @@ async function startWatcher(
         ? getMatcher(serverFields.middleware.matchers)
         : undefined
 
-      const interceptionRoutes = generateInterceptionRoutesRewrites(
-        Object.keys(appPaths),
-        opts.nextConfig.basePath
-      ).map((item) =>
-        buildCustomRoute(
-          'before_files_rewrite',
-          item,
-          opts.nextConfig.basePath,
-          opts.nextConfig.experimental.caseSensitiveRoutes
-        )
-      )
-
-      opts.fsChecker.rewrites.beforeFiles.splice(
-        0,
-        Infinity,
-        ...configuredBeforeFiles,
-        ...interceptionRoutes
-      )
+      opts.fsChecker.replaceInterceptionRewrites(Object.keys(appPaths))
 
       try {
         // we serve a separate manifest with all pages for the client in
@@ -1518,37 +1501,13 @@ async function startWatcher(
 
         // exportPathMap is user code. Call it after the routes are published,
         // so a callback that throws is logged below without blocking them.
-        const exportPathMap =
-          (typeof nextConfig.exportPathMap === 'function' &&
-            (await nextConfig.exportPathMap?.(
-              {},
-              {
-                dev: true,
-                dir: opts.dir,
-                outDir: null,
-                distDir: distDir,
-                buildId: 'development',
-              }
-            ))) ||
-          {}
-
-        const exportPathMapEntries = Object.entries(exportPathMap || {})
-
-        if (exportPathMapEntries.length > 0) {
-          opts.fsChecker.exportPathMapRoutes = exportPathMapEntries.map(
-            ([key, value]) =>
-              buildCustomRoute(
-                'before_files_rewrite',
-                {
-                  source: key,
-                  destination: `${value.page}${
-                    value.query ? '?' : ''
-                  }${qs.stringify(value.query)}`,
-                },
-                opts.nextConfig.basePath,
-                opts.nextConfig.experimental.caseSensitiveRoutes
-              )
-          )
+        const exportPathMapRoutes = await getExportPathMapRoutes({
+          dir: opts.dir,
+          distDir,
+          nextConfig,
+        })
+        if (exportPathMapRoutes?.length) {
+          opts.fsChecker.exportPathMapRoutes = exportPathMapRoutes
         }
 
         if (!resolved) {

@@ -2261,12 +2261,18 @@ export async function createHotReloaderTurbopack(
             return
           }
 
+          // findPageComponents passes appPaths but not isApp for an App page.
+          // Its key, such as `/page`, can also be a Pages URL, so treat
+          // appPaths as the hint. Read it before the loop reassigns appPaths.
+          const isAppHint = isApp ?? (appPaths ? true : undefined)
           for (;;) {
             await currentEntriesHandling
 
             if (closed) throw new Error('The development server has closed')
             const generation = routeGeneration
-            const appHint = definition ? isAppRouteKind(definition.kind) : isApp
+            const appHint = definition
+              ? isAppRouteKind(definition.kind)
+              : isAppHint
             const routeDef: RouteIdentity | undefined = routeSnapshot
               ? definition
                 ? lookupTurbopackRouteByPathname(
@@ -2274,7 +2280,7 @@ export async function createHotReloaderTurbopack(
                     definition.pathname,
                     appHint
                   )
-                : lookupTurbopackRoute(routeSnapshot, inputPage, isApp)
+                : lookupTurbopackRoute(routeSnapshot, inputPage, isAppHint)
               : undefined
             if (!routeDef && inputPage !== '/_error') {
               throw new PageNotFoundError(`route not found ${inputPage}`)
@@ -2356,8 +2362,13 @@ export async function createHotReloaderTurbopack(
               return
             }
 
-            const isInsideAppDir = isAppRouteKind(routeDef!.kind)
-            const compilerPage = routeSnapshot!.appRouteKeys.get(page) ?? page
+            // Only /_error can be missing from the snapshot, and it returned
+            // above.
+            if (!routeDef || !routeSnapshot) {
+              throw new PageNotFoundError(`route not found ${inputPage}`)
+            }
+            const isInsideAppDir = isAppRouteKind(routeDef.kind)
+            const compilerPage = routeSnapshot.appRouteKeys.get(page) ?? page
             const route = isInsideAppDir
               ? currentEntrypoints.app.get(compilerPage)
               : currentEntrypoints.page.get(page)

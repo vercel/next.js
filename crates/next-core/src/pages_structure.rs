@@ -393,6 +393,9 @@ async fn get_pages_structure_for_directory(
             for (name, entry) in entries {
                 match entry {
                     DirectoryEntry::File(_) => {
+                        // Declaration files are not routes, as in the pages root above and in
+                        // the Webpack watcher. Turbopack dev serves requests from these routes,
+                        // so without this `pages/sub/types.d.ts` would become `/sub/types.d`.
                         if name.ends_with(".d.ts") {
                             continue;
                         }
@@ -485,10 +488,12 @@ fn next_router_path_for_basename(
 
 /// Development facts about the pages directory, and the checks that read every file in it:
 /// duplicate pages, nested `_middleware` files, and API routes with `output: export`. The checks
-/// emit issues; `next build` and Webpack dev run their own JavaScript versions of them.
+/// emit issues. Webpack dev runs its own JavaScript versions of them; `next build` doesn't run
+/// them. `project_path` is the app's directory, which issue messages name paths relative to.
 #[turbo_tasks::function]
 pub async fn development_discovery(
     structure: Vc<PagesStructure>,
+    project_path: FileSystemPath,
     is_export: bool,
 ) -> Result<Vc<OptionDevelopmentDiscovery>> {
     let structure = structure.await?;
@@ -521,13 +526,25 @@ pub async fn development_discovery(
     }
     discovery.authored_pages_special_routes.sort();
     if let Some(pages) = structure.pages {
-        emit_pages_file_issues(&files, &*pages.await?, is_export);
+        emit_pages_file_issues(&files, &*pages.await?, &project_path, is_export);
     }
     Ok(Vc::cell(Some(discovery)))
 }
 
 /// Emits the checks that the old JavaScript route watcher ran over every file in `pages`.
-fn emit_pages_file_issues(files: &[PagesFile], pages: &PagesDirectoryStructure, is_export: bool) {
+fn emit_pages_file_issues(
+    files: &[PagesFile],
+    pages: &PagesDirectoryStructure,
+    project_path: &FileSystemPath,
+    is_export: bool,
+) {
+    // In a monorepo the filesystem root is above the app, so name paths relative to the app.
+    let display = |path: &FileSystemPath| -> String {
+        project_path
+            .get_path_to(path)
+            .unwrap_or(path.path.as_str())
+            .to_string()
+    };
     let mut by_route = FxHashMap::<&str, Vec<&PagesFile>>::default();
     for file in files {
         by_route
@@ -546,14 +563,18 @@ fn emit_pages_file_issues(files: &[PagesFile], pages: &PagesDirectoryStructure, 
             .expect("duplicates have more than one file");
         let rest = rest
             .iter()
-            .map(|file| file.source.path.as_str())
+            .map(|file| display(&file.source))
             .collect::<Vec<_>>()
             .join(", ");
         PagesFileIssue {
             severity: IssueSeverity::Warning,
             path: last.source.clone(),
             title: rcstr!("Duplicate page detected"),
-            description: format!("{rest} and {} both resolve to {route}.", last.source.path).into(),
+            description: format!(
+                "{rest} and {} both resolve to {route}.",
+                display(&last.source)
+            )
+            .into(),
         }
         .resolved_cell()
         .emit();
@@ -566,7 +587,7 @@ fn emit_pages_file_issues(files: &[PagesFile], pages: &PagesDirectoryStructure, 
     if let Some(first) = nested_middleware.first() {
         // The project-level file goes next to the pages directory: `/middleware` or
         // `/src/middleware`.
-        let parent = pages.project_path.parent().path.clone();
+        let parent = display(&pages.project_path.parent());
         let single_file = if parent.is_empty() {
             "/middleware".to_string()
         } else {
@@ -591,7 +612,12 @@ fn emit_pages_file_issues(files: &[PagesFile], pages: &PagesDirectoryStructure, 
         .emit();
     }
 
-    if is_export && let Some(api_route) = files.iter().find(|file| file.is_api) {
+    // Like the Webpack watcher's check, `pages/api/index.js` (`/api`) is not counted.
+    if is_export
+        && let Some(api_route) = files
+            .iter()
+            .find(|file| file.is_api && file.original_name.starts_with("/api/"))
+    {
         PagesFileIssue {
             severity: IssueSeverity::Error,
             path: api_route.source.clone(),
