@@ -8,7 +8,9 @@ function local(__webpack_public_path__) {
   return __webpack_public_path__
 }
 
-;({ __webpack_public_path__ } = { __webpack_public_path__: '/object-shorthand/' })
+;({ __webpack_public_path__ } = {
+  __webpack_public_path__: '/object-shorthand/',
+})
 ;({ __webpack_public_path__ = '/object-default/' } = {})
 ;[__webpack_public_path__] = ['/array/']
 ;({ key: __webpack_public_path__ } = { key: '/object-key/' })
