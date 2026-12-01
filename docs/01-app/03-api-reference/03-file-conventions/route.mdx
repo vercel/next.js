@@ -670,6 +670,38 @@ export async function GET() {
 }
 ```
 
+### Sharing module state with pages
+
+Route Handlers and pages are bundled as separate server entries. With Turbopack, a module imported by both a Route Handler and a page can be evaluated once for each of them, even within the same server process. Each copy has its own module-level state:
+
+- Classes have different identities, so `instanceof` checks and lookups keyed by a class (for example, ORM entity metadata) fail when an object created by one copy reaches the other.
+- Module-level singletons, such as an `AsyncLocalStorage` instance or a client cached in a module variable, are not shared.
+
+To share state across Route Handlers and pages, store it on `globalThis`. Store everything that the shared state references there as well, such as classes or storage instances:
+
+```ts filename="lib/store.ts" switcher
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+const globalForStore = globalThis as typeof globalThis & {
+  requestStore?: AsyncLocalStorage<{ userId: string }>
+}
+
+export const requestStore = (globalForStore.requestStore ??=
+  new AsyncLocalStorage<{ userId: string }>())
+```
+
+```js filename="lib/store.js" switcher
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+export const requestStore = (globalThis.requestStore ??=
+  new AsyncLocalStorage())
+```
+
+Alternatively:
+
+- Recognize objects by a property or a `Symbol.for()` brand instead of `instanceof`.
+- List a third-party package in [`serverExternalPackages`](/docs/app/api-reference/config/next-config-js/serverExternalPackages) so that it is loaded with Node.js `require` and evaluated once.
+
 ### Segment Config Options
 
 Route Handlers use the same [route segment configuration](/docs/app/api-reference/file-conventions/route-segment-config) as pages and layouts.
