@@ -238,6 +238,14 @@ impl EffectStateStorage {
         self.entry_for(key).writers.lock().register(writer);
     }
 
+    /// Like [`Self::register_writer`], returning whether `writer` is the only writer of `key`.
+    pub fn register_sole_writer(&self, key: Box<[u8]>, writer: Invalidator) -> bool {
+        let entry = self.entry_for(key);
+        let mut writers = entry.writers.lock();
+        writers.register(writer);
+        matches!(*writers, Writers::Sole(_))
+    }
+
     /// Registers `writer` (see [`Self::register_writer`]) and, if it is the only task that has
     /// written `key` in this session, claims `key` so that `writer` may write it early, during its
     /// own execution, instead of when its effects are published.

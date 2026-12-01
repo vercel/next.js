@@ -648,6 +648,39 @@ pub mod build_write_test_hooks {
     }
 }
 
+/// Keeps the output at `full_path` if it already has `content_hash` (e.g. the build doesn't clean
+/// it), recording it as evidence of the content, not as the build's. The caller must hold the
+/// path's claim.
+async fn adopt_in_place(
+    inner: &DiskFileSystemInner,
+    build_writes: &BuildWrites,
+    full_path: &Arc<PathBuf>,
+    content_hash: u128,
+) -> Result<bool> {
+    let _lock = inner.lock_path(full_path.clone()).await;
+    let on_disk = {
+        let full_path = full_path.clone();
+        retry_blocking(move || hash_disk_content(&full_path)).await
+    }
+    .with_context(|| format!("failed to read {full_path:?}"))?;
+    let Some((hash, fingerprint)) = on_disk else {
+        return Ok(false);
+    };
+    if hash != content_hash || fingerprint == Fingerprint::Absent {
+        return Ok(false);
+    }
+    inner.record_installed(full_path, fingerprint);
+    build_writes.journal(
+        full_path,
+        Installed {
+            fingerprint,
+            content_hash,
+            owned: false,
+        },
+    );
+    Ok(true)
+}
+
 /// Moves the previous build's output at the same place as `full_path` into place if it has
 /// `content_hash`, see [`BuildWrites::previous`]. The caller must hold the path's claim. `false` if
 /// there's no usable previous output: it's computed again then, and not tried again for this
@@ -2480,13 +2513,15 @@ impl DiskFileSystem {
             .context("DiskFileSystem::write must be called from within a turbo-tasks task")?;
         let key: Box<[u8]> = full_path.as_os_str().as_encoded_bytes().into();
 
-        // A write task executing again in a build, e.g. because the project moved, takes the
-        // previous build's output if it has the declared content, without computing the content.
+        // A write task executing again in a build, e.g. because the project moved, keeps its output
+        // or takes the previous build's if it has the declared content, without computing the
+        // content.
         let storage = &this.inner.effect_state_storage;
         if let Some(expected_hash) = expected_hash
             && !*WRITE_VERSION
             && let Some(build_writes) = this.inner.build_writes()
-            && build_writes.has_previous(&full_path, expected_hash)
+            && (build_writes.has_previous(&full_path, expected_hash)
+                || std::fs::symlink_metadata(&*full_path).is_ok())
             && let Admission::Admitted(early) = build_writes.admit(&full_path)
             && let Some(claim) = storage.claim_sole_writer(key.clone(), writer).await
             && !early.writes.deferred(&full_path)
@@ -2504,17 +2539,31 @@ impl DiskFileSystem {
                             key,
                             WRITE_FILE_EFFECT,
                             expected_hash,
-                            async || match reuse_previous(
-                                &inner,
-                                &build_writes,
-                                &full_path,
-                                expected_hash,
-                            )
-                            .await
-                            {
-                                Ok(true) => Some(Ok(())),
-                                Ok(false) => None,
-                                Err(err) => Some(Err(AnyhowWrapper::from(err))),
+                            async || {
+                                let kept = adopt_in_place(
+                                    &inner,
+                                    &build_writes,
+                                    &full_path,
+                                    expected_hash,
+                                )
+                                .await;
+                                let reused = match kept {
+                                    Ok(false) => {
+                                        reuse_previous(
+                                            &inner,
+                                            &build_writes,
+                                            &full_path,
+                                            expected_hash,
+                                        )
+                                        .await
+                                    }
+                                    kept => kept,
+                                };
+                                match reused {
+                                    Ok(true) => Some(Ok(())),
+                                    Ok(false) => None,
+                                    Err(err) => Some(Err(AnyhowWrapper::from(err))),
+                                }
                             },
                         )
                         .await
@@ -2539,6 +2588,25 @@ impl DiskFileSystem {
                     turbobail!("failed to reuse the previous {fs_path}: {err}")
                 }
             }
+        }
+
+        // A bound write of a path that another task writes too is only published: publication
+        // reads the content, after trying the output that the previous build left (see
+        // [`BuildWrites::previous`]), and checks that it still has the declared hash.
+        if let Some(expected_hash) = expected_hash
+            && !*WRITE_VERSION
+            && !storage.register_sole_writer(key.clone(), writer)
+        {
+            WriteEffect {
+                full_path,
+                fs: self,
+                content: Some(content),
+                content_hash: expected_hash,
+                writer,
+            }
+            .resolved_cell()
+            .emit();
+            return Ok(());
         }
 
         // Read once: an early write writes exactly the bytes this hash describes, without reading
