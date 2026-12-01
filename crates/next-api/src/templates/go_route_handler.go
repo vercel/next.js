@@ -215,13 +215,18 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
 			return
 		}
+		if !fromNextServer && len(query) == 0 {
+			// No routing query was sent. Keep the pathname contract, including
+			// errors for malformed encodings on optional catch-all routes.
+			useQuery = false
+		}
 		if dynamic {
 			var params map[string][]string
 			var matched bool
 			if !useQuery || !fromNextServer {
 				params, matched, err = nextGoMatchParams(r.URL.EscapedPath())
 			}
-			if useQuery && (!matched || (len(query) != 0 && !nextGoParamsAgree(params, query))) {
+			if useQuery && (!matched || !nextGoParamsAgree(params, query)) {
 				params, matched = nextGoResolveRouteParams(query, fromNextServer)
 				if matched {
 					err = nil
