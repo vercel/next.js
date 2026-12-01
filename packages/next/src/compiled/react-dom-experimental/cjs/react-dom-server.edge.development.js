@@ -67,6 +67,10 @@
           if (isArrayImpl(value)) return "[...]";
           if (null !== value && value.$$typeof === CLIENT_REFERENCE_TAG)
             return "client";
+          if (null !== value && value.$$typeof === REACT_LEDGER_DATA_TYPE)
+            return "LedgerData";
+          if (null !== value && value.$$typeof === REACT_LEDGER_TOTAL_TYPE)
+            return "LedgerTotal";
           value = objectName(value);
           return "Object" === value ? "{...}" : value;
         case "function":
@@ -154,6 +158,10 @@
         objKind = "<" + describeElementType(objectOrArray.type) + "/>";
       else {
         if (objectOrArray.$$typeof === CLIENT_REFERENCE_TAG) return "client";
+        if (objectOrArray.$$typeof === REACT_LEDGER_DATA_TYPE)
+          return "LedgerData";
+        if (objectOrArray.$$typeof === REACT_LEDGER_TOTAL_TYPE)
+          return "LedgerTotal";
         if (jsxPropsParents.has(objectOrArray)) {
           objKind = jsxPropsParents.get(objectOrArray);
           objKind = "<" + (describeElementType(objKind) || "...");
@@ -4065,6 +4073,15 @@
         ? hoistableState.suspenseyImages
         : 0 < hoistableState.stylesheets.size || hoistableState.suspenseyImages;
     }
+    function captureRequestContext(request) {
+      return "function" === typeof AsyncLocalStorage.snapshot
+        ? requestStorage.run(request, function () {
+            return AsyncLocalStorage.snapshot();
+          })
+        : function (callback, req, arg) {
+            return requestStorage.run(request, callback, req, arg);
+          };
+    }
     function getComponentNameFromType(type) {
       if (null == type) return null;
       if ("function" === typeof type)
@@ -5091,6 +5108,9 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
+      this.requestContext = supportsRequestStorage
+        ? captureRequestContext(this)
+        : null;
       this.didWarnForKey = null;
     }
     function createRequest(
@@ -5316,10 +5336,10 @@
         ((request.flushScheduled = null !== request.destination),
         null !== request.trackedPostpones || 10 === request.status
           ? scheduleMicrotask(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork, null);
             })
           : setTimeout(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork, null);
             }, 0));
     }
     function createSuspenseBoundary(
@@ -9790,24 +9810,24 @@
     }
     function startWork(request) {
       request.flushScheduled = null !== request.destination;
-      supportsRequestStorage
-        ? scheduleMicrotask(function () {
-            return requestStorage.run(request, performWork, request);
-          })
-        : scheduleMicrotask(function () {
-            return performWork(request);
-          });
+      scheduleMicrotask(function () {
+        return runInRequestContext(request, performWork, null);
+      });
       setTimeout(function () {
         10 === request.status && (request.status = 11);
         null === request.trackedPostpones &&
-          (supportsRequestStorage
-            ? requestStorage.run(
-                request,
-                enqueueEarlyPreloadsAfterInitialWork,
-                request
-              )
-            : enqueueEarlyPreloadsAfterInitialWork(request));
+          runInRequestContext(
+            request,
+            enqueueEarlyPreloadsAfterInitialWork,
+            null
+          );
       }, 0);
+    }
+    function runInRequestContext(request, callback, arg) {
+      var requestContext = request.requestContext;
+      null !== requestContext
+        ? requestContext(callback, request, arg)
+        : callback(request, arg);
     }
     function enqueueEarlyPreloadsAfterInitialWork(request) {
       safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
@@ -9818,11 +9838,14 @@
         null !== request.destination &&
         ((request.flushScheduled = !0),
         setTimeout(function () {
-          var destination = request.destination;
-          destination
-            ? flushCompletedQueues(request, destination)
-            : (request.flushScheduled = !1);
+          return runInRequestContext(request, performScheduledFlush, null);
         }, 0));
+    }
+    function performScheduledFlush(request) {
+      var destination = request.destination;
+      destination
+        ? flushCompletedQueues(request, destination)
+        : (request.flushScheduled = !1);
     }
     function startFlowing(request, destination) {
       if (12 === request.status)
@@ -9902,7 +9925,7 @@
           return abortTaskDEV(task, request);
         });
         setTimeout(function () {
-          return finishAbort(request, abortableTasks);
+          return runInRequestContext(request, finishAbort, abortableTasks);
         }, 0);
       }
     }
@@ -9968,11 +9991,11 @@
     }
     function ensureCorrectIsomorphicReactVersion() {
       var isomorphicReactPackageVersion = React.version;
-      if ("19.3.0-experimental-a8342585-20261117" !== isomorphicReactPackageVersion)
+      if ("19.3.0-experimental-a1612768-20261130" !== isomorphicReactPackageVersion)
         throw Error(
           'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
             (isomorphicReactPackageVersion +
-              "\n  - react-dom:  19.3.0-experimental-a8342585-20261117\nLearn more: https://react.dev/warnings/version-mismatch")
+              "\n  - react-dom:  19.3.0-experimental-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
         );
     }
     var React = require("next/dist/compiled/react-experimental"),
@@ -9995,6 +10018,8 @@
       REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel"),
       REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition"),
       REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable"),
+      REACT_LEDGER_TOTAL_TYPE = Symbol.for("react.ledger_total"),
+      REACT_LEDGER_DATA_TYPE = Symbol.for("react.ledger_data"),
       MAYBE_ITERATOR_SYMBOL = Symbol.iterator,
       ASYNC_ITERATOR = Symbol.asyncIterator,
       REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key"),
@@ -11478,6 +11503,7 @@
         cacheSignal: function () {
           throw Error("Not implemented.");
         },
+        units: null,
         getOwner: function () {
           return null === currentTaskInDEV
             ? null
@@ -11759,5 +11785,5 @@
         startWork(request);
       });
     };
-    exports.version = "19.3.0-experimental-a8342585-20261117";
+    exports.version = "19.3.0-experimental-a1612768-20261130";
   })();

@@ -301,7 +301,6 @@ export const experimentalSchema = {
       z.boolean(),
       z.strictObject({
         nextImage: z.boolean().optional(),
-        imageResponse: z.boolean().optional(),
       }),
     ])
     .optional(),
@@ -521,6 +520,9 @@ export const experimentalSchema = {
   typedEnv: z.boolean().optional(),
   serverComponentsHmrCache: z.boolean().optional(),
   serverComponentsHmrCancellation: z.boolean().optional(),
+  sequentialTaskScheduling: z
+    .enum(['unstable_timer', 'unstable_immediate', 'unstable_message-port'])
+    .optional(),
   authInterrupts: z.boolean().optional(),
   useCache: z.boolean().optional(),
   durableUseCacheEntries: z.boolean().optional(),
