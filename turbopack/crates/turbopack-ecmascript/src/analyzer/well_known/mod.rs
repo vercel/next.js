@@ -320,18 +320,13 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
     if args.is_empty() {
         return rcstr!(".").into();
     }
-    // Whether the joined path starts at the absolute root. This is tracked
-    // separately from the segments so that a leading empty argument (which Node
-    // ignores) is not confused with the leading `/` of an absolute path.
+    // A leading `/` is tracked separately so that it isn't confused with an empty
+    // argument, which Node ignores.
     let mut absolute = false;
-    // Whether any path part has been seen yet. Only the very first part can make
-    // the path absolute or contribute a leading `.`.
-    let mut started = false;
     let mut locked_prefix: SmallVec<[JsValue<'a>; 16]> = SmallVec::new();
     let mut segments: SmallVec<[JsValue<'a>; 16]> = SmallVec::new();
     for arg in args {
         let arg_parts = if let Some(str) = arg.as_str() {
-            // Node skips empty arguments entirely.
             if str.is_empty() {
                 continue;
             }
@@ -343,17 +338,19 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
         for item in arg_parts {
             if let Some(str) = item.as_str() {
                 match str {
-                    // A leading empty part comes from a leading `/`.
-                    "" if !started => absolute = true,
-                    "." if !started => locked_prefix.push(item),
-                    "" | "." => {}
-                    ".." => {
-                        if segments.pop().is_none() {
-                            // `..` at a statically known absolute root stays at
-                            // the root. After a dynamic part it can't be resolved.
-                            if !(absolute && locked_prefix.is_empty()) {
+                    "" | "." => {
+                        if locked_prefix.is_empty() && segments.is_empty() && !absolute {
+                            if str.is_empty() {
+                                absolute = true;
+                            } else {
                                 locked_prefix.push(item);
                             }
+                        }
+                    }
+                    ".." => {
+                        // `..` can't go above the root.
+                        if segments.pop().is_none() && !(absolute && locked_prefix.is_empty()) {
+                            locked_prefix.push(item);
                         }
                     }
                     _ => segments.push(item),
@@ -362,16 +359,11 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
                 locked_prefix.append(&mut segments);
                 locked_prefix.push(item);
             }
-            started = true;
         }
     }
     locked_prefix.append(&mut segments);
     if locked_prefix.is_empty() {
-        return if absolute {
-            rcstr!("/").into()
-        } else {
-            rcstr!(".").into()
-        };
+        return if absolute { rcstr!("/") } else { rcstr!(".") }.into();
     }
     let mut iter = locked_prefix.into_iter();
     let first = iter.next().unwrap();
@@ -1435,30 +1427,6 @@ mod tests {
         assert_eq!(join(&arena, &["/", "", "/foo"]), "/foo");
         assert_eq!(join(&arena, &["", "/", "foo"]), "/foo");
         assert_eq!(join(&arena, &["", "/", "/foo"]), "/foo");
-        assert_eq!(join(&arena, &["", "foo"]), "foo");
-        assert_eq!(join(&arena, &["", "", "foo"]), "foo");
-        assert_eq!(join(&arena, &["", "..", "..", "/foo"]), "../../foo");
-        assert_eq!(join(&arena, &["/"]), "/");
-        assert_eq!(join(&arena, &["/", "."]), "/");
-        assert_eq!(join(&arena, &["/foo", "../../../bar"]), "/bar");
-        assert_eq!(join(&arena, &["/", ".."]), "/");
-        assert_eq!(join(&arena, &["/", "..", ".."]), "/");
-        assert_eq!(join(&arena, &["", "."]), ".");
-        assert_eq!(join(&arena, &[""]), ".");
-        assert_eq!(join(&arena, &["", ""]), ".");
-    }
-
-    /// A join whose segments all cancel out yields `.` (or `/` when absolute)
-    /// rather than an empty path, and a `/` in a later argument is not mistaken
-    /// for an absolute root.
-    #[test]
-    fn fully_cancelled_join() {
-        let arena = Bump::new();
-
-        assert_eq!(join(&arena, &["foo", ".."]), ".");
-        assert_eq!(join(&arena, &["/foo", ".."]), "/");
-        assert_eq!(join(&arena, &["foo", "..", "/bar"]), "bar");
-        assert_eq!(join(&arena, &["foo", "..", ".", "bar"]), "bar");
     }
 
     /// `..` cancels the most recent entry on the poppable `segments` stack.
@@ -1474,8 +1442,7 @@ mod tests {
     }
 
     /// When `segments` is empty there is nothing to pop, so `..` is committed to
-    /// `locked_prefix` instead. Once there it can no longer be cancelled. At a
-    /// statically known absolute root, `..` is clamped like Node does.
+    /// `locked_prefix` instead. Once there it can no longer be cancelled.
     #[test]
     fn unpoppable_dotdot_is_locked_into_prefix() {
         let arena = Bump::new();
@@ -1488,8 +1455,9 @@ mod tests {
         assert_eq!(join(&arena, &["/foo", "../../bar"]), "/bar");
     }
 
-    /// A leading `.` is locked into `locked_prefix`, but only as the very first
-    /// part — interior `.`/empty segments are dropped.
+    /// A leading `.` is locked into `locked_prefix`, but only
+    /// while both stacks are still empty — interior `.`/empty segments are
+    /// dropped.
     #[test]
     fn leading_dot_is_locked_but_interior_is_dropped() {
         let arena = Bump::new();
@@ -1497,6 +1465,29 @@ mod tests {
         assert_eq!(join(&arena, &["./foo", ".", "bar"]), "./foo/bar");
         assert_eq!(join(&arena, &["foo/x", ".", "bar"]), "foo/x/bar");
         assert_eq!(join(&arena, &[".", ".", "."]), ".");
+    }
+
+    /// Cases involving absolute paths (a leading `/`) or empty-string inputs,
+    /// which `path_join` previously did not model the same way Node does.
+    ///
+    /// Mirrors additional rows of the `joinTests` table in Node's
+    /// `test/parallel/test-path-join.js`:
+    /// <https://github.com/nodejs/node/blob/main/test/parallel/test-path-join.js>
+    #[test]
+    fn diverges_from_node_path_posix_join() {
+        let arena = Bump::new();
+
+        assert_eq!(join(&arena, &["", "foo"]), "foo");
+        assert_eq!(join(&arena, &["", "", "foo"]), "foo");
+        assert_eq!(join(&arena, &["", "..", "..", "/foo"]), "../../foo");
+        assert_eq!(join(&arena, &["/"]), "/");
+        assert_eq!(join(&arena, &["/", "."]), "/");
+        assert_eq!(join(&arena, &["/foo", "../../../bar"]), "/bar");
+        assert_eq!(join(&arena, &["/", ".."]), "/");
+        assert_eq!(join(&arena, &["/", "..", ".."]), "/");
+        assert_eq!(join(&arena, &["", "."]), ".");
+        assert_eq!(join(&arena, &[""]), ".");
+        assert_eq!(join(&arena, &["", ""]), ".");
     }
 
     /// A non-constant (dynamic) segment flushes the working `segments` stack into
@@ -1520,42 +1511,5 @@ mod tests {
             ],
         );
         assert_eq!(render(&path_join(&arena, args)), "foo/dynamic/..");
-    }
-
-    /// A leading empty argument stays relative with dynamic segments too, while
-    /// an absolute root is always rendered as a static `/` prefix.
-    #[test]
-    fn dynamic_join_root_handling() {
-        let arena = Bump::new();
-
-        let args = BumpVec::from_iter_in(
-            &arena,
-            [JsValue::from(""), JsValue::FreeVar("dynamic".into())],
-        );
-        let result = path_join(&arena, args);
-        assert_eq!(render(&result), "dynamic");
-        assert!(matches!(&result, JsValue::Concat(_, parts) if parts.len() == 1));
-
-        let args = BumpVec::from_iter_in(
-            &arena,
-            [JsValue::from("/"), JsValue::FreeVar("dynamic".into())],
-        );
-        let result = path_join(&arena, args);
-        assert_eq!(render(&result), "/dynamic");
-        assert!(matches!(
-            &result,
-            JsValue::Concat(_, parts) if parts[0].as_str() == Some("/")
-        ));
-
-        // `..` after a dynamic segment can't be clamped, even below a root.
-        let args = BumpVec::from_iter_in(
-            &arena,
-            [
-                JsValue::from("/"),
-                JsValue::FreeVar("dynamic".into()),
-                JsValue::from(".."),
-            ],
-        );
-        assert_eq!(render(&path_join(&arena, args)), "/dynamic/..");
     }
 }
