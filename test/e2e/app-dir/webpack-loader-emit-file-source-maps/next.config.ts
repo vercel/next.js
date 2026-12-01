@@ -10,10 +10,8 @@ const loaders = (outputPath: string) => [
 ]
 
 const nextConfig: NextConfig = {
-  cacheComponents: false,
   productionBrowserSourceMaps: browserMaps,
   experimental: {
-    cachedNavigations: false,
     serverSourceMaps:
       process.env.TEST_SERVER_SOURCE_MAPS === 'default'
         ? undefined

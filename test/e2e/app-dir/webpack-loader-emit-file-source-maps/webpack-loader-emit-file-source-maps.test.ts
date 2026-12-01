@@ -1,5 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 
+// Edge Runtime is not supported with Cache Components, and the edge compiler's
+// emitted files are part of what this suite covers.
+// @force-gate !cacheComponents
 describe.each([
   { browserMaps: false, serverMaps: 'default' },
   { browserMaps: true, serverMaps: 'false' },
