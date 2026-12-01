@@ -12,7 +12,7 @@
 // a miss (or via `pnpm storm:build-image`).
 //
 // The runner snapshot layers the compiled repository state on top of that VCR image:
-// - a shallow `git-fetch` of the `canary` merge-base commit
+// - the base commit's tracked files (uploaded as a local git archive so `storm snapshots build --base <ref>` works on unpushed branch commits too)
 // - a frozen `pnpm install` (skipping the published `@next/swc-*` download)
 // - a source build of the native bindings (`release-with-assertions`) with Cargo `target/` + sccache
 // - a Next.js build (`pnpm build --filter='!@turbopack/nft'`) with Turbo's local cache
@@ -197,8 +197,8 @@ export default defineConfig({
       vcpus: 32,
       summary:
         'VCR toolchains check, frozen install, native bindings, Next.js build, and Chromium check',
-      // Fetch the base commit directly from `origin` inside the build sandbox instead of uploading a ~53 MB archive.
-      source: { kind: 'git-fetch' },
+      // Use the default local git archive upload (~53 MB) rather than `git-fetch` so developers
+      // can build local branch snapshots (`storm snapshots build --base HEAD`) on unpushed commits.
       toolchains: [VERIFY_TOOLCHAINS],
       prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, VERIFY_CHROMIUM],
     },
