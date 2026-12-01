@@ -566,6 +566,52 @@ function getPagesFallbackClassification(
 export type SubresourceIntegrityManifest = Record<string, string>
 export type PreviewPropsManifest = __ApiPreviewProps
 
+export type PrerenderManifestRouteRuntime = Pick<
+  PrerenderManifestRoute,
+  | 'renderingMode'
+  | 'initialRevalidateSeconds'
+  | 'initialExpireSeconds'
+  // prefetchDataRoute is only checked for existence, in packages/next/src/build/templates/app-page-runtime.ts
+  | 'prefetchDataRoute'
+  // srcRoute and dataRoute identify the route's cache owner, see isRouteCacheOwner
+  | 'srcRoute'
+  | 'dataRoute'
+  | 'response'
+  | 'compute'
+  | '_isEnsureStaticPage'
+>
+
+export type DynamicPrerenderManifestRouteRuntime = Pick<
+  DynamicPrerenderManifestRoute,
+  | 'renderingMode'
+  | 'fallback'
+  | 'fallbackRevalidate'
+  | 'fallbackExpire'
+  | 'fallbackSourceRoute'
+  | 'fallbackRouteParams'
+  | 'fallbackRootParams'
+  | 'remainingPrerenderableParams'
+  | 'dataRoute'
+  | 'response'
+  | 'compute'
+  | 'isExplicitlyBlocking'
+  | 'notFoundParams'
+  | 'prefetchDataRoute'
+  | '_isEnsureStaticPage'
+>
+
+// A version of PrerenderManifest that is only used internally at runtime, not for a builder.
+export type PrerenderManifestRuntime = {
+  version: 4
+  routes: {
+    [route: string]: PrerenderManifestRouteRuntime
+  }
+  dynamicRoutes: {
+    [route: string]: DynamicPrerenderManifestRouteRuntime
+  }
+  notFoundRoutes: string[]
+}
+
 type ManifestBuiltRoute = {
   /**
    * The route pattern used to match requests for this route.
