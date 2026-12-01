@@ -13,6 +13,7 @@ import type { MiddlewareManifest } from '../build/webpack/plugins/middleware-plu
 import type RenderResult from './render-result'
 import type { FetchEventResult } from './web/types'
 import type {
+  FunctionsConfigManifest,
   PrerenderManifest,
   PreviewPropsManifest,
   RoutesManifest,
@@ -81,6 +82,10 @@ import type { LoadComponentsReturnType } from './load-components'
 import isError, { getProperError } from '../lib/is-error'
 import { splitCookiesString, toNodeOutgoingHttpHeaders } from './web/utils'
 import { getMiddlewareRouteMatcher } from '../shared/lib/router/utils/middleware-route-matcher'
+import {
+  getGoProxyMatcher,
+  InvalidGoProxyRequestError,
+} from './lib/native-proxy-matcher'
 import { loadEnvConfig } from '@next/env'
 import { urlQueryToSearchParams } from '../shared/lib/router/utils/querystring'
 import { removeTrailingSlash } from '../shared/lib/router/utils/remove-trailing-slash'
@@ -230,6 +235,9 @@ export default class NextNodeServer extends BaseServer<
     if (this.renderOpts.nextScriptWorkers) {
       process.env.__NEXT_SCRIPT_WORKERS = JSON.stringify(true)
     }
+    // Precompiled app-render bundles do not receive the app's build-time defines.
+    process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING =
+      this.nextConfig.experimental.sequentialTaskScheduling ?? 'unstable_timer'
     if (
       (isDev || process.env.__NEXT_DEV_SERVER) &&
       this.nextConfig.experimental.requestInsights
@@ -643,7 +651,8 @@ export default class NextNodeServer extends BaseServer<
     req: NodeNextRequest,
     res: NodeNextResponse,
     paramsResult: import('./image-optimizer').ImageParamsResult,
-    previousCacheEntry?: IncrementalResponseCacheEntry | null
+    previousCacheEntry?: IncrementalResponseCacheEntry | null,
+    signal?: AbortSignal
   ): Promise<{
     buffer: Buffer
     contentType: string
@@ -656,8 +665,12 @@ export default class NextNodeServer extends BaseServer<
         'invariant: imageOptimizer should not be called in minimal mode'
       )
     } else {
-      const { imageOptimizer, fetchExternalImage, fetchInternalImage } =
-        require('./image-optimizer') as typeof import('./image-optimizer')
+      const {
+        imageOptimizer,
+        fetchExternalImage,
+        fetchInternalImage,
+        getImageOptimizerTransformOptions,
+      } = require('./image-optimizer') as typeof import('./image-optimizer')
 
       const handleInternalReq = async (
         newReq: IncomingMessage,
@@ -699,20 +712,25 @@ export default class NextNodeServer extends BaseServer<
             href,
             this.nextConfig.images.dangerouslyAllowLocalIP,
             this.nextConfig.images.maximumResponseBody,
-            this.nextConfig.images.maximumRedirects
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
         : await fetchInternalImage(
             href,
             req.originalRequest,
             res.originalResponse,
-            this.nextConfig.images.maximumResponseBody,
-            handleInternalReq
+            handleInternalReq,
+            this.nextConfig.images,
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
 
-      return imageOptimizer(imageUpstream, paramsResult, this.nextConfig, {
-        isDev: this.dev,
-        previousCacheEntry,
-      })
+      return imageOptimizer(
+        imageUpstream,
+        paramsResult,
+        { ...getImageOptimizerTransformOptions(this.nextConfig), signal },
+        { isDev: this.dev, previousCacheEntry }
+      )
     }
   }
 
@@ -958,19 +976,21 @@ export default class NextNodeServer extends BaseServer<
       }
 
       const cacheKey = ImageOptimizerCache.getCacheKey(paramsResult)
+      const signal = signalFromNodeResponse(res.originalResponse)
 
       try {
         const { getExtension } =
           require('./serve-static') as typeof import('./serve-static')
         const cacheEntry = await this.imageResponseCache.get(
           cacheKey,
-          async ({ previousCacheEntry }) => {
+          async ({ previousCacheEntry, signal: optimizeSignal }) => {
             const { buffer, contentType, maxAge, upstreamEtag, etag } =
               await this.imageOptimizer(
                 req,
                 res,
                 paramsResult,
-                previousCacheEntry
+                previousCacheEntry,
+                optimizeSignal
               )
 
             return {
@@ -988,6 +1008,13 @@ export default class NextNodeServer extends BaseServer<
             routeKind: RouteKind.IMAGE,
             incrementalCache: imageOptimizerCache,
             isFallback: false,
+            // Passing a signal tells the response cache that the work can be
+            // aborted, which is only true for nsio. sharp can't be
+            // interrupted, so aborting it would only let another request
+            // start a duplicate.
+            signal: this.nextConfig.experimental.imgOptSafeMode?.nextImage
+              ? signal
+              : undefined,
           }
         )
 
@@ -999,6 +1026,11 @@ export default class NextNodeServer extends BaseServer<
           throw new Error(
             'invariant did not get entry from image response cache'
           )
+        }
+
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
         }
 
         sendResponse(
@@ -1016,6 +1048,10 @@ export default class NextNodeServer extends BaseServer<
         )
         return true
       } catch (err) {
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
+        }
         if (err instanceof ImageError) {
           res.statusCode = err.statusCode
           res.body(err.message).send()
@@ -1509,26 +1545,41 @@ export default class NextNodeServer extends BaseServer<
   protected async getMiddleware(): Promise<MiddlewareRoutingItem | undefined> {
     const manifest = this.getMiddlewareManifest()
     const middleware = manifest?.middleware?.['/']
-    if (!middleware) {
-      const middlewareModule = await this.loadNodeMiddleware()
-
-      if (middlewareModule) {
-        return {
-          match: getMiddlewareRouteMatcher(
-            middlewareModule.config?.matchers || [
-              { regexp: '.*', originalSource: '/:path*' },
-            ]
-          ),
-          page: '/',
-        }
+    if (middleware) {
+      return {
+        match: getMiddlewareMatcher(middleware),
+        matchers: middleware.matchers,
+        page: '/',
+        runtime: 'edge',
       }
-
-      return
     }
 
-    return {
-      match: getMiddlewareMatcher(middleware),
-      page: '/',
+    const config = this.getMiddlewareConfig()
+    if (!config) return
+    if (config.runtime === 'go') {
+      const matchers = config.matchers || [
+        { regexp: '.*', originalSource: '/:path*' },
+      ]
+      return {
+        match: getGoProxyMatcher(matchers),
+        matchers,
+        page: '/',
+        runtime: 'go',
+        nativeEntry: config.nativeEntry,
+      }
+    }
+
+    const middlewareModule = await this.loadNodeMiddleware()
+    if (middlewareModule) {
+      const matchers = middlewareModule.config?.matchers || [
+        { regexp: '.*', originalSource: '/:path*' },
+      ]
+      return {
+        match: getMiddlewareRouteMatcher(matchers),
+        matchers,
+        page: '/',
+        runtime: 'nodejs',
+      }
     }
   }
 
@@ -1608,29 +1659,38 @@ export default class NextNodeServer extends BaseServer<
     }
   }
 
+  private getMiddlewareConfig() {
+    if (process.env.NEXT_MINIMAL) return
+    try {
+      const manifest: FunctionsConfigManifest = require(
+        join(
+          /* turbopackIgnore: true */ this.distDir,
+          'server',
+          FUNCTIONS_CONFIG_MANIFEST
+        )
+      )
+      return manifest.functions['/_middleware']
+    } catch (err) {
+      if (
+        !isError(err) ||
+        (err.code !== 'ENOENT' && err.code !== 'MODULE_NOT_FOUND')
+      ) {
+        throw err
+      }
+    }
+  }
+
   private async loadNodeMiddleware() {
     if (!process.env.NEXT_MINIMAL) {
       try {
-        const functionsConfig = this.dev
-          ? {}
-          : require(
-              join(
-                /* turbopackIgnore: true */ this.distDir,
-                'server',
-                FUNCTIONS_CONFIG_MANIFEST
-              )
-            )
-
-        if (this.dev || functionsConfig?.functions?.['/_middleware']) {
-          // if used with top level await, this will be a promise
-          return require(
-            join(
-              /* turbopackIgnore: true */ this.distDir,
-              'server',
-              'middleware.js'
-            )
+        // if used with top level await, this will be a promise
+        return require(
+          join(
+            /* turbopackIgnore: true */ this.distDir,
+            'server',
+            'middleware.js'
           )
-        }
+        )
       } catch (err) {
         if (
           isError(err) &&
@@ -1649,12 +1709,10 @@ export default class NextNodeServer extends BaseServer<
    * middleware manifest.
    */
   protected async hasMiddleware(pathname: string): Promise<boolean> {
+    const middleware = await this.getMiddleware()
+    if (!middleware) return false
+    if (middleware.runtime !== 'edge') return true
     const info = this.getEdgeFunctionInfo({ page: pathname, middleware: true })
-    const nodeMiddleware = await this.loadNodeMiddleware()
-
-    if (!info && nodeMiddleware) {
-      return true
-    }
     return Boolean(info && info.paths.length > 0)
   }
 
@@ -1737,10 +1795,10 @@ export default class NextNodeServer extends BaseServer<
     }
 
     await this.ensureMiddleware(params.request.url)
-    const middlewareInfo = this.getEdgeFunctionInfo({
-      page: middleware.page,
-      middleware: true,
-    })
+    const middlewareInfo =
+      middleware.runtime === 'edge'
+        ? this.getEdgeFunctionInfo({ page: middleware.page, middleware: true })
+        : undefined
 
     const method = (params.request.method || 'GET').toUpperCase()
     const requestData = {
@@ -1756,7 +1814,9 @@ export default class NextNodeServer extends BaseServer<
       page,
       body:
         method !== 'GET' && method !== 'HEAD'
-          ? (getRequestMeta(params.request, 'clonableBody') as any)
+          ? // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
+            (getRequestMeta(params.request, 'clonableBody') as any)
           : undefined,
 
       signal: signalFromNodeResponse(params.response.originalResponse),
@@ -1766,20 +1826,26 @@ export default class NextNodeServer extends BaseServer<
       | UnwrapPromise<ReturnType<typeof import('./web/sandbox').run>>
       | undefined
 
-    // if no middleware info check for Node.js middleware
-    // this is not in the middleware-manifest as that historically
-    // has only included edge-functions, we need to do a breaking
-    // version bump for that manifest to write this info there if
-    // we decide we want to
-    if (!middlewareInfo) {
-      let middlewareModule
-      middlewareModule = await this.loadNodeMiddleware()
+    // Node.js and Go middleware are described outside the Edge manifest.
+    if (middleware.runtime !== 'edge') {
+      const nativeEntry =
+        middleware.runtime === 'go' ? middleware.nativeEntry : undefined
+      const middlewareModule = nativeEntry
+        ? undefined
+        : await this.loadNodeMiddleware()
 
-      if (!middlewareModule) {
+      if (!nativeEntry && !middlewareModule) {
         throw new MiddlewareNotFoundError()
       }
-      const adapterFn: typeof import('./web/adapter').adapter =
-        middlewareModule.default || middlewareModule
+      const adapterFn: typeof import('./web/adapter').adapter = nativeEntry
+        ? (require('./web/adapter') as typeof import('./web/adapter')).adapter
+        : middlewareModule.default || middlewareModule
+
+      if (nativeEntry && !this.nativeProxy) {
+        const { NativeRouteManager } =
+          require('./lib/native-route.external') as typeof import('./lib/native-route.external')
+        this.nativeProxy = new NativeRouteManager(this.distDir, this.dev)
+      }
 
       const hasRequestBody =
         !['HEAD', 'GET'].includes(params.request.method) &&
@@ -1790,7 +1856,21 @@ export default class NextNodeServer extends BaseServer<
         // `handleRequest` span, so the middleware span (and the trace context
         // it forwards to the render) stays in the request's trace.
         result = await adapterFn({
+          skipProxyUrlNormalize: nativeEntry
+            ? (this.nextConfig.skipProxyUrlNormalize ?? false)
+            : undefined,
           handler:
+            (nativeEntry
+              ? (request: Request) =>
+                  // proxy.go normalizes the URL itself, so it receives the
+                  // URL from before the adapter's proxy.ts normalization.
+                  this.nativeProxy!.invokeMiddleware(
+                    nativeEntry,
+                    request,
+                    url,
+                    params.request.originalRequest.rawHeaders
+                  )
+              : undefined) ||
             middlewareModule.proxy ||
             middlewareModule.middleware ||
             middlewareModule,
@@ -1800,7 +1880,7 @@ export default class NextNodeServer extends BaseServer<
               ? requestData.body.cloneBodyStream()
               : undefined,
           },
-          page: 'middleware',
+          page: nativeEntry ? '/proxy' : 'middleware',
         })
       } finally {
         if (hasRequestBody) {
@@ -1808,6 +1888,7 @@ export default class NextNodeServer extends BaseServer<
         }
       }
     } else {
+      if (!middlewareInfo) throw new MiddlewareNotFoundError()
       const { run } = require('./web/sandbox') as typeof import('./web/sandbox')
 
       result = await run({
@@ -1897,13 +1978,22 @@ export default class NextNodeServer extends BaseServer<
       /* non-fatal we can't decode so can't match it */
     }
 
-    if (
-      !(
-        middleware.match(normalizedPathname, req, parsedUrl.query) ||
-        middleware.match(maybeDecodedPathname, req, parsedUrl.query)
-      )
-    ) {
-      return handleFinished()
+    try {
+      if (
+        !(
+          middleware.match(normalizedPathname, req, parsedUrl.query) ||
+          middleware.match(maybeDecodedPathname, req, parsedUrl.query)
+        )
+      ) {
+        return handleFinished()
+      }
+    } catch (error) {
+      if (error instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.body('Bad Request').send()
+        return true
+      }
+      throw error
     }
 
     let result: Awaited<
@@ -2159,6 +2249,8 @@ export default class NextNodeServer extends BaseServer<
       onError: params.onError,
       onWarning: params.onWarning,
       incrementalCache:
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         (globalThis as any).__incrementalCache ||
         getRequestMeta(params.req, 'incrementalCache'),
       serverComponentsHmrCache: getRequestMeta(
@@ -2255,9 +2347,11 @@ export default class NextNodeServer extends BaseServer<
   private nativeRoutePages: ReadonlySet<string> | undefined = undefined
 
   private nativeRoutes: NativeRouteManager | undefined = undefined
+  private nativeProxy: NativeRouteManager | undefined = undefined
 
   async close(): Promise<void> {
     await this.nativeRoutes?.close()
+    await this.nativeProxy?.close()
     await this.cleanupListeners.runAll()
   }
 
