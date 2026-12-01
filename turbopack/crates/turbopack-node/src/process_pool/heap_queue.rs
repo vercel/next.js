@@ -7,19 +7,15 @@ use tokio::{
     time::Instant,
 };
 
-use crate::idle_timeout::{IdleQueue, NodePoolOptions, split_expired};
+use crate::idle_timeout::{
+    ExpiredIdle, Idle, IdleQueue, NodePoolOptions, SplitIdle, split_expired,
+};
 
 /// How long to wait before checking for expired items again when an expired item couldn't be
 /// removed because `pop` is about to take an item.
 const RECHECK_DELAY: Duration = Duration::from_millis(10);
 
-/// A queued item, together with the time it was queued.
-struct Idle<T> {
-    item: T,
-    idle_since: Instant,
-}
-
-// Ordered by the item only.
+// Queued items are ordered by the item only, not by the time they became idle.
 impl<T: Ord> Ord for Idle<T> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.item.cmp(&other.item)
@@ -69,10 +65,7 @@ impl<T: Ord> HeapQueue<T> {
             let Some(heap) = heap.as_mut() else {
                 return;
             };
-            heap.push(Idle {
-                item,
-                idle_since: Instant::now(),
-            });
+            heap.push(Idle::now(item));
             // Add the permit while holding the lock, so that `close` can't run in between and
             // leave a permit without an item behind.
             self.semaphore.add_permits(1);
@@ -113,19 +106,14 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
     type Item = T;
 
     /// Keeps the greatest items, which [`Self::pop`] hands out first.
-    fn expire_idle(
-        &self,
-        options: &NodePoolOptions,
-        now: Instant,
-    ) -> Option<(Vec<T>, Option<Instant>)> {
+    fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
         let mut heap = self.heap.lock();
         let heap = heap.as_mut()?;
-        let items = std::mem::take(heap)
-            .into_sorted_vec()
-            .into_iter()
-            .map(|Idle { item, idle_since }| (item, idle_since))
-            .collect();
-        let (mut expired, kept, next_expiry) = split_expired(items, options, now);
+        let SplitIdle {
+            mut expired,
+            kept,
+            next_expiry,
+        } = split_expired(std::mem::take(heap).into_sorted_vec(), options, now);
         // An item can only be removed together with its permit. A permit that `pop` already
         // acquired belongs to the greatest item, which `pop` takes once it gets the lock, so keep
         // the greatest expired items if not every permit is available.
@@ -137,15 +125,11 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
             // Check again once `pop` took its item.
             Some(now + RECHECK_DELAY)
         };
-        heap.extend(
-            kept.into_iter()
-                .chain(still_needed)
-                .map(|(item, idle_since)| Idle { item, idle_since }),
-        );
-        Some((
-            expired.into_iter().map(|(item, _)| item).collect(),
+        heap.extend(kept.into_iter().chain(still_needed));
+        Some(ExpiredIdle {
+            expired: expired.into_iter().map(|idle| idle.item).collect(),
             next_expiry,
-        ))
+        })
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {

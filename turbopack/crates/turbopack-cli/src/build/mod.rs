@@ -330,7 +330,7 @@ async fn build_assets(
         get_client_compile_time_info(browserslist_query.clone(), node_env, false);
     // Stop all processes once they are idle: a build doesn't need them anymore afterwards.
     let node_backend = child_process_backend(NodePoolOptions {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: Duration::from_secs(10),
         min_idle: 0,
     });
     let execution_context = ExecutionContext::new(

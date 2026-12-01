@@ -13,15 +13,17 @@ use tokio::{
 };
 
 use crate::{
-    idle_timeout::{IdleQueue, NodePoolOptions, spawn_idle_reaper, split_expired},
+    idle_timeout::{
+        ExpiredIdle, Idle, IdleQueue, NodePoolOptions, SplitIdle, spawn_idle_reaper, split_expired,
+    },
     pool_stats::NodeJsPoolStats,
 };
 
 /// The state of one worker-thread pool.
 pub(crate) struct PoolState {
-    /// The ids of the idle workers, with the time they became idle, from the least to the most
-    /// recently used. `None` once the pool is closed.
-    idle_workers: Mutex<Option<Vec<(u32, Instant)>>>,
+    /// The ids of the idle workers, from the least to the most recently used. `None` once the
+    /// pool is closed.
+    idle_workers: Mutex<Option<Vec<Idle<u32>>>>,
     pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
     /// Operations waiting for a worker to become idle.
     ///
@@ -50,8 +52,8 @@ impl PoolState {
 
     /// Takes the most recently used idle worker, if there is one.
     pub(crate) fn pop_idle(&self) -> Option<u32> {
-        let (worker_id, _) = self.idle_workers.lock().as_mut()?.pop()?;
-        Some(worker_id)
+        let idle = self.idle_workers.lock().as_mut()?.pop()?;
+        Some(idle.item)
     }
 
     /// Takes an idle worker if there is one, or registers `waiter` to receive the next worker
@@ -79,7 +81,7 @@ impl PoolState {
         }
         let mut idle_workers = self.idle_workers.lock();
         if let Some(idle_workers) = idle_workers.as_mut() {
-            idle_workers.push((worker_id, Instant::now()));
+            idle_workers.push(Idle::now(worker_id));
             drop(waiters);
             self.idle_changed.notify_waiters();
             return None;
@@ -100,10 +102,7 @@ impl PoolState {
         for _ in &workers {
             stats.remove_worker();
         }
-        workers
-            .into_iter()
-            .map(|(worker_id, _)| worker_id)
-            .collect()
+        workers.into_iter().map(|idle| idle.item).collect()
     }
 
     #[cfg(test)]
@@ -112,7 +111,7 @@ impl PoolState {
             .lock()
             .iter()
             .flatten()
-            .map(|(worker_id, _)| *worker_id)
+            .map(|idle| idle.item)
             .collect()
     }
 }
@@ -121,16 +120,15 @@ impl IdleQueue for PoolState {
     type Item = u32;
 
     /// Keeps the most recently used workers, which [`PoolState::pop_idle`] hands out first.
-    fn expire_idle(
-        &self,
-        options: &NodePoolOptions,
-        now: Instant,
-    ) -> Option<(Vec<u32>, Option<Instant>)> {
+    fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<u32>> {
         let (expired, next_expiry) = {
             let mut idle_workers = self.idle_workers.lock();
             let idle_workers = idle_workers.as_mut()?;
-            let (expired, kept, next_expiry) =
-                split_expired(std::mem::take(idle_workers), options, now);
+            let SplitIdle {
+                expired,
+                kept,
+                next_expiry,
+            } = split_expired(std::mem::take(idle_workers), options, now);
             *idle_workers = kept;
             (expired, next_expiry)
         };
@@ -138,13 +136,10 @@ impl IdleQueue for PoolState {
         for _ in &expired {
             stats.remove_worker();
         }
-        Some((
-            expired
-                .into_iter()
-                .map(|(worker_id, _)| worker_id)
-                .collect(),
+        Some(ExpiredIdle {
+            expired: expired.into_iter().map(|idle| idle.item).collect(),
             next_expiry,
-        ))
+        })
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {
@@ -322,11 +317,17 @@ mod tests {
         }
         let now = Instant::now();
 
-        let (expired, next_expiry) = state.expire_idle(&options, now).unwrap();
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = state.expire_idle(&options, now).unwrap();
         assert_eq!(expired, Vec::<u32>::new());
         assert!(next_expiry.is_some());
 
-        let (expired, next_expiry) = state
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = state
             .expire_idle(&options, now + Duration::from_secs(2))
             .unwrap();
         assert_eq!(expired, vec![1, 2]);
@@ -352,7 +353,10 @@ mod tests {
         assert_eq!(state.return_worker(1), None);
         assert_eq!(state.return_worker(2), None);
 
-        let (expired, next_expiry) = state
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = state
             .expire_idle(&options, Instant::now() + Duration::from_secs(2))
             .unwrap();
         assert_eq!(expired, vec![1, 2]);
@@ -373,7 +377,10 @@ mod tests {
         assert_eq!(state.pop_idle(), Some(1));
         assert_eq!(state.return_worker(1), None);
 
-        let (expired, next_expiry) = state
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = state
             .expire_idle(&options, first_idle + Duration::from_millis(110))
             .unwrap();
         assert_eq!(expired, Vec::<u32>::new());

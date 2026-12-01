@@ -138,8 +138,8 @@ use crate::{
 };
 
 /// How long a Node.js process (e.g. one running webpack loaders) may stay idle before it is
-/// stopped.
-const NODE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+/// stopped. Matches the default keep-alive of tokio's blocking threads.
+const NODE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[turbo_tasks::task_input]
 #[derive(

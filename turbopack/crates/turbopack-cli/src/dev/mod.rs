@@ -306,7 +306,7 @@ async fn source(
 
     // Keep one process per pool, so that the next change doesn't have to wait for one to boot.
     let node_backend = child_process_backend(NodePoolOptions {
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout: Duration::from_secs(10),
         min_idle: 1,
     });
     let execution_context = ExecutionContext::new(
