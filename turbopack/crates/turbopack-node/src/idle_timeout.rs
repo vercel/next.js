@@ -1,6 +1,7 @@
 //! Stops Node.js processes and workers that stay idle for too long.
 
 use std::{
+    cmp::Ordering,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -32,6 +33,27 @@ impl<T> Idle<T> {
         }
     }
 }
+
+// Idle items are ordered by the item only, not by the time they became idle.
+impl<T: Ord> Ord for Idle<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.item.cmp(&other.item)
+    }
+}
+
+impl<T: Ord> PartialOrd for Idle<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T: Ord> PartialEq for Idle<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl<T: Ord> Eq for Idle<T> {}
 
 /// The result of [`IdleQueue::expire_idle`].
 pub(crate) struct ExpiredIdle<T> {

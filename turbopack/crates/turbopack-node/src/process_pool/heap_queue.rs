@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, collections::BinaryHeap, pin::pin, sync::Arc};
+use std::{collections::BinaryHeap, pin::pin, sync::Arc};
 
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
@@ -7,27 +7,6 @@ use crate::{
     backend::NodePoolOptions,
     idle_timeout::{ExpiredIdle, Idle, IdleQueue, extract_expired},
 };
-
-// Queued items are ordered by the item only, not by the time they became idle.
-impl<T: Ord> Ord for Idle<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.item.cmp(&other.item)
-    }
-}
-
-impl<T: Ord> PartialOrd for Idle<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T: Ord> PartialEq for Idle<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl<T: Ord> Eq for Idle<T> {}
 
 /// A queue of idle items that hands out the greatest item first.
 ///
