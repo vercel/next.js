@@ -15,6 +15,7 @@ import { realpath } from 'fs/promises'
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'path'
 
 import spawn from 'next/dist/compiled/cross-spawn'
+import picomatch from 'next/dist/compiled/picomatch'
 
 import * as Log from '../../build/output/log'
 import { bold, cyan, dim } from '../picocolors'
@@ -476,6 +477,82 @@ export async function setupUpgradeCI({
         )
       }
 
+      // The scheduled install runs at this directory, so it only installs the
+      // app when the app is one of its workspace packages.
+      let patterns: string[] = []
+      const pnpmWorkspace = join(cwd, 'pnpm-workspace.yaml')
+      if (
+        lockfiles[0] === 'pnpm-lock.yaml' &&
+        projectPathExists({
+          root,
+          path: pnpmWorkspace,
+          platform: process.platform,
+        })
+      ) {
+        const yaml = readProjectText({ root, path: pnpmWorkspace })
+        const list =
+          /^packages\s*:[ \t]*(?:\[([^\]]*)\]|\n((?:[ \t]+-.*\n?|[ \t]*#.*\n?|[ \t]*\n)*))/m.exec(
+            yaml
+          )
+        patterns = list
+          ? (list[1] !== undefined
+              ? list[1].split(',')
+              : list[2]
+                  .split('\n')
+                  .filter((line) => /^\s*-/.test(line))
+                  .map((line) => line.replace(/^\s*-/, ''))
+            ).map((entry) =>
+              entry
+                .replace(/#.*$/, '')
+                .trim()
+                .replace(/^(['"])(.*)\1$/, '$2')
+            )
+          : []
+      } else if (lockfiles[0] !== 'pnpm-lock.yaml') {
+        let parsed: unknown = null
+        const rootManifest = join(cwd, 'package.json')
+        if (
+          projectPathExists({
+            root,
+            path: rootManifest,
+            platform: process.platform,
+          })
+        ) {
+          try {
+            parsed = JSON.parse(readProjectText({ root, path: rootManifest }))
+          } catch (error) {
+            throw new SetupError(
+              `Could not read ${relative(root, rootManifest).split(sep).join('/')}. ${String(error)}`,
+              'blocked'
+            )
+          }
+        }
+        const workspaces = Object(Object(parsed).workspaces)
+        const list = Array.isArray(workspaces)
+          ? workspaces
+          : workspaces.packages
+        patterns = Array.isArray(list)
+          ? list.filter((entry): entry is string => typeof entry === 'string')
+          : []
+      }
+
+      const member = toApp.split(sep).join('/')
+      const matches = (pattern: string) =>
+        picomatch(pattern.replace(/^\.\//, '').replace(/\/+$/, ''))(member)
+      if (
+        !patterns.some(
+          (pattern) => !pattern.startsWith('!') && matches(pattern)
+        ) ||
+        patterns.some(
+          (pattern) => pattern.startsWith('!') && matches(pattern.slice(1))
+        )
+      ) {
+        throw new SetupError(
+          `The workspace at the directory you ran setup from does not include ${member}. Add it to the workspace packages, or run setup where the app's lockfile is.`,
+          'blocked'
+        )
+      }
+
       installRoot = cwd
     }
 
@@ -757,6 +834,20 @@ export async function setupUpgradeCI({
     if (existingWorkflow) {
       if (existingWorkflow.type !== 'file') {
         throw new SetupError('The setup workflow path is occupied.', 'blocked')
+      }
+
+      // apps/web and apps-web share a file name, so the file must name this app.
+      if (
+        installRoot !== directory &&
+        !Buffer.from(existingWorkflow.content, 'base64')
+          .toString('utf8')
+          .split(/\r?\n/)
+          .includes(`      app-path: '${appPath.replaceAll("'", "''")}'`)
+      ) {
+        throw new SetupError(
+          `${workflowFile} already sets up another app. Rename it and run setup again.`,
+          'blocked'
+        )
       }
 
       const ref = base.split('/').map(encodeURIComponent).join('/')
