@@ -45,7 +45,10 @@
 
 import type { ResolvedNextConfig } from './resolved-config'
 import { getGateTestContext } from './test-context'
-import { SWITCHYARD_BINARY_ENV } from 'next/dist/server/lib/switchyard-env'
+import {
+  SWITCHYARD_BINARY_ENV,
+  SWITCHYARD_ENV,
+} from 'next/dist/server/lib/switchyard-env'
 
 export type ConditionValue = unknown
 
@@ -188,6 +191,10 @@ export const conditions: Record<string, Condition> = {
     'a switchyard build is available through `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` (the test-switchyard-prod CI job builds one)',
     () => Boolean(process.env[SWITCHYARD_BINARY_ENV])
   ),
+  switchyard: staticCondition(
+    '`next start` runs behind the experimental Switchyard (`__NEXT_EXPERIMENTAL_SWITCHYARD=1`)',
+    () => process.env[SWITCHYARD_ENV] === '1'
+  ),
 
   // Always false, so `// @gate FIXME` marks a test as a known failure without
   // inventing a condition for it. Mirrors the same convention in React's
@@ -209,6 +216,10 @@ export const conditions: Record<string, Condition> = {
   partialPrefetchingGlobal: lazyCondition(
     'Partial Prefetching is enabled globally for the fixture (does not check `export const prefetch = "partial"`)',
     (config) => config.partialPrefetching
+  ),
+  sequentialTaskScheduling: lazyCondition(
+    'the sequential task scheduler selected for the fixture',
+    (config) => config.experimental?.sequentialTaskScheduling
   ),
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',

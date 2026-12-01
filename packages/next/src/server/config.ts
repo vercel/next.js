@@ -65,7 +65,6 @@ import { hrtimeBigIntDurationToString } from '../build/duration-to-string'
 
 export { normalizeConfig } from './config-shared'
 import { verifyDistDir } from '../lib/dist-dir'
-import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
 import { NSIO_OUTPUT_MIME_TYPES } from '../shared/lib/image-optimizer-constants'
 export type { DomainLocale, NextConfig } from './config-shared'
 
@@ -574,8 +573,8 @@ function assignDefaultsAndValidate(
   ;(result as NextConfigComplete).experimental.turbopackGcOptions =
     turbopackGcOptions
 
-  // Enable per-module minification by default on canary releases.
-  result.experimental.turbopackMinifyBeforeChunking ??= !isStableBuild()
+  // Enable per-module minification by default.
+  result.experimental.turbopackMinifyBeforeChunking ??= true
 
   // Normalize experimental.browserDebugInfoInTerminal to logging.browserToTerminal
   if (
@@ -1940,9 +1939,15 @@ function finalizeConfig(
     config.supportsImmutableAssets = false
   }
 
-  if (config.supportsImmutableAssets && config.output === 'standalone') {
-    // supportsImmutableAssets is designed to work with adapters. Disable it for output=standalone,
-    // which is currently using a non-adapter codepath.
+  if (
+    config.supportsImmutableAssets &&
+    config.output === 'standalone' &&
+    !config.adapterPath
+  ) {
+    // supportsImmutableAssets is designed to work with adapters: the adapter receives the
+    // immutable static files in onBuildComplete and deploys them. output=standalone without an
+    // adapter has nothing to do that, so disable it there. With an adapter, the build still calls
+    // onBuildComplete before it writes the standalone directory.
     // TODO remove again once output=standalone is using adapters.
     config.supportsImmutableAssets = false
   }
@@ -2590,6 +2595,28 @@ function enforceExperimentalFeatures(
 
   if (process.env.__NEXT_PARTIAL_PREFETCHING === 'true') {
     config.partialPrefetching = true
+  }
+
+  const sequentialTaskScheduling = process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING
+  if (
+    (sequentialTaskScheduling === 'unstable_timer' ||
+      sequentialTaskScheduling === 'unstable_immediate' ||
+      sequentialTaskScheduling === 'unstable_message-port') &&
+    // We do respect an explicit value in the user config.
+    (config.experimental.sequentialTaskScheduling === undefined ||
+      (isDefaultConfig &&
+        config.experimental.sequentialTaskScheduling === 'unstable_timer'))
+  ) {
+    config.experimental.sequentialTaskScheduling = sequentialTaskScheduling
+
+    if (configuredExperimentalFeatures) {
+      addConfiguredExperimentalFeature(
+        configuredExperimentalFeatures,
+        'sequentialTaskScheduling',
+        sequentialTaskScheduling,
+        'set by `__NEXT_SEQUENTIAL_TASK_SCHEDULING`'
+      )
+    }
   }
 
   // TODO: Remove this once cachedNavigations is the default.

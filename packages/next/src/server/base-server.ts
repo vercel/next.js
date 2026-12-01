@@ -195,14 +195,17 @@ export type FindComponentsResult<
   query: NextParsedUrlQuery
 }
 
-export type MiddlewareRoutingItem = {
+export type MiddlewareRoutingConfig = {
   page: string
-  match: MiddlewareRouteMatch
   matchers?: ProxyMatcher[]
 } & (
   | { runtime: 'nodejs' | 'edge'; nativeEntry?: never }
   | { runtime: 'go'; nativeEntry: string }
 )
+
+export type MiddlewareRoutingItem = MiddlewareRoutingConfig & {
+  match: MiddlewareRouteMatch
+}
 
 export type RouteHandler<
   ServerRequest extends BaseNextRequest = BaseNextRequest,
@@ -753,13 +756,14 @@ export default abstract class Server<
 
   private handleNextDataRequest: RouteHandler<ServerRequest, ServerResponse> =
     async (req, res, parsedUrl) => {
-      const middleware = await this.getMiddleware()
       const params = matchNextDataPathname(parsedUrl.pathname)
 
       // ignore for non-next data URLs
       if (!params || !params.path) {
         return false
       }
+
+      const middleware = await this.getMiddleware()
 
       if (params.path[0] !== this.buildId) {
         // Ignore if its a middleware request when we aren't on edge.
