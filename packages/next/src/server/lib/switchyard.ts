@@ -47,6 +47,12 @@ export async function startSwitchyard(
   if ('error' in binary) {
     return printAndExit(binary.error, 1)
   }
+  // The Go workers this process starts get Switchyard's thread limit. The
+  // variable alone isn't enough: next dev, a custom server or a standalone
+  // server.js can see it without running Switchyard.
+  const { applySwitchyardWorkerLimits } =
+    require('./native-route.external') as typeof import('./native-route.external')
+  applySwitchyardWorkerLimits()
   // Start the Node server, on a private loopback port instead of the public
   // one. Once it listens, startServer calls beforeStartLog below, which starts
   // Switchyard on the public port.
