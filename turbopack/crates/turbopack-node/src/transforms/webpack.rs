@@ -283,6 +283,7 @@ async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> 
 /// symlinked ones. Each real directory is read once, so symlink cycles terminate.
 async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> Result<()> {
     if !recursive {
+        // DETERMINISM: The read only registers a dependency; no entries are enumerated.
         path.read_dir().await?;
         return Ok(());
     }
@@ -292,6 +293,8 @@ async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> R
         if !visited.insert(path.clone()) {
             continue;
         }
+        // DETERMINISM: Entry order only changes the traversal order. Every subdirectory is
+        // visited and nothing order-dependent is returned.
         let DirectoryContent::Entries(entries) = &*path.read_dir().await? else {
             continue;
         };
