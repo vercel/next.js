@@ -1492,8 +1492,17 @@ impl DiskFileSystem {
     /// they want, instead of computing it again.
     pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: Option<&RcStr>) {
         let scope = self.to_sys_path_raw(scope);
-        // In the same representation as the outputs' paths.
-        let previous = previous.map(|previous| scope.join(&**previous));
+        // In the same representation as the outputs' paths. Only a directory directly below
+        // `scope`, not one a name like `..` leads elsewhere.
+        let previous = previous
+            .filter(|previous| {
+                let mut components = Path::new(&***previous).components();
+                matches!(
+                    (components.next(), components.next()),
+                    (Some(Component::Normal(_)), None)
+                )
+            })
+            .map(|previous| scope.join(&**previous));
         *self.inner.build_writes.lock() = Some(Arc::new(BuildWrites {
             scope,
             previous,

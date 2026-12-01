@@ -1395,8 +1395,12 @@ export default async function build(
       if (config.cleanDistDir && !isGenerateMode) {
         const keep = new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
         await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
-          if (bundler === Bundler.Turbopack) {
-            // Kept aside, so that the build can reuse the outputs it would compute again.
+          if (
+            bundler === Bundler.Turbopack &&
+            config.experimental.turbopackFileSystemCacheForBuild
+          ) {
+            // Kept aside, so that the build can reuse the outputs that its persistent cache would
+            // otherwise compute again.
             await moveOutputsAside(distDir, keep)
             NextBuildContext.turbopackPreviousOutputsDir = PREVIOUS_OUTPUTS_DIR
           } else {

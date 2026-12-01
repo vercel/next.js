@@ -4,7 +4,8 @@ import path from 'path'
 /**
  * The directory below the dist dir that a Turbopack build moves the previous build's outputs to
  * before it builds, see `moveOutputsAside`. Directly below the dist dir, which the build holds the
- * lock of, rather than in a directory that may link elsewhere (e.g. `cache`).
+ * lock of, rather than in a directory that may link elsewhere (e.g. `cache`). It's visible in the
+ * dist dir until the Turbopack build finished, e.g. to `onBeforeDeferredEntries`.
  */
 export const PREVIOUS_OUTPUTS_DIR = 'turbopack-previous-outputs'
 
