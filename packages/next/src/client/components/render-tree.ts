@@ -1867,8 +1867,10 @@ async function fetchMissingDynamicData(
       now,
       tree.route,
       result.transportData,
-      // Navigation responses stream in incrementally, so their vary params
-      // can't be drained here; they decode as null.
+      // Navigation responses stream in incrementally, so userspace vary
+      // params can't be drained here; they decode as null. Built-in Ledger
+      // totals are kept as the promises they arrived as and settle when the
+      // response finishes.
       null,
       result.isResponsePartial,
       // Navigation responses always include the param values in the tree, so

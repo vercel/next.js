@@ -496,10 +496,9 @@ export function serverActionReducer(
           now,
           currentFlightRouterState,
           flightData,
-          // Action responses stream in incrementally, so their vary params
-          // can't be drained here — and nothing consumes them from a
-          // navigation seed (only segment-cache writes read vary params, and
-          // those decode their own, buffered, payloads).
+          // Action responses stream in incrementally, so userspace vary
+          // params can't be drained here; they decode as null. Built-in
+          // Ledger totals are kept as the promises they arrived as.
           null,
           // Same for partiality: only segment-cache writes consume it, and
           // action responses are never written to the segment cache. Pass

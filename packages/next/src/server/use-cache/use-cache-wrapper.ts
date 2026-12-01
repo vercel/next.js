@@ -29,7 +29,6 @@ import type {
 import {
   getHmrRefreshHash,
   getResumeDataCache,
-  getVaryParamsAccumulator,
   workUnitAsyncStorage,
   getDraftModeProviderForCacheScope,
   getCacheSignal,
@@ -37,7 +36,7 @@ import {
   getServerComponentsHmrCache,
   willConsumerServerCache,
 } from '../app-render/work-unit-async-storage.external'
-import { accumulateVaryParam } from '../app-render/vary-params'
+import { accumulateRootVaryParamForWorkUnit } from '../app-render/vary-params'
 
 import {
   applyOwnerStack,
@@ -1136,14 +1135,19 @@ function propagateCacheEntryMetadata(
   }
 
   if (metadata.readRootParamNames) {
-    const varyParamsAccumulator = getVaryParamsAccumulator(
-      cacheContext.outerWorkUnitStore
+    propagateRootVaryParams(cacheContext, metadata.readRootParamNames)
+  }
+}
+
+function propagateRootVaryParams(
+  cacheContext: CacheContext,
+  readRootParamNames: ReadonlySet<string>
+): void {
+  for (const paramName of readRootParamNames) {
+    accumulateRootVaryParamForWorkUnit(
+      cacheContext.outerWorkUnitStore,
+      paramName
     )
-    if (varyParamsAccumulator) {
-      for (const paramName of metadata.readRootParamNames) {
-        accumulateVaryParam(varyParamsAccumulator.rootParams, paramName)
-      }
-    }
   }
 }
 
@@ -1167,15 +1171,21 @@ function maybePropagateCacheEntryMetadata(
   cacheContext: CacheContext,
   metadata: CacheResultMetadata
 ): void {
-  const outerWorkUnitStore = cacheContext.outerWorkUnitStore
+  if (shouldPropagateCacheEntryMetadataNow(cacheContext.outerWorkUnitStore)) {
+    propagateCacheEntryMetadata(cacheContext, metadata)
+  }
+}
 
+function shouldPropagateCacheEntryMetadataNow(
+  outerWorkUnitStore: CacheContext['outerWorkUnitStore']
+): boolean {
   switch (outerWorkUnitStore.type) {
     case 'prerender':
     case 'prerender-runtime': {
       // Don't propagate yet — the entry might be omitted from the final
       // prerender due to short expire/stale times. Propagation will happen when
       // the entry is read from the resume data cache.
-      break
+      return false
     }
     case 'request': {
       if (
@@ -1184,23 +1194,47 @@ function maybePropagateCacheEntryMetadata(
       ) {
         // If we're filling caches for a dev request, apply the same logic as
         // prerenders do above.
-        break
+        return false
       }
-      // fallthrough
+      return true
     }
     case 'private-cache':
     case 'cache':
     case 'unstable-cache':
-    case 'prerender-legacy': {
-      propagateCacheEntryMetadata(cacheContext, metadata)
-      break
-    }
+    case 'prerender-legacy':
+      return true
     case 'build-time-generator':
-      break
+      return false
     default: {
-      outerWorkUnitStore satisfies never
+      return outerWorkUnitStore satisfies never
     }
   }
+}
+
+/**
+ * With built-in Ledgers, a root vary param must be recorded while the
+ * consuming render's Flight task is running, so React attributes it to the
+ * segment that consumed the entry. `collectResult` propagates a generated
+ * entry's metadata from inside the clean async context the entry was
+ * generated in, where there's no such task and the write is dropped. So the
+ * invocation that started the generation records the entry's root params
+ * again from its own context, once the entry is collected.
+ */
+function propagateGeneratedRootVaryParams(
+  cacheContext: CacheContext,
+  pendingCacheResult: Promise<CollectedCacheResult>
+): void {
+  if (!process.env.__NEXT_LEDGERS || cacheContext.skipPropagation) {
+    return
+  }
+  pendingCacheResult.then((collected) => {
+    if (
+      collected.readRootParamNames &&
+      shouldPropagateCacheEntryMetadataNow(cacheContext.outerWorkUnitStore)
+    ) {
+      propagateRootVaryParams(cacheContext, collected.readRootParamNames)
+    }
+  }, ignoreReject)
 }
 
 export interface CollectedCacheResult {
@@ -3805,6 +3839,7 @@ export async function cache(
           // `collectResult` propagates metadata before `pendingCacheResult`
           // fulfills.
           trackNestedCacheMetadata(cacheContext, pendingCacheResult)
+          propagateGeneratedRootVaryParams(cacheContext, pendingCacheResult)
 
           let pendingWrite: Promise<void> | undefined
 
