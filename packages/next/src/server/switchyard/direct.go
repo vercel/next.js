@@ -206,17 +206,21 @@ type directAttempt struct {
 
 func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
 	if !s.compress {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, w)
 		return
 	}
 	// The compressor sits between the attempt and the client, so the
 	// attempt's choices (which headers and when) apply before it.
+	client := w
 	compressDirect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, client)
 	}))(w, r)
 }
 
-func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
+// serveAttempt sends r to the worker up. client is Go's server's own
+// ResponseWriter for the request, under any compressor (finishRequestBody
+// needs it).
+func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream, client http.ResponseWriter) {
 	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r}
 	ctx := context.WithValue(r.Context(), directAttemptKey{}, attempt)
 	// Go's Transport can send a request again on a new connection, so a
@@ -233,14 +237,22 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	out, body := withRequestBody(r, ctx)
 	if body != nil {
-		// As in newProxy, close a body the worker didn't read to its end
-		// before returning. A request handed to Node gets its own body
-		// wrapper there, which does this.
+		// As in newProxy: stop reading the body on a panic, and decide what
+		// happens to the rest of it once the response is done. A request
+		// handed to Node gets its own body wrapper there, which does this.
 		defer func() {
-			if !attempt.handedToNode {
-				body.release(w)
+			if p := recover(); p != nil {
+				if !attempt.handedToNode {
+					stopReadingBody(body, out)
+				}
+				panic(p)
 			}
 		}()
+		f.direct.ServeHTTP(attempt, out)
+		if !attempt.handedToNode {
+			finishRequestBody(body, client, out)
+		}
+		return
 	}
 	f.direct.ServeHTTP(attempt, out)
 }
@@ -311,11 +323,14 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		},
 		ModifyResponse: func(res *http.Response) error {
 			skipCompression(res)
-			closeIfBodyUnread(res)
+			noteUpstreamCloses(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			attempt := attemptOf(r.Context())
+			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
+				body.sendingDone()
+			}
 			// The client's upload failed: it hit the request timeout, or the
 			// body ended early or had broken chunked framing (reading it then
 			// cancels the request). Node answers these itself, before the
