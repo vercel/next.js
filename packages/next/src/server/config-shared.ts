@@ -963,16 +963,6 @@ export interface ExperimentalConfig {
   turbopackScopeHoisting?: boolean
 
   /**
-   * Minify each module separately instead of each finished chunk, so minification runs in
-   * parallel and is cached per module. The trade-off is slightly worse compression.
-   * Chunking then sizes modules by their minified code, see `turbopackChunking`; when disabled,
-   * the default chunking sizes are multiplied by 2.5 to account for unminified code.
-   * Defaults to true starting in Next.js 16.5; set it to false to opt out. Only applies to
-   * production builds.
-   */
-  turbopackMinifyBeforeChunking?: boolean
-
-  /**
    * Share the browser runtime across routes in a single `runtime.js` asset and inline the
    * per-route chunk-group bootstrap into the HTML, dropping the per-route runtime. Defaults to
    * true. Only applies to production builds; has no effect in development mode.
@@ -983,10 +973,9 @@ export interface ExperimentalConfig {
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
    * making chunk merging decisions and the raw size thresholds it uses.
    *
-   * Sizes are measured on minified code by default (`turbopackMinifyBeforeChunking`). When it
-   * doesn't apply (disabled, or minification is off), sizes are measured on unminified code and
-   * the default sizes and request cost below are multiplied by 2.5; values set here are used
-   * as-is.
+   * Sizes are measured on minified code when the build is minified (each module is minified on
+   * its own), and on unminified code otherwise. In that case the default sizes and request cost
+   * below are multiplied by 2.5; values set here are used as-is.
    */
   turbopackChunking?: {
     /**
@@ -1046,7 +1035,7 @@ export interface ExperimentalConfig {
     maxMergeChunkSize?: number
     /**
      * Best-effort maximum estimated size of a client JavaScript chunk, in uncompressed bytes
-     * (minified by default, see `turbopackMinifyBeforeChunking`). Chunks are never merged into bigger
+     * (minified when the build is minified). Chunks are never merged into bigger
      * chunks, and chunks that are bigger on their own are split deterministically (by module
      * identifier) into smaller chunks. This can create chunks smaller than `minChunkSize` or
      * exceed `maxChunkCountPerGroup`. Must be at

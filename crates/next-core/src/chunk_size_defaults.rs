@@ -6,24 +6,19 @@ const UNMINIFIED_PERCENT: u64 = 250;
 
 /// Defaults for the production chunking size limits and request cost.
 ///
-/// The defaults are tuned for chunk items measured by their minified code, which is the default:
-/// each chunk item is minified before chunking (`turbopackMinifyBeforeChunking`). When that doesn't
-/// apply (the option is disabled, or minification is off), chunking measures unminified code, which
-/// is a few times bigger, so the defaults are scaled up to match. Values set explicitly in the
-/// config are used as-is.
+/// The defaults are tuned for chunk items measured by their minified code: when minification is
+/// enabled, each chunk item is minified before chunking. When minification is off, chunking
+/// measures unminified code, which is a few times bigger, so the defaults are scaled up to match.
+/// Values set explicitly in the config are used as-is.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkSizeDefaults {
     percent: u64,
 }
 
 impl ChunkSizeDefaults {
-    pub fn new(minify: bool, minify_before_chunking: bool) -> Self {
+    pub fn new(minify: bool) -> Self {
         ChunkSizeDefaults {
-            percent: if minify && minify_before_chunking {
-                100
-            } else {
-                UNMINIFIED_PERCENT
-            },
+            percent: if minify { 100 } else { UNMINIFIED_PERCENT },
         }
     }
 
@@ -64,13 +59,11 @@ mod tests {
 
     #[test]
     fn maximum_defaults_follow_the_sizing_mode_but_overrides_do_not() {
-        for (minify, before_chunking, client, server, request_cost) in [
-            (false, false, 1_000_000, 10_000_000, None),
-            (false, true, 1_000_000, 10_000_000, None),
-            (true, false, 1_000_000, 10_000_000, None),
-            (true, true, 400_000, 4_000_000, Some(80_000)),
+        for (minify, client, server, request_cost) in [
+            (false, 1_000_000, 10_000_000, None),
+            (true, 400_000, 4_000_000, Some(80_000)),
         ] {
-            let defaults = ChunkSizeDefaults::new(minify, before_chunking);
+            let defaults = ChunkSizeDefaults::new(minify);
             assert_eq!(defaults.client_max_chunk_size(None), client);
             assert_eq!(defaults.server_max_chunk_size(None), server);
             assert_eq!(defaults.default_request_cost(), request_cost);
@@ -94,7 +87,7 @@ mod tests {
 
     #[test]
     fn normalization_uses_the_scaled_minimum_and_resolved_maximum() {
-        let defaults = ChunkSizeDefaults::new(true, true);
+        let defaults = ChunkSizeDefaults::new(true);
         let client = ChunkingConfig {
             min_chunk_size: defaults.size(20_000),
             max_merge_chunk_size: defaults.size(80_000),
