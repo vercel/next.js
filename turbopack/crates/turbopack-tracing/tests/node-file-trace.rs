@@ -556,19 +556,21 @@ fn node_file_trace<B: Backend + 'static>(
                         .path;
                     let original_output =
                         exec_node(&package_root, &format!("{package_root}/tests/{input}")).await?;
-                    let env_check = if expected_stderr.is_none() {
-                        check_original_output_for_env_errors(&input, &original_output)
+                    let env_hint = if expected_stderr.is_none() {
+                        env_error_hint(&original_output)
                     } else {
-                        Ok(())
+                        None
                     };
                     let output = exec_node(&directory, output_path).await?;
-                    let diff =
+                    let mut diff =
                         assert_output(original_output, output, expected_stderr.map(From::from))?;
                     // Some cases fail the same way with and without tracing (e.g. a missing
-                    // system tool) and still pass. Only report environment problems when the
-                    // outputs differ.
-                    if !diff.is_empty() {
-                        env_check?;
+                    // system tool) and still pass. Only add the hint when the outputs differ, and
+                    // keep the diff, since it can still be a tracing regression.
+                    if !diff.is_empty()
+                        && let Some(env_hint) = env_hint
+                    {
+                        diff.stderr.push_str(&env_hint);
                     }
                     Ok(diff)
                 }
@@ -680,11 +682,10 @@ fn node_version_mismatch_hint() -> &'static str {
     &HINT
 }
 
-/// The untraced input is the reference the traced output is compared against. If it can't run
-/// because a package or a native binding is missing, the failure comes from the local
-/// environment, not from tracing. Report that instead of a diff. Callers only use the result
-/// when the outputs differ.
-fn check_original_output_for_env_errors(input: &str, output: &CommandOutput) -> Result<()> {
+/// The untraced input is the reference the traced output is compared against. If its stderr
+/// shows a missing package, native binding or binary, the fixture setup may be incomplete.
+/// Returns a note for failure messages in that case. Callers only use it when the outputs differ.
+fn env_error_hint(output: &CommandOutput) -> Option<String> {
     const ENV_ERROR_PATTERNS: &[&str] = &[
         "Cannot find module",
         "Cannot find package",
@@ -694,19 +695,15 @@ fn check_original_output_for_env_errors(input: &str, output: &CommandOutput) -> 
         // e.g. the `ffmpeg` binary that a package downloads in its install script is missing
         "Error: spawn ",
     ];
-    if let Some(pattern) = ENV_ERROR_PATTERNS
+    let pattern = ENV_ERROR_PATTERNS
         .iter()
-        .find(|pattern| output.stderr.contains(*pattern))
-    {
-        anyhow::bail!(
-            "The original (untraced) input {input} fails to run with `node` (stderr contains \
-             `{pattern}`). This is a problem with the local test environment, not a tracing \
-             regression: a fixture dependency is missing or its native build or binary download \
-             failed during install, or `node` is a different version than the one the \
-             dependencies were installed with. {SETUP_HINT}\n{output}"
-        );
-    }
-    Ok(())
+        .find(|pattern| output.stderr.contains(*pattern))?;
+    Some(format!(
+        "\nNote: the original (untraced) input also reported `{pattern}` on stderr. This may mean \
+         the fixture setup is incomplete: a fixture dependency is missing, its native build or \
+         binary download failed during install, or `node` is a different version than the one the \
+         dependencies were installed with. {SETUP_HINT}"
+    ))
 }
 
 struct CommandOutput {

@@ -92,8 +92,8 @@ pnpm build-all
 `turbopack/crates/turbopack-tracing/tests/node-file-trace`. Run both the
 install and the tests with CI's Node.js version (`NODE_LTS_VERSION` in
 `.github/workflows/build_reusable.yml`). On newer Node.js, native fixture deps
-have no prebuilds and their install fails. Setup, system requirements and how
-environment failures are reported:
+have no prebuilds and their install fails. Setup, system requirements and the
+setup hints in failure messages:
 `turbopack/crates/turbopack-tracing/tests/README.md`.
 
 ## wasi tests
