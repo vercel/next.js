@@ -88,10 +88,10 @@ import { join, relative } from 'path'
     }
 
     // Merge everything on the client, but split server chunks bigger than a small maximum size.
-    // The default Node.js server merge threshold is 100 KB, so use a matching maximum.
+    // The default Node.js server merge threshold is 40 KB, so use a matching maximum.
     const mergeAllWithMaxServerChunkSize = {
       ...mergeAll,
-      maxServerChunkSize: 100_000,
+      maxServerChunkSize: 40_000,
     }
 
     // Component chunks of merged chunks must still work when merging respects a maximum size.
