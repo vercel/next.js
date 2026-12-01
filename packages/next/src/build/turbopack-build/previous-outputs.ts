@@ -89,14 +89,20 @@ export async function retainOutput(
   distDir: string,
   file: string
 ): Promise<void> {
+  // Only an output in the dist dir.
+  const relative = path.relative(distDir, file)
+  const inDistDir =
+    relative !== '' &&
+    !path.isAbsolute(relative) &&
+    !relative.split(path.sep).includes('..')
   // Only through directories of the dist dir, not links to other ones: from the cache down to the
   // directory it's retained in.
   const parents = path
-    .join(RETAINED_OUTPUTS_DIR, path.dirname(path.relative(distDir, file)))
+    .join(RETAINED_OUTPUTS_DIR, path.dirname(relative))
     .split(path.sep)
   let dir = distDir
-  let confined = true
-  for (const parent of parents) {
+  let confined = inDistDir
+  for (const parent of confined ? parents : []) {
     dir = path.join(dir, parent)
     await fs.mkdir(dir).catch(() => {})
     if (!(await isDirectory(dir))) {
