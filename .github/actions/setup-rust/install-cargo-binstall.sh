@@ -2,8 +2,7 @@
 # Installs a pinned cargo-binstall release and verifies its SHA-256.
 #
 # Replaces the upstream cargo-bins/cargo-binstall action, which always
-# downloads `releases/latest` without a checksum and whose curl retries skip
-# non-standard statuses such as GitHub's `618 jwt:expired`.
+# downloads `releases/latest` without verifying a checksum.
 #
 # To bump: change CARGO_BINSTALL_VERSION and refresh the digests with
 #   gh api repos/cargo-bins/cargo-binstall/releases/tags/v<version> \
@@ -61,14 +60,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 
-# `--retry-all-errors` is required: GitHub's release-asset CDN intermittently
-# answers `618 jwt:expired` for the signed redirect, which plain `--retry` does
-# not consider transient. Each retry restarts at github.com, which issues a
-# fresh signed redirect.
-curl --proto '=https' --tlsv1.2 -fsSL \
-  --retry 5 --retry-all-errors --retry-delay 2 \
-  --connect-timeout 20 --max-time 300 \
-  -o "$asset" "$url"
+curl --proto '=https' --tlsv1.2 -fsSL -o "$asset" "$url"
 
 if command -v sha256sum > /dev/null 2>&1; then
   actual="$(sha256sum "$asset" | cut -d' ' -f1)"
