@@ -17,7 +17,6 @@ use tokio::sync::oneshot;
 use crate::pool_stats::NodeJsPoolStats;
 
 /// The state of one worker-thread pool.
-#[derive(Default)]
 pub(crate) struct PoolState {
     /// The ids of the idle workers. `None` once the pool is closed.
     idle_workers: Mutex<Option<Vec<u32>>>,
@@ -28,12 +27,20 @@ pub(crate) struct PoolState {
     waiters: Mutex<Vec<oneshot::Sender<u32>>>,
 }
 
-impl PoolState {
-    pub(crate) fn new() -> Self {
+impl Default for PoolState {
+    /// Creates an open pool without workers.
+    fn default() -> Self {
         Self {
             idle_workers: Mutex::new(Some(Vec::new())),
-            ..Default::default()
+            stats: Default::default(),
+            waiters: Default::default(),
         }
+    }
+}
+
+impl PoolState {
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
 
     /// Takes an idle worker, if there is one.
@@ -254,6 +261,13 @@ mod tests {
 
     fn leak_registry() -> &'static PoolRegistry<u32> {
         Box::leak(Box::new(PoolRegistry::new()))
+    }
+
+    #[test]
+    fn default_pool_is_open() {
+        let state = PoolState::default();
+        assert_eq!(state.return_worker(5), None);
+        assert_eq!(state.pop_idle(), Some(5));
     }
 
     #[test]
