@@ -169,7 +169,7 @@ After opening the setup pull request, the CLI walks you through the two GitHub A
 | `NEXT_UPGRADE_AGENT_CREDENTIAL` | An OpenAI API key for Codex, an Anthropic API key for Claude Code, a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) API key for either, or a Claude subscription token from `claude setup-token` |
 | `NEXT_UPGRADE_PUBLISH_TOKEN`    | A fine-grained personal access token for this repository with read and write access to Contents and Pull requests                                                                                         |
 
-The setup pull request adds `.github/workflows/next-upgrade.yml`. For an app in a workspace, the file name includes the app's path, as in `.github/workflows/next-upgrade-apps-web.yml`, so each app gets its own workflow. This file pins the reusable workflow to a specific commit and records the version of the Next.js CLI used for setup. Here's an excerpt for an app using Codex with the `security` policy:
+The setup pull request adds `.github/workflows/next-upgrade.yml`. This file pins the reusable workflow to a specific commit and records the version of the Next.js CLI used for setup. Here's an excerpt for an app using Codex with the `security` policy:
 
 ```yaml filename=".github/workflows/next-upgrade.yml"
 on:
