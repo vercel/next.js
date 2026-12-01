@@ -11,6 +11,7 @@ import { execSync } from 'child_process'
 import path from 'path'
 import pc from 'picocolors'
 import findUp from 'find-up'
+import globby from 'globby'
 import {
   getPkgManager,
   getPnpmMajorVersion,
@@ -861,9 +862,23 @@ function findOverridesDir(packageManager: PackageManager): string {
             const { workspaces } = JSON.parse(
               fs.readFileSync(manifestPath, 'utf8')
             )
+            const patterns = Array.isArray(workspaces)
+              ? workspaces
+              : workspaces?.packages
+            // npm and Yarn treat a parent as the root only for the packages
+            // its workspaces match, so another app installs on its own.
             if (
-              Array.isArray(workspaces) ||
-              Array.isArray(workspaces?.packages)
+              Array.isArray(patterns) &&
+              globby
+                .sync(patterns, {
+                  cwd: directory,
+                  onlyDirectories: true,
+                  ignore: ['**/node_modules/**'],
+                })
+                .some(
+                  (match) =>
+                    path.resolve(directory, match) === path.resolve(cwd)
+                )
             ) {
               return directory
             }
