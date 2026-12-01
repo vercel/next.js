@@ -571,6 +571,12 @@ impl BuildWrites {
         )
     }
 
+    /// Whether the previous build left something at `path` that may be reused.
+    fn has_previous(&self, path: &Path) -> bool {
+        self.previous(path)
+            .is_some_and(|previous| std::fs::symlink_metadata(previous).is_ok())
+    }
+
     fn journal(&self, path: &Path, installed: Installed) {
         if path.starts_with(&self.scope) {
             self.state
@@ -631,6 +637,95 @@ pub mod build_write_test_hooks {
             hook().await;
         }
     }
+}
+
+/// Moves the previous build's output at the same place as `full_path` into place if it has
+/// `content_hash`, see [`BuildWrites::previous`]. The caller must hold the path's claim. `false` if
+/// there's no usable previous output: it's computed again then. A previous output with other
+/// content is removed, so that it's not tried again.
+async fn reuse_previous(
+    inner: &DiskFileSystemInner,
+    build_writes: &BuildWrites,
+    full_path: &Arc<PathBuf>,
+    content_hash: u128,
+) -> Result<bool> {
+    let (Some(previous), Some(previous_root)) = (
+        build_writes.previous(full_path),
+        build_writes.previous.clone(),
+    ) else {
+        return Ok(false);
+    };
+    if full_path.starts_with(&previous_root) {
+        return Ok(false);
+    }
+    let _lock = inner.lock_path(full_path.clone()).await;
+    let moved = retry_blocking({
+        let full_path = full_path.clone();
+        move || {
+            // Only a file in the previous outputs themselves: not through a link, which can lead
+            // out of them.
+            let relative = previous
+                .strip_prefix(&previous_root)
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            let mut ancestor = previous_root.clone();
+            if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
+                return Ok(None);
+            }
+            let mut components = relative.components().peekable();
+            while let Some(component) = components.next() {
+                if components.peek().is_none() {
+                    break;
+                }
+                ancestor.push(component);
+                if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
+                    return Ok(None);
+                }
+            }
+            // Hashed rather than trusted by its metadata: it's from another session.
+            let verified = match hash_disk_content(&previous)? {
+                Some((hash, fingerprint)) if hash == content_hash => fingerprint,
+                Some(_) => {
+                    let _ = std::fs::remove_file(&previous);
+                    return Ok(None);
+                }
+                None => return Ok(None),
+            };
+            let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
+            std::fs::create_dir_all(parent)?;
+            std::fs::rename(&previous, &*full_path)?;
+            io::Result::Ok(Some(verified))
+        }
+    })
+    .instrument(tracing::info_span!("reuse previous output", name = ?full_path))
+    .concurrency_limited(&inner.write_semaphore)
+    .await;
+    let verified = match moved {
+        Ok(Some(verified)) => verified,
+        // Nothing was moved: computed again instead.
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    // A rename keeps the file's length, mode and modification time, and its identity on Unix: the
+    // output must look like the file that was verified. It cross-checks the move; the previous
+    // outputs aren't changed while the build reuses them.
+    let installed = {
+        let full_path = full_path.clone();
+        retry_blocking(move || Fingerprint::of(&full_path)).await
+    }
+    .with_context(|| format!("failed to read {full_path:?}"))?;
+    if installed != verified {
+        anyhow::bail!("the previous {full_path:?} changed while it was reused");
+    }
+    inner.record_installed(full_path, installed);
+    build_writes.journal(
+        full_path,
+        Installed {
+            fingerprint: installed,
+            content_hash,
+            owned: true,
+        },
+    );
+    inner.invalidate_from_write(full_path);
+    Ok(true)
 }
 
 trait ConcurrencyLimitedExt {
@@ -2373,6 +2468,67 @@ impl DiskFileSystem {
             .context("DiskFileSystem::write must be called from within a turbo-tasks task")?;
         let key: Box<[u8]> = full_path.as_os_str().as_encoded_bytes().into();
 
+        // A write task executing again in a build, e.g. because the project moved, takes the
+        // previous build's output if it has the declared content, without computing the content.
+        let storage = &this.inner.effect_state_storage;
+        if let Some(expected_hash) = expected_hash
+            && !*WRITE_VERSION
+            && let Some(build_writes) = this.inner.build_writes()
+            && build_writes.has_previous(&full_path)
+            && let Admission::Admitted(early) = build_writes.admit(&full_path)
+            && let Some(claim) = storage.claim_sole_writer(key.clone(), writer).await
+            && !early.writes.deferred(&full_path)
+        {
+            let inner = this.inner.clone();
+            let reused = turbo_tasks::spawn({
+                let full_path = full_path.clone();
+                let key = key.clone();
+                async move {
+                    let _claim = claim;
+                    let _early = early;
+                    inner
+                        .effect_state_storage
+                        .run_apply_or_retry::<AnyhowWrapper, _, _>(
+                            key,
+                            WRITE_FILE_EFFECT,
+                            expected_hash,
+                            async || match reuse_previous(
+                                &inner,
+                                &build_writes,
+                                &full_path,
+                                expected_hash,
+                            )
+                            .await
+                            {
+                                Ok(true) => Some(Ok(())),
+                                Ok(false) => None,
+                                Err(err) => Some(Err(AnyhowWrapper::from(err))),
+                            },
+                        )
+                        .await
+                }
+            })
+            .await;
+            match reused {
+                Ok(()) => {
+                    WriteEffect {
+                        full_path,
+                        fs: self,
+                        content: None,
+                        content_hash: expected_hash,
+                        writer,
+                    }
+                    .resolved_cell()
+                    .emit();
+                    return Ok(());
+                }
+                Err(turbo_tasks::ApplyError::Retry) => {}
+                Err(turbo_tasks::ApplyError::Failed(err)) => {
+                    turbobail!("failed to reuse the previous {fs_path}: {err}")
+                }
+            }
+        }
+
         // Read once: an early write writes exactly the bytes this hash describes, without reading
         // the cell again while it holds the path's claim.
         let content_value = content.await?;
@@ -2402,7 +2558,6 @@ impl DiskFileSystem {
         //
         // Not with `TURBO_ENGINE_WRITE_VERSION`, and not once a build that tracks the path
         // published it, or settled its outputs (see [`BuildWrites`]).
-        let storage = &this.inner.effect_state_storage;
         if let Some(versioned) = &versioned {
             storage.register_writer(versioned.as_os_str().as_encoded_bytes().into(), writer);
         }
@@ -2493,13 +2648,20 @@ impl DiskFileSystem {
                 // it. The apply-time state machine will dedup-hit before touching content. If
                 // state diverged between this read and apply, publication fires our producer's
                 // invalidator via the Retry pathway.
+                // A deferred write whose output the previous build left takes that instead of
+                // computing its content, see [`BuildWrites::previous`].
+                let reuse_previous = self.content.is_some()
+                    && inner
+                        .build_writes()
+                        .is_some_and(|build_writes| build_writes.has_previous(&self.full_path));
                 let content = match self.content {
                     Some(content)
-                        if !inner.effect_state_storage.matches_applied(
-                            &key,
-                            WRITE_FILE_EFFECT,
-                            self.content_hash,
-                        ) =>
+                        if !reuse_previous
+                            && !inner.effect_state_storage.matches_applied(
+                                &key,
+                                WRITE_FILE_EFFECT,
+                                self.content_hash,
+                            ) =>
                     {
                         // INVALIDATION: the content cell is already captured via `content_hash`,
                         // and a tracked dependency would pin the content in memory.
@@ -2521,7 +2683,7 @@ impl DiskFileSystem {
                     full_path: self.full_path.clone(),
                     inner,
                     content,
-                    verify_only: self.content.is_none(),
+                    verify_only: self.content.is_none() || reuse_previous,
                     content_hash: self.content_hash,
                     writer: self.writer,
                 }) as Box<dyn CapturedEffect>)
@@ -2618,87 +2780,18 @@ impl DiskFileSystem {
 
         impl CapturedWriteEffect {
             /// Moves the previous build's output into place if it has this effect's content, see
-            /// [`BuildWrites::previous`]. Publication holds this key's claim. `false` if there's no
-            /// usable previous output: the write task executes again then.
+            /// [`BuildWrites::previous`]. Publication holds this key's claim.
             async fn take_previous(&self) -> anyhow::Result<bool> {
                 let Some(build_writes) = self.inner.build_writes() else {
                     return Ok(false);
                 };
-                let Some(previous) = build_writes.previous(&self.full_path) else {
-                    return Ok(false);
-                };
-                let Some(previous_root) = build_writes.previous.clone() else {
-                    return Ok(false);
-                };
-                if self.full_path.starts_with(&previous_root) {
-                    return Ok(false);
-                }
-                let _lock = self.inner.lock_path(self.full_path.clone()).await;
-                let full_path = self.full_path.clone();
-                let content_hash = self.content_hash;
-                let moved = retry_blocking(move || {
-                    // Only a file in the previous outputs themselves: not through a link, which
-                    // can lead out of them.
-                    let relative = previous
-                        .strip_prefix(&previous_root)
-                        .map_err(|_| ErrorKind::InvalidInput)?;
-                    let mut ancestor = previous_root.clone();
-                    if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
-                        return Ok(None);
-                    }
-                    let mut components = relative.components().peekable();
-                    while let Some(component) = components.next() {
-                        if components.peek().is_none() {
-                            break;
-                        }
-                        ancestor.push(component);
-                        if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
-                            return Ok(None);
-                        }
-                    }
-                    // Hashed rather than trusted by its metadata: it's from another session.
-                    let verified = match hash_disk_content(&previous)? {
-                        Some((hash, fingerprint)) if hash == content_hash => fingerprint,
-                        _ => return Ok(None),
-                    };
-                    let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
-                    std::fs::create_dir_all(parent)?;
-                    std::fs::rename(&previous, &*full_path)?;
-                    io::Result::Ok(Some(verified))
-                })
-                .instrument(tracing::info_span!("reuse previous output", name = ?self.full_path))
-                .concurrency_limited(&self.inner.write_semaphore)
-                .await;
-                let verified = match moved {
-                    Ok(Some(verified)) => verified,
-                    // Nothing was moved: computed again instead.
-                    Ok(None) | Err(_) => return Ok(false),
-                };
-                // A rename keeps the file's length, mode and modification time, and its identity
-                // on Unix: the output must look like the file that was verified. It cross-checks
-                // the move; the previous outputs aren't changed while the build reuses them.
-                let installed = {
-                    let full_path = self.full_path.clone();
-                    retry_blocking(move || Fingerprint::of(&full_path)).await
-                }
-                .with_context(|| format!("failed to read {:?}", self.full_path))?;
-                if installed != verified {
-                    anyhow::bail!(
-                        "the previous {:?} changed while it was reused",
-                        self.full_path
-                    );
-                }
-                self.inner.record_installed(&self.full_path, installed);
-                build_writes.journal(
+                reuse_previous(
+                    &self.inner,
+                    &build_writes,
                     &self.full_path,
-                    Installed {
-                        fingerprint: installed,
-                        content_hash: self.content_hash,
-                        owned: true,
-                    },
-                );
-                self.inner.invalidate_from_write(&self.full_path);
-                Ok(true)
+                    self.content_hash,
+                )
+                .await
             }
 
             /// Whether the file on disk has this effect's content.

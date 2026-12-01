@@ -356,6 +356,27 @@ impl EffectStateStorage {
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<(), E>> + Send,
     {
+        self.run_apply_or_retry(key, kind, value_hash, async move || match body {
+            Some(body) => Some(body().await),
+            None => None,
+        })
+        .await
+    }
+
+    /// Like [`Self::run_apply`], but `body` may find that it can't apply the effect after all and
+    /// return `None`, which yields [`ApplyError::Retry`] without recording a result.
+    pub async fn run_apply_or_retry<E, F, Fut>(
+        &self,
+        key: Box<[u8]>,
+        kind: &'static str,
+        value_hash: u128,
+        body: F,
+    ) -> Result<(), ApplyError>
+    where
+        E: EffectError,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Option<Result<(), E>>> + Send,
+    {
         let entry = self.entry_for(key);
 
         // If `body` panics or the future is dropped before completion, the guard's drop impl
@@ -414,18 +435,16 @@ impl EffectStateStorage {
             listener.await;
         };
 
-        // We hold the InProgress guard. Either run the body, or — if we have no content to
-        // apply — release the guard (resetting state to Unapplied + waking waiters) and Retry.
-        let Some(body) = body else {
+        // We hold the InProgress guard. If the body can't apply the effect (e.g. it has no content
+        // to apply), release the guard (resetting state to Unapplied + waking waiters) and Retry.
+        let Some(effect_result) = body().await else {
             drop(event_guard);
             return Err(ApplyError::Retry);
         };
-
         // Erase the body's concrete error type to `Arc<dyn EffectError>` so the cached result
         // type is uniform across all callers of the same key.
-        let effect_result: Result<(), Arc<dyn EffectError>> = body()
-            .await
-            .map_err(|err| Arc::new(err) as Arc<dyn EffectError>);
+        let effect_result: Result<(), Arc<dyn EffectError>> =
+            effect_result.map_err(|err| Arc::new(err) as Arc<dyn EffectError>);
 
         let prev_state = replace(
             &mut *entry.last_applied.lock(),
