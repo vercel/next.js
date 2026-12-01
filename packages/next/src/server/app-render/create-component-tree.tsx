@@ -35,6 +35,7 @@ import { NextNodeServerSpan } from '../lib/trace/constants'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
 import type { Params } from '../request/params'
 import {
+  getStaleTimeLedger,
   workUnitAsyncStorage,
   type WorkUnitStore,
 } from './work-unit-async-storage.external'
@@ -45,6 +46,7 @@ import {
   type VaryParamsAccumulator,
 } from './vary-params'
 import { getLedgerValue } from './ledgers'
+import { accumulateStaleTimeForWorkUnit } from './stale-time'
 import type {
   UseCacheLayoutProps,
   UseCachePageProps,
@@ -382,12 +384,12 @@ async function createComponentTreeInternal(
 
   // Read unstable_dynamicStaleTime from page modules (not layouts) and track it on
   // the store's stale field. This affects the segment cache stale time via
-  // the StaleTimeIterable.
-  if (
-    isPage &&
-    typeof layoutOrPageMod?.unstable_dynamicStaleTime === 'number'
-  ) {
-    const pageStaleTime = layoutOrPageMod.unstable_dynamicStaleTime
+  // the StaleTimeIterable. A render that tracks each segment's stale time
+  // also records it in the page's own total (see createSegmentData).
+  const pageStaleTime: number | undefined = isPage
+    ? layoutOrPageMod?.unstable_dynamicStaleTime
+    : undefined
+  if (typeof pageStaleTime === 'number') {
     switch (workUnitStore.type) {
       case 'prerender':
       case 'prerender-runtime':
@@ -938,7 +940,8 @@ async function createComponentTreeInternal(
       loadingData,
       isPossiblyPartialResponse,
 
-      varyParamsAccumulator
+      varyParamsAccumulator,
+      pageStaleTime
     )
   } else {
     const SegmentComponent = Component
@@ -1307,7 +1310,9 @@ function createTransportNode(
   children: Map<string, PartialTransportNode> | undefined,
   loading: LoadingModuleData | null,
   isPossiblyPartialResponse: boolean,
-  varyParamsAccumulator: VaryParamsAccumulator | null
+  varyParamsAccumulator: VaryParamsAccumulator | null,
+  // The page's `unstable_dynamicStaleTime`, for a page segment.
+  pageStaleTime?: number
 ): PartialTransportNode {
   const createElement = ctx.componentMod.createElement
   if (loading !== null) {
@@ -1328,32 +1333,96 @@ function createTransportNode(
   if (prefetchHints !== 0) {
     node.h = prefetchHints
   }
-  let varyParams: TransportSegmentData['v'] = null
-  if (varyParamsAccumulator !== null) {
-    if (process.env.__NEXT_LEDGERS) {
-      // Every write Flight attributes to this segment's output lands in its
-      // total, including reads that happen after the response starts
-      // streaming.
-      const captured = ctx.componentMod.captureLedgers(rsc, [
-        varyParamsAccumulator,
-      ])
-      rsc = captured.data
-      varyParams = captured.ledgers[0]
-    } else {
-      // The accumulator is itself the AsyncIterable that Flight serializes
-      // into the segment's render output.
-      varyParams = getLedgerValue(varyParamsAccumulator) ?? null
-    }
-  }
-  node.d = {
-    r: rsc,
-    p: isPossiblyPartialResponse,
-    v: varyParams,
-  }
+  node.d = createSegmentData(
+    ctx,
+    rsc,
+    isPossiblyPartialResponse,
+    varyParamsAccumulator,
+    pageStaleTime
+  )
   if (children !== undefined) {
     node.c = children
   }
   return node
+}
+
+/**
+ * A segment's (or the head's) transport data, with the metadata its output
+ * records: vary params, and with `experimental.ledgers`, its own stale time.
+ */
+export function createSegmentData(
+  ctx: AppRenderContext,
+  rsc: React.ReactNode,
+  isPartial: boolean,
+  varyParamsAccumulator: VaryParamsAccumulator | null,
+  pageStaleTime: number | undefined
+): TransportSegmentData {
+  if (process.env.__NEXT_LEDGERS) {
+    const workUnitStore = workUnitAsyncStorage.getStore()
+    const staleTimeLedger =
+      workUnitStore !== undefined ? getStaleTimeLedger(workUnitStore) : null
+    // Every write Flight attributes to this segment's output lands in its
+    // totals, including reads that happen after the response starts
+    // streaming.
+    if (staleTimeLedger === null) {
+      if (varyParamsAccumulator === null) {
+        return { r: rsc, p: isPartial, v: null }
+      }
+      const captured = ctx.componentMod.captureLedgers(rsc, [
+        varyParamsAccumulator,
+      ])
+      return { r: captured.data, p: isPartial, v: captured.ledgers[0] }
+    }
+    const VaryParamsLedger = ctx.componentMod.VaryParamsLedger
+    if (VaryParamsLedger === null) {
+      throw new InvariantError(
+        'Expected the built-in ledgers to exist when Ledgers are enabled.'
+      )
+    }
+    if (pageStaleTime !== undefined) {
+      rsc = ctx.componentMod.createElement(SegmentWithStaleTime, {
+        staleTime: pageStaleTime,
+        children: rsc,
+      })
+    }
+    // The vary params total is only sent if the render tracks vary params.
+    const captured = ctx.componentMod.captureLedgers(rsc, [
+      VaryParamsLedger,
+      staleTimeLedger,
+    ])
+    return {
+      r: captured.data,
+      p: isPartial,
+      v: varyParamsAccumulator !== null ? captured.ledgers[0] : null,
+      s: captured.ledgers[1],
+    }
+  }
+  return {
+    r: rsc,
+    p: isPartial,
+    // The accumulator is itself the AsyncIterable that Flight serializes
+    // into the segment's render output.
+    v: getLedgerValue(varyParamsAccumulator) ?? null,
+  }
+}
+
+/**
+ * Records the page's `unstable_dynamicStaleTime` from inside the page's
+ * capture. It's known before rendering, but the write has to happen while the
+ * page's output renders so React attributes it to the page's total.
+ */
+function SegmentWithStaleTime({
+  staleTime,
+  children,
+}: {
+  staleTime: number
+  children: React.ReactNode
+}): React.ReactNode {
+  const workUnitStore = workUnitAsyncStorage.getStore()
+  if (workUnitStore !== undefined) {
+    accumulateStaleTimeForWorkUnit(workUnitStore, staleTime)
+  }
+  return children
 }
 
 /**

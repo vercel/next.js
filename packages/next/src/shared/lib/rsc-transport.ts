@@ -22,6 +22,7 @@ import type {
   Segment,
 } from './app-router-types'
 import type { VaryParamsValue } from './segment-cache/vary-params-decoding'
+import type { MinLedgerValue } from './ledger-decoding'
 
 /**
  * Segment identity on the wire. A string for static segments; an object for
@@ -105,17 +106,23 @@ export type TransportSegmentData = {
    */
   v: VaryParamsValue | null
   /**
-   * staleTime in seconds — present only in per-segment prefetch responses,
-   * where staleness is tracked per node. Navigation responses carry
-   * staleness at the response level instead (the wrapper's `s` iterable or
-   * the Next-Router-Stale-Time header).
+   * staleTime in seconds. Without `experimental.ledgers`, present only in
+   * per-segment prefetch responses, which forward the page's response-level
+   * iterable into every node. Other responses carry staleness at the
+   * response level instead (the wrapper's `s` iterable or the
+   * Next-Router-Stale-Time header).
    *
    * An async iterable rather than a plain number because the final value is
    * only known late in the stream, and the iterable form survives a
    * truncated/rewound shell decode (read via thenable status from the
    * buffered response). The client takes the last yielded value.
+   *
+   * With `experimental.ledgers`, renders that track stale time send each
+   * segment's own built-in Min total instead: the smallest stale time its
+   * output recorded, independent of the other segments. An empty total
+   * means the segment recorded none, and it gets the static stale time.
    */
-  s?: AsyncIterable<number>
+  s?: MinLedgerValue
 }
 
 /**
