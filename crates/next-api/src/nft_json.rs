@@ -191,6 +191,20 @@ impl Asset for NftJsonAsset {
                 let content = content.await?;
                 nft_json.add(file_path.clone(), hash, &content)?;
             }
+
+            // The prerender manifests are written after Turbopack runs, so they are not part of
+            // the module graph and can't be discovered by tracing. They are also written after the
+            // build has finished tracing, so there is no content to hash yet.
+            //
+            // This has to match where `packages/next/src/build/index.ts` writes them.
+            if let Some(prerender_manifest) = this
+                .page_name
+                .as_deref()
+                .and_then(|page_name| prerender_manifest_path(page_name, &nft_path))
+                .transpose()?
+            {
+                nft_json.add_unhashed(prerender_manifest)?;
+            }
             // We can't just add this into "files" because Next.js sometimes decides to delete
             // output files such as `.next/server/pages/index.js` if that page was prerendered and
             // is fully static. An alternative would be to postprocess the nft file so that
@@ -252,6 +266,58 @@ fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
     match content {
         AssetContent::File(_) => None,
         AssetContent::Redirect(content) => Some(content.target.clone()),
+    }
+}
+
+/// The path of the per-route `prerender-manifest.json` that the route module for `page_name`
+/// (e.g. `pages/index` or `app/(group)/foo/@slot/page`) loads at runtime, given the path of the
+/// route's `.nft.json` file. Returns `None` for entries that don't load one.
+///
+/// This must match `getPrerenderRoutesEntry` in `packages/next/src/build/index.ts`.
+fn prerender_manifest_path(
+    page_name: &str,
+    nft_path: &FileSystemPath,
+) -> Option<Result<FileSystemPath>> {
+    const PRERENDER_MANIFEST: &str = "prerender-manifest.json";
+    if let Some(app_page) = page_name.strip_prefix("app/") {
+        // Several app paths can serve the same route (a page and its parallel slots). They share
+        // one manifest at the normalized route path (`normalizeAppPath`), relative to the
+        // `server/app` directory, so walk up from the directory containing this `.nft.json` file.
+        let segments = app_page
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let mut app_dir = nft_path.parent();
+        for _ in 1..segments.len() {
+            app_dir = app_dir.parent();
+        }
+        let mut route = segments
+            .iter()
+            .enumerate()
+            .filter(|&(index, segment)| {
+                let is_group = segment.starts_with('(') && segment.ends_with(')');
+                let is_parallel = segment.starts_with('@');
+                let is_leaf =
+                    index == segments.len() - 1 && (*segment == "page" || *segment == "route");
+                !is_group && !is_parallel && !is_leaf
+            })
+            .map(|(_, segment)| segment.replace("%5F", "_"))
+            .collect::<Vec<_>>();
+        route.push(PRERENDER_MANIFEST.to_string());
+        Some(app_dir.join(&route.join("/")))
+    } else if matches!(page_name, "pages/_app" | "pages/_document") {
+        // Not route modules, they never load one.
+        None
+    } else if page_name.starts_with("pages/") {
+        // Pages routes get one each, in a directory named after the page next to its output.
+        let last_segment = page_name.rsplit('/').next().unwrap();
+        Some(
+            nft_path
+                .parent()
+                .join(&format!("{last_segment}/{PRERENDER_MANIFEST}")),
+        )
+    } else {
+        None
     }
 }
 

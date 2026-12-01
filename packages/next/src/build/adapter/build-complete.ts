@@ -19,6 +19,7 @@ import {
 import {
   APP_PATHS_MANIFEST,
   AdapterOutputType,
+  PRERENDER_MANIFEST,
   type PHASE_TYPE,
 } from '../../shared/lib/constants'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
@@ -3181,6 +3182,11 @@ async function getSharedNodeAssets({
   // Run after hasInstrumentationHook, which inserts the NFT-provided file hash for .next/server/instrumentation.js
   for (const file of requiredServerFiles) {
     const filePath = path.join(dir, file)
+    if (filePath === path.join(distDir, PRERENDER_MANIFEST)) {
+      // Ignore, this is not needed at runtime and we already pass all of this information via the
+      // adapter API instead.
+      continue
+    }
     const fileOutputPath = path.relative(repoRoot, filePath)
     // Already a shared asset (e.g. instrumentation, distDir package.json).
     if (fileOutputPath in sharedNodeAssets) continue
@@ -3236,7 +3242,9 @@ async function loadNFT(
 
   for (const entry of mapNftFileEntries(nft, traceFilePath, repoRoot)) {
     let source = entry.source
-    let hash = entry.hash
+    // Files written after the NFT (e.g. per-route prerender manifests) have no
+    // precomputed hash.
+    let hash = entry.needsHash ? await hashFile(salt, source) : entry.hash
 
     if (entry.symlinkCrossesRoot) {
       if (entry.symlinkTarget === undefined) {
@@ -3250,7 +3258,6 @@ async function loadNFT(
       hash = hashLinkTarget(salt, linkTarget)
       source = syntheticSymlinks.createLink(entry.source, linkTarget, hash)
     }
-
     assets[entry.destination] = source
     if (hash) {
       assetsHashes[entry.destination] = hash

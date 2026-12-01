@@ -18,9 +18,11 @@ export interface NftFileList {
   /**
    * Turbopack extension: A parallel array to `files` with the same indices and
    * length containing file content hashes. For symlinks, this stores the hash
-   * of the target path.
+   * of the target path. `null` for files that are written after the NFT file
+   * (e.g. per-route prerender manifests), which the consumer has to hash
+   * itself.
    */
-  fileHashes?: string[]
+  fileHashes?: (string | null)[]
   /**
    * Turbopack extension: Explicit symlink mapping information.
    *
@@ -112,6 +114,11 @@ export interface MappedNftFileEntry {
   source: string
   destination: string
   hash?: string
+  /**
+   * Whether the NFT has hashes but explicitly left this file unhashed, because
+   * it didn't exist yet when the NFT was written.
+   */
+  needsHash: boolean
   /**
    * If the `NftJson` has a top-level `symlink` field, it can be assumed that an
    * `undefined` value here means that the file is not a symlink.
@@ -308,7 +315,8 @@ export function mapNftFileEntries(
       result.push({
         source: mapped.source,
         destination: mapped.destination,
-        hash: fileHashes?.[fileIndex],
+        hash: fileHashes?.[fileIndex] ?? undefined,
+        needsHash: fileHashes !== undefined && fileHashes[fileIndex] == null,
         symlinkTarget,
         symlinkCrossesRoot,
       })
