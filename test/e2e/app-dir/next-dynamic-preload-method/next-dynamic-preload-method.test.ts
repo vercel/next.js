@@ -15,7 +15,7 @@ describe('next-dynamic-preload-method', () => {
       expect($('#ssr-false-loaded-on-server').text()).toBe('false')
     })
 
-    it('loads the module once and renders it without the loading fallback', async () => {
+    it('loads the module once and reuses the load when rendering', async () => {
       const browser = await next.browser(pathname)
 
       expect(await browser.elementByCss('#preload-type').text()).toBe(
@@ -34,7 +34,12 @@ describe('next-dynamic-preload-method', () => {
       await retry(async () => {
         expect(await browser.elementByCss('#loaded').text()).toBe('loaded')
       })
-      expect(await browser.eval('window.__sawFallback')).toBe(false)
+      // The Pages Router renders a preloaded component synchronously. The App
+      // Router uses `React.lazy`, which may briefly suspend even after the
+      // module has loaded.
+      if (pathname === '/pages-preload') {
+        expect(await browser.eval('window.__sawFallback')).toBe(false)
+      }
       expect(await browser.eval('window.__loadCount')).toBe(1)
     })
 
