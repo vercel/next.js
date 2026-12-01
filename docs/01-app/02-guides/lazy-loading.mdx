@@ -244,7 +244,7 @@ export default function Page() {
 
 The code downloads on every visit, shortly after the page hydrates, whether or not the user opens the component.
 
-To download the code only when a user shows intent, start the download when they hover or focus the trigger. Share one loader function between the preload and `next/dynamic`:
+To download the code only when a user shows intent, call `preload()` on the component when they hover or focus the trigger:
 
 ```jsx filename="app/page.js"
 'use client'
@@ -252,17 +252,21 @@ To download the code only when a user shows intent, start the download when they
 import { startTransition, useState } from 'react'
 import dynamic from 'next/dynamic'
 
-const loadReplyBox = () => import('../components/reply-box')
-const ReplyBox = dynamic(loadReplyBox)
+const ReplyBox = dynamic(() => import('../components/reply-box'))
 
 export default function Page() {
   const [open, setOpen] = useState(false)
 
+  function preload() {
+    // A failed load also surfaces when <ReplyBox /> renders
+    ReplyBox.preload().catch(() => {})
+  }
+
   return (
     <div>
       <button
-        onMouseEnter={loadReplyBox}
-        onFocus={loadReplyBox}
+        onMouseEnter={preload}
+        onFocus={preload}
         onClick={() => startTransition(() => setOpen(true))}
       >
         Reply
@@ -273,7 +277,11 @@ export default function Page() {
 }
 ```
 
-The same loader can run at other moments, for example shortly after the page loads. Call it from a `setTimeout`, or from [`requestIdleCallback`](https://developer.mozilla.org/docs/Web/API/Window/requestIdleCallback) in browsers that support it.
+The `preload()` method returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
+
+A preloaded component can still suspend when it first renders. If the component sets `loading` or `ssr: false`, open it in a transition, as in the example, so React shows it without the fallback.
+
+You can also call `preload()` at other moments, for example shortly after the page loads, from a `setTimeout`, or from [`requestIdleCallback`](https://developer.mozilla.org/docs/Web/API/Window/requestIdleCallback) in browsers that support it.
 
 ### Importing Named Exports
 
@@ -294,42 +302,6 @@ const ClientComponent = dynamic(() =>
   import('../components/hello').then((mod) => mod.Hello)
 )
 ```
-
-### Preloading a component
-
-Call `preload()` on the component returned by `dynamic()` to start loading it before it renders, for example when the user hovers over a button that reveals it:
-
-```jsx filename="app/page.js"
-'use client'
-
-import { useState } from 'react'
-import dynamic from 'next/dynamic'
-
-const Chart = dynamic(() => import('../components/Chart'), {
-  loading: () => <p>Loading...</p>,
-})
-
-export default function Page() {
-  const [showChart, setShowChart] = useState(false)
-
-  return (
-    <div>
-      <button
-        onMouseEnter={() => {
-          // A failed load also surfaces when <Chart /> renders
-          Chart.preload().catch(() => {})
-        }}
-        onClick={() => setShowChart(true)}
-      >
-        Show chart
-      </button>
-      {showChart && <Chart />}
-    </div>
-  )
-}
-```
-
-`preload()` returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
 
 ## Magic Comments
 
