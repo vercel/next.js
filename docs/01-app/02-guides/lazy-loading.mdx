@@ -2,6 +2,11 @@
 title: How to lazy load Client Components and libraries
 nav_title: Lazy Loading
 description: Lazy load imported libraries and React Components to improve your application's loading performance.
+related:
+  title: API Reference
+  description: Learn more about the options and return value of next/dynamic.
+  links:
+    - app/api-reference/functions/next-dynamic
 ---
 
 {/* The content of this doc is shared between the app and pages router. You can use the `<PagesOnly>Content</PagesOnly>` component to add content that is specific to the Pages Router. Any shared content should not be wrapped in a component. */}
@@ -21,7 +26,7 @@ By default, Server Components are automatically [code split](https://developer.m
 
 ## `next/dynamic`
 
-`next/dynamic` is a composite of [`React.lazy()`](https://react.dev/reference/react/lazy) and [Suspense](https://react.dev/reference/react/Suspense). It behaves the same way in the `app` and `pages` directories to allow for incremental migration.
+`next/dynamic` is a composite of [`React.lazy()`](https://react.dev/reference/react/lazy) and [Suspense](https://react.dev/reference/react/Suspense). See the [`next/dynamic` API reference](/docs/app/api-reference/functions/next-dynamic) for its options and return value.
 
 ## Choosing what to lazy load
 
@@ -351,9 +356,9 @@ This is useful for:
 
 ## `next/dynamic`
 
-`next/dynamic` is a composite of [`React.lazy()`](https://react.dev/reference/react/lazy) and [Suspense](https://react.dev/reference/react/Suspense). It behaves the same way in the `app` and `pages` directories to allow for incremental migration.
+`next/dynamic` lazy loads a component and renders a `loading` component while its code loads. See the [`next/dynamic` API reference](/docs/pages/api-reference/functions/next-dynamic) for its options and return value.
 
-In the example below, by using `next/dynamic`, the header component will not be included in the page's initial JavaScript bundle. The page will render the Suspense `fallback` first, followed by the `Header` component when the `Suspense` boundary is resolved.
+In the example below, by using `next/dynamic`, the header component will not be included in the page's initial JavaScript bundle. The page will render the `loading` component first, followed by the `Header` component when its code has loaded.
 
 ```jsx
 import dynamic from 'next/dynamic'

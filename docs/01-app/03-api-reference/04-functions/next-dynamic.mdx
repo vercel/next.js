@@ -1,0 +1,406 @@
+---
+title: next/dynamic
+description: API reference for the next/dynamic function, which lazy loads a component with a dynamic import.
+related:
+  title: Next Steps
+  description: Learn when to lazy load a component, and how to load or preload it around an interaction.
+  links:
+    - app/guides/lazy-loading
+---
+
+{/* The content of this doc is shared between the app and pages router. You can use the `<PagesOnly>Content</PagesOnly>` component to add content that is specific to the Pages Router. Any shared content should not be wrapped in a component. */}
+
+The `dynamic` function from `next/dynamic` returns a component that loads its code with a dynamic [`import()`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Operators/import) the first time it renders. Use it to lazy load a component, so its JavaScript is split from the rest of the route.
+
+<AppOnly>
+
+```tsx filename="app/page.tsx" highlight={3,5} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'))
+
+export default function Page() {
+  return <Chart />
+}
+```
+
+```jsx filename="app/page.js" highlight={3,5} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'))
+
+export default function Page() {
+  return <Chart />
+}
+```
+
+To decide which components to lazy load, see the [lazy loading guide](/docs/app/guides/lazy-loading).
+
+</AppOnly>
+
+<PagesOnly>
+
+```tsx filename="pages/index.tsx" highlight={1,3} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'))
+
+export default function Page() {
+  return <Chart />
+}
+```
+
+```jsx filename="pages/index.js" highlight={1,3} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'))
+
+export default function Page() {
+  return <Chart />
+}
+```
+
+To decide which components to lazy load, see the [lazy loading guide](/docs/pages/guides/lazy-loading).
+
+</PagesOnly>
+
+## Reference
+
+```tsx
+const Component = dynamic(loader, options)
+```
+
+### Parameters
+
+| Parameter | Type                                                 | Required | Description                                            |
+| --------- | ---------------------------------------------------- | -------- | ------------------------------------------------------ |
+| `loader`  | `() => Promise<Component \| { default: Component }>` | Yes      | Function that returns the `import()` of the component. |
+| `options` | Object                                               | -        | See [Options](#options).                               |
+
+#### `loader`
+
+A function that calls `import()` and returns its Promise. The Promise resolves to a module whose `default` export is a component, or to a component. To load a named export, see [Importing a named export](#importing-a-named-export).
+
+> **Good to know**:
+>
+> - Call `dynamic()` at the top level of the module, outside of any component.
+> - Write the `import()` inside the `dynamic()` call, with the path as a string literal. Next.js reads the path at build time to preload the component's code and to apply [`ssr: false`](#ssr).
+> - Write `options` as an object literal in the call. See [`next/dynamic` options must be an object literal](/docs/messages/invalid-dynamic-options-type).
+
+### Options
+
+| Option                | Type      | Default | Description                                                     |
+| --------------------- | --------- | ------- | --------------------------------------------------------------- |
+| [`loading`](#loading) | Component | -       | Component to render while the code loads.                       |
+| [`ssr`](#ssr)         | `boolean` | `true`  | Set to `false` to leave the component out of the server render. |
+
+#### `loading`
+
+A component to render while the code loads.
+
+<AppOnly>
+
+```tsx filename="app/page.tsx" highlight={6} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: () => <p>Loading...</p>,
+})
+```
+
+```jsx filename="app/page.js" highlight={6} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: () => <p>Loading...</p>,
+})
+```
+
+With `loading` set, `next/dynamic` renders its own [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary around the component and uses `loading` as the fallback. See [Suspense boundary](#suspense-boundary).
+
+The `loading` component does not receive the state of the load. Its props are always `isLoading: true`, `pastDelay: true`, and `error: null`. A failed load goes to an error boundary instead. See [Errors](#errors).
+
+</AppOnly>
+
+<PagesOnly>
+
+```tsx filename="pages/index.tsx" highlight={4} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: () => <p>Loading...</p>,
+})
+```
+
+```jsx filename="pages/index.js" highlight={4} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: () => <p>Loading...</p>,
+})
+```
+
+The `loading` component receives the following props:
+
+| Prop        | Type            | Description                                             |
+| ----------- | --------------- | ------------------------------------------------------- |
+| `isLoading` | `boolean`       | `true` while the code is loading.                       |
+| `pastDelay` | `boolean`       | `true` once the code has been loading for 200ms.        |
+| `timedOut`  | `boolean`       | `false`. Next.js does not set a timeout for the loader. |
+| `error`     | `Error \| null` | The error from `loader`, or `null`.                     |
+| `retry`     | `() => void`    | Calls `loader` again. Not passed on the server.         |
+
+When `loader` fails, Next.js keeps rendering the `loading` component, with `error` set. Use `retry` to load the code again:
+
+```tsx filename="pages/index.tsx" highlight={4,5} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: ({ error, retry }) =>
+    error ? <button onClick={retry}>Try again</button> : <p>Loading...</p>,
+})
+```
+
+```jsx filename="pages/index.js" highlight={4,5} switcher
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/chart'), {
+  loading: ({ error, retry }) =>
+    error ? <button onClick={retry}>Try again</button> : <p>Loading...</p>,
+})
+```
+
+Without `loading`, nothing renders in place of the component while the code loads, or when the load fails.
+
+</PagesOnly>
+
+#### `ssr`
+
+Set `ssr` to `false` to render the component only in the browser. The server renders the [`loading`](#loading) component in its place, or nothing when `loading` is not set.
+
+<AppOnly>
+
+```tsx filename="app/page.tsx" highlight={6} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Map = dynamic(() => import('../components/map'), {
+  ssr: false,
+})
+```
+
+```jsx filename="app/page.js" highlight={6} switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Map = dynamic(() => import('../components/map'), {
+  ssr: false,
+})
+```
+
+With `ssr: false`, the server neither renders the component nor imports its module. A module that reads `window` or `document` when imported can then be built and prerendered.
+
+> **Good to know**:
+>
+> - Use `ssr: false` in a [Client Component](/docs/app/api-reference/directives/use-client). In a Server Component, the build fails with `` `ssr: false` is not allowed with `next/dynamic` in Server Components ``.
+> - Write `ssr: false` as a literal in the `dynamic()` call. Next.js reads it at build time.
+> - With `ssr: false`, `next/dynamic` renders its own `<Suspense>` boundary around the component. See [Suspense boundary](#suspense-boundary).
+> - A component that first renders after an interaction, such as a modal opened by a click, is not part of the server render and does not need `ssr: false`. See [Loading on interaction](/docs/app/guides/lazy-loading#loading-on-interaction).
+
+</AppOnly>
+
+<PagesOnly>
+
+```tsx filename="pages/index.tsx" highlight={4} switcher
+import dynamic from 'next/dynamic'
+
+const Map = dynamic(() => import('../components/map'), {
+  ssr: false,
+})
+```
+
+```jsx filename="pages/index.js" highlight={4} switcher
+import dynamic from 'next/dynamic'
+
+const Map = dynamic(() => import('../components/map'), {
+  ssr: false,
+})
+```
+
+</PagesOnly>
+
+### Returns
+
+A React component that accepts the props of the loaded component and passes them to it.
+
+<AppOnly>
+
+A `ref` passed to the returned component is attached to the loaded component.
+
+</AppOnly>
+
+<PagesOnly>
+
+A `ref` passed to the returned component does not reach the loaded component. The ref receives an object with a `retry` method, which calls `loader` again.
+
+</PagesOnly>
+
+#### `preload()`
+
+The returned component has a `preload()` method that starts loading the code without rendering the component.
+
+```tsx
+const Chart = dynamic(() => import('../components/chart'))
+
+Chart.preload()
+```
+
+| Method      | Returns         | Description                                                              |
+| ----------- | --------------- | ------------------------------------------------------------------------ |
+| `preload()` | `Promise<void>` | Resolves when the code has loaded. Rejects with the error from `loader`. |
+
+- Calling `preload()` more than once, or rendering the component afterwards, reuses the same load.
+- With `ssr: false`, calling `preload()` on the server resolves without loading the module.
+
+<AppOnly>
+
+A preloaded component can still suspend when it first renders. If the component sets `loading` or `ssr: false`, render it from a [transition](https://react.dev/reference/react/useTransition) so React shows it without the fallback. See [Preloading before interaction](/docs/app/guides/lazy-loading#preloading-before-interaction).
+
+</AppOnly>
+
+<PagesOnly>
+
+After the Promise resolves, the component renders without showing `loading`. See [Preloading a component](/docs/pages/guides/lazy-loading#preloading-a-component).
+
+</PagesOnly>
+
+<AppOnly>
+
+## Behavior
+
+### Suspense boundary
+
+In the App Router, `next/dynamic` is [`React.lazy`](https://react.dev/reference/react/lazy) with an optional [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary.
+
+| Options                    | Boundary rendered by `next/dynamic` | While the code loads                                        |
+| -------------------------- | ----------------------------------- | ----------------------------------------------------------- |
+| None                       | No                                  | The closest `<Suspense>` boundary above shows its fallback. |
+| `loading`                  | Yes                                 | `loading` renders in place of the component.                |
+| `ssr: false`               | Yes                                 | Nothing renders in place of the component.                  |
+| `ssr: false` and `loading` | Yes                                 | `loading` renders in place of the component.                |
+
+When the boundary shows its fallback, React reveals the component with its next batch of suspended content, which can be later than the moment the code finishes loading. See the [Suspense caveats](https://react.dev/reference/react/Suspense#caveats).
+
+To keep the current UI on screen instead of a fallback, set neither option and render the component from a [transition](https://react.dev/reference/react/useTransition). See [Loading on interaction](/docs/app/guides/lazy-loading#loading-on-interaction).
+
+### Prerendering
+
+With the default options, Next.js prerenders the component into the HTML and preloads its JavaScript, so the browser starts the download before hydration. `React.lazy` without `next/dynamic` does not add the preload.
+
+With `ssr: false`, the HTML contains the `loading` component, or nothing.
+
+### Errors
+
+When `loader` fails, the error goes to the closest [error boundary](/docs/app/api-reference/file-conventions/error). The `loading` component does not receive the error.
+
+</AppOnly>
+
+<PagesOnly>
+
+## Behavior
+
+### Loading state
+
+In the Pages Router, the returned component tracks the load itself and renders `loading` until the code is ready.
+
+### Server rendering
+
+With the default options, the component is part of the server-rendered HTML.
+
+With `ssr: false`, the HTML contains the `loading` component, or nothing.
+
+### Errors
+
+When `loader` fails, Next.js renders `loading` with the `error` prop set. The error does not go to an error boundary.
+
+</PagesOnly>
+
+## Examples
+
+### Importing a named export
+
+Return the component from the Promise that `import()` returns:
+
+<AppOnly>
+
+```tsx filename="components/hello.tsx" switcher
+'use client'
+
+export function Hello() {
+  return <p>Hello!</p>
+}
+```
+
+```jsx filename="components/hello.js" switcher
+'use client'
+
+export function Hello() {
+  return <p>Hello!</p>
+}
+```
+
+```tsx filename="app/page.tsx" switcher
+import dynamic from 'next/dynamic'
+
+const Hello = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+```jsx filename="app/page.js" switcher
+import dynamic from 'next/dynamic'
+
+const Hello = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+</AppOnly>
+
+<PagesOnly>
+
+```tsx filename="pages/index.tsx" switcher
+import dynamic from 'next/dynamic'
+
+const Hello = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+```jsx filename="pages/index.js" switcher
+import dynamic from 'next/dynamic'
+
+const Hello = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+</PagesOnly>
+
+<AppOnly>
+
+### Loading and preloading around an interaction
+
+See [Loading on interaction](/docs/app/guides/lazy-loading#loading-on-interaction) and [Preloading before interaction](/docs/app/guides/lazy-loading#preloading-before-interaction) in the lazy loading guide.
+
+</AppOnly>
