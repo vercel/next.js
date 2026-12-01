@@ -15,10 +15,14 @@
 #![allow(clippy::needless_return)] // tokio macro-generated code doesn't respect this
 #![allow(clippy::mutable_key_type)]
 
+mod canonicalized_path_cache;
+mod cell_rope;
 mod content;
+mod created_dirs;
 mod disk;
 pub mod embed;
 mod error;
+mod fs_map;
 pub mod glob;
 mod globset;
 pub mod invalidation;
@@ -44,22 +48,16 @@ use anyhow::Result;
 use auto_hash_map::AutoMap;
 use bincode::{Decode, Encode};
 use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    NonLocalValue, ResolvedVc, ValueToString, Vc, trace::TraceRawVcs, turbobail, turbofmt,
-};
+use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, turbobail, turbofmt};
 
-pub(crate) use crate::{
-    content::FileComparison,
-    disk::{DiskFileSystemInner, format_absolute_fs_path},
-    error::AnyhowWrapper,
-};
 pub use crate::{
+    cell_rope::{CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope},
     content::{
         File, FileContent, FileJsonContent, FileLine, FileLinesContent, FileMeta, LinkContent,
-        LinkTarget, Permissions, PersistedFileContent, WriteLinkContent, WriteLinkTarget,
-        WriteLinkTargetType,
+        LinkTarget, Permissions, PersistedFileContent, WriteLinkContent, WriteLinkTargetType,
     },
     disk::{DiskFileSystem, canonicalize_to_rcstr, validate_path_length},
+    fs_map::DiskFileSystemMap,
     null_fs::NullFileSystem,
     path::{
         FileSystemPath, FileSystemPathOption, RealPathError, RealPathErrorType,
@@ -68,6 +66,11 @@ pub use crate::{
     read_glob::ReadGlobResult,
     virtual_fs::VirtualFileSystem,
     watcher::{DiskWatcherConfig, DiskWatcherPathMatcher, DiskWatcherRecursiveMode},
+};
+pub(crate) use crate::{
+    content::FileComparison,
+    disk::{DiskFileSystemInner, format_absolute_fs_path},
+    error::AnyhowWrapper,
 };
 
 #[turbo_tasks::value_trait]
@@ -90,6 +93,13 @@ pub trait FileSystem: ValueToString {
     fn raw_read_dir(self: Vc<Self>, fs_path: FileSystemPath) -> Vc<RawDirectoryContent>;
     #[turbo_tasks::function]
     fn write(self: Vc<Self>, fs_path: FileSystemPath, content: Vc<FileContent>) -> Vc<()>;
+    /// Writes a file composed from other tasks' cells. See [`FileSystemPath::write_composed`].
+    ///
+    /// File systems that persist writes can persist only the [`CellRope`] instead of the file's
+    /// bytes.
+    #[turbo_tasks::function]
+    fn write_composed(self: Vc<Self>, fs_path: FileSystemPath, content: Vc<ComposedFile>)
+    -> Vc<()>;
     /// Creates a symbolic link. See [`WriteLinkContent`] and [`FileSystemPath::write_link`].
     #[turbo_tasks::function]
     fn write_link(self: Vc<Self>, fs_path: FileSystemPath, target: Vc<WriteLinkContent>) -> Vc<()>;
@@ -97,7 +107,7 @@ pub trait FileSystem: ValueToString {
     fn metadata(self: Vc<Self>, fs_path: FileSystemPath) -> Vc<FileMeta>;
 }
 
-#[derive(Hash, Clone, Debug, PartialEq, Eq, TraceRawVcs, NonLocalValue, Encode, Decode)]
+#[derive(Hash, Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum RawDirectoryEntry {
     File,
     Directory,
@@ -106,7 +116,7 @@ pub enum RawDirectoryEntry {
     Other,
 }
 
-#[derive(Hash, Clone, Debug, PartialEq, Eq, TraceRawVcs, NonLocalValue, Encode, Decode)]
+#[derive(Hash, Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum DirectoryEntry {
     File(FileSystemPath),
     Directory(FileSystemPath),

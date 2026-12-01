@@ -10,25 +10,25 @@ use rustc_hash::FxHashMap;
 use tokio::sync::{
     Mutex as AsyncMutex,
     mpsc::{self, UnboundedReceiver, UnboundedSender},
-    oneshot,
 };
 use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
-    pool_stats::{AcquiredPermits, NodeJsPoolStats},
+    pool_stats::AcquiredPermits,
     worker_pool::worker_thread,
+    worker_pool_state::{PoolRegistry, PoolState},
 };
 
 /// A bidirectional message channel using unbounded mpsc.
 #[derive(Clone)]
-pub(crate) struct MessageChannel<T: Send + Sync + 'static> {
+struct MessageChannel<T: Send + Sync + 'static> {
     sender: UnboundedSender<T>,
     receiver: Arc<AsyncMutex<UnboundedReceiver<T>>>,
 }
 
 impl<T: Send + Sync + 'static> MessageChannel<T> {
-    pub(super) fn unbounded() -> Self {
+    fn unbounded() -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self {
             sender,
@@ -36,7 +36,7 @@ impl<T: Send + Sync + 'static> MessageChannel<T> {
         }
     }
 
-    pub(crate) async fn send(&self, message: T) -> Result<()> {
+    async fn send(&self, message: T) -> Result<()> {
         self.sender
             .send(message)
             .map_err(|_| anyhow::anyhow!("failed to send message"))
@@ -44,25 +44,18 @@ impl<T: Send + Sync + 'static> MessageChannel<T> {
 
     /// Synchronous, non-blocking send (the channel is unbounded). Lets callers
     /// on the napi env thread enqueue without going async.
-    pub(crate) fn send_sync(&self, message: T) -> Result<()> {
+    fn send_sync(&self, message: T) -> Result<()> {
         self.sender
             .send(message)
             .map_err(|_| anyhow::anyhow!("failed to send message"))
     }
 
-    pub(crate) async fn recv(&self) -> Result<T> {
+    async fn recv(&self) -> Result<T> {
         let mut rx = self.receiver.lock().await;
         rx.recv()
             .await
             .ok_or_else(|| anyhow::anyhow!("failed to recv message"))
     }
-}
-
-#[derive(Default)]
-pub(crate) struct PoolState {
-    pub(crate) idle_workers: Mutex<Vec<u32>>,
-    pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
-    pub(crate) waiters: Mutex<Vec<oneshot::Sender<u32>>>,
 }
 
 #[turbo_tasks::value(cell = "new", serialization = "skip", eq = "manual", shared)]
@@ -75,82 +68,40 @@ pub(super) struct WorkerOptions {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 pub(super) struct TaskMessage {
-    pub task_id: u32,
-    pub data: Bytes,
+    pub(super) task_id: u32,
+    pub(super) data: Bytes,
 }
 
 #[derive(Default)]
-pub(crate) struct WorkerPoolOperation {
+pub(super) struct WorkerPoolOperation {
     #[allow(clippy::type_complexity)]
     worker_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<(u32, Bytes)>>>>,
     #[allow(clippy::type_complexity)]
     task_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<Bytes>>>>,
-    pub(crate) pools: Mutex<FxHashMap<Arc<WorkerOptions>, Arc<PoolState>>>,
 }
 
+/// The states of all live worker-thread pools. Each `WorkerThreadPool` registers its own state
+/// when it is created and unregisters it when it is dropped.
+pub(super) static WORKER_POOLS: PoolRegistry<Arc<WorkerOptions>> = PoolRegistry::new();
+
 impl WorkerPoolOperation {
-    pub(crate) async fn get_pool_state(
-        &self,
-        worker_options: Arc<WorkerOptions>,
-    ) -> Arc<PoolState> {
-        self.pools.lock().entry(worker_options).or_default().clone()
+    pub(super) fn scale_down(&self) -> Result<()> {
+        self.terminate_workers(WORKER_POOLS.reduce_to(1))
     }
 
-    pub(crate) fn scale_down(&self) -> Result<()> {
-        let mut to_terminate = Vec::new();
+    pub(super) fn scale_zero(&self) -> Result<()> {
+        self.terminate_workers(WORKER_POOLS.reduce_to(0))
+    }
 
-        {
-            let pools = self.pools.lock();
-            for (worker_options, state) in pools.iter() {
-                let mut idle = state.idle_workers.lock();
-                if idle.len() > 1 {
-                    let workers = idle.split_off(1);
-                    let mut stats = state.stats.lock();
-                    for worker_id in workers {
-                        stats.remove_worker();
-                        to_terminate.push((worker_options.clone(), worker_id));
-                    }
-                }
-            }
-        }
-
-        to_terminate
+    fn terminate_workers(&self, workers: Vec<(Arc<WorkerOptions>, u32)>) -> Result<()> {
+        workers
             .into_iter()
             .map(|(worker_options, worker_id)| self.terminate_worker(worker_options, worker_id))
             .collect::<Result<Vec<_>>>()?;
-
         Ok(())
     }
 
-    pub(crate) fn scale_zero(&self) -> Result<()> {
-        let mut to_terminate = Vec::new();
-
-        {
-            let pools = self.pools.lock();
-            for (worker_options, state) in pools.iter() {
-                let mut idle = state.idle_workers.lock();
-                let workers = std::mem::take(&mut *idle);
-                let mut stats = state.stats.lock();
-                for worker_id in workers {
-                    stats.remove_worker();
-                    to_terminate.push((worker_options.clone(), worker_id));
-                }
-            }
-        }
-
-        to_terminate
-            .into_iter()
-            .map(|(worker_options, worker_id)| self.terminate_worker(worker_options, worker_id))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(())
-    }
-
-    pub(crate) fn terminate_worker(
-        &self,
-        worker_options: Arc<WorkerOptions>,
-        worker_id: u32,
-    ) -> Result<()> {
+    fn terminate_worker(&self, worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
         self.remove_worker_channel(worker_id);
         worker_thread::terminate_worker(worker_options, worker_id);
         Ok(())
@@ -160,7 +111,7 @@ impl WorkerPoolOperation {
         self.worker_routed_channel.lock().remove(&worker_id);
     }
 
-    pub(crate) async fn recv_task_message_in_worker(&self, worker_id: u32) -> Result<(u32, Bytes)> {
+    pub(super) async fn recv_task_message_in_worker(&self, worker_id: u32) -> Result<(u32, Bytes)> {
         let channel = {
             let mut map = self.worker_routed_channel.lock();
             map.entry(worker_id)
@@ -173,7 +124,7 @@ impl WorkerPoolOperation {
             .with_context(|| format!("failed to recv message in worker {worker_id}"))
     }
 
-    pub(crate) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
+    pub(super) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
         let channel = {
             let mut map = self.task_routed_channel.lock();
             map.entry(message.task_id)
@@ -186,20 +137,22 @@ impl WorkerPoolOperation {
     }
 }
 
-pub(crate) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
+pub(super) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
     LazyLock::new(WorkerPoolOperation::default);
 
-pub(crate) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
+pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
     WORKER_POOL_OPERATION.terminate_worker(worker_options, worker_id)
 }
 
-pub(crate) async fn get_pool_state(worker_options: Arc<WorkerOptions>) -> Arc<PoolState> {
-    WORKER_POOL_OPERATION.get_pool_state(worker_options).await
+/// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for [`WORKER_POOLS`].
+pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: u32) {
+    // Terminating a worker never fails.
+    let _ = terminate_worker(worker_options.clone(), worker_id);
 }
 
 /// Pre-allocated channels for a single task's communication.
 /// Holds Arc references to avoid HashMap lookups during send/recv.
-pub(crate) struct TaskChannels {
+pub(super) struct TaskChannels {
     /// Channel for Rust -> Worker communication (task_id, data)
     worker_channel: Arc<MessageChannel<(u32, Bytes)>>,
     /// Channel for Worker -> Rust communication (data)
@@ -210,7 +163,7 @@ pub(crate) struct TaskChannels {
 impl TaskChannels {
     /// Create and register channels for a new task.
     /// Channels are inserted into the global maps so JS workers can find them.
-    pub(crate) fn new(task_id: u32, worker_id: u32) -> Self {
+    pub(super) fn new(task_id: u32, worker_id: u32) -> Self {
         let worker_channel = {
             let mut map = WORKER_POOL_OPERATION.worker_routed_channel.lock();
             map.entry(worker_id)
@@ -233,7 +186,7 @@ impl TaskChannels {
     }
 
     /// Send message to worker (Rust -> JS Worker)
-    pub(crate) async fn send_to_worker(&self, message: Bytes) -> Result<()> {
+    async fn send_to_worker(&self, message: Bytes) -> Result<()> {
         self.worker_channel
             .send((self.task_id, message))
             .await
@@ -241,7 +194,7 @@ impl TaskChannels {
     }
 
     /// Receive message from worker (JS Worker -> Rust)
-    pub(crate) async fn recv_from_worker(&self) -> Result<Bytes> {
+    async fn recv_from_worker(&self) -> Result<Bytes> {
         self.task_channel
             .recv()
             .await
@@ -259,14 +212,14 @@ impl Drop for TaskChannels {
     }
 }
 
-pub(crate) struct WorkerOperation {
-    pub(crate) worker_options: Arc<WorkerOptions>,
-    pub(crate) worker_id: u32,
-    pub(crate) state: Arc<PoolState>,
-    pub(crate) on_drop: Option<Box<dyn FnOnce(u32) + Send + Sync>>,
-    pub(crate) _permits: AcquiredPermits,
+pub(super) struct WorkerOperation {
+    pub(super) worker_options: Arc<WorkerOptions>,
+    pub(super) worker_id: u32,
+    pub(super) state: Arc<PoolState>,
+    pub(super) on_drop: Option<Box<dyn FnOnce(u32) + Send + Sync>>,
+    pub(super) _permits: AcquiredPermits,
     /// Pre-allocated channels for this task
-    pub(crate) channels: TaskChannels,
+    pub(super) channels: TaskChannels,
 }
 
 impl Drop for WorkerOperation {

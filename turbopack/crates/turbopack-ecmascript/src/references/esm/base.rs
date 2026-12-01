@@ -2,9 +2,13 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use either::Either;
+use rustc_hash::FxHashSet;
 use strsim::jaro;
 use swc_core::{
-    common::{BytePos, DUMMY_SP, Span, SyntaxContext, source_map::PURE_SP},
+    common::{
+        BytePos, DUMMY_SP, Span, SyntaxContext,
+        source_map::{PURE_SP, SmallPos},
+    },
     ecma::ast::{
         ComputedPropName, Decl, Expr, ExprStmt, Ident, Lit, MemberExpr, MemberProp, Number,
         SeqExpr, Stmt, Str,
@@ -13,8 +17,7 @@ use swc_core::{
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    NonLocalValue, ResolvedVc, ValueToString, Vc, debug::ValueDebugFormat, trace::TraceRawVcs,
-    turbobail,
+    NonLocalValue, ResolvedVc, ValueToString, Vc, debug::ValueDebugFormat, turbobail,
 };
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
@@ -40,17 +43,18 @@ use turbopack_core::{
 use turbopack_resolve::ecmascript::esm_resolve;
 
 use crate::{
-    EcmascriptModuleAsset, ScopeHoistingContext,
-    analyzer::imports::ImportAnnotations,
+    EcmascriptModuleAsset, EcmascriptParsable, ScopeHoistingContext,
+    analyzer::imports::{ImportAnnotations, ImportedSymbol},
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
     export::Liveness,
     magic_identifier,
     module_fragments::{TURBOPACK_PART_IMPORT_SOURCE, part::module::EcmascriptModulePartAsset},
+    parse::ParseResult,
     references::{
         esm::{
             EsmExport,
-            export::{all_known_export_names, is_export_missing},
+            export::{SubsumedImports, all_known_export_names, is_export_missing},
             mangle::generated_export_key,
         },
         util::{SpecifiedChunkingType, throw_module_not_found_expr},
@@ -69,10 +73,12 @@ pub enum ReferencedAsset {
     /// it is not.
     NonPlaceable(ResolvedVc<Box<dyn Module>>),
     None,
+    /// The module was aliased to `false`, resolving to an empty module.
+    Empty,
     Unresolvable,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ReferencedAssetIdent {
     /// The given export (or namespace) is a local binding in the current scope hoisting group.
     LocalBinding {
@@ -80,51 +86,83 @@ pub enum ReferencedAssetIdent {
         ctxt: SyntaxContext,
         liveness: Liveness,
     },
-    /// The given export (or namespace) should be imported and will be assigned to a new variable.
+    /// The given export (or namespace) should be imported and accessed as `export` on the
+    /// `import_source.namespace_ident()` variable.
     Module {
-        /// The name of the variable that will hold the imported namespace. Cached from
-        /// `import_source.get_namespace_ident(..)` at resolution time so downstream sync
-        /// visitors can read it without re-entering the async layer.
-        namespace_ident: String,
         ctxt: Option<SyntaxContext>,
         export: Option<RcStr>,
-        /// Describes what to import to populate the variable that `namespace_ident` names.
+        /// What to import to populate the variable that will hold the imported namespace.
         ///
         /// When the ident was resolved through a re-export chain (e.g. `export * as X from
         /// './inner'`), this is the final module in that chain, not the directly referenced
-        /// asset — so the `.i(...)` call that initializes the variable loads the module whose
-        /// namespace `namespace_ident` claims to hold.
+        /// asset.
         import_source: ImportSource,
     },
 }
 
 /// The source to import when initializing a `ReferencedAssetIdent::Module` variable.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ImportSource {
     /// Import an in-graph module.
     Module {
         asset: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+        /// The name of the variable that should hold the imported namespace.
+        namespace_ident: String,
     },
     /// Import an external dependency. The emitting site decides between
     /// `__turbopack_external_import` and `__turbopack_external_require` based on its own
     /// `import_externals` flag.
-    External { request: RcStr, ty: ExternalType },
+    External {
+        request: RcStr,
+        ty: ExternalType,
+        /// The name of the variable that should hold the imported namespace.
+        namespace_ident: String,
+    },
 }
 
 impl ImportSource {
-    /// Compute the name of the variable that should hold the imported namespace.
-    pub async fn get_namespace_ident(
-        &self,
+    async fn new_module(
+        asset: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-    ) -> Result<String> {
-        Ok(match self {
-            ImportSource::Module { asset } => {
-                ReferencedAsset::get_ident_from_placeable(asset, chunking_context).await?
-            }
-            ImportSource::External { request, ty } => {
-                magic_identifier::mangle(&format!("{ty} external {request}"))
-            }
+    ) -> Result<Self> {
+        Ok(ImportSource::Module {
+            asset,
+            namespace_ident: ReferencedAsset::get_ident_from_placeable(*asset, chunking_context)
+                .await?,
         })
+    }
+
+    fn new_external(request: RcStr, ty: ExternalType) -> Self {
+        let namespace_ident = magic_identifier::mangle(&format!("{ty} external {request}"));
+        ImportSource::External {
+            request,
+            ty,
+            namespace_ident,
+        }
+    }
+
+    /// The name of the variable that should hold the imported namespace.
+    pub fn namespace_ident(&self) -> &str {
+        match self {
+            ImportSource::Module {
+                namespace_ident, ..
+            }
+            | ImportSource::External {
+                namespace_ident, ..
+            } => namespace_ident,
+        }
+    }
+
+    /// Like [`ImportSource::namespace_ident`], but takes ownership of the name.
+    pub fn into_namespace_ident(self) -> String {
+        match self {
+            ImportSource::Module {
+                namespace_ident, ..
+            }
+            | ImportSource::External {
+                namespace_ident, ..
+            } => namespace_ident,
+        }
     }
 }
 
@@ -132,10 +170,10 @@ impl ReferencedAssetIdent {
     pub fn into_module_namespace_ident(self) -> Option<(String, Option<SyntaxContext>)> {
         match self {
             ReferencedAssetIdent::Module {
-                namespace_ident,
+                import_source,
                 ctxt,
                 ..
-            } => Some((namespace_ident, ctxt)),
+            } => Some((import_source.into_namespace_ident(), ctxt)),
             ReferencedAssetIdent::LocalBinding { .. } => None,
         }
     }
@@ -148,16 +186,16 @@ impl ReferencedAssetIdent {
                 liveness: _,
             } => Either::Left(Ident::new(ident.as_str().into(), span, *ctxt)),
             ReferencedAssetIdent::Module {
-                namespace_ident,
                 ctxt,
                 export,
-                import_source: _,
+                import_source,
             } => {
+                let namespace_ident = import_source.namespace_ident();
                 if let Some(export) = export {
                     Either::Right(MemberExpr {
                         span,
                         obj: Box::new(Expr::Ident(Ident::new(
-                            namespace_ident.as_str().into(),
+                            namespace_ident.into(),
                             DUMMY_SP,
                             ctxt.unwrap_or_default(),
                         ))),
@@ -172,7 +210,7 @@ impl ReferencedAssetIdent {
                     })
                 } else {
                     Either::Left(Ident::new(
-                        namespace_ident.as_str().into(),
+                        namespace_ident.into(),
                         span,
                         ctxt.unwrap_or_default(),
                     ))
@@ -281,7 +319,6 @@ impl ReferencedAsset {
                                 .await?
                                 {
                                     Some(ReferencedAssetIdent::Module {
-                                        namespace_ident,
                                         // Overwrite the context. This import isn't
                                         // inserted in the module that uses the import,
                                         // but in the module containing the reexport
@@ -289,7 +326,6 @@ impl ReferencedAsset {
                                         export,
                                         import_source,
                                     }) => Some(ReferencedAssetIdent::Module {
-                                        namespace_ident,
                                         ctxt: Some(ctxt),
                                         export,
                                         import_source,
@@ -298,16 +334,28 @@ impl ReferencedAsset {
                                 },
                             );
                         }
-                        Some(EsmExport::Error) | None => {
-                            // Export not found, either there was already an error, or
-                            // this is some dynamic (CJS) (re)export situation.
+                        Some(EsmExport::Error) => {
+                            // The export has failed to resolve. The module is merged into this
+                            // scope hoisting group, so it might not have a module factory that
+                            // could be imported. There is nothing to bind to, so the binding
+                            // evaluates to `undefined`.
+                            return Ok(None);
+                        }
+                        None if exports.dynamic_exports.is_empty() => {
+                            // The export is statically known to not exist. The module is merged
+                            // into this scope hoisting group, so it might not have a module
+                            // factory that could be imported. There is nothing to bind to, so the
+                            // binding evaluates to `undefined`.
+                            return Ok(None);
+                        }
+                        None => {
+                            // Export not found, this is some dynamic (CJS) (re)export situation.
                         }
                     }
                 }
 
-                let import_source = ImportSource::Module { asset: *asset };
+                let import_source = ImportSource::new_module(*asset, chunking_context).await?;
                 Some(ReferencedAssetIdent::Module {
-                    namespace_ident: import_source.get_namespace_ident(chunking_context).await?,
                     ctxt: None,
                     // The target module may emit its exports under shortened keys. This is the
                     // only place a cross-module export access is materialized, and it resolves
@@ -322,18 +370,11 @@ impl ReferencedAsset {
                     import_source,
                 })
             }
-            ReferencedAsset::External(request, ty) => {
-                let import_source = ImportSource::External {
-                    request: request.clone(),
-                    ty: *ty,
-                };
-                Some(ReferencedAssetIdent::Module {
-                    namespace_ident: import_source.get_namespace_ident(chunking_context).await?,
-                    ctxt: None,
-                    export,
-                    import_source,
-                })
-            }
+            ReferencedAsset::External(request, ty) => Some(ReferencedAssetIdent::Module {
+                ctxt: None,
+                export,
+                import_source: ImportSource::new_external(request.clone(), *ty),
+            }),
             ReferencedAsset::NonPlaceable(module) => {
                 // The module exists but has no ECMAScript bindings, so there is
                 // nothing this identifier could refer to. Report it instead of
@@ -362,12 +403,12 @@ impl ReferencedAsset {
                 .emit();
                 None
             }
-            ReferencedAsset::None | ReferencedAsset::Unresolvable => None,
+            ReferencedAsset::None | ReferencedAsset::Empty | ReferencedAsset::Unresolvable => None,
         })
     }
 
     pub(crate) async fn get_ident_from_placeable(
-        asset: &Vc<Box<dyn EcmascriptChunkPlaceable>>,
+        asset: Vc<Box<dyn EcmascriptChunkPlaceable>>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
     ) -> Result<String> {
         let id = asset.chunk_item_id(chunking_context).await?;
@@ -399,6 +440,9 @@ impl ReferencedAsset {
                         return Ok(ReferencedAsset::Some(placeable));
                     }
                     non_placeable = non_placeable.or(Some(*module));
+                }
+                ModuleResolveResultItem::Empty => {
+                    return Ok(ReferencedAsset::Empty);
                 }
                 // TODO ignore should probably be handled differently
                 _ => {}
@@ -464,17 +508,7 @@ pub struct EsmAssetReferenceOptions {
 /// extracted from `ImportAnnotations` (the full `ImportAnnotations` — a `BTreeMap` plus several
 /// `Option`s — is not retained) plus a `resolve_override` from matched inner assets.
 #[derive(
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    Debug,
-    TraceRawVcs,
-    ValueDebugFormat,
-    NonLocalValue,
-    Encode,
-    Decode,
+    Clone, Default, PartialEq, Eq, Hash, Debug, ValueDebugFormat, NonLocalValue, Encode, Decode,
 )]
 struct EsmReferenceExtras {
     /// `turbopackLoader` configuration (drives `ImportWithTurbopackUse`).
@@ -733,7 +767,7 @@ impl ModuleReference for EsmAssetReference {
         )
         .await?;
 
-        if let Some(ModulePart::Export(export_name)) = &self.export_name {
+        if let Some(export_name) = self.export_name.as_ref().and_then(ModulePart::get_export) {
             for &module in result.await?.primary_modules().await?.iter() {
                 if let Some(module) = ResolvedVc::try_downcast(module)
                     && *is_export_missing(*module, export_name.clone()).await?
@@ -742,6 +776,8 @@ impl ModuleReference for EsmAssetReference {
                         export: export_name.clone(),
                         module,
                         source: self.issue_source,
+                        importing_module: self.module,
+                        request: self.request.clone(),
                     }
                     .resolved_cell()
                     .emit();
@@ -781,7 +817,19 @@ impl ModuleReference for EsmAssetReference {
                 (_, Some(namespace_object_may_escape)) => ExportUsage::Passthrough {
                     namespace_object_may_escape,
                 },
-                (Some(ModulePart::Export(export_name)), _) => {
+                (
+                    Some(
+                        ModulePart::Export(export_name)
+                        | ModulePart::PartialExport {
+                            export: export_name,
+                            ..
+                        },
+                    ),
+                    _,
+                ) => {
+                    // Until resolution proves a partial export is a namespace, it is still an
+                    // ordinary named read of the outer module. The synthesized namespace rename
+                    // reference records the member read on the resolved target.
                     ExportUsage::Named(export_name.clone())
                 }
                 _ => ExportUsage::All,
@@ -795,10 +843,13 @@ impl ModuleReference for EsmAssetReference {
 }
 
 impl EsmAssetReference {
-    pub async fn code_generation(
+    pub(crate) async fn code_generation(
         self: ResolvedVc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
+        // References a compact re-export registration (`TURBOPACK_ESM_REEXPORT`) already imports
+        // for itself. Emitting them here too would instantiate the module twice.
+        subsumed_imports: &SubsumedImports,
     ) -> Result<CodeGeneration> {
         let this = &*self.await?;
 
@@ -836,7 +887,9 @@ impl EsmAssetReference {
                 }
                 // A module without ECMAScript bindings (e.g. a stylesheet) may still
                 // be imported for its side effects, which needs no code generation.
-                ReferencedAsset::None | ReferencedAsset::NonPlaceable(_) => {}
+                ReferencedAsset::None
+                | ReferencedAsset::Empty
+                | ReferencedAsset::NonPlaceable(_) => {}
                 _ => {
                     let mut result = vec![];
 
@@ -865,140 +918,158 @@ impl EsmAssetReference {
                         // the same scope hoisting group (unless it's a
                         // namespace import)
                     } else {
-                        let ident = referenced_asset
-                            .get_ident(
-                                chunking_context,
-                                this.export_name.as_ref().and_then(|e| match e {
-                                    ModulePart::Export(export_name) => Some(export_name.clone()),
-                                    _ => None,
-                                }),
-                                scope_hoisting_context,
-                            )
-                            .await?;
-                        // `referenced_asset` must not be used past this point: the ident carries
-                        // everything about the import target (see `ImportSource`) — notably,
-                        // when the ident was resolved through a re-export chain, the
-                        // directly-referenced asset is the outer (rename) module, not the one
-                        // the emitted variable actually holds.
-                        drop(referenced_asset);
-                        match ident {
-                            Some(ReferencedAssetIdent::LocalBinding { .. }) => {
-                                // no need to import
-                            }
-                            Some(ReferencedAssetIdent::Module {
-                                namespace_ident,
-                                ctxt,
-                                export: _,
-                                import_source,
-                            }) => {
-                                let span = this
-                                    .issue_source
-                                    .to_swc_offsets()
-                                    .await?
-                                    .map_or(DUMMY_SP, |(start, end)| {
-                                        Span::new(BytePos(start), BytePos(end))
-                                    });
-                                let name = Ident::new(
-                                    namespace_ident.into(),
-                                    DUMMY_SP,
-                                    ctxt.unwrap_or_default(),
-                                );
-                                let (key, mut call_expr) = match import_source {
-                                    ImportSource::Module { asset } => {
-                                        let id = asset.chunk_item_id(chunking_context).await?;
-                                        // Include ctxt in the key to prevent incorrect
-                                        // deduplication when multiple merged modules import the
-                                        // same target but have different syntax contexts (which
-                                        // would cause hygiene to rename one of them).
-                                        (
-                                            format!("{} {:?}", id, ctxt).into(),
-                                            quote!(
-                                                "$turbopack_import($id)" as Expr,
-                                                turbopack_import: Expr = TURBOPACK_IMPORT.into(),
-                                                id: Expr = module_id_to_lit(&id),
-                                            ),
-                                        )
+                        'import: {
+                            let ident = referenced_asset
+                                .get_ident(
+                                    chunking_context,
+                                    this.export_name
+                                        .as_ref()
+                                        .and_then(ModulePart::get_export)
+                                        .cloned(),
+                                    scope_hoisting_context,
+                                )
+                                .await?;
+                            // `referenced_asset` must not be used past this point: the ident
+                            // carries everything about the import
+                            // target (see `ImportSource`) — notably,
+                            // when the ident was resolved through a re-export chain, the
+                            // directly-referenced asset is the outer (rename) module, not the one
+                            // the emitted variable actually holds.
+                            drop(referenced_asset);
+                            let span = this
+                                .issue_source
+                                .to_swc_offsets()
+                                .await?
+                                .map_or(DUMMY_SP, |(start, end)| {
+                                    Span::new(BytePos(start), BytePos(end))
+                                });
+                            match ident {
+                                Some(ReferencedAssetIdent::LocalBinding { .. }) => {
+                                    // no need to import
+                                }
+                                Some(ReferencedAssetIdent::Module {
+                                    ctxt,
+                                    export: _,
+                                    import_source,
+                                }) => {
+                                    let namespace_key =
+                                        (import_source.namespace_ident().to_owned(), ctxt);
+                                    if subsumed_imports.namespaces.contains(&namespace_key)
+                                        && (!matches!(
+                                            this.export_name,
+                                            Some(ModulePart::Evaluation)
+                                        ) || subsumed_imports.evaluation_spans.contains(&span))
+                                    {
+                                        // A compact re-export registration performs this import.
+                                        // An evaluation import with a different span is a separate
+                                        // earlier declaration of the same module and stays in
+                                        // place.
+                                        break 'import;
                                     }
-                                    ImportSource::External {
-                                        request,
-                                        ty: ExternalType::EcmaScriptModule,
-                                    } => {
-                                        if !*chunking_context
-                                            .environment()
-                                            .supports_esm_externals()
-                                            .await?
-                                        {
-                                            turbobail!(
-                                                "the chunking context ({}) does not support \
-                                                 external modules (esm request: {request})",
-                                                chunking_context.name()
-                                            );
-                                        }
-                                        let call = if import_externals {
-                                            quote!(
-                                                "$turbopack_external_import($id)" as Expr,
-                                                turbopack_external_import: Expr = TURBOPACK_EXTERNAL_IMPORT.into(),
-                                                id: Expr = Expr::Lit(request.to_string().into())
+                                    let name = Ident::new(
+                                        namespace_key.0.into(),
+                                        DUMMY_SP,
+                                        ctxt.unwrap_or_default(),
+                                    );
+                                    let (key, mut call_expr) = match import_source {
+                                        ImportSource::Module { asset, .. } => {
+                                            let id = asset.chunk_item_id(chunking_context).await?;
+                                            // Include ctxt in the key to prevent incorrect
+                                            // deduplication when multiple merged modules import the
+                                            // same target but have different syntax contexts (which
+                                            // would cause hygiene to rename one of them).
+                                            (
+                                                format!("{} {:?}", id, ctxt).into(),
+                                                quote!(
+                                                    "$turbopack_import($id)" as Expr,
+                                                    turbopack_import: Expr = TURBOPACK_IMPORT.into(),
+                                                    id: Expr = module_id_to_lit(&id),
+                                                ),
                                             )
-                                        } else {
-                                            quote!(
+                                        }
+                                        ImportSource::External {
+                                            request,
+                                            ty: ExternalType::EcmaScriptModule,
+                                            ..
+                                        } => {
+                                            if !*chunking_context
+                                                .environment()
+                                                .supports_esm_externals()
+                                                .await?
+                                            {
+                                                turbobail!(
+                                                    "the chunking context ({}) does not support \
+                                                     external modules (esm request: {request})",
+                                                    chunking_context.name()
+                                                );
+                                            }
+                                            let call = if import_externals {
+                                                quote!(
+                                                    "$turbopack_external_import($id)" as Expr,
+                                                    turbopack_external_import: Expr = TURBOPACK_EXTERNAL_IMPORT.into(),
+                                                    id: Expr = Expr::Lit(request.to_string().into())
+                                                )
+                                            } else {
+                                                quote!(
+                                                    "$turbopack_external_require($id, () => require($id), true)" as Expr,
+                                                    turbopack_external_require: Expr = TURBOPACK_EXTERNAL_REQUIRE.into(),
+                                                    id: Expr = Expr::Lit(request.to_string().into())
+                                                )
+                                            };
+                                            (name.sym.as_str().into(), call)
+                                        }
+                                        ImportSource::External {
+                                            request,
+                                            ty: ExternalType::CommonJs | ExternalType::Url,
+                                            ..
+                                        } => {
+                                            if !*chunking_context
+                                                .environment()
+                                                .supports_commonjs_externals()
+                                                .await?
+                                            {
+                                                turbobail!(
+                                                    "the chunking context ({}) does not support \
+                                                     external modules (request: {request})",
+                                                    chunking_context.name()
+                                                );
+                                            }
+                                            let call = quote!(
                                                 "$turbopack_external_require($id, () => require($id), true)" as Expr,
                                                 turbopack_external_require: Expr = TURBOPACK_EXTERNAL_REQUIRE.into(),
                                                 id: Expr = Expr::Lit(request.to_string().into())
-                                            )
-                                        };
-                                        (name.sym.as_str().into(), call)
-                                    }
-                                    ImportSource::External {
-                                        request,
-                                        ty: ExternalType::CommonJs | ExternalType::Url,
-                                    } => {
-                                        if !*chunking_context
-                                            .environment()
-                                            .supports_commonjs_externals()
-                                            .await?
-                                        {
-                                            turbobail!(
-                                                "the chunking context ({}) does not support \
-                                                 external modules (request: {request})",
-                                                chunking_context.name()
                                             );
+                                            (name.sym.as_str().into(), call)
                                         }
-                                        let call = quote!(
-                                            "$turbopack_external_require($id, () => require($id), true)" as Expr,
-                                            turbopack_external_require: Expr = TURBOPACK_EXTERNAL_REQUIRE.into(),
-                                            id: Expr = Expr::Lit(request.to_string().into())
-                                        );
-                                        (name.sym.as_str().into(), call)
+                                        // fallback in case we introduce a new `ExternalType`
+                                        #[allow(unreachable_patterns)]
+                                        ImportSource::External { request, ty, .. } => {
+                                            bail!(
+                                                "Unsupported external type {:?} for ESM reference \
+                                                 with request: {:?}",
+                                                ty,
+                                                request
+                                            )
+                                        }
+                                    };
+                                    if this.is_pure_import {
+                                        call_expr.set_span(PURE_SP);
                                     }
-                                    // fallback in case we introduce a new `ExternalType`
-                                    #[allow(unreachable_patterns)]
-                                    ImportSource::External { request, ty, .. } => {
-                                        bail!(
-                                            "Unsupported external type {:?} for ESM reference \
-                                             with request: {:?}",
-                                            ty,
-                                            request
-                                        )
-                                    }
-                                };
-                                if this.is_pure_import {
-                                    call_expr.set_span(PURE_SP);
-                                }
-                                result.push(CodeGenerationHoistedStmt::new(
-                                    key,
-                                    var_decl_with_span(
-                                        quote!(
-                                            "var $name = $call;" as Stmt,
-                                            name = name,
-                                            call: Expr = call_expr
+                                    result.push(CodeGenerationHoistedStmt::new(
+                                        key,
+                                        var_decl_with_span(
+                                            quote!(
+                                                "var $name = $call;" as Stmt,
+                                                name = name,
+                                                call: Expr = call_expr
+                                            ),
+                                            span,
                                         ),
-                                        span,
-                                    ),
-                                ));
-                            }
-                            None => {
-                                // Nothing to import.
+                                    ));
+                                }
+                                None => {
+                                    // Nothing to import.
+                                }
                             }
                         }
                     }
@@ -1024,6 +1095,40 @@ pub struct InvalidExport {
     export: RcStr,
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     source: IssueSource,
+    /// The module containing the import declaration, used to find the other names imported by the
+    /// same declaration (so they aren't suggested as alternatives).
+    importing_module: ResolvedVc<EcmascriptModuleAsset>,
+    /// The request of the import declaration.
+    request: RcStr,
+}
+
+impl InvalidExport {
+    /// Returns the export names referenced by the other specifiers of the import (or re-export)
+    /// declaration that requested the missing export. All specifiers of one declaration share the
+    /// declaration's span and request.
+    ///
+    /// This reads the importing module's parse result, so it's only meant to be called when the
+    /// issue is rendered.
+    async fn names_imported_by_same_declaration(&self) -> Result<FxHashSet<RcStr>> {
+        let ParseResult::Ok { eval_context, .. } = &*self.importing_module.failsafe_parse().await?
+        else {
+            return Ok(FxHashSet::default());
+        };
+        let source = self.importing_module.await?.source;
+        Ok(eval_context
+            .imports
+            .references()
+            .filter_map(|r| {
+                let ImportedSymbol::Symbol(name) = &r.imported_symbol else {
+                    return None;
+                };
+                (IssueSource::from_swc_offsets(source, r.span.lo.to_u32(), r.span.hi.to_u32())
+                    == self.source
+                    && *r.module_path.to_string_lossy() == *self.request)
+                    .then(|| RcStr::from(&**name))
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -1051,34 +1156,39 @@ impl Issue for InvalidExport {
 
     async fn description(&self) -> Result<Option<StyledString>> {
         let export_names = all_known_export_names(*self.module).await?;
+        let already_imported = self.names_imported_by_same_declaration().await?;
         let did_you_mean = export_names
             .iter()
+            .filter(|s| !already_imported.contains(*s))
             .map(|s| (s, jaro(self.export.as_str(), s.as_str())))
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
             .map(|(s, _)| s);
-        Ok(Some(StyledString::Stack(vec![
-            StyledString::Line(vec![
-                StyledString::Text(rcstr!("The export ")),
-                StyledString::Code(self.export.clone()),
-                StyledString::Text(rcstr!(" was not found in module ")),
-                StyledString::Strong(self.module.ident().to_string().owned().await?),
-                StyledString::Text(rcstr!(".")),
-            ]),
-            if let Some(did_you_mean) = did_you_mean {
-                StyledString::Line(vec![
-                    StyledString::Text(rcstr!("Did you mean to import ")),
-                    StyledString::Code(did_you_mean.clone()),
-                    StyledString::Text(rcstr!("?")),
-                ])
-            } else {
-                StyledString::Strong(rcstr!("The module has no exports at all."))
-            },
-            StyledString::Text(
-                "All exports of the module are statically known (It doesn't have dynamic \
-                 exports). So it's known statically that the requested export doesn't exist."
-                    .into(),
-            ),
-        ])))
+        let mut lines = vec![StyledString::Line(vec![
+            StyledString::Text(rcstr!("The export ")),
+            StyledString::Code(self.export.clone()),
+            StyledString::Text(rcstr!(" was not found in module ")),
+            StyledString::Strong(self.module.ident().to_string().owned().await?),
+            StyledString::Text(rcstr!(".")),
+        ])];
+        if let Some(did_you_mean) = did_you_mean {
+            lines.push(StyledString::Line(vec![
+                StyledString::Text(rcstr!("Did you mean to import ")),
+                StyledString::Code(did_you_mean.clone()),
+                StyledString::Text(rcstr!("?")),
+            ]));
+        } else if export_names.is_empty() {
+            lines.push(StyledString::Strong(rcstr!(
+                "The module has no exports at all."
+            )));
+        }
+        // Otherwise all exports are already imported by the same declaration, so there is nothing
+        // to suggest.
+        lines.push(StyledString::Text(
+            "All exports of the module are statically known (It doesn't have dynamic exports). So \
+             it's known statically that the requested export doesn't exist."
+                .into(),
+        ));
+        Ok(Some(StyledString::Stack(lines)))
     }
 
     async fn detail(&self) -> Result<Option<StyledString>> {

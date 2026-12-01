@@ -12,12 +12,14 @@
             ),
         ),
         span: 108..114,
+        target_escapes: true,
     },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -71,6 +73,7 @@
             ),
         ],
         span: 117..122,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -131,12 +134,14 @@
             ),
         ),
         span: 54..59,
+        target_escapes: true,
     },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -185,6 +190,7 @@
             ),
         ],
         span: 62..67,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [

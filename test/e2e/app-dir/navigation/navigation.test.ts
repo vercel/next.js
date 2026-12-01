@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { getTitle, retry, waitFor } from 'next-test-utils'
+import { gate, getTitle, retry, waitFor } from 'next-test-utils'
 
 // bump this every time you want to validate flakiness: 1
 
@@ -208,11 +208,17 @@ describe('app dir - navigation', () => {
       await checkLink('query-param', 2284)
       await browser.waitForIdleNetwork()
 
-      // There should be an RSC request if the query param is changed
       const hasQueryParamRscRequest = Array.from(navigationRscRequestUrls).some(
         (url) => url.includes('with-query-param')
       )
-      expect(hasQueryParamRscRequest).toBe(true)
+      if (await gate('cachedNavigations && prefetching')) {
+        // The page doesn't read search params, and the layout's params didn't
+        // change, so the navigation is served from the client cache.
+        expect(hasQueryParamRscRequest).toBe(false)
+      } else {
+        // There should be an RSC request if the query param is changed
+        expect(hasQueryParamRscRequest).toBe(true)
+      }
     })
 
     it('should not scroll to hash when scroll={false} is set', async () => {
@@ -933,16 +939,20 @@ describe('app dir - navigation', () => {
         .elementByCss("[href='/dynamic-param-casing-change/ParamA']")
         .click()
 
+      // Dev compiles each target route on demand. Wait for the destination to
+      // render, because a slow compile can exceed retry()'s 3s default.
+
       // note the `paramA` casing has now changed
       await browser
-        .elementByCss("[href='/dynamic-param-casing-change/paramA/noParam']")
+        .waitForElementByCss(
+          "[href='/dynamic-param-casing-change/paramA/noParam']"
+        )
         .click()
 
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          'noParam page'
-        )
-      })
+      await browser.waitForElementByCss('#no-param-page')
+      expect(await browser.elementByCss('body').text()).toContain(
+        'noParam page'
+      )
 
       await browser.back()
 
@@ -950,11 +960,10 @@ describe('app dir - navigation', () => {
         .elementByCss("[href='/dynamic-param-casing-change/paramA/paramB']")
         .click()
 
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          '[paramB] page'
-        )
-      })
+      await browser.waitForElementByCss('#param-b-page')
+      expect(await browser.elementByCss('body').text()).toContain(
+        '[paramB] page'
+      )
     })
   })
 

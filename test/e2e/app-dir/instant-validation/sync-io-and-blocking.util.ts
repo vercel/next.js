@@ -10,7 +10,13 @@ const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 export function registerSyncIoAndBlockingTests(
   ctx: InstantValidationCaseContext
 ) {
-  const { isNextDev, navigateTo, expectNoDevValidationErrors, prerender } = ctx
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('Sync IO', () => {
     it('sync IO after session data', async () => {
@@ -19,7 +25,7 @@ export function registerSyncIoAndBlockingTests(
           '/suspense-in-root/sync-io/sync-io-after-cookies'
         )
         if (partialPrefetching) {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
@@ -48,9 +54,9 @@ export function registerSyncIoAndBlockingTests(
            This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
-             - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+             - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
              - [cache] Prerender and cache the value with \`"use cache"\`
-             - [client] Render the value on the client with \`"use client"\`
+             - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
              - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
            Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
@@ -79,7 +85,7 @@ export function registerSyncIoAndBlockingTests(
         const browser = await navigateTo(
           '/suspense-in-root/sync-io/sync-io-after-navigation'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "description": "Next.js encountered the unstable value Date.now() while prerendering.",
            "environmentLabel": "Server",
@@ -109,9 +115,9 @@ export function registerSyncIoAndBlockingTests(
          This value can change between renders, so it must be either prerendered or computed later.
 
          Ways to fix this:
-           - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+           - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
            - [cache] Prerender and cache the value with \`"use cache"\`
-           - [client] Render the value on the client with \`"use client"\`
+           - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
@@ -137,7 +143,7 @@ export function registerSyncIoAndBlockingTests(
         const browser = await navigateTo(
           '/suspense-in-root/sync-io/sync-io-after-prefetch'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "description": "Next.js encountered the unstable value Date.now() while prerendering.",
            "environmentLabel": "Server",
@@ -167,15 +173,15 @@ export function registerSyncIoAndBlockingTests(
          This value can change between renders, so it must be either prerendered or computed later.
 
          Ways to fix this:
-           - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+           - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
            - [cache] Prerender and cache the value with \`"use cache"\`
-           - [client] Render the value on the client with \`"use client"\`
+           - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
              at a (app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx:27:15)
            25 | async function SyncIOAfterPrefetch() {
-           26 |   await unstable_prefetch()
+           26 |   await prefetch()
          > 27 |   return Date.now()
               |               ^
            28 | }
@@ -196,7 +202,7 @@ export function registerSyncIoAndBlockingTests(
           '/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input'
         )
         if (partialPrefetching) {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
@@ -236,9 +242,9 @@ export function registerSyncIoAndBlockingTests(
          This value can change between renders, so it must be either prerendered or computed later.
 
          Ways to fix this:
-           - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+           - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
            - [cache] Prerender and cache the value with \`"use cache"\`
-           - [client] Render the value on the client with \`"use client"\`
+           - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
@@ -265,7 +271,7 @@ export function registerSyncIoAndBlockingTests(
           '/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata'
         )
         if (partialPrefetching) {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
@@ -294,13 +300,13 @@ export function registerSyncIoAndBlockingTests(
            This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
-             - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+             - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
              - [cache] Prerender and cache the value with \`"use cache"\`
-             - [client] Render the value on the client with \`"use client"\`
+             - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
              - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
            Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-               at Module.e [as generateMetadata] (app/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata/page.tsx:8:20)
+               at a.s.level [as generateMetadata] (app/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata/page.tsx:8:20)
               6 | export async function generateMetadata() {
               7 |   await cookies()
            >  8 |   const now = Date.now()
@@ -360,7 +366,7 @@ export function registerSyncIoAndBlockingTests(
           // This page uses a runtime shell, so it can use cookies
           await expectNoDevValidationErrors(browser, await browser.url())
         } else {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "cause": [
                {
@@ -456,7 +462,7 @@ export function registerSyncIoAndBlockingTests(
           // This page uses a runtime shell, so it can use cookies
           await expectNoDevValidationErrors(browser, await browser.url())
         } else {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "cause": [
                {
@@ -521,7 +527,7 @@ export function registerSyncIoAndBlockingTests(
         const browser = await navigateTo(
           '/suspense-in-root/runtime/invalid-blocking-inside-runtime'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {

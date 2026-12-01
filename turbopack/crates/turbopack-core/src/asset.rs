@@ -4,7 +4,7 @@ use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{
     FileContent, FileJsonContent, FileLinesContent, FileSystemPath, WriteLinkContent,
 };
-use turbo_tasks_hash::{HashAlgorithm, deterministic_hash};
+use turbo_tasks_hash::HashAlgorithm;
 
 use crate::version::{VersionedAssetContent, VersionedContent};
 
@@ -45,6 +45,12 @@ pub trait Asset {
         algorithm: HashAlgorithm,
     ) -> Vc<Option<RcStr>> {
         self.content().content_hash(salt, algorithm)
+    }
+
+    /// The size of the content of the `Asset` in bytes, or `None` for redirects or missing files.
+    #[turbo_tasks::function]
+    fn size(self: Vc<Self>) -> Vc<Option<u64>> {
+        self.content().len()
     }
 }
 
@@ -126,10 +132,9 @@ impl AssetContent {
     pub async fn hash(&self, salt: Vc<RcStr>, algorithm: HashAlgorithm) -> Result<Vc<RcStr>> {
         Ok(match self {
             AssetContent::File(content) => content.hash(salt, algorithm),
-            AssetContent::Redirect(content) => Vc::cell(RcStr::from(
-                // no_hash_salt
-                deterministic_hash(&salt.await?, content, algorithm),
-            )),
+            AssetContent::Redirect(content) => {
+                Vc::cell(content.hash(&*salt.await?, algorithm).await?)
+            }
         })
     }
 
