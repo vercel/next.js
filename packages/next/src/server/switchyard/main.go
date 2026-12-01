@@ -328,9 +328,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// read those bytes as the next request. Close the connection after
 		// such a response instead of reusing it.
 		ModifyResponse: func(res *http.Response) error {
-			if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && !body.readToEnd.Load() {
-				res.Header.Set("Connection", "close")
-			}
+			closeIfBodyUnread(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -348,9 +346,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			// would read the rest of the body as the next request. Closing the
 			// connection avoids that, as Go's server does by itself without
 			// full-duplex mode.
-			if r.ContentLength != 0 {
-				w.Header().Set("Connection", "close")
-			}
+			closeIfBodyRemains(w.Header(), r)
 			// When the client's upload hit the request timeout, answer as Node
 			// does: 408 Request Timeout. Every other failure is a 502.
 			status := http.StatusBadGateway
@@ -375,12 +371,9 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// mode lets the response go out as Node sends it. It fails only for
 		// HTTP/2, which Switchyard doesn't serve, so the error is ignored.
 		_ = http.NewResponseController(w).EnableFullDuplex()
-		if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
-			// Track whether the body is read to its end before Node answers;
-			// ModifyResponse closes the connection if it isn't.
-			body := newRequestBody(r.Body)
-			r = r.WithContext(context.WithValue(r.Context(), requestBodyKey{}, body))
-			r.Body = body
+		r, body := withRequestBody(r, r.Context())
+		if body != nil {
+			defer body.release(w)
 		}
 		proxy.ServeHTTP(&clientWriter{w}, r)
 	})
@@ -438,8 +431,43 @@ type requestBody struct {
 	io.ReadCloser
 	readToEnd atomic.Bool
 	deadline  atomic.Bool
-	ended     chan struct{} // closed once a read returns any error, io.EOF included
-	endOnce   sync.Once
+	// The read failed on the client's side for another reason: the body
+	// ended before its Content-Length, or its chunked framing is broken.
+	broken  atomic.Bool
+	ended   chan struct{} // closed once a read returns any error, io.EOF included
+	endOnce sync.Once
+}
+
+// withRequestBody wraps r's body, if it has one, in a requestBody that the
+// proxy's handlers can find in ctx, and returns the request to send on.
+// Both of Switchyard's proxies use it: ModifyResponse and ErrorHandler then
+// know whether the body was read to its end.
+func withRequestBody(r *http.Request, ctx context.Context) (*http.Request, *requestBody) {
+	if r.ContentLength == 0 || r.Body == nil || r.Body == http.NoBody {
+		return r.WithContext(ctx), nil
+	}
+	body := newRequestBody(r.Body)
+	out := r.WithContext(context.WithValue(ctx, requestBodyKey{}, body))
+	out.Body = body
+	return out, body
+}
+
+// closeIfBodyUnread closes the client connection after a response that came
+// before the request body was read to its end: the rest of the body is still
+// on the connection, and Go's server would read it as the next request.
+func closeIfBodyUnread(res *http.Response) {
+	if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && !body.readToEnd.Load() {
+		res.Header.Set("Connection", "close")
+	}
+}
+
+// closeIfBodyRemains does the same for Switchyard's own answer when the proxy
+// fails: part of the body may still be unread, and in full-duplex mode Go's
+// server keeps the connection open after the answer.
+func closeIfBodyRemains(h http.Header, r *http.Request) {
+	if r.ContentLength != 0 {
+		h.Set("Connection", "close")
+	}
 }
 
 func newRequestBody(body io.ReadCloser) *requestBody {
@@ -447,22 +475,36 @@ func newRequestBody(body io.ReadCloser) *requestBody {
 		ReadCloser: body,
 		readToEnd:  atomic.Bool{},
 		deadline:   atomic.Bool{},
+		broken:     atomic.Bool{},
 		ended:      make(chan struct{}),
 		endOnce:    sync.Once{},
 	}
 }
 
-// Close does nothing: Go's server closes the request body itself once the
-// handler returns. The proxy also closes it when it returns, but when the
-// upstream answered before the upload ended, its Transport may still be
-// reading the body. Closing Go's server body waits for that read, which ends
-// only at the request timeout, so the proxy wouldn't return, and a chunked
-// response wouldn't end, until then. This also turns off the proxy's own
-// Close, which guards against reading a body after the handler returns
-// (golang/go#46866); Go's server still closes the body once the handler
-// returns, after a panic too (finishRequest, Go 1.24). Because the Transport
-// can't close it, a request the direct path hands to Node keeps its body.
+// Close does nothing, so the proxy can return as soon as the response is
+// written: when the upstream answered before the upload ended, the proxy's
+// Transport may still be reading the body, and closing Go's server body
+// waits for that read. The body is closed by release instead. Because the
+// Transport can't close it, a request the direct path hands to Node keeps its
+// body.
 func (b *requestBody) Close() error { return nil }
+
+// release closes a body the upstream didn't read to its end, before the
+// handler returns. Left to Go's server, the body would be closed after the
+// handler returns, and that close reads what is left of the upload with no
+// deadline (finishRequest clears the read deadline first, Go 1.24), so a
+// client that stops sending would hold the connection open. Node closes it at
+// its request timeout. A read deadline in the past ends the Transport's
+// pending read at once; closing the body then returns without waiting, and
+// the connection closes with the response (ModifyResponse and ErrorHandler
+// set Connection: close for such a body).
+func (b *requestBody) release(w http.ResponseWriter) {
+	if b.readToEnd.Load() {
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	_ = b.ReadCloser.Close()
+}
 
 func (b *requestBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
@@ -471,6 +513,8 @@ func (b *requestBody) Read(p []byte) (int, error) {
 			b.readToEnd.Store(true)
 		} else if errors.Is(err, os.ErrDeadlineExceeded) {
 			b.deadline.Store(true)
+		} else {
+			b.broken.Store(true)
 		}
 		b.endOnce.Do(func() { close(b.ended) })
 	}
