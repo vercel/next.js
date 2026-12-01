@@ -2,7 +2,9 @@ export default function Page() {
   async function subscribe(formData: FormData) {
     'use server'
     const email = String(formData.get('email') || '')
-    return email
+    if (!email) {
+      throw new Error('email is required')
+    }
   }
 
   return (

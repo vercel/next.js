@@ -66,4 +66,13 @@ describe('markdown for agents', () => {
     expect(res.headers.get('content-type')).toContain('text/markdown')
     expect(body).toContain('Authored markdown')
   })
+
+  it('serves a nested suffix URL for a page without page.md', async () => {
+    const res = await next.fetch('/about.md')
+    const body = await res.text()
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+    expect(body).toContain('# About')
+    expect(body).not.toContain('Site nav')
+  })
 })
