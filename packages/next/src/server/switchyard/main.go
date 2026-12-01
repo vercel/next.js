@@ -381,6 +381,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			body := newRequestBody(r.Body)
 			r = r.WithContext(context.WithValue(r.Context(), requestBodyKey{}, body))
 			r.Body = body
+			defer body.release(w)
 		}
 		proxy.ServeHTTP(&clientWriter{w}, r)
 	})
@@ -452,17 +453,30 @@ func newRequestBody(body io.ReadCloser) *requestBody {
 	}
 }
 
-// Close does nothing: Go's server closes the request body itself once the
-// handler returns. The proxy also closes it when it returns, but when the
-// upstream answered before the upload ended, its Transport may still be
-// reading the body. Closing Go's server body waits for that read, which ends
-// only at the request timeout, so the proxy wouldn't return, and a chunked
-// response wouldn't end, until then. This also turns off the proxy's own
-// Close, which guards against reading a body after the handler returns
-// (golang/go#46866); Go's server still closes the body once the handler
-// returns, after a panic too (finishRequest, Go 1.24). Because the Transport
-// can't close it, a request the direct path hands to Node keeps its body.
+// Close does nothing, so the proxy can return as soon as the response is
+// written: when the upstream answered before the upload ended, the proxy's
+// Transport may still be reading the body, and closing Go's server body
+// waits for that read. The body is closed by release instead. Because the
+// Transport can't close it, a request the direct path hands to Node keeps its
+// body.
 func (b *requestBody) Close() error { return nil }
+
+// release closes a body the upstream didn't read to its end, before the
+// handler returns. Left to Go's server, the body would be closed after the
+// handler returns, and that close reads what is left of the upload with no
+// deadline (finishRequest clears the read deadline first, Go 1.24), so a
+// client that stops sending would hold the connection open. Node closes it at
+// its request timeout. A read deadline in the past ends the Transport's
+// pending read at once; closing the body then returns without waiting, and
+// the connection closes with the response (ModifyResponse and ErrorHandler
+// set Connection: close for such a body).
+func (b *requestBody) release(w http.ResponseWriter) {
+	if b.readToEnd.Load() {
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	_ = b.ReadCloser.Close()
+}
 
 func (b *requestBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
