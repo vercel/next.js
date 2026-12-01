@@ -99,12 +99,14 @@ impl WorkerThreadPool {
         )
     }
 
-    async fn acquire_worker(&self) -> Result<(u32, AcquiredPermits)> {
+    /// Returns a worker, its generation and the acquired permits.
+    async fn acquire_worker(&self) -> Result<(u32, u64, AcquiredPermits)> {
         let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
 
-        if let Some(worker_id) = self.state.pop_idle() {
+        if let Some((worker_id, generation)) = self.state.pop_idle() {
             return Ok((
                 worker_id,
+                generation,
                 AcquiredPermits::Idle {
                     _concurrency_permit: concurrency_permit,
                 },
@@ -112,9 +114,10 @@ impl WorkerThreadPool {
         }
 
         let (tx, rx) = oneshot::channel();
-        if let Some(worker_id) = self.state.pop_idle_or_wait(tx) {
+        if let Some((worker_id, generation)) = self.state.pop_idle_or_wait(tx) {
             return Ok((
                 worker_id,
+                generation,
                 AcquiredPermits::Idle {
                     _concurrency_permit: concurrency_permit,
                 },
@@ -129,9 +132,9 @@ impl WorkerThreadPool {
         };
 
         select! {
-            worker_id = rx => {
-                let worker_id = worker_id?;
-                Ok((worker_id, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
+            worker = rx => {
+                let (worker_id, generation) = worker?;
+                Ok((worker_id, generation, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
             }
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
@@ -139,6 +142,12 @@ impl WorkerThreadPool {
                     self.state.stats.lock().add_booting_worker();
                 }
                 let worker_id = create_worker(self.worker_options.clone()).await?;
+                // The worker hasn't run an evaluation yet, so it belongs to the current
+                // generation even if the pool discarded all workers while it was booting. Unlike
+                // child processes, worker threads only import the evaluated module (and run its
+                // `init`) on their first task (see `js/src/worker_thread/evaluate.ts`), so booting
+                // doesn't load any code that could be outdated.
+                let generation = self.state.generation();
 
                 {
                     let mut stats = self.state.stats.lock();
@@ -146,7 +155,7 @@ impl WorkerThreadPool {
                 }
 
                 self.bootup_semaphore.add_permits(1);
-                Ok((worker_id, AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
+                Ok((worker_id, generation, AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
             }
         }
     }
@@ -225,7 +234,7 @@ impl EvaluateOperation for WorkerThreadPool {
                 panic!("Node.js operation task id overflow")
             }
 
-            let (worker_id, permits) = self.acquire_worker().await?;
+            let (worker_id, generation, permits) = self.acquire_worker().await?;
 
             let state = Arc::clone(&self.state);
             let worker_options_for_drop = worker_options.clone();
@@ -238,9 +247,9 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_id,
                 state: state.clone(),
                 on_drop: Some(Box::new(move |worker_id| {
-                    // If the pool was dropped in the meantime, the worker is terminated instead of
-                    // being kept idle.
-                    if let Some(worker_id) = state.return_worker(worker_id) {
+                    // If the pool discarded all workers during this operation, or was dropped in
+                    // the meantime, the worker is terminated instead of being kept idle.
+                    if let Some(worker_id) = state.return_worker(worker_id, generation) {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
                 })),
@@ -260,5 +269,12 @@ impl EvaluateOperation for WorkerThreadPool {
 
     fn pre_warm(&self) {
         // TODO: This is a no-op for worker_pool right now, only process_pool implements it
+    }
+
+    fn discard_all_workers(&self) {
+        // Workers that are currently in use are terminated when their operation finishes.
+        for worker_id in self.state.discard_all_workers() {
+            let _ = terminate_worker(self.worker_options.clone(), worker_id);
+        }
     }
 }

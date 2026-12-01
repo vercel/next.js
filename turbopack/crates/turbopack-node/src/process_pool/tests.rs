@@ -192,6 +192,217 @@ async fn test_pool_pre_warm() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_discard_all_workers() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(2).await.unwrap();
+
+        // An idle process is killed.
+        let pid1 = {
+            let mut op = pool.operation().await.unwrap();
+            send_recv(&mut op, serde_json::json!({"round": 1}))
+                .await
+                .pid
+        };
+        pool.discard_all_workers();
+        assert_eq!(pool.stats().workers, 0);
+
+        // A process that is in use while the workers are discarded isn't reused afterwards.
+        let pid2 = {
+            let mut op = pool.operation().await.unwrap();
+            let pid = send_recv(&mut op, serde_json::json!({"round": 2}))
+                .await
+                .pid;
+            pool.discard_all_workers();
+            pid
+        };
+        assert_ne!(pid1, pid2, "expected a fresh process after discarding");
+        assert_eq!(pool.stats().workers, 0);
+
+        let pid3 = {
+            let mut op = pool.operation().await.unwrap();
+            send_recv(&mut op, serde_json::json!({"round": 3}))
+                .await
+                .pid
+        };
+        assert_ne!(pid2, pid3, "expected a fresh process after discarding");
+
+        let stats = pool.stats();
+        assert_eq!(stats.bootup_count, 3);
+        assert_eq!(stats.cold_operation_count, 3);
+        assert_eq!(stats.warm_operation_count, 0);
+        assert_eq!(stats.workers, 1);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_discard_all_workers_concurrent() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = std::sync::Arc::new(create_test_pool(2).await.unwrap());
+
+        for round in 0..5 {
+            // Operations that run while the workers are discarded.
+            let operations = (0..4)
+                .map(|i| {
+                    let pool = pool.clone();
+                    tokio::spawn(async move {
+                        let mut op = pool.operation().await.unwrap();
+                        send_recv(&mut op, serde_json::json!({"round": round, "i": i}))
+                            .await
+                            .pid
+                    })
+                })
+                .collect::<Vec<_>>();
+            tokio::task::yield_now().await;
+            pool.discard_all_workers();
+            let mut old_pids = Vec::new();
+            for operation in operations {
+                old_pids.push(operation.await.unwrap());
+            }
+            // Processes used before the discard finished must not be reused afterwards.
+            pool.discard_all_workers();
+            assert_eq!(pool.stats().workers, 0, "round {round}");
+
+            let mut op = pool.operation().await.unwrap();
+            let pid = send_recv(&mut op, serde_json::json!({"after": round}))
+                .await
+                .pid;
+            assert!(
+                !old_pids.contains(&pid),
+                "round {round}: reused a killed process"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_discard_all_workers_queued_operation() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+
+        let mut running = pool.operation().await.unwrap();
+        let old_pid = send_recv(&mut running, serde_json::json!({"running": true}))
+            .await
+            .pid;
+
+        // An operation that is still waiting for the concurrency permit while the workers are
+        // discarded. Polling it once makes sure it's queued before the discard.
+        let queued = pool.operation();
+        tokio::pin!(queued);
+        assert!(
+            futures::poll!(&mut queued).is_pending(),
+            "expected the operation to wait for the concurrency permit"
+        );
+        pool.discard_all_workers();
+        drop(running);
+
+        // The queued operation gets a process that only ran evaluations after the discard, so that
+        // process is kept for reuse.
+        let queued_pid = {
+            let mut op = queued.await.unwrap();
+            send_recv(&mut op, serde_json::json!({"queued": true}))
+                .await
+                .pid
+        };
+        assert_ne!(
+            old_pid, queued_pid,
+            "expected a fresh process after discarding"
+        );
+        assert_eq!(pool.stats().workers, 1);
+
+        let mut op = pool.operation().await.unwrap();
+        let pid = send_recv(&mut op, serde_json::json!({"after": true}))
+            .await
+            .pid;
+        assert_eq!(pid, queued_pid, "expected the fresh process to be reused");
+    })
+    .await;
+}
+
+/// Waits until `condition` holds for the pool's stats.
+async fn wait_for_stats(
+    pool: &EvaluatePool,
+    condition: impl Fn(&crate::pool_stats::PoolStatsSnapshot) -> bool,
+    what: &str,
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !condition(&pool.stats()) {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_discard_all_workers_during_bootup() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+
+        // An operation that boots a process. Poll it until the process is booting.
+        let booting = pool.operation();
+        tokio::pin!(booting);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while pool.stats().booting_workers == 0 {
+            assert!(
+                futures::poll!(&mut booting).is_pending(),
+                "expected the operation to boot a process"
+            );
+            assert!(tokio::time::Instant::now() < deadline, "timed out: booting");
+            tokio::task::yield_now().await;
+        }
+
+        // A process booting while the workers are discarded might have loaded outdated code, so
+        // the operation boots another one.
+        pool.discard_all_workers();
+        let pid = {
+            let mut op = booting.await.unwrap();
+            send_recv(&mut op, serde_json::json!({"booted": true}))
+                .await
+                .pid
+        };
+        let stats = pool.stats();
+        assert_eq!(
+            stats.bootup_count, 2,
+            "expected the process to be booted again"
+        );
+        assert_eq!(stats.workers, 1);
+
+        // The process booted after the discard is kept.
+        let mut op = pool.operation().await.unwrap();
+        let reused_pid = send_recv(&mut op, serde_json::json!({"after": true}))
+            .await
+            .pid;
+        assert_eq!(pid, reused_pid, "expected the fresh process to be reused");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_discard_all_workers_during_pre_warm() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+
+        pool.pre_warm();
+        wait_for_stats(&pool, |s| s.booting_workers == 1, "pre_warm booting").await;
+
+        // A process booting while the workers are discarded might have loaded outdated code, so
+        // it isn't kept.
+        pool.discard_all_workers();
+        wait_for_stats(&pool, |s| s.bootup_count == 1, "pre_warm finished").await;
+        wait_for_stats(&pool, |s| s.workers == 0, "pre-warmed process discarded").await;
+
+        let mut op = pool.operation().await.unwrap();
+        send_recv(&mut op, serde_json::json!({"after": true})).await;
+        drop(op);
+        let stats = pool.stats();
+        assert_eq!(stats.bootup_count, 2, "expected a fresh process");
+        assert_eq!(stats.warm_operation_count, 0);
+        assert_eq!(stats.cold_operation_count, 1);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_pool_concurrent_operations() {
     run_once_without_cache_check(&REGISTRATION, async {
         let pool = create_test_pool(2).await.unwrap();
