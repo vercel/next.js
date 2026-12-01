@@ -1,6 +1,6 @@
 {
   "name": "@next/swc",
-  "version": "16.5.0-rc.2",
+  "version": "16.5.0-rc.3",
   "private": true,
   "files": [
     "native/"
