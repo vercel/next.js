@@ -178,7 +178,7 @@ func main() {
 		close(stopped)
 	}()
 
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(clientSocketListener{ln}); !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "switchyard:", err)
 		os.Exit(1)
 	}
@@ -232,6 +232,9 @@ func newServer(handler http.Handler, idleTimeout, headerTimeout, requestTimeout 
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			upstream := newClientUpstream()
 			upstreams.Store(c, upstream)
+			if socket, ok := c.(*clientSocket); ok {
+				ctx = context.WithValue(ctx, clientSocketKey{}, socket)
+			}
 			return context.WithValue(ctx, clientUpstreamKey{}, upstream)
 		},
 		ConnState: func(c net.Conn, state http.ConnState) {
@@ -359,18 +362,20 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// Switchyard allocates, and Go's garbage collector then spends CPU
 		// freeing them. The pool hands finished buffers to later responses.
 		BufferPool: &bufferPool{pool: sync.Pool{}},
-		// Node can answer before the client has finished sending the request
-		// body. If the body hasn't been read cleanly to its end by then, the
-		// rest of it is still on the client connection, and Go's server could
-		// read those bytes as the next request. Close the connection after
-		// such a response instead of reusing it.
+		// What happens to a request body Node didn't read to its end is up
+		// to finishRequestBody, after the proxy returns. Go's Transport takes
+		// a "Connection: close" out of the response's headers (res.Close);
+		// finishRequestBody needs to know it was there.
 		ModifyResponse: func(res *http.Response) error {
-			if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && !body.readToEnd.Load() {
-				res.Header.Set("Connection", "close")
+			if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && res.Close {
+				body.upstreamCloses.Store(true)
 			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
+				body.sendingDone()
+			}
 			// When the request was cancelled on the client's side (the client
 			// went away, as with a cancelled prefetch, or its upload hit the
 			// request timeout), Node logs nothing, so Switchyard doesn't
@@ -416,9 +421,28 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			// Track whether the body is read to its end before Node answers;
 			// ModifyResponse closes the connection if it isn't.
 			body := newRequestBody(r.Body)
-			r = r.WithContext(context.WithValue(r.Context(), requestBodyKey{}, body))
+			ctx := context.WithValue(r.Context(), requestBodyKey{}, body)
+			// The Transport reports when it is done sending the request
+			// (finishRequestBody waits for it).
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) { body.sendingDone() },
+			})
+			r = r.WithContext(ctx)
 			r.Body = body
-			defer body.release(w)
+			// The proxy panics when a response breaks off (Node went away
+			// mid-response). On a panic Go's server cuts off reads still
+			// running and then reads up to 256 KB more of the body itself,
+			// with no deadline, before it closes the connection, so stop
+			// reading the body first.
+			defer func() {
+				if p := recover(); p != nil {
+					stopReadingBody(body, r)
+					panic(p)
+				}
+			}()
+			proxy.ServeHTTP(&clientWriter{w}, r)
+			finishRequestBody(body, w, r)
+			return
 		}
 		proxy.ServeHTTP(&clientWriter{w}, r)
 	})
@@ -478,42 +502,185 @@ type requestBody struct {
 	deadline  atomic.Bool
 	ended     chan struct{} // closed once a read returns any error, io.EOF included
 	endOnce   sync.Once
+	// Closed once the Transport is done with the request: it has written all
+	// of it, given up writing it, or failed (finishRequestBody).
+	sent     chan struct{}
+	sentOnce sync.Once
+	// Reads come from the Transport and, at the end, from finishRequestBody.
+	readMu sync.Mutex
+	// The upstream's response said "Connection: close".
+	upstreamCloses atomic.Bool
 }
 
 func newRequestBody(body io.ReadCloser) *requestBody {
 	return &requestBody{
-		ReadCloser: body,
-		readToEnd:  atomic.Bool{},
-		deadline:   atomic.Bool{},
-		ended:      make(chan struct{}),
-		endOnce:    sync.Once{},
+		ReadCloser:     body,
+		readToEnd:      atomic.Bool{},
+		deadline:       atomic.Bool{},
+		ended:          make(chan struct{}),
+		endOnce:        sync.Once{},
+		sent:           make(chan struct{}),
+		sentOnce:       sync.Once{},
+		readMu:         sync.Mutex{},
+		upstreamCloses: atomic.Bool{},
 	}
 }
 
-// Close does nothing, so the proxy can return as soon as the response is
-// written: when the upstream answered before the upload ended, the proxy's
-// Transport may still be reading the body, and closing Go's server body
-// waits for that read. The body is closed by release instead.
+func (b *requestBody) sendingDone() { b.sentOnce.Do(func() { close(b.sent) }) }
+
+// Close does nothing. The proxy closes the request body when it returns, and
+// closing Go's body waits for a read in progress, which is the Transport's,
+// still waiting for the client's upload. The proxy would not return, and a
+// response without a length would not end, until the upload did.
+// finishRequestBody decides what happens to the rest of the body, and Go's
+// server closes the body after the handler returns.
 func (b *requestBody) Close() error { return nil }
 
-// release closes a body the upstream didn't read to its end, before the
-// handler returns. Left to Go's server, the body would be closed after the
-// handler returns, and that close reads what is left of the upload with no
-// deadline (finishRequest clears the read deadline first, Go 1.24), so a
-// client that stops sending would hold the connection open. Node closes it at
-// its request timeout. A read deadline in the past ends the Transport's
-// pending read at once; closing the body then returns without waiting, and
-// the connection closes with the response (ModifyResponse and ErrorHandler
-// set Connection: close for such a body).
-func (b *requestBody) release(w http.ResponseWriter) {
-	if b.readToEnd.Load() {
+// finishRequestBody decides what happens to the part of the client's request
+// body that hasn't been read when the response is done. w is the server's
+// ResponseWriter for the request r.
+//
+// Node parity: Node can answer before it has read the body (an upload
+// refused with a 403, say). It ends the response at once, then reads and
+// discards the rest of the body (IncomingMessage._dump), and keeps the
+// connection unless the response closes it.
+//   - The response has a length and keeps the connection, so the client
+//     already has all of it: wait until the body ends, as the Transport keeps
+//     sending it on, and the upstream discards it. If the Transport stops
+//     first (the upstream stopped reading), read and discard the rest here.
+//     Then the connection stays open.
+//   - The response closes the connection, or has no length (Go's server
+//     writes its end only after the handler returns, so the handler must
+//     return now): shut down reading on the client's connection, wait until
+//     the Transport has stopped reading the body, and return. Go's server
+//     then ends the response and closes the connection. Known difference: for
+//     an answer with no length, Node would read the rest and keep the
+//     connection open.
+//
+// Nothing may read the body after the handler returns (Go's reverse proxy
+// notes this, golang.org/issue/46866): Go's server would cut off that read
+// and then wait for the client's next bytes with no deadline. Ending the read
+// with a deadline in the past instead makes Go's server close the socket at
+// once, and a client still sending gets a reset.
+//
+// In every case, a body that wasn't read cleanly to its end (it broke off,
+// its chunked framing was bad, it hit the request timeout, or reading it was
+// stopped) closes the connection after the response: whatever is left on the
+// connection must not be read as another request.
+func finishRequestBody(body *requestBody, w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if !body.readToEnd.Load() {
+			closeAfterResponse(w)
+		}
+	}()
+	select {
+	case <-body.ended:
+		return
+	default:
+	}
+	header := w.Header()
+	if !body.upstreamCloses.Load() && !connectionCloses(header) && header.Get("Content-Length") != "" {
+		// The proxy flushes after each write of the body, so an answer without
+		// one (a 403 with Content-Length: 0) would otherwise wait in Go's
+		// buffer until the handler returns.
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-body.ended:
+			return
+		case <-body.sent:
+		}
+		_, _ = io.Copy(io.Discard, body) // how it ended is in body.readToEnd
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
-	_ = b.ReadCloser.Close()
+	stopReadingBody(body, r)
 }
 
+// connectionCloses reports whether a response's Connection header asks for
+// the connection to close.
+func connectionCloses(header http.Header) bool {
+	for _, field := range header["Connection"] {
+		for _, token := range strings.Split(field, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "close") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// closeAfterResponse makes Go's server close the client's connection once the
+// response is done, even after the response's headers have gone out. Go's
+// server has no direct way for a handler to ask for that then; MaxBytesReader
+// is documented to tell the ResponseWriter to close the connection once its
+// limit is reached, so reading one byte past a limit of 0 does it. w must be
+// the server's own ResponseWriter, not a wrapper around it.
+func closeAfterResponse(w http.ResponseWriter) {
+	_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, io.NopCloser(strings.NewReader("x")), 0))
+}
+
+// stopReadingBody shuts down reading on the client's connection, which ends
+// every read of r's body at once, the Transport's included, and waits until
+// the Transport has stopped. The connection then closes after the response.
+func stopReadingBody(body *requestBody, r *http.Request) {
+	select {
+	case <-body.ended:
+		return
+	default:
+	}
+	socket, ok := r.Context().Value(clientSocketKey{}).(*clientSocket)
+	if !ok {
+		return
+	}
+	socket.CloseRead()
+	select {
+	case <-body.sent:
+	case <-time.After(time.Second):
+		// The Transport is stuck writing to the upstream instead: don't hold
+		// the response's end any longer.
+	}
+}
+
+// clientSocketListener hands Go's server clientSockets, so a request's
+// handler can reach the client's connection (clientSocketKey).
+//
+// TODO: the parity stack (#102336) adds the same wrapper as clientListener
+// and clientConn in nodehttp.go. Whichever lands second uses the other's;
+// the names differ until then so both build when they meet.
+type clientSocketListener struct{ net.Listener }
+
+func (l clientSocketListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &clientSocket{Conn: conn}, nil
+}
+
+// clientSocket is a client's connection.
+type clientSocket struct{ net.Conn }
+
+// CloseWrite passes on Go's server's graceful close (closeWriteAndWait),
+// which it skips for a connection without one.
+func (c *clientSocket) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// CloseRead shuts down reading on the connection (stopReadingBody).
+func (c *clientSocket) CloseRead() error {
+	if cr, ok := c.Conn.(interface{ CloseRead() error }); ok {
+		return cr.CloseRead()
+	}
+	return nil
+}
+
+type clientSocketKey struct{}
+
 func (b *requestBody) Read(p []byte) (int, error) {
+	b.readMu.Lock()
+	defer b.readMu.Unlock()
 	n, err := b.ReadCloser.Read(p)
 	if err != nil {
 		if err == io.EOF {
