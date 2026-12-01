@@ -718,6 +718,12 @@ function bindingToApi(
       return napiResult
     }
 
+    async buildWrites(
+      step: 'begin' | 'reconcile' | 'resume' | 'finish'
+    ): Promise<void> {
+      await binding.projectBuildWrites(this._nativeProject, step)
+    }
+
     async getAllCompilationIssues(): Promise<TurbopackResult<void>> {
       const napiResult = (await binding.projectGetAllCompilationIssues(
         this._nativeProject

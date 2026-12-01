@@ -754,6 +754,22 @@ export declare function projectUpdateInfoSubscribe(
   func: (err: Error, value: UpdateMessage) => void
 ): void
 
+/**
+ * Tracks the dist dir's outputs that `next build` writes before they're published, see
+ * [`DiskFileSystem::begin_build_writes`]. `step` is one of:
+ *
+ * - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
+ *   holds its lock) until `finish`.
+ * - `reconcile`: remove what was written but not published so far, before reading the outputs.
+ *   Writes stay deferred until `resume`.
+ * - `resume`: let writes be written early again, for another phase that publishes outputs.
+ * - `finish`: after the build's last write, reconcile and stop tracking them.
+ */
+export declare function projectBuildWrites(
+  project: { __napiType: 'Project' },
+  step: 'begin' | 'reconcile' | 'resume' | 'finish'
+): Promise<void>
+
 export declare function projectWriteAllEntrypointsToDisk(
   project: { __napiType: 'Project' },
   appDirOnly: boolean

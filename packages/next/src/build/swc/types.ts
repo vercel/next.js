@@ -330,6 +330,14 @@ export interface Project {
 
   writeAnalyzeData(appDirOnly: boolean): Promise<TurbopackResult<void>>
 
+  /**
+   * Tracks the outputs that `next build` writes before they're published, so that the ones that
+   * aren't published are removed. Only while holding the dist dir's build lock: `begin`, then
+   * `reconcile` before reading outputs, `resume` before publishing more, and `finish` after the
+   * last write.
+   */
+  buildWrites(step: 'begin' | 'reconcile' | 'resume' | 'finish'): Promise<void>
+
   getAllCompilationIssues(): Promise<TurbopackResult<void>>
 
   writeAllEntrypointsToDisk(

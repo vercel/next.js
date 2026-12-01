@@ -1608,7 +1608,27 @@ pub async fn project_write_all_entrypoints_to_disk(
         .await?;
 
     if has_deferred_entrypoints {
+        // The callback may read the outputs: remove the ones written early but not published
+        // first, and keep writes deferred while it runs.
+        tt.run(async move {
+            project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?
+                .reconcile_build_writes()
+                .await
+        })
+        .or_else(|e| ctx.throw_turbopack_internal_result(&e.into()))
+        .await?;
         ctx.on_before_deferred_entries().await?;
+        tt.run(async move {
+            project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?
+                .resume_build_writes();
+            Ok(())
+        })
+        .or_else(|e| ctx.throw_turbopack_internal_result(&e.into()))
+        .await?;
 
         // onBeforeDeferredEntries can materialize deferred route source files on disk.
         // Build mode does not run a filesystem watcher, so force invalidation for the
@@ -2964,6 +2984,56 @@ pub fn project_get_source_map_sync(
             module,
         ))
     })
+}
+
+#[turbo_tasks::function(operation, root)]
+fn project_output_fs_operation(container: ResolvedVc<ProjectContainer>) -> Vc<DiskFileSystem> {
+    container.project().output_fs()
+}
+
+#[turbo_tasks::function(operation, root)]
+fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<FileSystemPath> {
+    container.project().node_root()
+}
+
+/// Tracks the dist dir's outputs that `next build` writes before they're published, see
+/// [`DiskFileSystem::begin_build_writes`]. `step` is one of:
+///
+/// - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
+///   holds its lock) until `finish`.
+/// - `reconcile`: remove what was written but not published so far, before reading the outputs.
+///   Writes stay deferred until `resume`.
+/// - `resume`: let writes be written early again, for another phase that publishes outputs.
+/// - `finish`: after the build's last write, reconcile and stop tracking them.
+#[napi]
+pub async fn project_build_writes(
+    #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
+    #[napi(ts_arg_type = "'begin' | 'reconcile' | 'resume' | 'finish'")] step: String,
+) -> napi::Result<()> {
+    let container = project.container;
+    project
+        .turbopack_ctx
+        .turbo_tasks()
+        .run_once(async move {
+            let output_fs = project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?;
+            match &*step {
+                "begin" => {
+                    let node_root = project_node_root_operation(container)
+                        .read_strongly_consistent()
+                        .await?;
+                    output_fs.begin_build_writes(&node_root);
+                }
+                "reconcile" => output_fs.reconcile_build_writes().await?,
+                "resume" => output_fs.resume_build_writes(),
+                "finish" => output_fs.finish_build_writes().await?,
+                _ => anyhow::bail!("unknown build writes step {step:?}"),
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| napi::Error::from_reason(PrettyPrintError(&e).to_string()))
 }
 
 #[napi]

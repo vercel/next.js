@@ -180,7 +180,12 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
 
     let appDirOnly = NextBuildContext.appDirOnly!
 
+    // `next build` holds the dist dir's lock, so nothing else writes there until it's done.
+    await project.buildWrites('begin')
     const entrypoints = await project.writeAllEntrypointsToDisk(appDirOnly)
+    // Removes outputs written early but not published before anything below reads (or probes
+    // for) outputs.
+    await project.buildWrites('reconcile')
     // Defer warnings so the caller can print them after static generation,
     // keeping SSG errors more prominent than compile warnings.
     const { warnings } = printBuildErrors(entrypoints, dev, {
@@ -292,8 +297,10 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     })
 
     if (NextBuildContext.analyze) {
+      await project.buildWrites('resume')
       await project.writeAnalyzeData(appDirOnly)
     }
+    await project.buildWrites('finish')
 
     const time = process.hrtime(startTime)
     return {
