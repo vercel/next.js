@@ -95,7 +95,6 @@ describe('turbopack-portable-build-cache', () => {
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks::display::ValueToString>::to_string",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::raw_read_dir",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::read",
-         "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write",
          "next_api::operation::entrypoints_without_collectibles_operation_turbo_tasks_function_inline::{{closure}}::inner_entrypoints_without_collectibles_operation",
          "next_api::project::ProjectContainer::project",
          "next_api::project::project_root_path_operation",
@@ -105,6 +104,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
+         "turbo_tasks_fs::disk::DiskFileSystem::write_declared",
        ]
       `)
     }, 600_000)
@@ -235,7 +235,6 @@ describe('turbopack-portable-build-cache', () => {
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::raw_read_dir",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::read",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::read_link",
-         "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write",
          "next_api::operation::entrypoints_without_collectibles_operation_turbo_tasks_function_inline::{{closure}}::inner_entrypoints_without_collectibles_operation",
          "next_api::project::ProjectContainer::project",
          "next_api::project::project_root_path_operation",
@@ -245,6 +244,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
+         "turbo_tasks_fs::disk::DiskFileSystem::write_declared",
          "turbopack_node::evaluate::common_node_env",
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
          "turbopack_node::evaluate::emit_evaluate_pool_assets_with_effects_operation",

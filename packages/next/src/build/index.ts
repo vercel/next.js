@@ -3589,9 +3589,11 @@ export default async function build(
             const serverBundle = getPagePath(page, distDir, undefined, false)
             if (
               bundler === Bundler.Turbopack &&
-              config.experimental.turbopackFileSystemCacheForBuild
+              config.experimental.turbopackFileSystemCacheForBuild &&
+              config.cleanDistDir
             ) {
-              // Kept for the next build, which can reuse it instead of computing it again.
+              // Kept for the next build, which can reuse it instead of computing it again when
+              // it cleans the dist dir.
               await retainOutput(distDir, serverBundle)
             } else {
               await fs.unlink(serverBundle)
