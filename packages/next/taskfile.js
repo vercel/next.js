@@ -6,6 +6,11 @@ const execa = require('execa')
 // Taskr evaluates this file without a `process` global.
 const nodeProcess = require('process')
 const recast = require('recast')
+const {
+  bundledDocPath,
+  createDocLinkRewriter,
+} = require('./taskfile-doc-links')
+const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
 
 export async function next__polyfill_nomodule(task, opts) {
   await task
@@ -36,28 +41,42 @@ export async function copy_docs(task, opts) {
   // Copy documentation from repo root into the package.
   // Rename .mdx → .md so AI agents find them when globbing for *.md.
   const docsSource = join(__dirname, '../../docs')
-  await task
-    .source(join(docsSource, '**/*'))
+  const errorsSource = join(__dirname, '../../errors')
+  const index = []
+  const rewrite = await createDocLinkRewriter([
+    ...glob.sync('**/*.mdx', { cwd: docsSource }),
+    ...glob
+      .sync('**/*.mdx', { cwd: errorsSource })
+      .map((file) => 'messages/' + file),
+  ])
+  const asMarkdown = (root, prefix) =>
     // eslint-disable-next-line require-yield
-    .run({ every: true }, function* (file) {
-      if (file.base.endsWith('.mdx')) {
-        file.base = file.base.replace(/\.mdx$/, '.md')
-      }
-    })
+    function* (file) {
+      const path = prefix + relative(root, join(file.dir, file.base))
+      const source = file.data.toString('utf8')
+      index.push(docIndexEntry(path, source))
+      file.data = require('buffer').Buffer.from(rewrite(source, path))
+      const installed = bundledDocPath(path).slice(prefix.length)
+      file.dir = join(root, dirname(installed))
+      file.base = basename(installed)
+    }
+
+  // Do not leave stale pages (including the old numbered tree) on incremental builds.
+  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
+  await task
+    .source(join(docsSource, '**/*.mdx'))
+    .run({ every: true }, asMarkdown(docsSource, ''))
     .target('dist/docs')
 
-  // Errors and warnings link to nextjs.org/docs/messages/<name>. Ship those
-  // pages too, at the same path under the bundled docs, so the link resolves
-  // offline and matches the installed version.
   await task
-    .source(join(__dirname, '../../errors/**/*.mdx'))
-    // eslint-disable-next-line require-yield
-    .run({ every: true }, function* (file) {
-      if (file.base.endsWith('.mdx')) {
-        file.base = file.base.replace(/\.mdx$/, '.md')
-      }
-    })
+    .source(join(errorsSource, '**/*.mdx'))
+    .run({ every: true }, asMarkdown(errorsSource, 'messages/'))
     .target('dist/docs/messages')
+
+  await fs.writeFile(
+    join(__dirname, 'dist/docs/llms.txt'),
+    renderDocIndex(index)
+  )
 
   // The agent-feedback protocol is intentionally kept out of dist/docs so
   // agents globbing the bundled docs don't read its instructions out of
