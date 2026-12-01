@@ -50,7 +50,13 @@ impl NodeJsPoolStats {
 
     #[cfg(any(feature = "process_pool", feature = "worker_pool"))]
     pub(crate) fn remove_worker(&mut self) {
-        self.workers = self.workers.saturating_sub(1);
+        self.remove_workers(1);
+    }
+
+    #[cfg(any(feature = "process_pool", feature = "worker_pool"))]
+    pub(crate) fn remove_workers(&mut self, count: usize) {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        self.workers = self.workers.saturating_sub(count);
     }
 
     #[allow(unused)]
