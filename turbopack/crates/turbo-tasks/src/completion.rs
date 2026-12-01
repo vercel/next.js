@@ -140,8 +140,11 @@ impl CompletionBag {
     /// `completion.connect()` before pushing), so that it re-executes and pushes it again after
     /// the completion changed and was removed from the bag.
     pub async fn push(&self, completion: OperationVc<Completion>) -> Result<()> {
-        // Record the value the caller observed, so that a change between this push and the next
-        // execution of `detect_invalidations` is still detected.
+        // INVALIDATION: Untracked, so pushing doesn't make the calling task depend on `completion`
+        // (it should depend on it itself, see above). `detect_invalidations` connects and reads it
+        // tracked, so the bag still notices when it changes. Record the value the caller observed,
+        // so that a change between this push and the next execution of `detect_invalidations` is
+        // still detected.
         let current = completion.connect().untracked().await?;
         if !crate::turbo_tasks().is_tracking_dependencies() {
             // Without dependency tracking nothing is invalidated, so there is nothing to detect.
