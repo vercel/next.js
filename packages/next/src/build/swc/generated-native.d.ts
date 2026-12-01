@@ -305,13 +305,13 @@ export interface NapiDraftModeOptions {
 export interface NapiEndpointConfig {}
 
 export interface NapiEntrypoints {
-  routes?: Array<NapiRoute>
+  routes: Array<NapiRoute>
   development?: NapiDevelopmentDiscovery
   middleware?: NapiMiddleware
   instrumentation?: NapiInstrumentation
-  pagesDocumentEndpoint?: ExternalObject<ExternalEndpoint>
-  pagesAppEndpoint?: ExternalObject<ExternalEndpoint>
-  pagesErrorEndpoint?: ExternalObject<ExternalEndpoint>
+  pagesDocumentEndpoint: ExternalObject<ExternalEndpoint>
+  pagesAppEndpoint: ExternalObject<ExternalEndpoint>
+  pagesErrorEndpoint: ExternalObject<ExternalEndpoint>
 }
 
 export interface NapiEnvVar {
