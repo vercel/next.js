@@ -427,14 +427,51 @@ func TestADirectUploadThatHitsTheRequestTimeoutGets408(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connection not closed by the server: %v", err)
 	}
-	// Node answers a request that hits its requestTimeout with 408.
+	// Node answers a request that hits its requestTimeout with 408, from its
+	// HTTP server, outside the compression middleware: no Vary.
 	if !strings.HasPrefix(string(answer), "HTTP/1.1 408 Request Timeout\r\n") {
 		t.Errorf("answered %q, want 408 Request Timeout", answer)
+	}
+	if strings.Contains(string(answer), "Vary:") {
+		t.Errorf("answered %q, want no Vary", answer)
 	}
 	select {
 	case <-fx.worker:
 	default:
 		t.Error("the upload went to Node, want the worker")
+	}
+}
+
+func TestABrokenDirectUploadGets400AsFromNode(t *testing.T) {
+	for name, upload := range map[string]string{
+		// The client stops after 4 of the 10 bytes it announced.
+		"short body": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabcd",
+		// "zz" isn't a chunk length.
+		"bad chunk": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabcd\r\n0\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+				io.ReadAll(r.Body)
+				io.WriteString(w, "worker")
+			})
+			conn, err := net.Dial("tcp", fx.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, upload)
+			conn.(*net.TCPConn).CloseWrite()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			answer, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("connection not closed by the server: %v", err)
+			}
+			// Node's HTTP server answers a body it can't read with 400 and
+			// closes the connection.
+			if !strings.HasPrefix(string(answer), "HTTP/1.1 400 Bad Request\r\n") || !strings.Contains(string(answer), "Connection: close\r\n") {
+				t.Errorf("answered %q, want 400 Bad Request and Connection: close", answer)
+			}
+		})
 	}
 }
 
@@ -573,6 +610,27 @@ func TestADirectResponseDropsEarlyHintsAsNodeDoes(t *testing.T) {
 	// Go's server would guess text/html; Node sends no Content-Type.
 	if strings.Contains(res, "Content-Type") {
 		t.Errorf("Content-Type after an early hint: %q", res)
+	}
+}
+
+func TestACompressedResponseAfterEarlyHintsKeepsItsVary(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Vary", "Origin")
+		io.WriteString(w, strings.Repeat("x", 4096))
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1\r\nAccept-Encoding: gzip")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.Contains(res, "Content-Encoding: gzip\r\n") {
+		t.Fatalf("response %q, want a gzip 200", res)
+	}
+	// Node's compression adds Vary: Accept-Encoding to a compressible
+	// response whether or not there was an early hint; the worker's own Vary
+	// stays too.
+	head, _, _ := strings.Cut(res, "\r\n\r\n")
+	if !strings.Contains(head, "Vary: Accept-Encoding\r\n") || !strings.Contains(head, "Vary: Origin") {
+		t.Errorf("headers %q, want Vary: Accept-Encoding and Origin", head)
 	}
 }
 

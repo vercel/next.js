@@ -357,6 +357,9 @@ describe('switchyard-go', () => {
       expect(getHeader(res, 'link')).toBe('</style.css>; rel=preload; as=style')
       expect(getHeader(res, 'trailer')).toBe('X-Checksum')
       expect(getHeader(res, 'content-encoding')).toBeUndefined()
+      // Node's compression varies a compressible response even when it
+      // doesn't compress it, early hint or not.
+      expect(getHeader(res, 'vary')).toBe('Accept-Encoding')
     })
 
     // TODO: on the direct path, Switchyard passes on the trailer values,
