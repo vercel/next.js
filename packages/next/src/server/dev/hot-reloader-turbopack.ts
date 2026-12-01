@@ -401,6 +401,9 @@ function getSourceMapURLFromTurbopack(
   return pathToFileURL(scriptPath + '.map').href
 }
 
+/** How many times ensurePage restarts a compile for route updates. */
+const MAX_ENSURE_PAGE_ATTEMPTS = 5
+
 export async function createHotReloaderTurbopack(
   opts: SetupOpts & { isSrcDir: boolean },
   serverFields: ServerFields,
@@ -1310,7 +1313,8 @@ export async function createHotReloaderTurbopack(
         // Keep both routing and compiler state from the last valid update.
         // At startup they remain empty until the user fixes the invalid routes.
         Log.warn('Failed to reload dynamic routes:', error)
-        await routePublisher.publish(hotReloader, entrypoints.value)
+        // Route types stay with the routes the router still serves.
+        await routePublisher.publish(hotReloader)
         currentEntriesHandlingResolve!()
         currentEntriesHandlingResolve = undefined
         continue
@@ -2265,11 +2269,31 @@ export async function createHotReloaderTurbopack(
           // Its key, such as `/page`, can also be a Pages URL, so treat
           // appPaths as the hint. Read it before the loop reassigns appPaths.
           const isAppHint = isApp ?? (appPaths ? true : undefined)
+          // A route update during a compile restarts it with the new routes,
+          // and errors from the outdated attempt are dropped. After
+          // MAX_ENSURE_PAGE_ATTEMPTS updates in a row, for example while a
+          // tool keeps rewriting files, the last attempt counts as is.
+          let attempt = 0
+          let warned = false
+          // Whether an attempt's result stands: the routes didn't change
+          // during it, or there are no retries left.
+          const isSettled = (generation: number, canRetry: boolean) => {
+            if (generation === routeGeneration) return true
+            if (canRetry) return false
+            if (!warned) {
+              warned = true
+              Log.warn(
+                `Routes changed ${MAX_ENSURE_PAGE_ATTEMPTS} times while preparing ${inputPage}; using the last compilation.`
+              )
+            }
+            return true
+          }
           for (;;) {
             await currentEntriesHandling
 
             if (closed) throw new Error('The development server has closed')
             const generation = routeGeneration
+            const canRetry = ++attempt < MAX_ENSURE_PAGE_ATTEMPTS
             const appHint = definition
               ? isAppRouteKind(definition.kind)
               : isAppHint
@@ -2307,7 +2331,7 @@ export async function createHotReloaderTurbopack(
               }
             }
 
-            if (generation !== routeGeneration) {
+            if (!isSettled(generation, canRetry)) {
               nonDeferredBuildingEntries.delete(canonicalPage)
               continue
             }
@@ -2353,12 +2377,12 @@ export async function createHotReloaderTurbopack(
                   },
                 })
               } catch (error) {
-                if (generation === routeGeneration) throw error
+                if (isSettled(generation, canRetry)) throw error
               } finally {
                 finishBuilding()
                 nonDeferredBuildingEntries.delete(canonicalPage)
               }
-              if (generation !== routeGeneration) continue
+              if (!isSettled(generation, canRetry)) continue
               return
             }
 
@@ -2452,7 +2476,7 @@ export async function createHotReloaderTurbopack(
                 await serverHmr?.apply(serverHmrEntryPaths)
               }
             } catch (error) {
-              if (generation === routeGeneration) throw error
+              if (isSettled(generation, canRetry)) throw error
             } finally {
               finishBuilding()
               // Remove non-deferred entry from building set
@@ -2460,7 +2484,7 @@ export async function createHotReloaderTurbopack(
                 nonDeferredBuildingEntries.delete(canonicalPage)
               }
             }
-            if (generation === routeGeneration) return
+            if (isSettled(generation, canRetry)) return
           }
         })
     },
