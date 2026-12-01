@@ -13,7 +13,11 @@ description: Learn how to create or update static pages at runtime with Incremen
 
 </details>
 
+<PagesOnly>
+
 > **Good to know**: This guide covers ISR without Cache Components. If you are using [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents), see [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components) instead.
+
+</PagesOnly>
 
 Incremental Static Regeneration (ISR) enables you to:
 
@@ -26,81 +30,35 @@ Here's a minimal example:
 
 <AppOnly>
 
-```tsx filename="app/blog/[id]/page.tsx" switcher
-interface Post {
-  id: string
-  title: string
-  content: string
-}
+A publisher can launch a site before all its articles exist. When a reader visits a new slug, Next.js can serve the shared [App Shell](/docs/app/glossary#app-shell) immediately and generate the article for that URL. Subsequent visits can reuse the result. Prerender popular slugs during the build with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params); omit the export if none are known yet.
 
-// Next.js will invalidate the cache when a
-// request comes in, at most once every 60 seconds.
-export const revalidate = 60
+Cache the article read by slug. In the page, read `params` inside a Suspense boundary, call the cached function with the resolved slug, and call [`notFound()`](/docs/app/api-reference/functions/not-found) if the article does not exist.
 
-export async function generateStaticParams() {
-  const posts: Post[] = await fetch('https://api.vercel.app/blog').then((res) =>
-    res.json()
-  )
-  return posts.map((post) => ({
-    id: String(post.id),
-  }))
-}
+```ts filename="app/lib/articles.ts" switcher
+import { cacheLife, cacheTag } from 'next/cache'
+import { db } from './db'
 
-export default async function Page({
-  params,
-}: {
-  params: Promise<{ id: string }>
-}) {
-  const { id } = await params
-  const post: Post = await fetch(`https://api.vercel.app/blog/${id}`).then(
-    (res) => res.json()
-  )
-  return (
-    <main>
-      <h1>{post.title}</h1>
-      <p>{post.content}</p>
-    </main>
-  )
+export async function getArticle(slug: string) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('article:' + slug)
+  return db.article.findUnique({ where: { slug } })
 }
 ```
 
-```jsx filename="app/blog/[id]/page.jsx" switcher
-// Next.js will invalidate the cache when a
-// request comes in, at most once every 60 seconds.
-export const revalidate = 60
+```js filename="app/lib/articles.js" switcher
+import { cacheLife, cacheTag } from 'next/cache'
+import { db } from './db'
 
-export async function generateStaticParams() {
-  const posts = await fetch('https://api.vercel.app/blog').then((res) =>
-    res.json()
-  )
-  return posts.map((post) => ({
-    id: String(post.id),
-  }))
-}
-
-export default async function Page({ params }) {
-  const { id } = await params
-  const post = await fetch(`https://api.vercel.app/blog/${id}`).then((res) =>
-    res.json()
-  )
-  return (
-    <main>
-      <h1>{post.title}</h1>
-      <p>{post.content}</p>
-    </main>
-  )
+export async function getArticle(slug) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('article:' + slug)
+  return db.article.findUnique({ where: { slug } })
 }
 ```
 
-Here's how this example works:
-
-1. [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) enables ISR for the dynamic route by returning the list of posts to prerender
-2. During `next build`, a page is prerendered for each post
-3. All requests made to these pages (e.g. `/blog/1`) are cached and instantaneous
-4. After 60 seconds has passed, the next request will still return the cached (now stale) page
-5. The cache is invalidated and a new version of the page begins generating in the background
-6. Once generated successfully, the next request will return the updated page and cache it for subsequent requests
-7. If `/blog/26` is requested, and it exists, the page will be generated on-demand. This behavior can be changed by using a different [dynamicParams](/docs/app/api-reference/file-conventions/route-segment-config/dynamicParams) value. However, if the post does not exist, then 404 is returned.
+See [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components) for a full route and the sequence of requests for an unlisted URL.
 
 </AppOnly>
 
@@ -209,11 +167,12 @@ Here's how this example works:
 
 ### Route segment config
 
-- [`revalidate`](/docs/app/guides/caching-without-cache-components#route-segment-config-revalidate)
-- [`dynamicParams`](/docs/app/api-reference/file-conventions/route-segment-config/dynamicParams)
+Use [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) if a route must produce complete static output at a particular stage. Set the lifetime of the cached data with `cacheLife` in the cached function.
 
 ### Functions
 
+- [`cacheLife`](/docs/app/api-reference/functions/cacheLife)
+- [`cacheTag`](/docs/app/api-reference/functions/cacheTag)
 - [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params)
 - [`revalidatePath`](/docs/app/api-reference/functions/revalidatePath)
 - [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag)
@@ -235,171 +194,15 @@ Here's how this example works:
 
 ### Time-based revalidation
 
-This fetches and displays a list of blog posts on /blog. After an hour has passed, the next visitor will still receive the cached (stale) version of the page immediately for a fast response. Simultaneously, Next.js triggers regeneration of a fresh version in the background. Once the new version is successfully generated, it replaces the cached version, and subsequent visitors will receive the updated content.
-
-```tsx filename="app/blog/page.tsx" switcher
-interface Post {
-  id: string
-  title: string
-  content: string
-}
-
-export const revalidate = 3600 // invalidate every hour
-
-export default async function Page() {
-  const data = await fetch('https://api.vercel.app/blog')
-  const posts: Post[] = await data.json()
-  return (
-    <main>
-      <h1>Blog Posts</h1>
-      <ul>
-        {posts.map((post) => (
-          <li key={post.id}>{post.title}</li>
-        ))}
-      </ul>
-    </main>
-  )
-}
-```
-
-```jsx filename="app/blog/page.js" switcher
-export const revalidate = 3600 // invalidate every hour
-
-export default async function Page() {
-  const data = await fetch('https://api.vercel.app/blog')
-  const posts = await data.json()
-  return (
-    <main>
-      <h1>Blog Posts</h1>
-      <ul>
-        {posts.map((post) => (
-          <li key={post.id}>{post.title}</li>
-        ))}
-      </ul>
-    </main>
-  )
-}
-```
-
-We recommend setting a high revalidation time. For instance, 1 hour instead of 1 second. If you need more precision, consider using on-demand revalidation. If you need real-time data, consider switching to [dynamic rendering](/docs/app/glossary#dynamic-rendering).
+Use [`cacheLife`](/docs/app/api-reference/functions/cacheLife) to set how long a cached read can be reused. When a reader requests an article past its revalidation time, Next.js can serve the cached article while refreshing it in the background. Past its expiration time the request waits for fresh data.
 
 ### On-demand revalidation with `revalidatePath`
 
-For a more precise method of revalidation, invalidate cached pages on-demand with the `revalidatePath` function.
-
-For example, this Server Action would get called after adding a new post. Regardless of how you retrieve your data in your Server Component, either using `fetch` or connecting to a database, this will invalidate the cache for the entire route. The next request to that route will trigger regeneration and serve fresh data, which will then be cached for subsequent requests.
-
-> **Note:** `revalidatePath` invalidates the cache entries but regeneration happens on the next request. If you want to eagerly regenerate the cache entry immediately instead of waiting for the next request, you can use the Pages router [`res.revalidate`](/docs/pages/guides/incremental-static-regeneration#on-demand-validation-with-resrevalidate) method. We're working on adding new methods to provide eager regeneration capabilities for the App Router.
-
-```ts filename="app/actions.ts" switcher
-'use server'
-
-import { revalidatePath } from 'next/cache'
-
-export async function createPost() {
-  // Invalidate the cache for the /posts route
-  revalidatePath('/posts')
-}
-```
-
-```js filename="app/actions.js" switcher
-'use server'
-
-import { revalidatePath } from 'next/cache'
-
-export async function createPost() {
-  // Invalidate the cache for the /posts route
-  revalidatePath('/posts')
-}
-```
-
-[View a demo](https://on-demand-isr.vercel.app) and [explore the source code](https://github.com/nextjs/on-demand-isr).
+Call [`revalidatePath`](/docs/app/api-reference/functions/revalidatePath) with the affected route when its content changes. From a Route Handler, this marks the path for revalidation on its next visit.
 
 ### On-demand revalidation with `revalidateTag`
 
-For most use cases, prefer revalidating entire paths. If you need more granular control, you can use the `revalidateTag` function. For example, you can tag individual `fetch` calls:
-
-```tsx filename="app/blog/page.tsx" switcher
-export default async function Page() {
-  const data = await fetch('https://api.vercel.app/blog', {
-    next: { tags: ['posts'] },
-  })
-  const posts = await data.json()
-  // ...
-}
-```
-
-```jsx filename="app/blog/page.js" switcher
-export default async function Page() {
-  const data = await fetch('https://api.vercel.app/blog', {
-    next: { tags: ['posts'] },
-  })
-  const posts = await data.json()
-  // ...
-}
-```
-
-If you are using an ORM or connecting to a database, you can use `unstable_cache`:
-
-```tsx filename="app/blog/page.tsx" switcher
-import { unstable_cache } from 'next/cache'
-import { db, posts } from '@/lib/db'
-
-const getCachedPosts = unstable_cache(
-  async () => {
-    return await db.select().from(posts)
-  },
-  ['posts'],
-  { revalidate: 3600, tags: ['posts'] }
-)
-
-export default async function Page() {
-  const posts = getCachedPosts()
-  // ...
-}
-```
-
-```jsx filename="app/blog/page.js" switcher
-import { unstable_cache } from 'next/cache'
-import { db, posts } from '@/lib/db'
-
-const getCachedPosts = unstable_cache(
-  async () => {
-    return await db.select().from(posts)
-  },
-  ['posts'],
-  { revalidate: 3600, tags: ['posts'] }
-)
-
-export default async function Page() {
-  const posts = getCachedPosts()
-  // ...
-}
-```
-
-You can then use `revalidateTag` in a [Server Actions](/docs/app/getting-started/mutating-data) or [Route Handler](/docs/app/api-reference/file-conventions/route):
-
-```ts filename="app/actions.ts" switcher
-'use server'
-
-import { revalidateTag } from 'next/cache'
-
-export async function createPost() {
-  // Invalidate all data tagged with 'posts'
-  revalidateTag('posts', 'max')
-}
-```
-
-```js filename="app/actions.js" switcher
-'use server'
-
-import { revalidateTag } from 'next/cache'
-
-export async function createPost() {
-  // Invalidate all data tagged with 'posts'
-  revalidateTag('posts', 'max')
-}
-```
+A CMS webhook can call `revalidateTag('article:' + slug, 'max')` to mark that article stale wherever it is used. If an editor saving an article in a Server Action must see their edit immediately, use [`updateTag`](/docs/app/api-reference/functions/updateTag) there instead.
 
 </AppOnly>
 
@@ -576,8 +379,7 @@ This will make the Next.js server console log ISR cache hits and misses. You can
 
 - ISR is only supported when using the Node.js runtime (default).
 - ISR is not supported when creating a [Static Export](/docs/app/guides/static-exports).
-- If you have multiple `fetch` requests in a prerendered route, and each has a different `revalidate` frequency, the lowest time will be used for ISR. However, those revalidate frequencies will still be respected by the [cache](/docs/app/getting-started/caching).
-- If any of the `fetch` requests used on a route have a `revalidate` time of `0`, or an explicit `no-store`, the route will be dynamically rendered.
+- Uncached or request-specific UI can stream into its own Suspense fallback while the surrounding page remains prerendered.
 - Proxy won't be executed for on-demand ISR requests, meaning any path rewrites or logic in Proxy will not be applied. Ensure you are revalidating the exact path. For example, `/post/1` instead of a rewritten `/post-1`.
 - When running multiple instances, the default file-system cache is per-instance. On-demand revalidation only invalidates the instance that receives the call. Use a shared [custom cache handler](/docs/app/api-reference/config/next-config-js/incrementalCacheHandlerPath) to coordinate across instances. See [How Revalidation Works](/docs/app/guides/how-revalidation-works) for the full architecture.
 - Background regeneration (stale-while-revalidate) runs on the instance that receives the triggering request. On platforms with per-request billing, this background work counts as additional compute.

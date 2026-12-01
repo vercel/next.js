@@ -150,13 +150,9 @@ export default async function Page(props: PageProps<'/[locale]'>) {
 
 ### With Cache Components
 
-When using [Cache Components](/docs/app/getting-started/caching) with dynamic route segments, how you handle params depends on whether you use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params).
+If you know some slugs at build time, return them from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Next.js validates and prerenders the route for those values. The list is not an allowlist: a reader can still open a newly published slug.
 
-Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
-
-With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Pages rendered with runtime params are saved to disk after a successful first request.
-
-The sections below demonstrate both patterns.
+If your CMS has no articles at build time, omit the export. Read `params` inside a Suspense boundary and look up the article there. Keep the publication header outside the boundary so readers see it while the article loads. If the slug does not exist, call [`notFound()`](/docs/app/api-reference/functions/not-found).
 
 #### Without `generateStaticParams`
 
