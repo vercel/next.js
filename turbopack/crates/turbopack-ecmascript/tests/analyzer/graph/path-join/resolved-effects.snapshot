@@ -26,9 +26,19 @@
 
 14 -> 15 free var = FreeVar(global)
 
-0 -> 16 free var = FreeVar(require)
+17 -> 18 free var = FreeVar(process)
 
-0 -> 17 call = require*0*("path")
+0 -> 20 member call = path*0*["join"]("foo", process.argv*1*[2])
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+- *1* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
+
+0 -> 22 member call = path*0*["join"]("foo/data.json", ("" | `/${process.argv*1*[2]}`))
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+- *1* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
+
+0 -> 23 free var = FreeVar(require)
+
+0 -> 24 call = require*0*("path")
 - *0* require: The require method from CommonJS
 
-0 -> 23 dynamic import = FreeVar(import)("path")
+0 -> 30 dynamic import = FreeVar(import)("path")

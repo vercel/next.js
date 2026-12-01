@@ -36,7 +36,7 @@ binPath = (???*0* | ???*1* | ???*7*)
   ⚠️  unknown global
   ⚠️  This value might have side effects
 
-binTargetPath = `"esbuild"/resolved/lib${("/" | "")}pnpapi-${(???*0* | undefined | ???*1* | "esbuild-linux-64")}-${???*2*}`
+binTargetPath = `"esbuild"/resolved/lib/pnpapi-${(???*0* | undefined | ???*1* | "esbuild-linux-64")}-${???*2*}`
 - *0* pkg
   ⚠️  pattern without value
 - *1* unknown mutation
@@ -57,7 +57,7 @@ command = (
   | "node"
   | ???*0*
   | ???*1*
-  | `"esbuild"/resolved/lib${("/" | "")}pnpapi-${(???*2* | undefined | ???*3* | "esbuild-linux-64")}-${???*4*}`
+  | `"esbuild"/resolved/lib/pnpapi-${(???*2* | undefined | ???*3* | "esbuild-linux-64")}-${???*4*}`
   | ???*9*
   | ???*10*
   | ???*16*

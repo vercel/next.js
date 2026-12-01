@@ -286,7 +286,7 @@ by esbuild to install the correct binary executable for your current platform.`
 76 -> 77 free var = FreeVar(fs)
 
 66 -> 78 member call = ???*0*["existsSync"](
-    `"esbuild"/resolved/lib${("/" | "")}pnpapi-${(???*1* | undefined | ???*2* | "esbuild-linux-64")}-${???*3*}`
+    `"esbuild"/resolved/lib/pnpapi-${(???*1* | undefined | ???*2* | "esbuild-linux-64")}-${???*3*}`
 )
 - *0* FreeVar(fs)
   ⚠️  unknown global
@@ -319,7 +319,7 @@ by esbuild to install the correct binary executable for your current platform.`
 
 79 -> 82 member call = ???*0*["copyFileSync"](
     (???*1* | ???*2* | ???*8*),
-    `"esbuild"/resolved/lib${("/" | "")}pnpapi-${(???*10* | undefined | ???*11* | "esbuild-linux-64")}-${???*12*}`
+    `"esbuild"/resolved/lib/pnpapi-${(???*10* | undefined | ???*11* | "esbuild-linux-64")}-${???*12*}`
 )
 - *0* FreeVar(fs)
   ⚠️  unknown global
@@ -367,7 +367,7 @@ by esbuild to install the correct binary executable for your current platform.`
 83 -> 84 free var = FreeVar(fs)
 
 79 -> 85 member call = ???*0*["chmodSync"](
-    `"esbuild"/resolved/lib${("/" | "")}pnpapi-${(???*1* | undefined | ???*2* | "esbuild-linux-64")}-${???*3*}`,
+    `"esbuild"/resolved/lib/pnpapi-${(???*1* | undefined | ???*2* | "esbuild-linux-64")}-${???*3*}`,
     493
 )
 - *0* FreeVar(fs)

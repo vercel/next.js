@@ -1,5 +1,8 @@
 a = module<foo, {}>
 
+dyn = process.argv*0*[2]
+- *0* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
+
 p1 = path*0*
 - *0* path: The Node.js path module: https://nodejs.org/api/path.html
 
@@ -18,6 +21,9 @@ path_join3 = path.join*0*
 path_join4 = path.join*0*
 - *0* path.join: The Node.js path.join method: https://nodejs.org/api/path.html#pathjoinpaths
 
+suffix = ("" | `/${process.argv*0*[2]}`)
+- *0* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
+
 z1_joined = "foo/bar"
 
 z2_joined = "foo/bar"
@@ -26,5 +32,11 @@ z3_joined = "foo/bar"
 
 z4_joined = "foo/bar"
 
-z5_joined = `foo/baz${("/" | "")}${global*0*}${("/" | "")}../foo`
+z5_joined = `foo/baz/${global*0*}${("/" | "")}../foo`
 - *0* global: The Node.js global object: https://nodejs.org/api/globals.html#global
+
+z6_joined = (`foo/${process.argv*0*[2]}` | "foo")
+- *0* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
+
+z7_joined = (`foo/data.json/${("" | process.argv*0*[2])}` | "foo/data.json")
+- *0* process.argv: The Node.js process.argv property: https://nodejs.org/api/process.html#processargv
