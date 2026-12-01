@@ -85,6 +85,31 @@ describe('segment cache (deployment skew)', () => {
         expect(res.headers.get('x-nextjs-deployment-id')).toBeTruthy()
       }
     })
+
+    it('header is set on Server Action responses', async () => {
+      const browser = await next.browser('/action-refresh')
+      const actionResponses: Array<{
+        status: number
+        deploymentId: string | undefined
+      }> = []
+      browser.on('response', (response: Playwright.Response) => {
+        const request = response.request()
+        if (request.method() === 'POST' && request.headers()['next-action']) {
+          actionResponses.push({
+            status: response.status(),
+            deploymentId: response.headers()['x-nextjs-deployment-id'],
+          })
+        }
+      })
+
+      await browser.elementById('refresh-action-button').click()
+
+      await retry(async () => {
+        expect(actionResponses).toHaveLength(1)
+      })
+      expect(actionResponses[0].status).toBe(200)
+      expect(actionResponses[0].deploymentId).toBeTruthy()
+    })
   })
 })
 
@@ -199,10 +224,12 @@ function runTests(
       expect(await heading.text()).toBe('Action Redirect Page')
 
       // Click the button that triggers the server action redirect.
-      // In deployment ID mode, the proxy injects a foreign
-      // x-nextjs-deployment-id header to simulate skew. In build ID mode,
-      // the response omits that header so the client falls back to the
-      // build ID carried in the action Flight payload.
+      // In deployment ID mode, the action response carries the
+      // x-nextjs-deployment-id header of the pre-fetched redirect target,
+      // which is served by deployment 2. It must not be overwritten by the ID
+      // of deployment 1, which handled the action. In build ID mode, the
+      // response omits that header so the client falls back to the build ID
+      // carried in the action Flight payload.
       const button = await browser.elementById('redirect-action-button')
       await button.click()
 
@@ -215,7 +242,7 @@ function runTests(
       })
 
       if (mode === 'DEPLOYMENT_ID') {
-        expect(actionResponseDeploymentId).toBe('foreign-deployment')
+        expect(actionResponseDeploymentId).toBe('2')
       } else {
         expect(actionResponseDeploymentId).toBeUndefined()
       }
@@ -228,6 +255,76 @@ function runTests(
       // the proxy to deployment 2.
       const buildId = await browser.waitForElementByCss('#build-id')
       expect(await buildId.text()).toBe('Build ID: 2')
+    },
+    60 * 1000
+  )
+
+  it(
+    'triggers MPA navigation when a server action is handled by a different deployment',
+    async () => {
+      // Simulates a stale tab whose deployment is no longer reachable: the
+      // page is loaded from deployment 1, then every following request
+      // (including the server action) is answered by deployment 2. The client
+      // must detect the mismatch and reload the page instead of applying the
+      // foreign RSC payload, which can reference client modules that don't
+      // exist in the stale tab's bundle.
+      const browser = await next.browser('/action-refresh', {
+        baseUrl: getPort(),
+      })
+      expect(
+        await browser.elementByCss('#action-refresh-build-id').text()
+      ).toBe('Build ID: 1')
+
+      // Detects whether the page was reloaded.
+      await browser.eval('window.__STALE_TAB_MARKER = true')
+
+      let actionRequestCount = 0
+      let actionResponse:
+        | { status: number; deploymentId: string | undefined }
+        | undefined
+      browser.on('request', (request: Playwright.Request) => {
+        if (request.method() === 'POST' && request.headers()['next-action']) {
+          actionRequestCount++
+        }
+      })
+      browser.on('response', (response: Playwright.Response) => {
+        const request = response.request()
+        if (request.method() === 'POST' && request.headers()['next-action']) {
+          actionResponse = {
+            status: response.status(),
+            deploymentId: response.headers()['x-nextjs-deployment-id'],
+          }
+        }
+      })
+
+      // The browser context is shared between tests, so make sure the cookie
+      // doesn't leak into them.
+      try {
+        await browser.eval(`document.cookie = 'deployment=2; path=/'`)
+        await browser.elementById('refresh-action-button').click()
+
+        await retry(async () => {
+          expect(actionResponse).toBeDefined()
+        })
+        expect(actionResponse.status).toBe(200)
+        if (mode === 'DEPLOYMENT_ID') {
+          // With a deployment ID, the build ID is omitted from the Flight
+          // payload, so the header is the only way to detect the mismatch.
+          expect(actionResponse.deploymentId).toBe('2')
+        }
+
+        await retry(async () => {
+          expect(
+            await browser.elementByCss('#action-refresh-build-id').text()
+          ).toBe('Build ID: 2')
+          expect(
+            await browser.eval('window.__STALE_TAB_MARKER')
+          ).toBeUndefined()
+        })
+        expect(actionRequestCount).toBe(1)
+      } finally {
+        await browser.deleteCookies()
+      }
     },
     60 * 1000
   )

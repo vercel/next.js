@@ -16,6 +16,11 @@ function getEnv(id, mode) {
     // always times out and tests may interact with the page before the
     // React app router is initialized.
     __NEXT_TEST_MODE: 'e2e',
+    // Server Action IDs are salted with the encryption key. Share a stable key
+    // between both deployments so that an action sent by a page from one
+    // deployment is recognized and executed by the other one.
+    NEXT_SERVER_ACTIONS_ENCRYPTION_KEY:
+      'ZGVwbG95bWVudC1za2V3LXRlc3QtZW5jcnlwdGlvbi0=',
   }
   if (mode === 'BUILD_ID') {
     return {
@@ -91,27 +96,24 @@ export async function start(
 
   // Create a proxy server. If search params include `deployment=2`, proxy to
   // to the second next server. Otherwise, proxy to the first.
+  // Requests carrying a `deployment=2` cookie are also served by the second
+  // deployment. This simulates the deployment that served the page becoming
+  // unreachable, so that every later request from an already-open tab is
+  // answered by the newer deployment.
   const proxy = httpProxy.createProxyServer()
 
-  // Simulate deployment skew for deployment ID-based action responses. When a
-  // POST (server action) is handled by deployment 1, inject a foreign
-  // x-nextjs-deployment-id header so the client detects a mismatch and
-  // triggers an MPA navigation. BUILD_ID mode intentionally skips this so the
-  // test exercises the response.b fallback instead.
-  proxy.on('proxyRes', (proxyRes, req) => {
-    if (mode === 'DEPLOYMENT_ID' && req.method === 'POST') {
-      proxyRes.headers['x-nextjs-deployment-id'] = 'foreign-deployment'
-    }
-  })
-
-  const server = createServer((req, res) => {
-    let port = nextPort1
+  const isRoutedToDeployment2 = (req) => {
     if (req.url) {
       const searchParams = new URL(req.url, 'http://localhost').searchParams
       if (searchParams.get('deployment') === '2') {
-        port = nextPort2
+        return true
       }
     }
+    return /(?:^|;\s*)deployment=2(?:;|$)/.test(req.headers.cookie ?? '')
+  }
+
+  const server = createServer((req, res) => {
+    const port = isRoutedToDeployment2(req) ? nextPort2 : nextPort1
     proxy.web(req, res, { target: `http://localhost:${port}` })
   })
 

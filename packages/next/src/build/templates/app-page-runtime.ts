@@ -2170,14 +2170,22 @@ export function createAppPageEntrypoint({
           if (bootstrapScript) result.push(bootstrapScript)
         }
 
-        // Set the build ID header for RSC navigation requests when deploymentId is configured. This
-        // corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which omits the build ID
-        // from the RSC payload when deploymentId is set (relying on this header instead). Server
-        // actions are excluded here because action redirect responses get the deployment ID header
-        // from the pre-fetched redirect target (via createRedirectRenderResult in action-handler.ts
-        // which copies headers from the internal RSC fetch).
+        // Set the build ID header for RSC navigation and Server Action responses when deploymentId
+        // is configured. This corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which
+        // omits the build ID from the RSC payload when deploymentId is set (relying on this header
+        // instead), so without it the client can't detect that the response came from a different
+        // deployment.
+        // Action redirect responses already carry the deployment ID header of the pre-fetched
+        // redirect target (via createRedirectRenderResult in action-handler.ts which copies headers
+        // from the internal RSC fetch). Don't overwrite it, as the target may be served by a
+        // different deployment (e.g. another zone).
         // For static prerenders served from CDN, routes-manifest.json adds a header.
-        if (isRSCRequest && !isPossibleServerAction && deploymentId) {
+        if (
+          deploymentId &&
+          (isPossibleServerAction
+            ? !res.getHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER)
+            : isRSCRequest)
+        ) {
           res.setHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER, deploymentId)
         }
 
