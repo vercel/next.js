@@ -27,7 +27,8 @@ async fn write_text(fs: ResolvedVc<DiskFileSystem>, text: RcStr) -> Result<Vc<()
     FileSystem::root(*fs)
         .await?
         .join("out.txt")?
-        .write(FileContent::Content(File::from(text)).cell())
+        .write_bound(FileContent::Content(File::from(text)).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
@@ -129,7 +130,8 @@ async fn write_counted(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<()>> {
     FileSystem::root(*fs)
         .await?
         .join("counted.txt")?
-        .write(FileContent::Content(File::from("counted")).cell())
+        .write_bound(FileContent::Content(File::from("counted")).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
@@ -196,7 +198,8 @@ async fn write_linked(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<()>> {
     FileSystem::root(*fs)
         .await?
         .join("linked.txt")?
-        .write(FileContent::Content(File::from("linked")).cell())
+        .write_bound(FileContent::Content(File::from("linked")).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
@@ -245,7 +248,8 @@ async fn write_numbered(fs: ResolvedVc<DiskFileSystem>, n: u32) -> Result<()> {
     FileSystem::root(*fs)
         .await?
         .join(&format!("many/{n}.txt"))?
-        .write(FileContent::Content(File::from(format!("{n}"))).cell())
+        .write_bound(FileContent::Content(File::from(format!("{n}"))).cell())
+        .await?
         .await?;
     Ok(())
 }

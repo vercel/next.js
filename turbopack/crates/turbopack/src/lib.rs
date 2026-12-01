@@ -24,7 +24,7 @@ use turbo_tasks::{ResolvedVc, TryJoinIterExt, ValueToString, Vc};
 use turbo_tasks_fs::{FileSystemPath, glob::Glob};
 pub use turbopack_core::condition;
 use turbopack_core::{
-    asset::Asset,
+    asset::{Asset, AssetContent},
     compile_time_info::CompileTimeInfo,
     context::{AssetContext, ProcessResult},
     ident::{AssetIdent, Layer},

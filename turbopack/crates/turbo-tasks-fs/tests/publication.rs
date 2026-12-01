@@ -56,7 +56,8 @@ async fn publish(fs: ResolvedVc<DiskFileSystem>, gate: Option<u8>) -> Result<Vc<
         .read()
         .read_to_string(&mut text)?;
     root.join("out.txt")?
-        .write(FileContent::Content(File::from(text)).cell())
+        .write_bound(FileContent::Content(File::from(text)).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
@@ -669,7 +670,8 @@ async fn constantly_changing_inputs_publish_the_latest_plan() -> Result<()> {
 async fn write_text(fs: ResolvedVc<DiskFileSystem>, path: RcStr, text: RcStr) -> Result<Vc<()>> {
     let root = FileSystem::root(*fs).await?;
     root.join(&path)?
-        .write(FileContent::Content(File::from(text)).cell())
+        .write_bound(FileContent::Content(File::from(text)).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
@@ -804,7 +806,7 @@ async fn write_content_at(
         })),
         None => FileContent::NotFound,
     };
-    root.join(&path)?.write(content.cell()).await?;
+    root.join(&path)?.write_bound(content.cell()).await?.await?;
     Ok(Vc::cell(()))
 }
 
@@ -864,7 +866,8 @@ async fn write_failing(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<()>> {
     FileSystem::root(*fs)
         .await?
         .join("blocker/out.txt")?
-        .write(FileContent::Content(File::from("unreachable")).cell())
+        .write_bound(FileContent::Content(File::from("unreachable")).cell())
+        .await?
         .await?;
     Ok(Vc::cell(()))
 }
