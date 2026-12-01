@@ -44,9 +44,10 @@ const TEST_VALUE_FLAGS = new Set([
   '--test-pattern',
 ])
 const TEST_BOOL_FLAGS = new Set(['--experimental'])
+const BUILD_BOOL_FLAGS = new Set(['--fast-bundle'])
 
 function printHelp() {
-  console.log(`Usage: pnpm test-storm [storm options] [test options] [test paths...]
+  console.log(`Usage: pnpm test-storm [storm options] [build options] [test options] [test paths...]
 
 Storm options (forwarded to \`storm exec\`):
   --sandboxes <N>       Run across N runner sandboxes in parallel (1-32)
@@ -62,6 +63,9 @@ Storm options (forwarded to \`storm exec\`):
   --credential <src>    Credential source (mint | vercel-token | vercel-oidc | github-actions)
   --runner <kind>       Override runner (launch-machine)
 
+Opt-in fast build options (apply to packages/next/src/ incremental builds):
+  --fast-bundle         Only rebuild the 3-5 Rspack runtime bundles matching --mode/--bundler/--experimental (instead of all 18)
+
 Test options (forwarded to scripts/storm/run-tests.mjs):
   --mode <dev|start>              Test mode (default: dev)
   --bundler <turbo|webpack|rspack> Bundler (default: turbo)
@@ -71,6 +75,7 @@ Test options (forwarded to scripts/storm/run-tests.mjs):
 
 Examples:
   pnpm test-storm --sandboxes 14 --type e2e
+  pnpm test-storm --fast-bundle --sandboxes 8 --test-pattern "^test/development/acceptance-app/"
   pnpm test-storm --sandboxes 5 --test-pattern "^test/e2e/.*(cache-components|use-cache)"
   pnpm test-storm test/e2e/app-dir/no-duplicate-headers-next-config/no-duplicate-headers-next-config.test.ts`)
 }
@@ -86,6 +91,10 @@ function main() {
   const testArgs = []
   const positionalTests = []
   let hasSandboxes = false
+  let fastBundle = false
+  let mode = 'dev'
+  let bundler = 'turbo'
+  let experimental = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -99,14 +108,19 @@ function main() {
       stormArgs.push(arg, value)
     } else if (STORM_BOOL_FLAGS.has(arg)) {
       stormArgs.push(arg)
+    } else if (BUILD_BOOL_FLAGS.has(arg)) {
+      if (arg === '--fast-bundle') fastBundle = true
     } else if (TEST_VALUE_FLAGS.has(arg)) {
       const value = argv[++i]
       if (value === undefined) {
         console.error(`Missing value for ${arg}`)
         process.exit(2)
       }
+      if (arg === '--mode') mode = value
+      if (arg === '--bundler') bundler = value
       testArgs.push(arg, value)
     } else if (TEST_BOOL_FLAGS.has(arg)) {
+      if (arg === '--experimental') experimental = true
       testArgs.push(arg)
     } else if (arg === '--') {
       const rest = argv.slice(i + 1)
@@ -135,6 +149,14 @@ function main() {
     testArgs.unshift('--group', '{sandbox+1}/{sandboxes}')
   }
 
+  const env = { ...process.env }
+  if (fastBundle) {
+    env.STORM_NEXT_FAST_BUNDLE = '1'
+    env.STORM_NEXT_MODE = mode
+    env.STORM_NEXT_BUNDLER = bundler
+    if (experimental) env.STORM_NEXT_EXPERIMENTAL = '1'
+  }
+
   const stormBin = path.join(REPO_ROOT, 'node_modules/.bin/storm')
   const finalArgs = [
     ...stormArgs,
@@ -146,6 +168,7 @@ function main() {
 
   const res = spawnSync(stormBin, finalArgs, {
     cwd: REPO_ROOT,
+    env,
     stdio: 'inherit',
   })
 

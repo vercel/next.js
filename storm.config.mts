@@ -283,11 +283,49 @@ if (jsChanged.length === 0) {
 process.stdout.write(mode + '\n')
 `.trim()
 
+// Opt-in fast build flag passed by `scripts/storm/test.mjs` (`--fast-bundle`).
+// Affects only `run.build` (never `snapshot.prebuild`), so every run reuses the exact same
+// warm snapshot regardless of flags.
+const FAST_BUNDLE_ENABLED = process.env.STORM_NEXT_FAST_BUNDLE === '1'
+
+function selectFastBundleTasks(): string[] {
+  const mode = process.env.STORM_NEXT_MODE === 'start' ? 'prod' : 'dev'
+  const turbo =
+    !process.env.STORM_NEXT_BUNDLER ||
+    process.env.STORM_NEXT_BUNDLER === 'turbo'
+      ? '_turbo'
+      : ''
+  const experimental =
+    process.env.STORM_NEXT_EXPERIMENTAL === '1' ? '_experimental' : ''
+
+  const tasks = [
+    `next_bundle_app_${mode}${turbo}${experimental}`,
+    `next_bundle_pages_${mode}${turbo}`,
+    'next_bundle_server',
+  ]
+  if (mode === 'dev') {
+    tasks.push(
+      `next_bundle_app_worker_dev${turbo}${experimental}`,
+      'next_bundle_devtools'
+    )
+  }
+  return tasks
+}
+
+const FAST_BUNDLE_TASKS = FAST_BUNDLE_ENABLED ? selectFastBundleTasks() : []
+const RUNTIME_COMPILE_CMD = FAST_BUNDLE_ENABLED
+  ? `pnpm exec taskr next_compile && pnpm exec taskr -m=parallel ${FAST_BUNDLE_TASKS.join(' ')} ncc_react_refresh_utils ncc_next_font capsize_metrics`
+  : 'pnpm exec taskr compile'
+const RUNTIME_COMPILE_LABEL = FAST_BUNDLE_ENABLED
+  ? `fast-bundle (${FAST_BUNDLE_TASKS.length} bundles)`
+  : 'compile'
+
 // Run incremental native (only when Rust inputs changed since the snapshot's base) and JS builds
 // in parallel. Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink
 // of `next-napi-bindings`. When only added/modified files under `packages/next/src/` changed, run
-// `taskr compile` (or `taskr next_compile` when only non-bundled subtrees changed) and incremental
-// `tsc` in parallel without wiping `dist/` or rebuilding unrelated workspace packages.
+// `taskr compile` (or `taskr next_compile` when only non-bundled subtrees changed, or the selected
+// `--fast-bundle` subset) and incremental `tsc` in parallel without wiping `dist/` or rebuilding
+// unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
@@ -310,16 +348,15 @@ const RUN_BUILD: RunnerStep = {
     'if [ "$JS_BUILD_MODE" = "none" ] && [ -d packages/next/dist ]; then',
     "  echo '[storm-build] No JS workspace inputs changed since snapshot base; reusing snapshot JS build'",
     `elif { [ "$JS_BUILD_MODE" = "next-src-bundle" ] || [ "$JS_BUILD_MODE" = "next-src-no-bundle" ]; } && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
-    '  if [ "$JS_BUILD_MODE" = "next-src-bundle" ]; then',
-    '    NEXT_TASK="compile"',
-    "    echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
-    '  else',
-    '    NEXT_TASK="next_compile"',
-    "    echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
-    '  fi',
     '  (cd packages/next && pnpm exec taskr precompile) || BUILD_STATUS=$?',
     '  if [ "$BUILD_STATUS" -eq 0 ]; then',
-    '    (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
+    '    if [ "$JS_BUILD_MODE" = "next-src-bundle" ]; then',
+    `      echo '[storm-build] Fast path: only packages/next/src/ changed; running next ${RUNTIME_COMPILE_LABEL} + incremental tsc in parallel'`,
+    `      (cd packages/next && TIMEFORMAT='[storm-build] next ${RUNTIME_COMPILE_LABEL} finished in %Rs' && time (${RUNTIME_COMPILE_CMD})) &`,
+    '    else',
+    "      echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
+    "      (cd packages/next && TIMEFORMAT='[storm-build] next next_compile finished in %Rs' && time pnpm exec taskr next_compile) &",
+    '    fi',
     '    COMPILE_PID=$!',
     `    (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
     '    TYPES_PID=$!',
