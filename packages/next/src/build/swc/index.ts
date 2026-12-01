@@ -719,9 +719,14 @@ function bindingToApi(
     }
 
     async buildWrites(
-      step: 'begin' | 'reconcile' | 'resume' | 'finish'
+      step: 'begin' | 'reconcile' | 'resume' | 'finish',
+      previousOutputsDir?: string
     ): Promise<void> {
-      await binding.projectBuildWrites(this._nativeProject, step)
+      await binding.projectBuildWrites(
+        this._nativeProject,
+        step,
+        previousOutputsDir
+      )
     }
 
     async getAllCompilationIssues(): Promise<TurbopackResult<void>> {

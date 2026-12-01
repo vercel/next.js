@@ -3000,7 +3000,8 @@ fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<Fi
 /// [`DiskFileSystem::begin_build_writes`]. `step` is one of:
 ///
 /// - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
-///   holds its lock) until `finish`.
+///   holds its lock) until `finish`. `previous_outputs_dir` is where the previous build's outputs
+///   were moved to, so that outputs restored from the persistent cache can reuse them.
 /// - `reconcile`: remove what was written but not published so far, before reading the outputs.
 ///   Writes stay deferred until `resume`.
 /// - `resume`: let writes be written early again, for another phase that publishes outputs.
@@ -3009,6 +3010,7 @@ fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<Fi
 pub async fn project_build_writes(
     #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
     #[napi(ts_arg_type = "'begin' | 'reconcile' | 'resume' | 'finish'")] step: String,
+    previous_outputs_dir: Option<String>,
 ) -> napi::Result<()> {
     let container = project.container;
     project
@@ -3023,7 +3025,8 @@ pub async fn project_build_writes(
                     let node_root = project_node_root_operation(container)
                         .read_strongly_consistent()
                         .await?;
-                    output_fs.begin_build_writes(&node_root);
+                    output_fs
+                        .begin_build_writes(&node_root, previous_outputs_dir.map(PathBuf::from));
                 }
                 "reconcile" => output_fs.reconcile_build_writes().await?,
                 "resume" => output_fs.resume_build_writes(),

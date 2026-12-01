@@ -480,6 +480,10 @@ struct InstalledOutputs(parking_lot::Mutex<FxHashMap<PathBuf, Fingerprint>>);
 struct BuildWrites {
     /// Only outputs below this path are tracked.
     scope: PathBuf,
+    /// Where the outputs of the previous build were moved to, with the same layout as `scope`.
+    /// A restored write whose output is missing takes the previous build's file if it has the
+    /// write's content, instead of executing its write task again.
+    previous: Option<PathBuf>,
     state: parking_lot::Mutex<BuildWritesState>,
     /// Notified when the last admitted early write finished.
     drained: tokio::sync::Notify,
@@ -556,6 +560,15 @@ impl BuildWrites {
     fn deferred(&self, path: &Path) -> bool {
         let state = self.state.lock();
         state.sealed || state.desired.contains_key(path)
+    }
+
+    /// Where the previous build left the output at `path`.
+    fn previous(&self, path: &Path) -> Option<PathBuf> {
+        Some(
+            self.previous
+                .as_ref()?
+                .join(path.strip_prefix(&self.scope).ok()?),
+        )
     }
 
     fn journal(&self, path: &Path, installed: Installed) {
@@ -1472,9 +1485,14 @@ impl DiskFileSystem {
 impl DiskFileSystem {
     /// Starts tracking the outputs below `scope` for a build that owns `scope` exclusively until
     /// [`Self::finish_build_writes`]: nothing else may publish or write there in the meantime.
-    pub fn begin_build_writes(&self, scope: &FileSystemPath) {
+    ///
+    /// `previous` is where the outputs of the previous build were moved to before this one, with
+    /// the same layout as `scope`. Outputs that this build restores from the persistent cache take
+    /// the previous build's file if it has the content they want, instead of computing it again.
+    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: Option<PathBuf>) {
         *self.inner.build_writes.lock() = Some(Arc::new(BuildWrites {
             scope: self.to_sys_path_raw(scope),
+            previous,
             state: Default::default(),
             drained: Default::default(),
         }));
@@ -2546,9 +2564,12 @@ impl DiskFileSystem {
                     // Not written in this session (e.g. restored from the persistent cache), or
                     // replaced since. Publication holds this key's claim, so no coordinated write
                     // can change the file while it's compared.
-                    if !self.on_disk().await.map_err(|err| {
+                    let failed = |err: anyhow::Error| {
                         turbo_tasks::ApplyError::Failed(Arc::new(AnyhowWrapper::from(err)))
-                    })? {
+                    };
+                    if !self.on_disk().await.map_err(failed)?
+                        && !self.take_previous().await.map_err(failed)?
+                    {
                         // Re-execute the write task, so that it writes the file again.
                         if let Some(turbo_tasks) = self.inner.turbo_tasks.upgrade() {
                             self.writer.invalidate(&*turbo_tasks);
@@ -2583,6 +2604,49 @@ impl DiskFileSystem {
         }
 
         impl CapturedWriteEffect {
+            /// Moves the previous build's output into place if it has this effect's content, see
+            /// [`BuildWrites::previous`]. Publication holds this key's claim.
+            async fn take_previous(&self) -> anyhow::Result<bool> {
+                let Some(build_writes) = self.inner.build_writes() else {
+                    return Ok(false);
+                };
+                let Some(previous) = build_writes.previous(&self.full_path) else {
+                    return Ok(false);
+                };
+                let _lock = self.inner.lock_path(self.full_path.clone()).await;
+                let full_path = self.full_path.clone();
+                let content_hash = self.content_hash;
+                let fingerprint = retry_blocking(move || {
+                    // Hashed rather than trusted by its metadata: it's from another session.
+                    match hash_disk_content(&previous)? {
+                        Some((hash, _)) if hash == content_hash => {}
+                        _ => return Ok(None),
+                    }
+                    let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
+                    std::fs::create_dir_all(parent)?;
+                    std::fs::rename(&previous, &*full_path)?;
+                    Fingerprint::of(&full_path).map(Some)
+                })
+                .instrument(tracing::info_span!("reuse previous output", name = ?self.full_path))
+                .concurrency_limited(&self.inner.write_semaphore)
+                .await
+                .with_context(|| format!("failed to reuse the previous {:?}", self.full_path))?;
+                let Some(fingerprint) = fingerprint else {
+                    return Ok(false);
+                };
+                self.inner.record_installed(&self.full_path, fingerprint);
+                build_writes.journal(
+                    &self.full_path,
+                    Installed {
+                        fingerprint,
+                        content_hash: self.content_hash,
+                        owned: true,
+                    },
+                );
+                self.inner.invalidate_from_write(&self.full_path);
+                Ok(true)
+            }
+
             /// Whether the file on disk has this effect's content.
             async fn on_disk(&self) -> anyhow::Result<bool> {
                 let _lock = self.inner.lock_path(self.full_path.clone()).await;

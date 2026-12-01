@@ -767,7 +767,8 @@ export declare function projectUpdateInfoSubscribe(
  */
 export declare function projectBuildWrites(
   project: { __napiType: 'Project' },
-  step: 'begin' | 'reconcile' | 'resume' | 'finish'
+  step: 'begin' | 'reconcile' | 'resume' | 'finish',
+  previousOutputsDir?: string | undefined | null
 ): Promise<void>
 
 export declare function projectWriteAllEntrypointsToDisk(

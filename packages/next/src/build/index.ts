@@ -222,6 +222,7 @@ import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot
 import type { UseCacheTrackerKey } from './webpack/plugins/telemetry-plugin/use-cache-tracker-utils'
 
 import { turbopackBuild } from './turbopack-build'
+import { moveOutputsAside } from './turbopack-build/previous-outputs'
 import { formatWarningsHeader } from './print-build-errors'
 import { inlineStaticEnv } from '../lib/inline-static-env'
 import { populateStaticEnv } from '../lib/static-env'
@@ -1388,14 +1389,16 @@ export default async function build(
       )
 
       if (config.cleanDistDir && !isGenerateMode) {
-        await nextBuildSpan
-          .traceChild('clean')
-          .traceAsyncFn(() =>
-            recursiveDeleteSyncWithAsyncRetries(
-              distDir,
-              new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
-            )
-          )
+        const keep = new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
+        await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
+          if (bundler === Bundler.Turbopack) {
+            // Kept aside, so that the build can reuse the outputs it would compute again.
+            NextBuildContext.turbopackPreviousOutputsDir =
+              await moveOutputsAside(distDir, keep)
+          } else {
+            await recursiveDeleteSyncWithAsyncRetries(distDir, keep)
+          }
+        })
       }
 
       const publicDir = path.join(dir, 'public')

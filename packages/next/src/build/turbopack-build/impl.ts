@@ -181,7 +181,10 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     let appDirOnly = NextBuildContext.appDirOnly!
 
     // `next build` holds the dist dir's lock, so nothing else writes there until it's done.
-    await project.buildWrites('begin')
+    await project.buildWrites(
+      'begin',
+      NextBuildContext.turbopackPreviousOutputsDir
+    )
     const entrypoints = await project.writeAllEntrypointsToDisk(appDirOnly)
     // Removes outputs written early but not published before anything below reads (or probes
     // for) outputs.
@@ -301,6 +304,13 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
       await project.writeAnalyzeData(appDirOnly)
     }
     await project.buildWrites('finish')
+    // What the build didn't reuse.
+    if (NextBuildContext.turbopackPreviousOutputsDir) {
+      await fs.rm(NextBuildContext.turbopackPreviousOutputsDir, {
+        recursive: true,
+        force: true,
+      })
+    }
 
     const time = process.hrtime(startTime)
     return {

@@ -301,3 +301,97 @@ async fn restoring_many_missing_outputs() -> Result<()> {
     );
     Ok(())
 }
+
+/// How often [`write_dist_output`] executed.
+static DIST_EXECUTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[turbo_tasks::function(operation, root)]
+async fn write_dist_output(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<()>> {
+    DIST_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    FileSystem::root(*fs)
+        .await?
+        .join("dist/chunks/out.js")?
+        .write_bound(FileContent::Content(File::from("compiled")).cell())
+        .await?
+        .await?;
+    Ok(Vc::cell(()))
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn dist_path(fs: ResolvedVc<DiskFileSystem>) -> Result<Vc<turbo_tasks_fs::FileSystemPath>> {
+    Ok(FileSystem::root(*fs).await?.join("dist")?.cell())
+}
+
+/// A build that moved the previous build's outputs aside reuses a restored write's previous
+/// output instead of executing its write task again, if it has the write's content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
+    use std::sync::atomic::Ordering;
+
+    let cache_parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join(".cache");
+    fs::create_dir_all(&cache_parent)?;
+    let cache = tempfile::Builder::new()
+        .prefix("early-write-previous-")
+        .tempdir_in(&cache_parent)?;
+    let dir = tempfile::tempdir()?;
+    let path = fs::canonicalize(dir.path())?;
+    let dist = path.join("dist");
+    let previous = path.join("previous");
+    let root: RcStr = path.to_str().context("Non-UTF8 path")?.into();
+
+    let build = |root: RcStr, previous: Option<std::path::PathBuf>| {
+        let tt = open(cache.path());
+        async move {
+            tt.run_once(async move {
+                let fs_op = disk(root);
+                let fs_vc = fs_op.resolve().strongly_consistent().await?;
+                let disk = fs_op.read_strongly_consistent().await?;
+                disk.begin_build_writes(
+                    &*dist_path(fs_vc).read_strongly_consistent().await?,
+                    previous,
+                );
+                read_strongly_consistent_and_apply_effects(
+                    capture(write_dist_output(fs_vc)),
+                    |e| e,
+                )
+                .await?;
+                disk.finish_build_writes().await?;
+                anyhow::Ok(())
+            })
+            .await?;
+            tt.stop_and_wait().await;
+            anyhow::Ok(())
+        }
+    };
+    // Like `next build` cleaning its dist dir, keeping the outputs aside.
+    let move_aside = || -> Result<()> {
+        let _ = fs::remove_dir_all(&previous);
+        fs::rename(&dist, &previous)?;
+        fs::create_dir(&dist)?;
+        Ok(())
+    };
+
+    build(root.clone(), None).await?;
+    assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 1);
+
+    move_aside()?;
+    build(root.clone(), Some(previous.clone())).await?;
+    assert_eq!(
+        DIST_EXECUTIONS.load(Ordering::SeqCst),
+        1,
+        "the write task executed again"
+    );
+    assert_eq!(fs::read_to_string(dist.join("chunks/out.js"))?, "compiled");
+    assert!(
+        !previous.join("chunks/out.js").exists(),
+        "copied, not moved"
+    );
+
+    // A previous output with other content isn't taken.
+    move_aside()?;
+    fs::write(previous.join("chunks/out.js"), "COMPILED")?;
+    build(root, Some(previous.clone())).await?;
+    assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 2);
+    assert_eq!(fs::read_to_string(dist.join("chunks/out.js"))?, "compiled");
+    Ok(())
+}
