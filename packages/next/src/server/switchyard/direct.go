@@ -228,8 +228,15 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	f.direct.ServeHTTP(attempt, r.WithContext(ctx))
 }
 
+// attemptOf returns the attempt serveAttempt stored in the request's
+// context. f.direct is only reached through serveAttempt, so it's always
+// there; a request without one is a bug in Switchyard.
 func attemptOf(ctx context.Context) *directAttempt {
-	return ctx.Value(directAttemptKey{}).(*directAttempt)
+	attempt, ok := ctx.Value(directAttemptKey{}).(*directAttempt)
+	if !ok {
+		panic("switchyard: direct proxy request without a directAttempt")
+	}
+	return attempt
 }
 
 // newDirectProxy forwards to route.go workers. The worker must get the
@@ -336,7 +343,8 @@ func writeInternalError(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "private, no-cache, no-store, max-age=0, must-revalidate")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusInternalServerError)
-	io.WriteString(w, "Internal Server Error")
+	// A failed write means the client is gone, so there's no one to tell.
+	_, _ = io.WriteString(w, "Internal Server Error")
 }
 
 func isDialError(err error) bool {
