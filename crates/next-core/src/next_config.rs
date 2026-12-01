@@ -1179,6 +1179,7 @@ pub struct ExperimentalConfig {
     /// the specified packages.
     optimize_package_imports: Option<Vec<RcStr>>,
     taint: Option<bool>,
+    ledgers: Option<bool>,
     proxy_timeout: Option<f64>,
     /// enables the minification of server code.
     server_minification: Option<bool>,
@@ -2508,13 +2509,15 @@ impl NextConfig {
         let gesture_transition = self.experimental.gesture_transition.unwrap_or(false);
         let hydration_change_event = self.experimental.hydration_change_event.unwrap_or(false);
         let external_browser_runtime = self.experimental.external_browser_runtime.unwrap_or(false);
+        let ledgers = self.experimental.ledgers.unwrap_or(false);
         Vc::cell(
             blocking_ssr
                 || taint
                 || transition_indicator
                 || gesture_transition
                 || hydration_change_event
-                || external_browser_runtime,
+                || external_browser_runtime
+                || ledgers,
         )
     }
 

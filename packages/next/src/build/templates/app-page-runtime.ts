@@ -1088,6 +1088,7 @@ export function createAppPageEntrypoint({
               optimisticRouting: Boolean(
                 nextConfig.experimental.optimisticRouting
               ),
+              ledgers: Boolean(nextConfig.experimental.ledgers),
               parallelRouteMetadata: Boolean(
                 nextConfig.experimental.parallelRouteMetadata
               ),
