@@ -81,7 +81,6 @@ export async function copy_docs(task, opts) {
         const markdown = toMarkdown(source, {
           relativePath,
           readSource,
-          // A section page with no body lists the pages under it.
           children:
             root === docsSource
               ? childPages(relativePath, docsFiles, readDoc)

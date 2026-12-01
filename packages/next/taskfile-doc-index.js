@@ -13,7 +13,8 @@ function docIndexEntry(file, source) {
     typeof data?.description === 'string'
       ? data.description.trim().replace(/\s+/g, ' ')
       : ''
-  return { path, title, description }
+  // Keep the numbered source path for ordering, but link to the installed path.
+  return { sourcePath: file.replaceAll('\\', '/'), path, title, description }
 }
 
 function renderDocIndex(entries) {
@@ -25,7 +26,9 @@ function renderDocIndex(entries) {
   }
   for (const { path, title, description } of entries
     .filter(Boolean)
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    .sort((a, b) =>
+      a.sourcePath < b.sourcePath ? -1 : a.sourcePath > b.sourcePath ? 1 : 0
+    )) {
     const group = path.startsWith('app/')
       ? 'App Router'
       : path.startsWith('pages/')
