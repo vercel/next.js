@@ -12,6 +12,18 @@ const cwd = process.cwd()
 const dryRun = process.argv.includes('--dry-run')
 const maxPublishAttempts = 4
 const publishRetryDelaySeconds = 15
+// npm's metadata can lag a few minutes behind a publish, so pnpm may not see
+// a package published by an earlier attempt yet. Wait longer before retrying
+// the workspace publish to give it time to catch up.
+const workspacePublishRetryDelaySeconds = 60
+
+// npm rejects publishing a version that already exists with one of these
+// messages (compared lowercase). The 409 "staged" variant is returned shortly
+// after the version was published.
+const alreadyPublishedErrors = [
+  'cannot publish over the previously published versions',
+  'cannot publish over previously staged version',
+]
 
 ;(async function () {
   if (dryRun) {
@@ -56,7 +68,23 @@ const publishRetryDelaySeconds = 15
 
   console.log(`Publishing as "${npmDistTag}" dist tag...`)
 
-  const publish = async (label, args, attempt = 1) => {
+  /**
+   * @param {string} label
+   * @param {string[]} args
+   * @param {object} options
+   * @param {boolean} options.ignoreAlreadyPublished Treat "version already
+   *   exists" errors as success. Only safe when `args` publishes a single
+   *   package: `pnpm publish --recursive` stops at the first failure, so the
+   *   remaining packages would be left unpublished.
+   * @param {number} [options.retryDelaySeconds]
+   * @param {number} [attempt]
+   */
+  const publish = async (
+    label,
+    args,
+    { ignoreAlreadyPublished, retryDelaySeconds = publishRetryDelaySeconds },
+    attempt = 1
+  ) => {
     let output = ''
     try {
       await publishSema.acquire()
@@ -75,9 +103,11 @@ const publishRetryDelaySeconds = 15
         err
       )
 
-      if (
-        output.includes('cannot publish over the previously published versions')
-      ) {
+      const lowerCaseOutput = output.toLowerCase()
+      const isAlreadyPublishedError = alreadyPublishedErrors.some((message) =>
+        lowerCaseOutput.includes(message)
+      )
+      if (isAlreadyPublishedError && ignoreAlreadyPublished) {
         console.error('Ignoring already published error', label)
         return
       }
@@ -89,11 +119,16 @@ const publishRetryDelaySeconds = 15
       publishSema.release()
     }
     // Recursive call need to be outside of the publishSema
-    console.log(`retrying ${label} in ${publishRetryDelaySeconds}s`)
+    console.log(`retrying ${label} in ${retryDelaySeconds}s`)
     await new Promise((resolve) =>
-      setTimeout(resolve, publishRetryDelaySeconds * 1000)
+      setTimeout(resolve, retryDelaySeconds * 1000)
     )
-    await publish(label, args, attempt + 1)
+    await publish(
+      label,
+      args,
+      { ignoreAlreadyPublished, retryDelaySeconds },
+      attempt + 1
+    )
   }
 
   // Copy binaries to package folders, update version, and publish
@@ -131,17 +166,21 @@ const publishRetryDelaySeconds = 15
         path.join(pkgDir, 'package.json'),
         JSON.stringify(pkg, null, 2)
       )
-      await publish(platform, [
-        'publish',
-        pkgDir,
-        '--access',
-        'public',
-        '--no-git-checks',
-        '--ignore-scripts',
-        '--tag',
-        npmDistTag,
-        ...(dryRun ? ['--dry-run'] : []),
-      ])
+      await publish(
+        platform,
+        [
+          'publish',
+          pkgDir,
+          '--access',
+          'public',
+          '--no-git-checks',
+          '--ignore-scripts',
+          '--tag',
+          npmDistTag,
+          ...(dryRun ? ['--dry-run'] : []),
+        ],
+        { ignoreAlreadyPublished: true }
+      )
     })
   )
 
@@ -167,17 +206,21 @@ const publishRetryDelaySeconds = 15
         path.join(pkgDir, 'package.json'),
         JSON.stringify(wasmPkg, null, 2)
       )
-      await publish(`wasm-${wasmTarget}`, [
-        'publish',
-        pkgDir,
-        '--access',
-        'public',
-        '--no-git-checks',
-        '--ignore-scripts',
-        '--tag',
-        npmDistTag,
-        ...(dryRun ? ['--dry-run'] : []),
-      ])
+      await publish(
+        `wasm-${wasmTarget}`,
+        [
+          'publish',
+          pkgDir,
+          '--access',
+          'public',
+          '--no-git-checks',
+          '--ignore-scripts',
+          '--tag',
+          npmDistTag,
+          ...(dryRun ? ['--dry-run'] : []),
+        ],
+        { ignoreAlreadyPublished: true }
+      )
     })
   )
 
@@ -277,20 +320,29 @@ const publishRetryDelaySeconds = 15
     }
   }
 
-  await publish('workspace', [
-    '--filter',
-    './packages/**',
-    'publish',
-    '--recursive',
-    '--access',
-    'public',
-    '--no-git-checks',
-    '--ignore-scripts',
-    '--report-summary',
-    '--tag',
-    npmDistTag,
-    ...(dryRun ? ['--dry-run'] : []),
-  ])
+  // pnpm skips packages whose version is already on the registry, so a retry
+  // continues with the packages a failed attempt didn't get to.
+  await publish(
+    'workspace',
+    [
+      '--filter',
+      './packages/**',
+      'publish',
+      '--recursive',
+      '--access',
+      'public',
+      '--no-git-checks',
+      '--ignore-scripts',
+      '--report-summary',
+      '--tag',
+      npmDistTag,
+      ...(dryRun ? ['--dry-run'] : []),
+    ],
+    {
+      ignoreAlreadyPublished: false,
+      retryDelaySeconds: workspacePublishRetryDelaySeconds,
+    }
+  )
 })().catch((err) => {
   console.error(err)
   process.exit(1)
