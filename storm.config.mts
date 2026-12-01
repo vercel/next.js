@@ -112,7 +112,7 @@ const RUN_INSTALL: InstallStep = {
 // Build `next-napi-bindings` with the `release-with-assertions` cargo profile (matching CI).
 // Running the script text directly in `packages/next-swc` uses the `napi` 3.4.1 linked in `$HOME/.local/bin`
 // instead of the workspace's `@napi-rs/cli` 3.7.2 (which does not run on Node 20.9.0).
-// Cargo output and sccache remain inside the snapshot so per-run Rust builds are incremental.
+// Cargo `target/` and `sccache` remain inside the snapshot so unchanged workspace crates are reused.
 const NATIVE_SCRIPT = `node -p 'require("./package.json").scripts["build-native-release-with-assertions"]'`
 const NATIVE_BUILD = [
   "TIMEFORMAT='The native build took %R seconds'",
@@ -182,17 +182,21 @@ const WORKSPACE_BUILD_PATHS = [
 const NEXT_NON_BUNDLE_SRC_REGEX =
   '^packages/next/src/(cli|bin|telemetry|trace|diagnostics|experimental/(testing|testmode))/'
 
-// Run incremental native (only when Rust inputs changed since the snapshot's base) + JS builds.
-// Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink of `next-napi-bindings`.
-// When only added/modified files under `packages/next/src/` changed, run `taskr compile` (or
-// `taskr next_compile` when only non-bundled subtrees changed) and incremental `tsc` in parallel
-// without wiping `dist/` or rebuilding unrelated workspace packages.
+// Run incremental native (only when Rust inputs changed since the snapshot's base) and JS builds
+// in parallel. Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink
+// of `next-napi-bindings`. When only added/modified files under `packages/next/src/` changed, run
+// `taskr compile` (or `taskr next_compile` when only non-bundled subtrees changed) and incremental
+// `tsc` in parallel without wiping `dist/` or rebuilding unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
     'STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
+    'NATIVE_PID=""',
     `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
-    ...NATIVE_BUILD.map((line) => `  ${line}`),
+    '  (',
+    ...NATIVE_BUILD.map((line) => `    ${line}`),
+    '  ) &',
+    '  NATIVE_PID=$!',
     'else',
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
     'fi',
@@ -200,7 +204,10 @@ const RUN_BUILD: RunnerStep = {
     `JS_CHANGED="$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${WORKSPACE_BUILD_PATHS})"`,
     `NEXT_OUTSIDE_SRC="$(printf '%s\\n' "$JS_CHANGED" | grep -v '^$' | grep -v '^packages/next/src/' || true)"`,
     `NEXT_DELETED="$(git diff --diff-filter=DR --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- packages/next/src/)"`,
-    `if [ -n "$JS_CHANGED" ] && [ -z "$NEXT_OUTSIDE_SRC" ] && [ -z "$NEXT_DELETED" ] && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
+    'BUILD_STATUS=0',
+    'if [ -z "$JS_CHANGED" ] && [ -d packages/next/dist ]; then',
+    "  echo '[storm-build] No JS workspace inputs changed since snapshot base; reusing snapshot JS build'",
+    `elif [ -n "$JS_CHANGED" ] && [ -z "$NEXT_OUTSIDE_SRC" ] && [ -z "$NEXT_DELETED" ] && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
     `  NEXT_NEEDS_BUNDLE="$(printf '%s\\n' "$JS_CHANGED" | grep -v '^$' | grep -Ev '${NEXT_NON_BUNDLE_SRC_REGEX}' || true)"`,
     '  if [ -n "$NEXT_NEEDS_BUNDLE" ]; then',
     '    NEXT_TASK="compile"',
@@ -209,18 +216,22 @@ const RUN_BUILD: RunnerStep = {
     '    NEXT_TASK="next_compile"',
     "    echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
     '  fi',
-    '  (cd packages/next && pnpm exec taskr precompile)',
-    '  (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
-    '  COMPILE_PID=$!',
-    `  (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
-    '  TYPES_PID=$!',
-    '  BUILD_STATUS=0',
-    '  wait "$COMPILE_PID" || BUILD_STATUS=$?',
-    '  wait "$TYPES_PID" || BUILD_STATUS=$?',
-    '  exit "$BUILD_STATUS"',
+    '  (cd packages/next && pnpm exec taskr precompile) || BUILD_STATUS=$?',
+    '  if [ "$BUILD_STATUS" -eq 0 ]; then',
+    '    (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
+    '    COMPILE_PID=$!',
+    `    (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
+    '    TYPES_PID=$!',
+    '    wait "$COMPILE_PID" || BUILD_STATUS=$?',
+    '    wait "$TYPES_PID" || BUILD_STATUS=$?',
+    '  fi',
     'else',
-    "  pnpm build --filter='!@turbopack/nft'",
-    'fi'
+    "  pnpm build --filter='!@turbopack/nft' || BUILD_STATUS=$?",
+    'fi',
+    'if [ -n "$NATIVE_PID" ]; then',
+    '  wait "$NATIVE_PID" || BUILD_STATUS=$?',
+    'fi',
+    'exit "$BUILD_STATUS"'
   ),
 }
 
