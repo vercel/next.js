@@ -85,6 +85,17 @@ pnpm build-all
   run `UPDATE=1 cargo test -p turbopack-ecmascript --lib analyzer::tests` and
   check that the snapshot diff contains only the intended change.
 
+## turbopack-tracing node-file-trace tests
+
+`cargo test -p turbopack-tracing --test node-file-trace` needs a separate
+`pnpm install --frozen-lockfile` in
+`turbopack/crates/turbopack-tracing/tests/node-file-trace`. Run both the
+install and the tests with CI's Node.js version (`NODE_LTS_VERSION` in
+`.github/workflows/build_reusable.yml`). On newer Node.js, native fixture deps
+have no prebuilds and their install fails. Setup, system requirements and how
+environment failures are reported:
+`turbopack/crates/turbopack-tracing/tests/README.md`.
+
 ## wasi tests
 
 Use `scripts/wasi-test-host/README.md` for host setup and commands.

@@ -466,6 +466,8 @@ fn node_file_trace<B: Backend + 'static>(
     static BENCH_SUITES: LazyLock<Arc<Mutex<Vec<BenchSuite>>>> =
         LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
+    assert_fixture_deps_installed();
+
     let r = &mut {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
         builder.enable_all();
@@ -554,8 +556,21 @@ fn node_file_trace<B: Backend + 'static>(
                         .path;
                     let original_output =
                         exec_node(&package_root, &format!("{package_root}/tests/{input}")).await?;
+                    let env_check = if expected_stderr.is_none() {
+                        check_original_output_for_env_errors(&input, &original_output)
+                    } else {
+                        Ok(())
+                    };
                     let output = exec_node(&directory, output_path).await?;
-                    assert_output(original_output, output, expected_stderr.map(From::from))
+                    let diff =
+                        assert_output(original_output, output, expected_stderr.map(From::from))?;
+                    // Some cases fail the same way with and without tracing (e.g. a missing
+                    // system tool) and still pass. Only report environment problems when the
+                    // outputs differ.
+                    if !diff.is_empty() {
+                        env_check?;
+                    }
+                    Ok(diff)
                 }
             };
 
@@ -566,7 +581,8 @@ fn node_file_trace<B: Backend + 'static>(
                             assert!(
                                 output.is_empty(),
                                 "emitted files behave differently when executed via \
-                                 node.js\n{output}"
+                                 node.js\n{output}{}",
+                                node_version_mismatch_hint()
                             );
                         }
                     }
@@ -606,6 +622,91 @@ fn node_file_trace<B: Backend + 'static>(
             drop(bench_result);
         }
     })
+}
+
+const SETUP_HINT: &str = "See turbopack/crates/turbopack-tracing/tests/README.md for how to \
+                          install the fixture dependencies.";
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node-file-trace")
+}
+
+/// Fails early with setup instructions when the fixture dependencies were never installed.
+/// Without them, almost every case fails with a confusing stdout/stderr diff.
+fn assert_fixture_deps_installed() {
+    let node_modules = fixture_dir().join("node_modules");
+    assert!(
+        node_modules.is_dir(),
+        "{} does not exist. Run `pnpm install --frozen-lockfile` in {} (with the Node.js version \
+         used by CI) before running these tests. {SETUP_HINT}",
+        node_modules.display(),
+        fixture_dir().display(),
+    );
+}
+
+/// Some fixture packages are old releases that only work on the Node.js version CI uses (the
+/// major version in the repository's `.node-version`). Returns a note for failure messages when the
+/// local `node` has a different major version, or an empty string otherwise.
+fn node_version_mismatch_hint() -> &'static str {
+    static HINT: LazyLock<String> = LazyLock::new(|| {
+        let major = |version: &str| {
+            version
+                .trim()
+                .trim_start_matches('v')
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let node_version_file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.node-version");
+        let Ok(expected) = fs::read_to_string(&node_version_file) else {
+            return String::new();
+        };
+        let Ok(output) = std::process::Command::new("node").arg("--version").output() else {
+            return String::new();
+        };
+        let actual = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if major(&expected) == major(&actual) {
+            return String::new();
+        }
+        format!(
+            "\nNote: `node` is {actual}, but CI uses Node.js {}. Some fixture packages don't work \
+             on other Node.js versions, so this failure may come from the local environment \
+             rather than from tracing. {SETUP_HINT}",
+            expected.trim()
+        )
+    });
+    &HINT
+}
+
+/// The untraced input is the reference the traced output is compared against. If it can't run
+/// because a package or a native binding is missing, the failure comes from the local
+/// environment, not from tracing. Report that instead of a diff. Callers only use the result
+/// when the outputs differ.
+fn check_original_output_for_env_errors(input: &str, output: &CommandOutput) -> Result<()> {
+    const ENV_ERROR_PATTERNS: &[&str] = &[
+        "Cannot find module",
+        "Cannot find package",
+        "Could not locate the bindings file",
+        "NODE_MODULE_VERSION",
+        "ERR_DLOPEN_FAILED",
+        // e.g. the `ffmpeg` binary that a package downloads in its install script is missing
+        "Error: spawn ",
+    ];
+    if let Some(pattern) = ENV_ERROR_PATTERNS
+        .iter()
+        .find(|pattern| output.stderr.contains(*pattern))
+    {
+        anyhow::bail!(
+            "The original (untraced) input {input} fails to run with `node` (stderr contains \
+             `{pattern}`). This is a problem with the local test environment, not a tracing \
+             regression: a fixture dependency is missing or its native build or binary download \
+             failed during install, or `node` is a different version than the one the \
+             dependencies were installed with. {SETUP_HINT}\n{output}"
+        );
+    }
+    Ok(())
 }
 
 struct CommandOutput {
