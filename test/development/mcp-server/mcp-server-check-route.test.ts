@@ -157,6 +157,19 @@ describe('mcp-server check_route tool', () => {
     })
   })
 
+  it('does not report a successful JSON response as a validated page', async () => {
+    const result = await callMcpTool(next.url, 'check_route', { path: '/json' })
+
+    expect(result).toMatchObject({
+      httpStatus: 200,
+      ok: false,
+      validation: {
+        status: 'not-run',
+        reason: expect.stringContaining('did not render a page'),
+      },
+    })
+  })
+
   it('does not pass a redirect or validate its destination', async () => {
     const result = await callMcpTool(next.url, 'check_route', {
       path: '/redirect',
