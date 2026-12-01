@@ -143,7 +143,7 @@ export interface StartServerOptions {
   customServer?: boolean
   minimalMode?: boolean
   keepAliveTimeout?: number
-  // this is dev-server only
+  // HTTPS certificate: generated or user-provided in dev, user-provided in start
   selfSignedCertificate?: SelfSignedCertificate
   serverFastRefresh?: boolean
   /**
@@ -284,12 +284,6 @@ export async function startServer(
   let devMemoryThresholdRestart = true
 
   // setup server listener as fast as possible
-  if (selfSignedCertificate && !isDev) {
-    throw new Error(
-      'Using a self signed certificate is only supported with `next dev`.'
-    )
-  }
-
   async function requestListener(req: IncomingMessage, res: ServerResponse) {
     try {
       if (
@@ -335,6 +329,9 @@ export async function startServer(
         {
           key: fs.readFileSync(selfSignedCertificate.key),
           cert: fs.readFileSync(selfSignedCertificate.cert),
+          ca: selfSignedCertificate.rootCA
+            ? fs.readFileSync(selfSignedCertificate.rootCA)
+            : undefined,
         },
         requestListener
       )
