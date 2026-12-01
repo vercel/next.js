@@ -1388,6 +1388,7 @@ export default async function build(
         'next build'
       )
 
+      NextBuildContext.turbopackPreviousOutputsDir = undefined
       if (config.cleanDistDir && !isGenerateMode) {
         const keep = new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
         await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {

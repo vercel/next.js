@@ -390,8 +390,20 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
     // A previous output with other content isn't taken.
     move_aside()?;
     fs::write(previous.join("chunks/out.js"), "COMPILED")?;
-    build(root, Some(previous.clone())).await?;
+    build(root.clone(), Some(previous.clone())).await?;
     assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 2);
     assert_eq!(fs::read_to_string(dist.join("chunks/out.js"))?, "compiled");
+
+    // A matching file reached through a link isn't a previous output: it stays where it is.
+    #[cfg(unix)]
+    {
+        move_aside()?;
+        let elsewhere = path.join("elsewhere");
+        fs::rename(previous.join("chunks"), &elsewhere)?;
+        std::os::unix::fs::symlink(&elsewhere, previous.join("chunks"))?;
+        build(root, Some(previous.clone())).await?;
+        assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 3);
+        assert_eq!(fs::read_to_string(elsewhere.join("out.js"))?, "compiled");
+    }
     Ok(())
 }

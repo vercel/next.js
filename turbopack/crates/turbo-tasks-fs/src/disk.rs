@@ -2605,7 +2605,8 @@ impl DiskFileSystem {
 
         impl CapturedWriteEffect {
             /// Moves the previous build's output into place if it has this effect's content, see
-            /// [`BuildWrites::previous`]. Publication holds this key's claim.
+            /// [`BuildWrites::previous`]. Publication holds this key's claim. `false` if there's no
+            /// usable previous output: the write task executes again then.
             async fn take_previous(&self) -> anyhow::Result<bool> {
                 let Some(build_writes) = self.inner.build_writes() else {
                     return Ok(false);
@@ -2613,32 +2614,71 @@ impl DiskFileSystem {
                 let Some(previous) = build_writes.previous(&self.full_path) else {
                     return Ok(false);
                 };
+                let Some(previous_root) = build_writes.previous.clone() else {
+                    return Ok(false);
+                };
+                if self.full_path.starts_with(&previous_root) {
+                    return Ok(false);
+                }
                 let _lock = self.inner.lock_path(self.full_path.clone()).await;
                 let full_path = self.full_path.clone();
                 let content_hash = self.content_hash;
-                let fingerprint = retry_blocking(move || {
-                    // Hashed rather than trusted by its metadata: it's from another session.
-                    match hash_disk_content(&previous)? {
-                        Some((hash, _)) if hash == content_hash => {}
-                        _ => return Ok(None),
+                let moved = retry_blocking(move || {
+                    // Only a file in the previous outputs themselves: not through a link, which
+                    // can lead out of them.
+                    let relative = previous
+                        .strip_prefix(&previous_root)
+                        .map_err(|_| ErrorKind::InvalidInput)?;
+                    let mut ancestor = previous_root.clone();
+                    if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
+                        return Ok(None);
                     }
+                    let mut components = relative.components().peekable();
+                    while let Some(component) = components.next() {
+                        if components.peek().is_none() {
+                            break;
+                        }
+                        ancestor.push(component);
+                        if !std::fs::symlink_metadata(&ancestor)?.is_dir() {
+                            return Ok(None);
+                        }
+                    }
+                    // Hashed rather than trusted by its metadata: it's from another session.
+                    let verified = match hash_disk_content(&previous)? {
+                        Some((hash, fingerprint)) if hash == content_hash => fingerprint,
+                        _ => return Ok(None),
+                    };
                     let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
                     std::fs::create_dir_all(parent)?;
                     std::fs::rename(&previous, &*full_path)?;
-                    Fingerprint::of(&full_path).map(Some)
+                    io::Result::Ok(Some(verified))
                 })
                 .instrument(tracing::info_span!("reuse previous output", name = ?self.full_path))
                 .concurrency_limited(&self.inner.write_semaphore)
-                .await
-                .with_context(|| format!("failed to reuse the previous {:?}", self.full_path))?;
-                let Some(fingerprint) = fingerprint else {
-                    return Ok(false);
+                .await;
+                let verified = match moved {
+                    Ok(Some(verified)) => verified,
+                    // Nothing was moved: computed again instead.
+                    Ok(None) | Err(_) => return Ok(false),
                 };
-                self.inner.record_installed(&self.full_path, fingerprint);
+                // A rename keeps the file's identity, length, mode and modification time: the
+                // output must be the file that was verified.
+                let installed = {
+                    let full_path = self.full_path.clone();
+                    retry_blocking(move || Fingerprint::of(&full_path)).await
+                }
+                .with_context(|| format!("failed to read {:?}", self.full_path))?;
+                if installed != verified {
+                    anyhow::bail!(
+                        "the previous {:?} changed while it was reused",
+                        self.full_path
+                    );
+                }
+                self.inner.record_installed(&self.full_path, installed);
                 build_writes.journal(
                     &self.full_path,
                     Installed {
-                        fingerprint,
+                        fingerprint: installed,
                         content_hash: self.content_hash,
                         owned: true,
                     },
