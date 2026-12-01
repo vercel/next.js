@@ -53,9 +53,11 @@ and result storage reuse existing eval infrastructure.
 
 Starting app lockfiles are generated during setup, committed to the baseline and
 retained in shared Sandbox snapshots. Direct apps keep their starting Next.js
-version. Candidate CLI/codemod packages are installed separately. For nudges,
+version. Candidate CLI/codemod packages are installed separately, with
+`@next/env` packed from the same checkout as the CLI. For nudges,
 the same candidate source is normally compiled as stable test version 16.5.0 in
-an isolated checkout; its Linux SWC binding keeps the original candidate version.
+an isolated checkout. CI uses the Linux SWC binding for the original version,
+or the binary built for that exact commit when the version is unpublished.
 
 Each delivered direct app is verified in a clean credential-free Sandbox using
 its actual lockfile, trusted type/build checks and the dashboard HTTP/browser
