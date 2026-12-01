@@ -36,6 +36,58 @@ export async function moveOutputsAside(
         }
       })
   )
+  // Outputs that the previous build deleted after using them, see `retainOutput`.
+  const retained = path.join(distDir, RETAINED_OUTPUTS_DIR)
+  const retainedStat = await fs.lstat(retained).catch(() => undefined)
+  if (retainedStat?.isDirectory()) {
+    const retainedEntries = await fs.readdir(retained, {
+      recursive: true,
+      withFileTypes: true,
+    })
+    for (const entry of retainedEntries) {
+      // Not through links, which can lead out of them.
+      if (!entry.isFile()) {
+        continue
+      }
+      const from = path.join(entry.parentPath, entry.name)
+      const to = path.join(previous, path.relative(retained, from))
+      try {
+        await fs.mkdir(path.dirname(to), { recursive: true })
+        await fs.rename(from, to)
+      } catch {
+        // Not reusable then.
+      }
+    }
+  }
+  await fs.rm(retained, { recursive: true, force: true })
+}
+
+/**
+ * Where a Turbopack build keeps outputs that it deletes after using them, until the next build
+ * moves them to `PREVIOUS_OUTPUTS_DIR`, see `retainOutput`.
+ */
+const RETAINED_OUTPUTS_DIR = path.join('cache', 'turbopack-retained-outputs')
+
+/**
+ * Deletes `file`, an output in `distDir` that the build doesn't need anymore (e.g. the server
+ * bundle of a page that was exported), but keeps it for the next build, which reuses it if it
+ * writes the same content.
+ */
+export async function retainOutput(
+  distDir: string,
+  file: string
+): Promise<void> {
+  const retained = path.join(
+    distDir,
+    RETAINED_OUTPUTS_DIR,
+    path.relative(distDir, file)
+  )
+  try {
+    await fs.mkdir(path.dirname(retained), { recursive: true })
+    await fs.rename(file, retained)
+  } catch {
+    await fs.unlink(file)
+  }
 }
 
 /** Deletes what the build didn't reuse of the previous build's outputs. */

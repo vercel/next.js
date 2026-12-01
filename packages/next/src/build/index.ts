@@ -225,6 +225,7 @@ import { turbopackBuild } from './turbopack-build'
 import {
   moveOutputsAside,
   PREVIOUS_OUTPUTS_DIR,
+  retainOutput,
 } from './turbopack-build/previous-outputs'
 import { formatWarningsHeader } from './print-build-errors'
 import { inlineStaticEnv } from '../lib/inline-static-env'
@@ -3587,7 +3588,15 @@ export default async function build(
               continue
             }
             const serverBundle = getPagePath(page, distDir, undefined, false)
-            await fs.unlink(serverBundle)
+            if (
+              bundler === Bundler.Turbopack &&
+              config.experimental.turbopackFileSystemCacheForBuild
+            ) {
+              // Kept for the next build, which can reuse it instead of computing it again.
+              await retainOutput(distDir, serverBundle)
+            } else {
+              await fs.unlink(serverBundle)
+            }
           }
 
           sortedStaticPaths.forEach(([originalAppPath, prerenderedRoutes]) => {
