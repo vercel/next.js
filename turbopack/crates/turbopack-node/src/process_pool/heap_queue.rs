@@ -1,19 +1,12 @@
-use std::{cmp::Ordering, collections::BinaryHeap, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::BinaryHeap, pin::pin, sync::Arc};
 
 use anyhow::{Result, bail};
 use parking_lot::Mutex;
-use tokio::{
-    sync::{Notify, Semaphore},
-    time::Instant,
-};
+use tokio::{sync::Notify, time::Instant};
 
 use crate::idle_timeout::{
     ExpiredIdle, Idle, IdleQueue, NodePoolOptions, SplitIdle, split_expired,
 };
-
-/// How long to wait before checking for expired items again when an expired item couldn't be
-/// removed because `pop` is about to take an item.
-const RECHECK_DELAY: Duration = Duration::from_millis(10);
 
 // Queued items are ordered by the item only, not by the time they became idle.
 impl<T: Ord> Ord for Idle<T> {
@@ -43,9 +36,8 @@ impl<T: Ord> Eq for Idle<T> {}
 pub(super) struct HeapQueue<T> {
     /// `None` once the queue is closed.
     heap: Mutex<Option<BinaryHeap<Idle<T>>>>,
-    /// One permit per queued item. Closed together with the queue.
-    semaphore: Semaphore,
-    /// See [`IdleQueue::idle_changed`].
+    /// Notified when an item is pushed and when the queue is closed. Both [`Self::pop`] and the
+    /// idle reaper (see [`IdleQueue::idle_changed`]) wait on it.
     idle_changed: Arc<Notify>,
 }
 
@@ -53,7 +45,6 @@ impl<T: Ord> HeapQueue<T> {
     pub(super) fn new() -> Self {
         Self {
             heap: Mutex::new(Some(BinaryHeap::new())),
-            semaphore: Semaphore::new(0),
             idle_changed: Arc::new(Notify::new()),
         }
     }
@@ -66,36 +57,36 @@ impl<T: Ord> HeapQueue<T> {
                 return;
             };
             heap.push(Idle::now(item));
-            // Add the permit while holding the lock, so that `close` can't run in between and
-            // leave a permit without an item behind.
-            self.semaphore.add_permits(1);
         }
         self.idle_changed.notify_waiters();
     }
 
     /// Waits for an item and takes it out of the queue. Fails once the queue is closed.
+    ///
+    /// Every waiting `pop` is woken when an item is pushed. One of them takes it, and the others
+    /// wait again.
     pub(super) async fn pop(&self) -> Result<T> {
-        let Ok(permit) = self.semaphore.acquire().await else {
-            bail!("the idle queue was closed");
-        };
-        permit.forget();
-        let mut heap = self.heap.lock();
-        // Every permit belongs to a queued item, so the heap only lacks the item if it was closed
-        // after the permit was acquired.
-        let Some(Idle { item, .. }) = heap.as_mut().and_then(|heap| heap.pop()) else {
-            bail!("the idle queue was closed");
-        };
-        Ok(item)
+        loop {
+            let mut notified = pin!(self.idle_changed.notified());
+            // Register before checking the heap, so that a push between the check and the await
+            // isn't missed.
+            notified.as_mut().enable();
+            match self.heap.lock().as_mut() {
+                None => bail!("the idle queue was closed"),
+                Some(heap) => {
+                    if let Some(Idle { item, .. }) = heap.pop() {
+                        return Ok(item);
+                    }
+                }
+            }
+            notified.await;
+        }
     }
 
     /// Closes the queue: drops every queued item and makes [`Self::push`] drop the items it is
     /// given from now on.
     pub(super) fn close(&self) {
-        let items = {
-            let mut heap = self.heap.lock();
-            self.semaphore.close();
-            heap.take()
-        };
+        let items = self.heap.lock().take();
         self.idle_changed.notify_waiters();
         // Drop the items outside of the lock.
         drop(items);
@@ -109,23 +100,13 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
         let mut heap = self.heap.lock();
         let heap = heap.as_mut()?;
+        // `pop` takes items under the same lock, so every item in the heap is free to expire.
         let SplitIdle {
-            mut expired,
+            expired,
             kept,
             next_expiry,
         } = split_expired(std::mem::take(heap).into_sorted_vec(), options, now);
-        // An item can only be removed together with its permit. A permit that `pop` already
-        // acquired belongs to the greatest item, which `pop` takes once it gets the lock, so keep
-        // the greatest expired items if not every permit is available.
-        let removable = self.semaphore.forget_permits(expired.len());
-        let still_needed = expired.split_off(removable);
-        let next_expiry = if still_needed.is_empty() {
-            next_expiry
-        } else {
-            // Check again once `pop` took its item.
-            Some(now + RECHECK_DELAY)
-        };
-        heap.extend(kept.into_iter().chain(still_needed));
+        heap.extend(kept);
         Some(ExpiredIdle {
             expired: expired.into_iter().map(|idle| idle.item).collect(),
             next_expiry,
@@ -134,5 +115,60 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
 
     fn idle_changed(&self) -> &Arc<Notify> {
         &self.idle_changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use tokio::{task::JoinSet, time::timeout};
+
+    use super::HeapQueue;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[tokio::test]
+    async fn pop_hands_out_the_greatest_item_first() {
+        let queue = HeapQueue::new();
+        queue.push(1);
+        queue.push(3);
+        queue.push(2);
+        assert_eq!(queue.pop().await.unwrap(), 3);
+        assert_eq!(queue.pop().await.unwrap(), 2);
+        assert_eq!(queue.pop().await.unwrap(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_waiting_pop_gets_a_pushed_item() {
+        const COUNT: usize = 64;
+        let queue = Arc::new(HeapQueue::new());
+        let mut pops = JoinSet::new();
+        for _ in 0..COUNT {
+            let queue = queue.clone();
+            pops.spawn(async move { queue.pop().await.unwrap() });
+        }
+        for item in 0..COUNT {
+            queue.push(item);
+            tokio::task::yield_now().await;
+        }
+        let mut items = timeout(WAIT, pops.join_all()).await.unwrap();
+        items.sort();
+        assert_eq!(items, (0..COUNT).collect::<Vec<_>>());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_fails_waiting_pops() {
+        let queue = Arc::new(HeapQueue::<u32>::new());
+        let pop = tokio::spawn({
+            let queue = queue.clone();
+            async move { queue.pop().await }
+        });
+        tokio::task::yield_now().await;
+        queue.close();
+        assert!(timeout(WAIT, pop).await.unwrap().unwrap().is_err());
+        // Items pushed after closing are dropped instead of being queued.
+        queue.push(1);
+        assert!(queue.pop().await.is_err());
     }
 }
