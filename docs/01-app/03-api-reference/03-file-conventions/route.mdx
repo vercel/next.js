@@ -677,7 +677,7 @@ Route Handlers and pages are bundled as separate server entries. With Turbopack,
 - Classes have different identities, so `instanceof` checks and lookups keyed by a class (for example, ORM entity metadata) fail when an object created by one copy reaches the other.
 - Module-level singletons, such as an `AsyncLocalStorage` instance or a client cached in a module variable, are not shared.
 
-To share state across Route Handlers and pages, store it on `globalThis`. Store everything that the shared state references there as well, such as classes or storage instances:
+To share an object between Route Handlers and pages running in the same Node.js server process, store it on `globalThis`. Store everything that the shared object references there as well, such as classes or storage instances. For example, sharing one `AsyncLocalStorage` instance lets code from either copy read the store set by `requestStore.run()`. Each request still gets its own store value:
 
 ```ts filename="lib/store.ts" switcher
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -700,7 +700,9 @@ export const requestStore = (globalThis.requestStore ??=
 Alternatively:
 
 - Recognize objects by a property or a `Symbol.for()` brand instead of `instanceof`.
-- List a third-party package in [`serverExternalPackages`](/docs/app/api-reference/config/next-config-js/serverExternalPackages) so that it is loaded with Node.js `require` and evaluated once.
+- List a third-party package in [`serverExternalPackages`](/docs/app/api-reference/config/next-config-js/serverExternalPackages) so that Node.js loads it from `node_modules` and shares it through its module cache within a process.
+
+> **Good to know**: `globalThis` and the Node.js module cache are per process. Separate server instances, workers, or serverless functions don't share them. Use an external store, such as a database or cache, for state that must be shared across them.
 
 ### Segment Config Options
 
