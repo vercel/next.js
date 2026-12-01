@@ -17,6 +17,7 @@ import { deepFreeze } from '../shared/lib/deep-freeze'
 import type { FallbackRouteParam } from '../build/static-paths/types'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
 import type { CacheLife } from './use-cache/cache-life'
+import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../shared/lib/image-optimizer-constants'
 
 /**
  * The `cacheLife` profiles after config normalization. `config.ts` always
@@ -37,6 +38,15 @@ export interface ResolvedCacheLifeProfiles {
 export type PrefetchInliningConfig =
   | false
   | { maxSize: number; maxBundleSize: number }
+
+/**
+ * Resolved form of the `imgOptSafeMode` config after
+ * normalization in config.ts. Booleans and partial objects are converted to
+ * this shape.
+ */
+export interface ImgOptSafeModeConfig {
+  nextImage: boolean
+}
 
 export type NextConfigComplete = Required<
   Omit<
@@ -82,9 +92,12 @@ export type NextConfigComplete = Required<
       instantInsights: { validationLevel: ValidationLevel }
       // Normalized by finalized config with a default and the expected type
       turbopackMemoryEvictionMode: MemoryEvictionMode
-      // Normalized by config.ts: `false`/unset becomes `undefined` (GC off),
-      // `true` becomes `{}` (GC on with default timings)
+      // Normalized by config.ts: `false` becomes `undefined` (GC off),
+      // `true`/unset becomes `{}` (GC on with default timings)
       turbopackGcOptions: TurbopackGcOptions | undefined
+      // Normalized by config.ts: booleans and partial objects become resolved
+      // objects
+      imgOptSafeMode: ImgOptSafeModeConfig
     }
     // The root directory of the distDir. In development mode, this is the parent directory of `distDir`
     // since development builds use `{distDir}/dev`. This is used to ensure that the bundler doesn't
@@ -511,13 +524,17 @@ export interface DeprecatedConfig {
 }
 
 export interface ExperimentalConfig {
-  /** Native Go App Router handlers. Turbopack and self-hosted next start only. */
+  /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
-  /** Nudge coding agents about security upgrades, stable releases, or Future Defaults. */
+  /**
+   * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
+   * `next dev` manages upgrade instructions in AGENTS.md using this policy.
+   */
   agentUpgrade?: 'security' | 'latest' | 'experimental-future' | false
   /**
    * Adds managed instructions to AGENTS.md that let AI coding agents prepare
-   * anonymized Next.js feedback for user review.
+   * anonymized Next.js feedback for user review. Written by `next dev` when
+   * enabled. Requires telemetry and does not run in CI.
    */
   agentFeedback?: boolean
   /**
@@ -635,8 +652,8 @@ export interface ExperimentalConfig {
   externalMiddlewareRewritesResolve?: boolean
   externalProxyRewritesResolve?: boolean
   /**
-   * Exposes the Instant Navigation Testing API in production builds. This
-   * API is always available in development mode.
+   * Exposes the Instant Navigation Testing API in production builds. This API
+   * requires Cache Components. It is enabled by default in development.
    *
    * The testing API allows e2e tests to control navigation timing, enabling
    * deterministic assertions on prefetched/cached UI before dynamic data
@@ -655,12 +672,56 @@ export interface ExperimentalConfig {
   extensionAlias?: Record<string, any>
   allowedRevalidateHeaderKeys?: string[]
   fetchCacheKeyPrefix?: string
+  /**
+   * With `sharp`, this is the number of libvips threads used to process each
+   * image. The number of images processed in parallel is bounded by
+   * `UV_THREADPOOL_SIZE`. With `imgOptSafeMode`, this is the size of the
+   * worker process pool, which is the maximum number of images optimized in
+   * parallel.
+   *
+   * `null` selects a default. With `sharp`, this is a fraction of the
+   * available CPUs, depending on `NODE_ENV`. With
+   * `imgOptSafeMode`, this is the number of available CPUs.
+   */
   imgOptConcurrency?: number | null
   imgOptOperationCache?: boolean | null
   imgOptTimeoutInSeconds?: number
   imgOptMaxInputPixels?: number
   imgOptSequentialRead?: boolean | null
   imgOptMozjpeg?: boolean
+  /**
+   * Uses `@next/safe-image-optimization` instead of `sharp`. This utilizes
+   * memory-safe image decoders written in Rust combined with OS-level
+   * sandboxing on Linux. It does not support some uncommon image formats, and
+   * it may sacrifice some performance.
+   *
+   * This will have no effect in production if your hosting platform (e.g.
+   * Vercel) provides image optimization as a service by overriding the
+   * `_next/image` route.
+   *
+   * This also has no effect if a custom loader is configured with
+   * `images.loader: 'custom'` and [`images.loaderFile`], as the built-in image
+   * optimizer is not used.
+   *
+   * `true` enables it everywhere. An object enables it individually per
+   * feature. Currently the only feature is `next/image` (`nextImage`). Omitted
+   * keys default to `false`.
+   *
+   * Compared to `sharp`, for `next/image`:
+   * - Output formats: Only WebP, PNG, JPEG, and GIF output are supported.
+   *   Unsupported values in `images.formats` (i.e. AVIF) generate a warning and
+   *   are ignored.
+   * - `imgOptSequentialRead` and `imgOptOperationCache` are ignored.
+   *
+   * [`images.loaderFile`]: https://nextjs.org/docs/app/api-reference/components/image#loaderfile
+   *
+   * @default false
+   */
+  imgOptSafeMode?:
+    | boolean
+    | {
+        nextImage?: boolean
+      }
   optimisticClientCache?: boolean
   /**
    * @deprecated use config.expireTime instead
@@ -844,9 +905,8 @@ export interface ExperimentalConfig {
    * Enables Turbopack's garbage collector, which deletes unreachable
    * tasks from the persistent cache and from memory.
    *
-   *
-   * - `false` (default): never collect.
-   * - `true`: collect
+   * - `false`: never collect.
+   * - `true` (default): collect
    * - An object: collect, overriding individual timings.
    *   - `minProgressMs`: how long a GC pass runs before it will honour an
    *     interrupt. Defaults to 100ms.
@@ -905,7 +965,10 @@ export interface ExperimentalConfig {
   /**
    * Minify each module separately instead of each finished chunk, so minification runs in
    * parallel and is cached per module. The trade-off is slightly worse compression.
-   * Defaults to false. Only applies to production builds.
+   * Chunking then sizes modules by their minified code, see `turbopackChunking`; when disabled,
+   * the default chunking sizes are multiplied by 2.5 to account for unminified code.
+   * Defaults to true starting in Next.js 16.5; set it to false to opt out. Only applies to
+   * production builds.
    */
   turbopackMinifyBeforeChunking?: boolean
 
@@ -919,6 +982,11 @@ export interface ExperimentalConfig {
   /**
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
    * making chunk merging decisions and the raw size thresholds it uses.
+   *
+   * Sizes are measured on minified code by default (`turbopackMinifyBeforeChunking`). When it
+   * doesn't apply (disabled, or minification is off), sizes are measured on unminified code and
+   * the default sizes and request cost below are multiplied by 2.5; values set here are used
+   * as-is.
    */
   turbopackChunking?: {
     /**
@@ -954,15 +1022,15 @@ export interface ExperimentalConfig {
      */
     priorityBoost?: number
     /**
-     * Estimated cost of an additional request, in bytes (uncompressed
-     * and unminfified bytes of code, default is 200 KB), used by the chunker to
-     * trade off request count against preventing double-fetching. Uncompressed and unminfified code
-     * is approximately 5x the size of compressed and minified code.
+     * Estimated cost of an additional request, in bytes (uncompressed code, minified by default;
+     * default is 80 KB, or 200 KB when sizes are measured unminified), used by the chunker to
+     * trade off request count against preventing double-fetching.
      */
     requestCost?: number
     /**
      * Avoid creating more than one client-side chunk smaller than this size, in bytes. Smaller
-     * chunks are merged into bigger ones to avoid that. Defaults to `50000` (50 KB).
+     * chunks are merged into bigger ones to avoid that. Defaults to `20000` (20 KB), or `50000`
+     * when sizes are measured unminified.
      */
     minChunkSize?: number
     /**
@@ -972,10 +1040,30 @@ export interface ExperimentalConfig {
     maxChunkCountPerGroup?: number
     /**
      * Never merge client-side chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `200000`
-     * (200 KB).
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `80000`
+     * (80 KB), or `200000` when sizes are measured unminified.
      */
     maxMergeChunkSize?: number
+    /**
+     * Best-effort maximum estimated size of a client JavaScript chunk, in uncompressed bytes
+     * (minified by default, see `turbopackMinifyBeforeChunking`). Chunks are never merged into bigger
+     * chunks, and chunks that are bigger on their own are split deterministically (by module
+     * identifier) into smaller chunks. This can create chunks smaller than `minChunkSize` or
+     * exceed `maxChunkCountPerGroup`. Must be at
+     * least 3 times `minChunkSize`, and not smaller than `maxMergeChunkSize`; otherwise the values
+     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `400000` (400 KB),
+     * or `1000000` (1 MB) when sizes are measured unminified. Explicit values are not scaled.
+     */
+    maxChunkSize?: number
+    /**
+     * Like `maxChunkSize`, but for server (Node.js and edge) JavaScript chunks. For Node.js,
+     * must be at least 3 times `minServerChunkSize`, and not smaller than `maxMergeServerChunkSize`;
+     * otherwise the values are adjusted with a warning. Edge uses a minimum of 8 KB (20 KB when
+     * sizes are measured unminified) and the effective maximum as its merge limit.
+     * Set to `0` to disable the maximum size limit. Defaults to `4000000` (4 MB), or `10000000`
+     * (10 MB) when sizes are measured unminified. Explicit values are not scaled.
+     */
+    maxServerChunkSize?: number
     /**
      * Emit each merged production chunk's constituent component chunks alongside it, so the
      * browser runtime can load only the ones it doesn't already have. Defaults to `false`.
@@ -984,19 +1072,22 @@ export interface ExperimentalConfig {
     /**
      * Minimum size, in bytes, for a component chunk to be emitted on its own when
      * `generateComponentChunks` is enabled. Component chunks smaller than this are folded into a
-     * single remainder chunk. Defaults to `20000` (20 KB).
+     * single remainder chunk. Defaults to `8000` (8 KB), or `20000` when sizes are measured
+     * unminified.
      */
     minComponentChunkSize?: number
     /**
      * Avoid creating more than one Node.js server chunk smaller than this size, in bytes.
-     * Smaller chunks are merged into bigger ones to avoid that. Defaults to `4000` (4 KB). Doesn't
-     * apply to Edge runtime chunks.
+     * Smaller chunks are merged into bigger ones to avoid that, unless `maxServerChunkSize` takes
+     * precedence. Defaults to `1600` (1.6 KB), or `4000` when sizes are measured unminified.
+     * Doesn't apply to Edge runtime chunks.
      */
     minServerChunkSize?: number
     /**
      * Never merge Node.js server chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `100000`
-     * (100 KB). Doesn't apply to Edge runtime chunks.
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `40000`
+     * (40 KB), or `100000` when sizes are measured unminified. Doesn't apply to Edge runtime
+     * chunks.
      */
     maxMergeServerChunkSize?: number
   }
@@ -1096,6 +1187,14 @@ export interface ExperimentalConfig {
    * Enable extraction of source maps from input files. Defaults to true.
    */
   turbopackInputSourceMaps?: boolean
+
+  /**
+   * Enable file tracing (NFT) in the Turbopack dev server. File references in
+   * server code and externals are traced and included in the module graph,
+   * but no `.nft.json` files are written. This option does not change
+   * production builds. Defaults to false.
+   */
+  turbopackFileTracingForDev?: boolean
 
   /**
    * Currently in active development. This splits modules into fragments and
@@ -1530,6 +1629,39 @@ export interface ExperimentalConfig {
   serverComponentsHmrCancellation?: boolean
 
   /**
+   * Selects the scheduling mechanism used for sequential tasks in Cache Components.
+   *
+   * Warning: This option is highly experimental, and should be used with caution.
+   * Depending on the runtime, it may lead to non-deterministic and hard-to-debug problems,
+   * such as:
+   *
+   * - content missing from prerenders
+   * - poisoning the ISR cache with uncached data that should be omitted from a prerender
+   *
+   * It is intended for experimention by people maintaining Next.js integrations with
+   * non-Node.js runtimes. Do not change the default setting unless you fully understand the
+   * implications and your runtime's scheduling behavior.
+   *
+   * - `unstable_timer` (default): Sequential tasks will be scheduled using `setTimeout()`.
+   *   Note that this implementation relies on internals of Node.js `Timeout` objects
+   *   to ensure consistent behavior, so it may not be portable.
+   * - `unstable_immediate`: Sequential tasks will be scheduled using `setImmediate()`.
+   *   Assumes that multiple immediates queued synchronously will run without interruption
+   *   by other tasks.
+   * - `unstable_message-port`: Sequential tasks will be scheduled by queueing messages
+   *   on a `MessagePort` and then attaching a listener. Assumes Node.js-like behavior
+   *   of `MessagePort` listeners, where each message is processed in a separate task,
+   *   and queued messages are processed without interruption by other tasks (up to a
+   *   large limit).
+   *
+   * @default 'unstable_timer'
+   */
+  sequentialTaskScheduling?:
+    | 'unstable_timer'
+    | 'unstable_immediate'
+    | 'unstable_message-port'
+
+  /**
    * Render <style> tags inline in the HTML for imported CSS assets.
    * Supports app-router in production mode only.
    */
@@ -1555,8 +1687,8 @@ export interface ExperimentalConfig {
   useCache?: boolean
 
   /**
-   * Enables durable `"use cache"` remote cache entries across deployments. Only implemented for
-   * Turbopack.
+   * Enables durable `"use cache"` remote cache entries across deployments. Enabled by default.
+   * Ignored in development and when using webpack or Rspack.
    */
   durableUseCacheEntries?: boolean
 
@@ -2261,10 +2393,9 @@ export interface NextConfig {
   expireTime?: number
 
   /**
-   * When `next dev` detects an AI coding agent and no managed
-   * agent-rules block is present, Next.js auto-generates `AGENTS.md` at the
-   * project root so the agent reads version-matched docs from
-   * `node_modules/next/dist/docs/` instead of stale training data. Set to
+   * When `next dev` runs, Next.js creates or updates the managed agent-rules
+   * block in `AGENTS.md` at the project root so coding agents read version-matched
+   * docs from `node_modules/next/dist/docs/` instead of stale training data. Set to
    * `false` to disable this behavior.
    *
    * @default true
@@ -2486,10 +2617,11 @@ export const defaultConfig = Object.freeze({
     memoryBasedWorkersCount: false,
     imgOptConcurrency: null,
     imgOptOperationCache: null,
-    imgOptTimeoutInSeconds: 7,
+    imgOptTimeoutInSeconds: DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
     imgOptMaxInputPixels: 268_402_689, // https://sharp.pixelplumbing.com/api-constructor#:~:text=%5Boptions.limitInputPixels%5D
     imgOptSequentialRead: null,
     imgOptMozjpeg: true,
+    imgOptSafeMode: false,
     isrFlushToDisk: true,
     workerThreads: false,
     proxyTimeout: undefined,
@@ -2532,6 +2664,7 @@ export const defaultConfig = Object.freeze({
     staticGenerationRetryCount: undefined,
     serverComponentsHmrCache: true,
     serverComponentsHmrCancellation: false,
+    sequentialTaskScheduling: 'unstable_timer',
     staticGenerationMaxConcurrency: 8,
     staticGenerationMinPagesPerWorker: 25,
     transitionIndicator: false,
@@ -2540,6 +2673,7 @@ export const defaultConfig = Object.freeze({
     prepareNavigation: false,
     inlineCss: false,
     useCache: undefined,
+    durableUseCacheEntries: true,
     useCacheStaticRootParamTracking: false,
     slowModuleDetection: undefined,
     globalNotFound: false,
@@ -2667,6 +2801,7 @@ export interface NextConfigRuntime {
     | 'largePageDataBytes'
     | 'serverComponentsHmrCache'
     | 'serverComponentsHmrCancellation'
+    | 'sequentialTaskScheduling'
     | 'caseSensitiveRoutes'
     | 'validateRSCRequestHeaders'
     | 'sri'
@@ -2680,6 +2815,7 @@ export interface NextConfigRuntime {
     | 'imgOptSequentialRead'
     | 'imgOptTimeoutInSeconds'
     | 'imgOptMozjpeg'
+    | 'imgOptSafeMode'
     | 'proxyClientMaxBodySize'
     | 'proxyTimeout'
     | 'testProxy'
@@ -2740,6 +2876,7 @@ export function getNextConfigRuntime(
     largePageDataBytes: ex.largePageDataBytes,
     serverComponentsHmrCache: ex.serverComponentsHmrCache,
     serverComponentsHmrCancellation: ex.serverComponentsHmrCancellation,
+    sequentialTaskScheduling: ex.sequentialTaskScheduling,
     caseSensitiveRoutes: ex.caseSensitiveRoutes,
     validateRSCRequestHeaders: ex.validateRSCRequestHeaders,
     sri: ex.sri,
@@ -2754,6 +2891,7 @@ export function getNextConfigRuntime(
     imgOptSequentialRead: ex.imgOptSequentialRead,
     imgOptTimeoutInSeconds: ex.imgOptTimeoutInSeconds,
     imgOptMozjpeg: ex.imgOptMozjpeg,
+    imgOptSafeMode: ex.imgOptSafeMode,
     proxyClientMaxBodySize: ex.proxyClientMaxBodySize,
     proxyTimeout: ex.proxyTimeout,
     testProxy: ex.testProxy,

@@ -1,5 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import path from 'path'
+import { gate } from 'next-test-utils'
 const { version: nextVersion } = require('next/package.json')
 
 const cacheComponentsEnabled = process.env.__NEXT_CACHE_COMPONENTS === 'true'
@@ -338,9 +339,9 @@ describe('build-output-prerender', () => {
            This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
-             - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+             - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
              - [cache] Prerender and cache the value with \`"use cache"\`
-             - [client] Render the value on the client with \`"use client"\`
+             - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
            Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                at Page (app/server/page.tsx:13:27)
@@ -386,9 +387,9 @@ describe('build-output-prerender', () => {
            This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
-             - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+             - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
              - [cache] Prerender and cache the value with \`"use cache"\`
-             - [client] Render the value on the client with \`"use client"\`
+             - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
            Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                at Page (webpack:///app/server/page.tsx:13:27)
@@ -419,6 +420,14 @@ describe('build-output-prerender', () => {
       })
 
       beforeAll(() => next.build())
+
+      it('emits the full segment only with Cache Components', async () => {
+        expect(
+          await next.hasFile(
+            '.next/server/app/index.segments/_full.segment.rsc'
+          )
+        ).toBe(await gate((c) => c.cacheComponents))
+      })
 
       it('prints no experimental flags (unless enabled via env variable)', async () => {
         if (cacheComponentsEnabled) {
@@ -646,14 +655,13 @@ function getPrerenderOutput(cliOutput: string): string {
       continue
     }
 
-    if (line.includes('Next.js build worker exited')) {
-      break
-    }
-
     if (foundPrerenderingLine && !line.includes('Generating static pages')) {
       lines.push(
         line.replace(/at \w+ \(.next[^)]+\)/, 'at x (<next-dist-dir>)')
       )
+      if (line.includes('exiting the build')) {
+        break
+      }
     }
   }
 
