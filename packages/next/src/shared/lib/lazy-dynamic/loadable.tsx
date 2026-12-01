@@ -1,4 +1,4 @@
-import { Suspense, Fragment, lazy, useState } from 'react'
+import { Suspense, Fragment, lazy } from 'react'
 import { BailoutToCSRForNextDynamic } from './dynamic-bailout-to-csr'
 import type { ComponentModule } from './types'
 import { PreloadChunks } from './preload-chunks'
@@ -44,10 +44,6 @@ function Loadable(options: LoadableOptions) {
   // A single load is shared by `preload()` and `React.lazy`, so the loader
   // runs at most once.
   let loadPromise: Promise<{ default: React.ComponentType<any> }> | undefined
-  // Set once the module has loaded, so instances mounted afterwards can render
-  // it directly. `React.lazy` always suspends on its first render, even when
-  // the module has already loaded, which would flash the loading fallback.
-  let loadedComponent: React.ComponentType<any> | undefined
   function load() {
     if (!loadPromise) {
       let loaderPromise: ReturnType<typeof opts.loader>
@@ -57,20 +53,7 @@ function Loadable(options: LoadableOptions) {
         // Share a synchronous throw as a rejection, like an async failure.
         loaderPromise = Promise.reject(err)
       }
-      loadPromise = loaderPromise.then((mod) => {
-        const converted = convertModule(mod)
-        const component: unknown = converted.default
-        // Only render functions and objects (e.g. `forwardRef`, `memo`, client
-        // references) directly. Anything else, such as `undefined`, keeps going
-        // through `React.lazy`, which reports it as an invalid element type.
-        if (
-          typeof component === 'function' ||
-          (typeof component === 'object' && component !== null)
-        ) {
-          loadedComponent = converted.default
-        }
-        return converted
-      })
+      loadPromise = loaderPromise.then(convertModule)
     }
     return loadPromise
   }
@@ -78,32 +61,7 @@ function Loadable(options: LoadableOptions) {
   const Lazy = lazy(load)
   const Loading = opts.loading
 
-  function useResolvedComponent(): React.ComponentType<any> {
-    if (typeof window === 'undefined') {
-      // Hooks are unavailable in Server Components, and a server render
-      // happens only once, so no state is needed to keep the type stable.
-      return loadedComponent ?? Lazy
-    }
-    // Pick the component when the instance mounts and keep it, so a mounted
-    // instance never switches from `Lazy` to the loaded component, which
-    // would remount it and lose its state. The pick is tied to this `Lazy`:
-    // Fast Refresh keeps state across a re-created `dynamic()` component, and
-    // the new component must use its own loader.
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- `typeof window` never changes in a given environment, so the hook order is stable.
-    const [pinned, setPinned] = useState(() => ({
-      lazy: Lazy,
-      component: loadedComponent ?? Lazy,
-    }))
-    if (pinned.lazy !== Lazy) {
-      const repinned = { lazy: Lazy, component: loadedComponent ?? Lazy }
-      setPinned(repinned)
-      return repinned.component
-    }
-    return pinned.component
-  }
-
   function LoadableComponent(props: any) {
-    const Component = useResolvedComponent()
     const fallbackElement = Loading ? (
       <Loading isLoading={true} pastDelay={true} error={null} />
     ) : null
@@ -118,11 +76,11 @@ function Loadable(options: LoadableOptions) {
         {typeof window === 'undefined' ? (
           <PreloadChunks moduleIds={opts.modules} />
         ) : null}
-        <Component {...props} />
+        <Lazy {...props} />
       </>
     ) : (
       <BailoutToCSRForNextDynamic>
-        <Component {...props} />
+        <Lazy {...props} />
       </BailoutToCSRForNextDynamic>
     )
 
