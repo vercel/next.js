@@ -236,10 +236,6 @@ export function NextLogo({
             white-space: nowrap;
           }
 
-          [data-next-badge] [data-draggable='true'] {
-            cursor: grab;
-          }
-
           .devtools-indicator-tooltip {
             width: max-content;
             max-width: min(320px, calc(100vw - 32px));
@@ -263,12 +259,16 @@ export function NextLogo({
             backdrop-filter: blur(48px);
             border-radius: var(--rounded-full);
             user-select: none;
-            cursor: pointer;
             overflow: hidden;
             will-change: width;
             /* No scale bump on new diagnostics: the count rolling in is the
                signal, and the badge keeps a steady size. */
             transition: width var(--duration-long) var(--timing);
+
+            &[data-draggable],
+            &[data-draggable] button {
+              cursor: grab;
+            }
 
             &:has([data-next-mark]:focus-visible) {
               outline: var(--focus-ring);
@@ -377,12 +377,6 @@ export function NextLogo({
               outline: 2px solid #fff;
               outline-offset: -2px;
             }
-          }
-
-          /* Status and cache text aren't buttons. */
-          [data-cache-label],
-          [data-indicator-status] {
-            cursor: default;
           }
 
           /* Cache state after a load: plain text, not a button. */
@@ -547,6 +541,7 @@ export function NextLogo({
       </span>
       <div
         data-next-badge
+        data-draggable={canDrag || undefined}
         data-error={hasError && !insightsOnly}
         data-insights-only={insightsOnly}
         data-error-expanded={isExpanded}
@@ -586,7 +581,6 @@ export function NextLogo({
                   : `${isMenuOpen ? 'Close' : 'Open'} Next.js Dev Tools`
               }
               aria-describedby={canDrag ? moveDescriptionId : undefined}
-              data-draggable={canDrag}
               data-nextjs-dev-tools-button
               {...buttonProps}
             >
