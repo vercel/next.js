@@ -103,6 +103,9 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
       !!process.env.NEXT_TURBOPACK_WRITE_ROUTES_HASHES_MANIFEST,
     currentNodeJsVersion,
     isPersistentCachingEnabled: persistentCaching,
+    // `next build` holds the dist dir's lock, so nothing else writes there until it's done.
+    trackBuildWrites: true,
+    previousOutputsDir: NextBuildContext.turbopackPreviousOutputsDir,
     deferredEntries: config.experimental.deferredEntries,
     nextVersion: process.env.__NEXT_VERSION as string,
   }
@@ -181,11 +184,6 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
 
     let appDirOnly = NextBuildContext.appDirOnly!
 
-    // `next build` holds the dist dir's lock, so nothing else writes there until it's done.
-    await project.buildWrites(
-      'begin',
-      NextBuildContext.turbopackPreviousOutputsDir
-    )
     const entrypoints = await project.writeAllEntrypointsToDisk(appDirOnly)
     // Removes outputs written early but not published before anything below reads (or probes
     // for) outputs.

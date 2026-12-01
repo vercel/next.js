@@ -459,6 +459,16 @@ export interface NapiProjectOptions {
   serverHmr?: boolean
   /** Retains shallow source maps for `analyze` without changing the emitted source map variant. */
   ensureShallowSourceMaps?: boolean
+  /**
+   * Tracks the dist dir's outputs from the start, see [`project_build_writes`]. Only for
+   * `next build`, which owns the dist dir exclusively (it holds its lock) until `finish`.
+   */
+  trackBuildWrites?: boolean
+  /**
+   * Where the previous build's outputs were moved to, relative to the dist dir, with
+   * `track_build_writes`.
+   */
+  previousOutputsDir?: RcStr
 }
 
 /** Keep in sync with [`next_core::next_config::Rewrite`] */

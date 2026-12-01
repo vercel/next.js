@@ -10084,6 +10084,7 @@ dependencies = [
  "turbopack-core",
  "turbopack-ecmascript",
  "turbopack-resolve",
+ "turbopack-static",
 ]
 
 [[package]]

@@ -235,6 +235,13 @@ pub struct NapiProjectOptions {
     pub server_hmr: Option<bool>,
     /// Retains shallow source maps for `analyze` without changing the emitted source map variant.
     pub ensure_shallow_source_maps: Option<bool>,
+
+    /// Tracks the dist dir's outputs from the start, see [`project_build_writes`]. Only for
+    /// `next build`, which owns the dist dir exclusively (it holds its lock) until `finish`.
+    pub track_build_writes: Option<bool>,
+    /// Where the previous build's outputs were moved to, relative to the dist dir, with
+    /// `track_build_writes`.
+    pub previous_outputs_dir: Option<RcStr>,
 }
 
 /// The subset of [`NapiProjectOptions`] that may change without restarting the process. Used by
@@ -327,6 +334,9 @@ impl NapiProjectOptions {
             next_version,
             server_hmr,
             ensure_shallow_source_maps,
+            // Used when creating the project.
+            track_build_writes: _,
+            previous_outputs_dir: _,
         } = val;
         ProjectOptions {
             root_path,
@@ -650,6 +660,8 @@ pub fn project_new<'env>(
                 });
             }
 
+            let track_build_writes = options.track_build_writes.unwrap_or(false) && !options.dev;
+            let previous_outputs_dir = options.previous_outputs_dir.clone();
             let options = options.into_project_options();
             let is_dev = options.dev;
             let root_path = options.root_path.clone();
@@ -662,6 +674,15 @@ pub fn project_new<'env>(
                         ProjectContainer::initialize(container_op, options).await?;
                     let container = container_op.resolve().strongly_consistent().await?;
                     container.await?.register_shutdown_hooks(&shutdown_hooks);
+                    if track_build_writes {
+                        let output_fs = project_output_fs_operation(container)
+                            .read_strongly_consistent()
+                            .await?;
+                        let node_root = project_node_root_operation(container)
+                            .read_strongly_consistent()
+                            .await?;
+                        output_fs.begin_build_writes(&node_root, previous_outputs_dir.as_ref());
+                    }
                     // Write the files of the dist dir that don't belong to any entrypoint before
                     // anything is executed from the dist dir.
                     read_strongly_consistent_and_apply_effects(

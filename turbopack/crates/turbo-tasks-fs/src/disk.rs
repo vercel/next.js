@@ -503,6 +503,9 @@ struct BuildWritesState {
     /// A publication succeeded without checking that its plan was current, so `desired` may not
     /// be what the build settled on.
     unchecked: bool,
+    /// Contents whose previous output didn't have them, so that they're computed instead of
+    /// trying it again. The previous output stays for writes of other content of the same path.
+    previous_misses: FxHashSet<(PathBuf, u128)>,
 }
 
 /// A file [`BuildWrites`] journaled.
@@ -571,10 +574,16 @@ impl BuildWrites {
         )
     }
 
-    /// Whether the previous build left something at `path` that may be reused.
-    fn has_previous(&self, path: &Path) -> bool {
-        self.previous(path)
-            .is_some_and(|previous| std::fs::symlink_metadata(previous).is_ok())
+    /// Whether the previous build left something at `path` that may be reused for `content_hash`.
+    fn has_previous(&self, path: &Path, content_hash: u128) -> bool {
+        !self
+            .state
+            .lock()
+            .previous_misses
+            .contains(&(path.to_path_buf(), content_hash))
+            && self
+                .previous(path)
+                .is_some_and(|previous| std::fs::symlink_metadata(previous).is_ok())
     }
 
     fn journal(&self, path: &Path, installed: Installed) {
@@ -641,8 +650,8 @@ pub mod build_write_test_hooks {
 
 /// Moves the previous build's output at the same place as `full_path` into place if it has
 /// `content_hash`, see [`BuildWrites::previous`]. The caller must hold the path's claim. `false` if
-/// there's no usable previous output: it's computed again then. A previous output with other
-/// content is removed, so that it's not tried again.
+/// there's no usable previous output: it's computed again then, and not tried again for this
+/// content.
 async fn reuse_previous(
     inner: &DiskFileSystemInner,
     build_writes: &BuildWrites,
@@ -684,11 +693,7 @@ async fn reuse_previous(
             // Hashed rather than trusted by its metadata: it's from another session.
             let verified = match hash_disk_content(&previous)? {
                 Some((hash, fingerprint)) if hash == content_hash => fingerprint,
-                Some(_) => {
-                    let _ = std::fs::remove_file(&previous);
-                    return Ok(None);
-                }
-                None => return Ok(None),
+                _ => return Ok(None),
             };
             let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
             std::fs::create_dir_all(parent)?;
@@ -702,7 +707,14 @@ async fn reuse_previous(
     let verified = match moved {
         Ok(Some(verified)) => verified,
         // Nothing was moved: computed again instead.
-        Ok(None) | Err(_) => return Ok(false),
+        Ok(None) | Err(_) => {
+            build_writes
+                .state
+                .lock()
+                .previous_misses
+                .insert(((**full_path).clone(), content_hash));
+            return Ok(false);
+        }
     };
     // A rename keeps the file's length, mode and modification time, and its identity on Unix: the
     // output must look like the file that was verified. It cross-checks the move; the previous
@@ -2474,7 +2486,7 @@ impl DiskFileSystem {
         if let Some(expected_hash) = expected_hash
             && !*WRITE_VERSION
             && let Some(build_writes) = this.inner.build_writes()
-            && build_writes.has_previous(&full_path)
+            && build_writes.has_previous(&full_path, expected_hash)
             && let Admission::Admitted(early) = build_writes.admit(&full_path)
             && let Some(claim) = storage.claim_sole_writer(key.clone(), writer).await
             && !early.writes.deferred(&full_path)
@@ -2651,9 +2663,9 @@ impl DiskFileSystem {
                 // A deferred write whose output the previous build left takes that instead of
                 // computing its content, see [`BuildWrites::previous`].
                 let reuse_previous = self.content.is_some()
-                    && inner
-                        .build_writes()
-                        .is_some_and(|build_writes| build_writes.has_previous(&self.full_path));
+                    && inner.build_writes().is_some_and(|build_writes| {
+                        build_writes.has_previous(&self.full_path, self.content_hash)
+                    });
                 let content = match self.content {
                     Some(content)
                         if !reuse_previous
