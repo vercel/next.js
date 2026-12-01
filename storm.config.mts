@@ -203,8 +203,8 @@ export default defineConfig({
       prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, VERIFY_CHROMIUM],
     },
     run: { install: RUN_INSTALL, build: RUN_BUILD },
-    // Matches CI's 16-core test runners (2 GiB RAM per vCPU).
-    vcpus: 16,
+    // Use 32-vCPU sandboxes (64 GiB RAM) so incremental core Turbopack Rust rebuilds scale across parallel crate waves.
+    vcpus: 32,
     // Allow horizontal fan-out with `storm exec --sandboxes <N>` and `pnpm test-storm --sandboxes <N>`.
     sandboxes: { max: 32 },
     // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
