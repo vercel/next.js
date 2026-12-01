@@ -1,8 +1,72 @@
 import { request, type IncomingHttpHeaders } from 'http'
-import { join } from 'path'
 import { gunzipSync, inflateSync } from 'zlib'
-import { FileRef, nextTestSetup } from 'e2e-utils'
+import { nextTestSetup } from 'e2e-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
+
+/** Sends a GET and returns the status, headers and decompressed body. */
+function getFrom(
+  port: number,
+  target: string,
+  headers: Record<string, string | string[]> = {}
+): Promise<{
+  status: number
+  headers: IncomingHttpHeaders
+  body: Buffer
+}> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: target,
+        headers,
+        // Resume Node in finally if a request unexpectedly needs it.
+        signal: AbortSignal.timeout(5000),
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('error', reject)
+        res.on('end', () => {
+          try {
+            const raw = Buffer.concat(chunks)
+            const encoding = res.headers['content-encoding']
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body:
+                encoding === 'gzip'
+                  ? gunzipSync(raw)
+                  : encoding === 'deflate'
+                    ? inflateSync(raw)
+                    : raw,
+            })
+          } catch (error) {
+            reject(error)
+          }
+        })
+      }
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+/** What the echo route says it received. */
+async function receivedFrom(
+  port: number,
+  target: string,
+  headers: Record<string, string | string[]> = {}
+): Promise<{
+  parentPid: number
+  requestURI: string
+  params: Record<string, string>
+  header: Record<string, string[]>
+}> {
+  const res = await getFrom(port, target, headers)
+  expect(res.status).toBe(200)
+  return JSON.parse(res.body.toString())
+}
 
 // Only self-hosted next start uses Switchyard. Pausing its Node process
 // after warming the workers proves direct requests do not need Node to run.
@@ -17,68 +81,12 @@ describe('switchyard-go direct path', () => {
   })
   if (skipped) return
 
-  /** Sends a GET and returns the status, headers and decompressed body. */
-  function get(
+  const get = (target: string, headers?: Record<string, string | string[]>) =>
+    getFrom(Number(next.appPort), target, headers)
+  const received = (
     target: string,
-    headers: Record<string, string | string[]> = {}
-  ): Promise<{
-    status: number
-    headers: IncomingHttpHeaders
-    body: Buffer
-  }> {
-    return new Promise((resolve, reject) => {
-      const req = request(
-        {
-          host: '127.0.0.1',
-          port: Number(next.appPort),
-          path: target,
-          headers,
-          // Resume Node in finally if a request unexpectedly needs it.
-          signal: AbortSignal.timeout(5000),
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
-          res.on('error', reject)
-          res.on('end', () => {
-            try {
-              const raw = Buffer.concat(chunks)
-              const encoding = res.headers['content-encoding']
-              resolve({
-                status: res.statusCode ?? 0,
-                headers: res.headers,
-                body:
-                  encoding === 'gzip'
-                    ? gunzipSync(raw)
-                    : encoding === 'deflate'
-                      ? inflateSync(raw)
-                      : raw,
-              })
-            } catch (error) {
-              reject(error)
-            }
-          })
-        }
-      )
-      req.on('error', reject)
-      req.end()
-    })
-  }
-
-  /** What the echo route says it received. */
-  async function received(
-    target: string,
-    headers: Record<string, string | string[]> = {}
-  ): Promise<{
-    parentPid: number
-    requestURI: string
-    params: Record<string, string>
-    header: Record<string, string[]>
-  }> {
-    const res = await get(target, headers)
-    expect(res.status).toBe(200)
-    return JSON.parse(res.body.toString())
-  }
+    headers?: Record<string, string | string[]>
+  ) => receivedFrom(Number(next.appPort), target, headers)
 
   it('starts the worker on the first request', async () => {
     expect(await received('/go/users/first')).toMatchObject({
@@ -148,17 +156,13 @@ describe('switchyard-go direct path', () => {
 // @force-gate switchyardBinary
 describe('switchyard-go direct path with a basePath', () => {
   const { next, skipped } = nextTestSetup({
-    files: {
-      app: new FileRef(join(__dirname, 'app')),
-      internal: new FileRef(join(__dirname, 'internal')),
-      pages: new FileRef(join(__dirname, 'pages')),
-      'go.mod': new FileRef(join(__dirname, 'go.mod')),
+    files: __dirname,
+    overrideFiles: {
       'next.config.ts': `
         import type { NextConfig } from 'next'
         const nextConfig: NextConfig = {
           basePath: '/docs',
           experimental: { goRoutes: true },
-          compress: false,
         }
         export default nextConfig
       `,
@@ -168,17 +172,15 @@ describe('switchyard-go direct path with a basePath', () => {
   })
   if (skipped) return
 
-  async function received(target: string) {
-    // The timeout ends a request that needs the paused Node, so the test's
-    // finally can resume it.
-    const res = await next.fetch(target, { signal: AbortSignal.timeout(5000) })
-    expect(res.status).toBe(200)
-    return res.json()
-  }
+  const get = (target: string) => getFrom(Number(next.appPort), target)
+  const received = (target: string) =>
+    receivedFrom(Number(next.appPort), target)
 
   it('sends requests under the basePath directly while Node is paused', async () => {
+    // Node answers each route's first request, so these show the URL Node
+    // gives the worker.
     for (const target of ['/docs/go/users/warm-up', '/docs/go/echo']) {
-      await received(target)
+      expect((await received(target)).requestURI).toBe(target)
     }
     const { parentPid } = await received('/docs/go/echo')
     process.kill(parentPid, 'SIGSTOP')
@@ -194,6 +196,14 @@ describe('switchyard-go direct path with a basePath', () => {
   })
 
   it('leaves paths outside the basePath to Node', async () => {
-    expect((await next.fetch('/go/echo')).status).toBe(404)
+    expect((await get('/go/echo')).status).toBe(404)
+  })
+
+  it('serves a public file that shadows the dynamic route', async () => {
+    // Node's exact paths are kept without the basePath; Switchyard removes
+    // it before matching, so the file still wins over /go/users/[id].
+    const res = await get('/docs/go/users/from-public.txt')
+    expect(res.status).toBe(200)
+    expect(res.body.toString()).toBe('from public\n')
   })
 })
