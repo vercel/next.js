@@ -5,6 +5,7 @@ package main
 // Shared by the paths that answer for Node.
 
 import (
+	"net"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -76,6 +77,40 @@ func keepHopHeaders(h http.Header) http.Header {
 	}
 	return kept
 }
+
+// clientListener hands Go's server clientConns, so a request's handler can
+// reach the client's connection (clientConnKey).
+type clientListener struct{ net.Listener }
+
+func (l clientListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &clientConn{Conn: conn}, nil
+}
+
+// clientConn is a client's connection.
+type clientConn struct{ net.Conn }
+
+// CloseWrite passes on Go's server's graceful close (closeWriteAndWait),
+// which it skips for a connection without one.
+func (c *clientConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// CloseRead shuts down reading on the connection (finishRequestBody).
+func (c *clientConn) CloseRead() error {
+	if cr, ok := c.Conn.(interface{ CloseRead() error }); ok {
+		return cr.CloseRead()
+	}
+	return nil
+}
+
+type clientConnKey struct{}
 
 // nodeHeaderBytes counts header bytes the way Node's HTTP parser does
 // (TrackHeader in Node's src/node_http_parser.cc): the variable part of the
