@@ -441,6 +441,20 @@ impl FileSystemPath {
         self.fs().write(self.clone(), content)
     }
 
+    /// Like [`Self::write`], reading `content` in the calling task, which must be the task that
+    /// derived both this path and the content (e.g. from one output asset). That binds the content
+    /// to the path: if the content changes, the calling task executes again and writes it to the
+    /// path it derives then. A [`DiskFileSystem`] only writes such a write before it's published.
+    ///
+    /// [`DiskFileSystem`]: crate::DiskFileSystem
+    pub async fn write_bound(&self, content: Vc<FileContent>) -> anyhow::Result<Vc<()>> {
+        let Some(disk) = ResolvedVc::try_downcast_type::<crate::DiskFileSystem>(self.fs) else {
+            return Ok(self.write(content));
+        };
+        let expected_hash = crate::disk::content_hash_of(&*content.await?);
+        Ok(disk.write_declared(self.clone(), content, expected_hash))
+    }
+
     /// Creates a symbolic link on *nix platforms. On Windows, directory links are created as
     /// junction points. Links to files on Windows are attempted to be created as symbolic links.
     ///

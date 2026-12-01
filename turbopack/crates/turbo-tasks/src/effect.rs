@@ -103,6 +103,15 @@ pub trait CapturedEffect: NonLocalValue + Send + Sync + 'static {
         true
     }
 
+    /// Called for every effect of a plan once its publication succeeded, including effects it
+    /// skipped because they were applied already, while holding the claims of all of them. Only
+    /// called for one of the plan's effects with the same key. Not called for plans of attempts
+    /// that were rejected and retried. `checked` is false for a plan published without checking
+    /// that it's still current, after too many obsolete plans.
+    fn published(&self, checked: bool) {
+        let _ = checked;
+    }
+
     /// Perform the side effect
     ///
     /// Implementations typically dispatch into [`EffectStateStorage::run_apply`]. Must not publish
@@ -212,6 +221,12 @@ impl Default for EffectStateStorage {
 impl EffectStateStorage {
     fn claim_for(&self, key: Box<[u8]>) -> Arc<AsyncMutex<()>> {
         self.entry_for(key).claim.clone()
+    }
+
+    /// Takes the claim publication holds while it writes `key`, so that a change to the key's
+    /// target outside of publication can't interleave with a publication of it.
+    pub async fn claim(&self, key: Box<[u8]>) -> OwnedMutexGuard<()> {
+        self.claim_for(key).lock_owned().await
     }
 
     /// Records `writer`, the task whose effects write `key`, as a writer of `key`.
@@ -948,6 +963,15 @@ impl Effects {
         Err(EffectsError::Retry { keys })
     }
 
+    /// See [`CapturedEffect::published`].
+    fn published(&self, checked: bool) {
+        if let Ok(unique) = self.unique_keys.as_ref() {
+            for &idx in unique {
+                self.captured[idx].published(checked);
+            }
+        }
+    }
+
     fn invalidate_producer(&self) {
         if let Some(invalidator) = self.invalidator {
             with_turbo_tasks(|tt| invalidator.invalidate(&**tt));
@@ -1216,6 +1240,10 @@ where
         publication_test_hooks::fire(publication_test_hooks::Point::Applied).await;
         drop(publication);
         if !check_current {
+            // Under every claim of the plan, like a checked commit.
+            let (claims, _) = effects.claim_all_and_check_applied().await;
+            effects.published(false);
+            drop(claims);
             return Ok(value);
         }
         // Commit: with every key of the plan claimed (not only the ones written), check that each
@@ -1230,6 +1258,11 @@ where
             effects.invalidate_producer();
             Currentness::Obsolete
         };
+        if let Currentness::Current(_) = &current {
+            // Still under every claim of the plan, so that the plans of successful publications of
+            // a key are reported in the order they were committed.
+            effects.published(true);
+        }
         drop(claims);
         match current {
             Currentness::Current(value) => return Ok(value),

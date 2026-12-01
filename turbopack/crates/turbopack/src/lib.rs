@@ -1203,12 +1203,18 @@ impl AssetContext for ModuleAssetContext {
 
 #[turbo_tasks::function]
 pub async fn emit_asset(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
-    asset
-        .content()
-        .write(asset.path().owned().await?)
-        .as_side_effect()
-        .await?;
-
+    let path = asset.path().owned().await?;
+    match &*asset.content().await? {
+        // Read in this task, which derived the path, to bind the content to it.
+        AssetContent::File(file) => {
+            path.write_bound(**file).await?.as_side_effect().await?;
+        }
+        AssetContent::Redirect(content) => {
+            path.write_link(content.clone().cell())
+                .as_side_effect()
+                .await?;
+        }
+    }
     Ok(())
 }
 
