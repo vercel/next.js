@@ -1,8 +1,7 @@
 use anyhow::Result;
-use indexmap::map::Entry;
 
 use crate::{
-    self as turbo_tasks, FxIndexMap, OperationValue, OperationVc, ReadRef, ResolvedVc, State,
+    self as turbo_tasks, OperationValue, OperationVc, OrderedAutoMap, ReadRef, ResolvedVc, State,
     TryJoinIterExt, Vc,
 };
 
@@ -106,6 +105,11 @@ async fn wrap(completion: Vc<Completion>) -> Result<Vc<Completion>> {
 /// The contained completions are connected as children of the bag's tasks, so a strongly
 /// consistent read of the bag waits for every dirty contained completion to be recomputed. A
 /// change is therefore detected even when no pusher reads its completion again.
+///
+/// A completion that changed is removed from the bag. Pushers are expected to depend on the
+/// completions they push, so they re-execute after the change and push it again. A completion
+/// whose pusher doesn't run anymore (e.g. because the pusher isn't used anymore) therefore leaves
+/// the bag.
 #[turbo_tasks::value(
     serialization = "skip",
     eq = "manual",
@@ -115,7 +119,7 @@ async fn wrap(completion: Vc<Completion>) -> Result<Vc<Completion>> {
 )]
 pub struct CompletionBag {
     #[turbo_tasks(debug_ignore)]
-    completions: State<FxIndexMap<OperationVc<Completion>, ReadRef<Completion>>>,
+    completions: State<OrderedAutoMap<OperationVc<Completion>, ReadRef<Completion>>>,
     invalidation_count: State<u32>,
 }
 
@@ -123,7 +127,7 @@ impl CompletionBag {
     /// Creates an empty bag. Must be called from within a task.
     pub fn new() -> Self {
         Self {
-            completions: State::new(FxIndexMap::default()),
+            completions: State::new(OrderedAutoMap::default()),
             invalidation_count: State::new(0),
         }
     }
@@ -131,11 +135,14 @@ impl CompletionBag {
     /// Adds `completion` to the bag. This doesn't invalidate the dependents of the bag. Adding a
     /// completion that is already contained is a no-op.
     ///
-    /// This connects and reads `completion`, so the calling task depends on it.
+    /// This connects `completion`, but reads it untracked, so the calling task doesn't depend on
+    /// it. The calling task should depend on `completion` itself (e.g. by awaiting
+    /// `completion.connect()` before pushing), so that it re-executes and pushes it again after
+    /// the completion changed and was removed from the bag.
     pub async fn push(&self, completion: OperationVc<Completion>) -> Result<()> {
         // Record the value the caller observed, so that a change between this push and the next
         // execution of `detect_invalidations` is still detected.
-        let current = completion.connect().await?;
+        let current = completion.connect().untracked().await?;
         if !crate::turbo_tasks().is_tracking_dependencies() {
             // Without dependency tracking nothing is invalidated, so there is nothing to detect.
             // Mutating the state would also try to invalidate the readers, which isn't allowed
@@ -145,14 +152,13 @@ impl CompletionBag {
         if self.completions.get_untracked().contains_key(&completion) {
             return Ok(());
         }
-        self.completions
-            .update_conditionally(|completions| match completions.entry(completion) {
-                Entry::Occupied(_) => false,
-                Entry::Vacant(entry) => {
-                    entry.insert(current);
-                    true
-                }
-            });
+        self.completions.update_conditionally(|completions| {
+            if completions.contains_key(&completion) {
+                return false;
+            }
+            completions.insert(completion, current);
+            true
+        });
         Ok(())
     }
 }
@@ -170,7 +176,7 @@ impl CompletionBag {
     #[turbo_tasks::function]
     pub async fn invalidation_count(self: Vc<Self>) -> Result<Vc<u32>> {
         // Executes the diffing, which updates the counter read below.
-        self.detect_invalidations().await?;
+        self.detect_invalidations().as_side_effect().await?;
         let this = self.await?;
         let count = *this.invalidation_count.get();
         Ok(Vc::cell(count))
@@ -186,9 +192,9 @@ impl CompletionBag {
     /// Reads all contained completions and compares them with the last observed values. This
     /// re-executes whenever a completion is added or a contained completion changes, but its
     /// output never changes. Only an actual change of a contained completion increments the
-    /// counter.
+    /// counter. Changed completions are removed from the bag.
     #[turbo_tasks::function]
-    async fn detect_invalidations(self: Vc<Self>) -> Result<Vc<()>> {
+    async fn detect_invalidations(self: Vc<Self>) -> Result<()> {
         let this = self.await?;
         let completions = this
             .completions
@@ -202,23 +208,28 @@ impl CompletionBag {
             .try_join()
             .await?;
 
-        let updates = completions
+        let changed = completions
             .into_iter()
             .zip(current)
             .filter(|((_, last), current)| !ReadRef::ptr_eq(last, current))
-            .map(|((operation, _), current)| (operation, current))
+            .map(|((operation, last), _)| (operation, last))
             .collect::<Vec<_>>();
-        if updates.is_empty() {
-            return Ok(Vc::cell(()));
+        if changed.is_empty() {
+            return Ok(());
         }
 
-        // INVALIDATION: Only the last observed values are updated here, so dependents of the
-        // completions (including this task) must not be invalidated. Returning `false` stores the
-        // update without notifying them.
+        // INVALIDATION: Removing changed completions must not invalidate this task: it doesn't
+        // need to diff again until a completion is added or changes. Returning `false` stores the
+        // update without notifying the readers of the completions.
         this.completions.update_conditionally(|completions| {
-            for (operation, current) in updates {
-                if let Some(last) = completions.get_mut(&operation) {
-                    *last = current;
+            for (operation, last) in changed {
+                // Only remove the value observed above, in case the completion was concurrently
+                // pushed again with a newer value.
+                if completions
+                    .get(&operation)
+                    .is_some_and(|stored| ReadRef::ptr_eq(stored, &last))
+                {
+                    completions.remove(&operation);
                 }
             }
             false
@@ -227,7 +238,7 @@ impl CompletionBag {
             *count = count.wrapping_add(1);
             true
         });
-        Ok(Vc::cell(()))
+        Ok(())
     }
 }
 
