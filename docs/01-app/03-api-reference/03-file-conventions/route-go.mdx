@@ -123,7 +123,7 @@ func GET(w http.ResponseWriter, r *http.Request) {
 | `app/blog/[...slug]/route.go`   | `/blog/a%2Fb/c` | `"a/b/c"`             | `[]string{"a/b", "c"}`   |
 | `app/blog/[[...slug]]/route.go` | `/blog`         | `""`                  | `nil`                    |
 
-Use `ParamValues` when you need to distinguish an encoded slash within a segment from the separator between catch-all segments.
+Use `ParamValues` when you need to distinguish an encoded slash within a segment from the separator between catch-all segments. On hosted rewrites where the original pathname does not match the resolved parameters, the standard routing query joins catch-all segments with slashes. In that case, Go splits the value the same way as `route.ts`, so an encoded slash may appear as a segment boundary.
 
 ### Handler Convention
 

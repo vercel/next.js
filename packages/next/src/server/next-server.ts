@@ -1153,7 +1153,7 @@ export default class NextNodeServer extends BaseServer<
             this.nativeRoutes.reconcile(this.nativeRoutePages)
         }
         // Keep the original request target, as for route.ts. The worker
-        // receives the separate pathname that selected this handler.
+        // receives the parameters from the selected route match.
         const originalUrl = getRequestMeta(req, 'initURL') || req.url
         let originalTarget = originalUrl
         if (!originalUrl.startsWith('/')) {
@@ -1166,7 +1166,7 @@ export default class NextNodeServer extends BaseServer<
           req.originalRequest,
           res.originalResponse,
           originalTarget,
-          formatUrl({ pathname: this.nextConfig.basePath + pathname })
+          match.params
         )
         return true
       }

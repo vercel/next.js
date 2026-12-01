@@ -2004,9 +2004,9 @@ async fn generate_go_package_sources(
         GoEndpointKind::Route { page } => {
             let id = AppPath::from(page.clone()).to_string();
             let pattern = format!("{base_path}{id}");
-            let accepts_adapter_route_path = project
+            let accepts_adapter_route_params = project
                 .env()
-                .read(rcstr!("NEXT_PRIVATE_GO_ROUTE_PATH_HEADER"))
+                .read(rcstr!("NEXT_PRIVATE_GO_ROUTE_PARAMS"))
                 .await?
                 .as_deref()
                 == Some("1");
@@ -2016,8 +2016,8 @@ async fn generate_go_package_sources(
                     &serde_json::to_string(&pattern)?,
                 )
                 .replace(
-                    "__NEXT_GO_ADAPTER_ROUTE_PATH__",
-                    if accepts_adapter_route_path {
+                    "__NEXT_GO_ADAPTER_ROUTE_PARAMS__",
+                    if accepts_adapter_route_params {
                         "true"
                     } else {
                         "false"

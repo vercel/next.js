@@ -11,6 +11,7 @@ import {
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
+import type { Params } from '../request/params'
 import { proxyNativeRequest } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
 
@@ -372,7 +373,7 @@ export class NativeRouteManager {
     req: IncomingMessage,
     res: ServerResponse,
     url: string,
-    routePath: string
+    params: Params | undefined
   ): Promise<void> {
     const { worker, route } = await this.getWorker(page, entry)
     // Production builds compile every route.go into one executable. Its worker
@@ -385,7 +386,7 @@ export class NativeRouteManager {
     if (req.aborted || res.destroyed) return
     worker.active++
     try {
-      await proxyNativeRequest(req, res, url, worker, route, routePath)
+      await proxyNativeRequest(req, res, url, worker, route, params)
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)

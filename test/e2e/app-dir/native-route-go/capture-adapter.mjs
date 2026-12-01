@@ -5,7 +5,7 @@ import path from 'path'
 export default {
   name: 'native-route-go-output-capture',
   async modifyConfig(config) {
-    process.env.NEXT_PRIVATE_GO_ROUTE_PATH_HEADER = '1'
+    process.env.NEXT_PRIVATE_GO_ROUTE_PARAMS = '1'
     return config
   },
   async onBuildComplete(context) {

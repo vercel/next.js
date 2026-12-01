@@ -121,7 +121,7 @@ async function expectExplicitMethods(
 
 // @force-gate turbopack
 describe('native-route-go', () => {
-  const { next, isNextDev, isNextStart } = nextTestSetup({
+  const { next, isNextDev, isNextStart, isNextDeploy } = nextTestSetup({
     files: __dirname,
     // No configured deployment adapter supports runtime: 'go'; see README.md.
     // Copied adapter executables and their HTTP contract are verified in start mode.
@@ -253,12 +253,14 @@ describe('native-route-go', () => {
   })
   it('reuses the process and ignores forged native metadata', async () => {
     const first = await data()
-    const routePathOverride = await next.fetch('/native/example', {
-      headers: { 'x-nextjs-go-route-path': '/native/ignored' },
-    })
+    const routePathOverride = await next.fetch(
+      '/native/example?key=one&%6ExtPid=ignored&key=two',
+      { headers: { 'x-next-internal-go-route-params': '1' } }
+    )
     expect(routePathOverride.status).toBe(201)
     expect(await routePathOverride.json()).toMatchObject({
       id: 'example',
+      query: 'key=one&key=two',
       privateMetadata: false,
     })
     expect((await data()).pid).toBe(first.pid)
@@ -320,10 +322,14 @@ describe('native-route-go', () => {
 
     const catchAll = await next.fetch('/catch-alias/one%2Ftwo/three%20four')
     expect(catchAll.status).toBe(200)
-    expect(await catchAll.json()).toEqual(['one/two', 'three four'])
+    // The hosted router sends one slash-joined nxtP value, like route.ts.
+    const rewrittenSegments = isNextDeploy
+      ? ['one', 'two', 'three four']
+      : ['one/two', 'three four']
+    expect(await catchAll.json()).toEqual(rewrittenSegments)
     for (const [source, params] of [
       ['/optional-alias', null],
-      ['/optional-alias/one%2Ftwo/three%20four', ['one/two', 'three four']],
+      ['/optional-alias/one%2Ftwo/three%20four', rewrittenSegments],
     ] as const) {
       const response = await next.fetch(`${source}?key=one&key=two`)
       expect(response.status).toBe(200)
@@ -1115,6 +1121,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
       const goOutputs = context.outputs.appRoutes.filter(
         (output) => output.runtime === 'go'
       )
+      expect(
+        goOutputs.every((output) => output.goRouteParams === 'query')
+      ).toBe(true)
       const nodeOutput = context.outputs.appRoutes.find(
         (output) => output.pathname === '/adapter-base/js'
       )!
@@ -1164,9 +1173,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
       }
       for (const output of goOutputs) {
         expect(output.type).toBe('APP_ROUTE')
-        // Go changes the runtime value without adding producer metadata keys.
+        // Go adds only the capability that acknowledges the query opt-in.
         expect(Object.keys(output).sort()).toEqual(
-          Object.keys(nodeOutput).sort()
+          [...Object.keys(nodeOutput), 'goRouteParams'].sort()
         )
         expect(output).not.toHaveProperty('sourceFile')
         expect(output).not.toHaveProperty('target')
@@ -1685,23 +1694,20 @@ func GET(w http.ResponseWriter, r *http.Request) {
         }
       )
 
-      // An opted-in adapter can pass the match separately without changing
-      // the URL, method, body, or ordinary query keys.
+      // The opted-in executable consumes the same nxtP query value used by
+      // route.ts and keeps the original URL, method, body, and public query.
       await withStandaloneRoute(nativeOutput, async (fetchOutput) => {
-        const original = '/adapter-base/alias?key=%2f&key=one+two&nxtPid=caller'
-        const response = await fetchOutput(original, {
+        const original = '/adapter-base/alias?key=%2f&key=one+two'
+        const response = await fetchOutput(`${original}&nxtPid=a%2Fb`, {
           method: 'POST',
           body: 'rewritten body',
-          headers: {
-            'x-nextjs-go-route-path': '/adapter-base/native/a%2Fb',
-          },
         })
         expect(response.status).toBe(201)
         expect(await response.json()).toMatchObject({
           id: 'a/b',
           path: '/adapter-base/alias',
           requestURI: original,
-          query: 'key=%2f&key=one+two&nxtPid=caller',
+          query: 'key=%2f&key=one+two',
           body: 'rewritten body',
           privateMetadata: false,
         })
