@@ -23,7 +23,11 @@ import matchedPathCases from './matched-path-cases.json'
 
 async function expectParameterParity(
   pattern: string,
-  fetchPath: (path: string) => ReturnType<typeof fetchViaHTTP>
+  fetchPath: (path: string) => ReturnType<typeof fetchViaHTTP>,
+  fetchReference?: (suffix: string) => Promise<{
+    id?: string
+    slug?: string[] | null
+  }>
 ) {
   const reference = getRouteMatcher(getRouteRegex(pattern))
   const prefix = pattern.slice(0, pattern.indexOf('/['))
@@ -38,8 +42,11 @@ async function expectParameterParity(
     '_NEXTSEP_first',
     '_NEXTSEP__NEXTSEP_first',
   ]) {
-    const path = `${prefix}/${encoded}${single ? '' : '/_NEXTSEP_tail%252Fend'}`
-    const params = reference(path)
+    const suffix = `/${encoded}${single ? '' : '/_NEXTSEP_tail%252Fend'}`
+    const path = prefix + suffix
+    const params = fetchReference
+      ? await fetchReference(suffix)
+      : reference(path)
     if (params === false) throw new Error(`Reference did not match ${path}`)
     const response = await fetchPath(path)
     expect(response.status).toBe(single ? 201 : 200)
@@ -289,12 +296,22 @@ describe('native-route-go', () => {
     }
   })
   it('matches Next parameter decoding and normalization', async () => {
-    for (const pattern of [
-      '/native/[id]',
-      '/catch/[...slug]',
-      '/adapter-optional/[[...slug]]',
+    for (const [pattern, controlPath] of [
+      ['/native/[id]', '/control'],
+      ['/catch/[...slug]', '/control-catch'],
+      ['/adapter-optional/[[...slug]]', '/control-optional'],
     ]) {
-      await expectParameterParity(pattern, (path) => next.fetch(path))
+      await expectParameterParity(
+        pattern,
+        (path) => next.fetch(path),
+        isNextDeploy
+          ? async (suffix) => {
+              const response = await next.fetch(controlPath + suffix)
+              expect(response.status).toBe(200)
+              return response.json()
+            }
+          : undefined
+      )
     }
   })
   it('keeps the original URL and uses the rewritten route parameters', async () => {
@@ -320,13 +337,22 @@ describe('native-route-go', () => {
       search: '?key=one&key=two',
     })
 
-    const catchAll = await next.fetch('/catch-alias/one%2Ftwo/three%20four')
-    expect(catchAll.status).toBe(200)
-    // The hosted router sends one slash-joined nxtP value, like route.ts.
+    const encodedSuffix = '/one%2Ftwo/three%20four'
+    // Hosted routing sends one slash-joined nxtP value for both forms.
     const rewrittenSegments = isNextDeploy
       ? ['one', 'two', 'three four']
       : ['one/two', 'three four']
-    expect(await catchAll.json()).toEqual(rewrittenSegments)
+    for (const [goPath, controlPath] of [
+      ['/catch', '/control-catch'],
+      ['/catch-alias', '/control-catch-alias'],
+    ]) {
+      const go = await next.fetch(goPath + encodedSuffix)
+      const ts = await next.fetch(controlPath + encodedSuffix)
+      expect(go.status).toBe(200)
+      expect(ts.status).toBe(200)
+      expect(await ts.json()).toEqual({ slug: rewrittenSegments })
+      expect(await go.json()).toEqual(rewrittenSegments)
+    }
     for (const [source, params] of [
       ['/optional-alias', null],
       ['/optional-alias/one%2Ftwo/three%20four', rewrittenSegments],
@@ -1727,6 +1753,18 @@ func GET(w http.ResponseWriter, r *http.Request) {
             '/adapter-base/catch/[...slug]',
             fetchOutput
           )
+          // With the standard query handoff, a matching original pathname
+          // must not override the router's flattened catch-all value.
+          for (const original of [
+            '/adapter-base/catch/one%2Ftwo/three',
+            '/adapter-base/catch-alias/one%2Ftwo/three',
+          ]) {
+            const routed = await fetchOutput(
+              `${original}?nxtPslug=one%2Ftwo%2Fthree`
+            )
+            expect(routed.status).toBe(200)
+            expect(await routed.json()).toEqual(['one', 'two', 'three'])
+          }
         }
       )
       await withStandaloneRoute(

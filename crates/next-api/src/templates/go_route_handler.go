@@ -124,29 +124,6 @@ func nextGoTakeRouteParams(r *http.Request, trustQuery bool) (map[string][]strin
 	return params, nil
 }
 
-// Hosting encodes every slash in a catch-all into the same flat query value.
-// If the original pathname matches the selected route and the same values,
-// keep its segment boundaries and avoid decoding an already escaped value
-// twice. A rewrite can supply different values, which always take precedence.
-func nextGoParamsAgree(path, query map[string][]string) bool {
-	for key, segments := range path {
-		values := query[key]
-		if len(values) == 1 {
-			if strings.Join(segments, "/") != values[0] {
-				return false
-			}
-		} else if !slices.Equal(segments, values) {
-			return false
-		}
-	}
-	for key, values := range query {
-		if len(path[key]) == 0 && !(len(values) == 1 && values[0] == "") {
-			return false
-		}
-	}
-	return true
-}
-
 // Decode the same nxtP values that route.ts receives. Next's local bridge
 // already knows the segments and sends a separate query value for each.
 func nextGoResolveRouteParams(query map[string][]string, fromNextServer bool) (map[string][]string, bool) {
@@ -175,13 +152,19 @@ func nextGoResolveRouteParams(query map[string][]string, fromNextServer bool) (m
 				if decoded, err := url.PathUnescape(value); err == nil && utf8.ValidString(decoded) {
 					value = decoded
 				}
-				values[i] = strings.TrimSuffix(value, ".rsc")
+				// Match normalizeRscURL, including a suffix before a query.
+				if index := strings.Index(value, ".rsc?"); index >= 0 {
+					value = value[:index] + value[index+4:]
+				} else {
+					value = strings.TrimSuffix(value, ".rsc")
+				}
+				values[i] = value
 			}
 		}
 		if optional && len(values) == 1 && (values[0] == "" || (!fromNextServer && (values[0] == "index" || values[0] == segment))) {
 			continue
 		}
-		if !repeat && (len(values) != 1 || values[0] == "") {
+		if (!repeat && len(values) != 1) || (len(values) == 1 && values[0] == "") {
 			return nil, false
 		}
 		if repeat && !fromNextServer && len(values) == 1 {
@@ -215,22 +198,18 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
 			return
 		}
-		if !fromNextServer && len(query) == 0 {
-			// No routing query was sent. Keep the pathname contract, including
-			// errors for malformed encodings on optional catch-all routes.
-			useQuery = false
-		}
 		if dynamic {
 			var params map[string][]string
 			var matched bool
-			if !useQuery || !fromNextServer {
-				params, matched, err = nextGoMatchParams(r.URL.EscapedPath())
-			}
-			if useQuery && (!matched || !nextGoParamsAgree(params, query)) {
+			// A complete trusted query takes precedence even if the
+			// original pathname also matches, as it does for route.ts.
+			// Without routed parameters, keep the pathname contract.
+			if useQuery && (fromNextServer || len(query) != 0) {
 				params, matched = nextGoResolveRouteParams(query, fromNextServer)
-				if matched {
-					err = nil
-				}
+			}
+			fromPath := !matched
+			if fromPath {
+				params, matched, err = nextGoMatchParams(r.URL.EscapedPath())
 			}
 			if err != nil {
 				http.Error(w, "Invalid route parameters", http.StatusBadRequest)
@@ -241,7 +220,7 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 				return
 			}
 			for name, values := range params {
-				if !fromNextServer || !useQuery {
+				if fromPath {
 					for i, value := range values {
 						values[i] = strings.TrimPrefix(value, "_NEXTSEP_")
 					}
