@@ -1223,6 +1223,30 @@ export default async function build(
         )
       loadedConfig = config
 
+      // Without `experimental.allowDevelopmentBuild` (which `--debug-prerender`
+      // also enables), the bundles inline `process.env.NODE_ENV` as
+      // 'production'. A runtime value of 'development' makes modules that pick
+      // an implementation at runtime (e.g. `module.compiled.js`) load
+      // development builds next to the production ones (e.g. two copies of
+      // React), which fails during prerendering. Changing the value here can't
+      // fix it: `next.config` was already evaluated with it, and workers would
+      // evaluate it again with a different value. Fail before compiling.
+      // Other non-standard values only get the generic warning from the CLI.
+      const nodeEnv = process.env.NODE_ENV
+      if (
+        nodeEnv === 'development' &&
+        !config.experimental.allowDevelopmentBuild
+      ) {
+        const err = new Error(
+          `"NODE_ENV" is set to "${nodeEnv}", but \`next build\` creates a production build. ` +
+            `Remove NODE_ENV from the environment that runs \`next build\` (e.g. your shell, Dockerfile or CI settings). ` +
+            `To create a development build instead, set NODE_ENV=development and enable \`experimental.allowDevelopmentBuild\`. ` +
+            `Read more: https://nextjs.org/docs/messages/non-standard-node-env`
+        ) as NextError
+        err.code = 'NON_STANDARD_NODE_ENV_BUILD'
+        throw err
+      }
+
       // Resolve selective build paths now that the page extensions are known.
       const debugBuildPaths = debugBuildPathsPatterns
         ? await (async () => {
