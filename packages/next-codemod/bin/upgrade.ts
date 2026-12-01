@@ -473,13 +473,19 @@ export async function runUpgrade(
     const rootPackageJson = fs.existsSync(rootPackageJsonPath)
       ? JSON.parse(fs.readFileSync(rootPackageJsonPath, 'utf8'))
       : null
+    const original = JSON.stringify(rootPackageJson)
     writeOverridesField(
       rootPackageJson ?? {},
       packageManager,
       overrides,
       overridesDir
     )
-    if (rootPackageJson !== null && Object.keys(overrides).length > 0) {
+    // pnpm v11 writes the overrides to pnpm-workspace.yaml, so rewrite the
+    // root manifest, and its formatting, only when an override landed in it.
+    if (
+      rootPackageJson !== null &&
+      JSON.stringify(rootPackageJson) !== original
+    ) {
       fs.writeFileSync(
         rootPackageJsonPath,
         JSON.stringify(rootPackageJson, null, 2) + os.EOL
