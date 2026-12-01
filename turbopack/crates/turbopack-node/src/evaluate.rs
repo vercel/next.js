@@ -205,9 +205,9 @@ pub struct EvaluatePool {
     pub(crate) assets_root: FileSystemPath,
     project_dir: FileSystemPath,
     /// The additional invalidations of all evaluations that used this pool. When one of them
-    /// changes, all workers are killed, see [`get_evaluate_pool`].
+    /// changes, all workers are discarded, see [`get_evaluate_pool`].
     completion_bag: ResolvedVc<CompletionBag>,
-    /// The [`CompletionBag::invalidation_count`] that the workers were last killed for.
+    /// The [`CompletionBag::invalidation_count`] that the workers were last discarded for.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     handled_invalidation_count: AtomicU32,
 }
@@ -241,22 +241,22 @@ impl EvaluatePool {
     }
 
     #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
-    pub(crate) fn kill_all_workers(&self) {
-        self.pool.kill_all_workers()
+    pub(crate) fn discard_all_workers(&self) {
+        self.pool.discard_all_workers()
     }
 
     pub(crate) fn pre_warm(&self) {
         self.pool.pre_warm()
     }
 
-    /// Kills all workers when `invalidation_count` differs from the count the workers were last
-    /// killed for.
-    fn kill_workers_if_invalidated(&self, invalidation_count: u32) {
+    /// Discards all workers when `invalidation_count` differs from the count the workers were last
+    /// discarded for.
+    fn discard_workers_if_invalidated(&self, invalidation_count: u32) {
         let previous = self
             .handled_invalidation_count
             .swap(invalidation_count, Ordering::AcqRel);
         if previous != invalidation_count {
-            self.pool.kill_all_workers();
+            self.pool.discard_all_workers();
         }
     }
 }
@@ -272,9 +272,10 @@ pub(crate) trait EvaluateOperation: Send + Sync {
     /// If a worker request comes in while this is still initializing, it should wait on the bootup
     /// semaphore and will resume when the worker is ready.
     fn pre_warm(&self);
-    /// Kill all workers, so that later operations run on freshly spawned workers. Workers that
-    /// are currently in use are killed when their operation finishes.
-    fn kill_all_workers(&self);
+    /// Discard all workers, so that later operations run on freshly spawned workers. Idle workers
+    /// are killed immediately. Workers that are currently in use finish their operation and are
+    /// killed afterwards instead of being reused.
+    fn discard_all_workers(&self);
 }
 
 #[async_trait::async_trait]
@@ -401,7 +402,7 @@ pub(crate) async fn get_evaluate_pool(
     // INVALIDATION: This only re-executes when a contained completion changes (or the pool is
     // re-created), not when an evaluation adds a new completion.
     let invalidation_count = *pool_ref.completion_bag.invalidation_count().await?;
-    pool_ref.kill_workers_if_invalidated(invalidation_count);
+    pool_ref.discard_workers_if_invalidated(invalidation_count);
     Ok(pool)
 }
 
@@ -552,7 +553,7 @@ pub(crate) trait EvaluateContext {
 
     fn pool(&self) -> OperationVc<EvaluatePool>;
     /// Re-executes the evaluation when it changes. It's also pushed into the pool's
-    /// [`CompletionBag`], so that the pool kills its workers when it changes. It's an operation,
+    /// [`CompletionBag`], so that the pool discards its workers when it changes. It's an operation,
     /// so that a strongly consistent read of the pool waits for it to be recomputed.
     fn additional_invalidation(&self) -> OperationVc<Completion>;
     fn keep_alive(&self) -> bool {

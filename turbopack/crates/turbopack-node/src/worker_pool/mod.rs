@@ -143,7 +143,7 @@ impl WorkerThreadPool {
                 }
                 let worker_id = create_worker(self.worker_options.clone()).await?;
                 // The worker hasn't run an evaluation yet, so it belongs to the current
-                // generation even if the pool killed all workers while it was booting.
+                // generation even if the pool discarded all workers while it was booting.
                 let generation = self.state.generation();
 
                 {
@@ -244,8 +244,8 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_id,
                 state: state.clone(),
                 on_drop: Some(Box::new(move |worker_id| {
-                    // If the pool killed all workers during this operation, or was dropped in the
-                    // meantime, the worker is terminated instead of being kept idle.
+                    // If the pool discarded all workers during this operation, or was dropped in
+                    // the meantime, the worker is terminated instead of being kept idle.
                     if let Some(worker_id) = state.return_worker(worker_id, generation) {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
@@ -268,9 +268,9 @@ impl EvaluateOperation for WorkerThreadPool {
         // TODO: This is a no-op for worker_pool right now, only process_pool implements it
     }
 
-    fn kill_all_workers(&self) {
+    fn discard_all_workers(&self) {
         // Workers that are currently in use are terminated when their operation finishes.
-        for worker_id in self.state.kill_all_workers() {
+        for worker_id in self.state.discard_all_workers() {
             let _ = terminate_worker(self.worker_options.clone(), worker_id);
         }
     }
