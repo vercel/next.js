@@ -499,7 +499,7 @@ function convertBody(parse, body, router) {
  * page that shares another page's content, `readSource(path)` returns that
  * page's MDX (`path` as written in the frontmatter, `app/guides/forms`), or
  * null when it cannot be found. `children` are the pages under a section page
- * (see `childPages`), listed when the page has no body of its own.
+ * (see `childPages`), listed unless the frontmatter defines `related`.
  */
 async function createConverter() {
   // ESM-only packages, used at build time and never shipped.
