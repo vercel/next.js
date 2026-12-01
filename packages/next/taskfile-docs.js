@@ -229,12 +229,17 @@ function convertBody(parse, body, router) {
   const afterNewline = (at) =>
     at + (body.startsWith('\r\n', at) ? 2 : body[at] === '\n' ? 1 : 0)
 
+  const closingLines = new Set()
+
   /** Remove a block and the blank line after it. */
   const removeFlow = (node) => {
     const from = fromLine(node, wrapperPrefix)
     let to = afterNewline(end(node))
     // A blank line ends a blockquote. Keep it so the next paragraph stays out.
-    if (!body.slice(from, start(node)).includes('>')) to = afterNewline(to)
+    // A kept wrapper already removes the blank line after its last child.
+    if (!closingLines.has(to) && !body.slice(from, start(node)).includes('>')) {
+      to = afterNewline(to)
+    }
     edits.push({ start: from, end: to, text: '' })
   }
   /** Remove something inside a sentence, without leaving a doubled space or one before punctuation. */
@@ -272,8 +277,10 @@ function convertBody(parse, body, router) {
         text: '',
       })
       // From the end of the content's last line through the closing tag's line.
+      const closing = afterNewline(last)
+      closingLines.add(closing)
       edits.push({
-        start: afterNewline(last),
+        start: closing,
         end: afterNewline(end(node)),
         text: '',
       })

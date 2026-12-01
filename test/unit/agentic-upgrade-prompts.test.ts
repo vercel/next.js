@@ -150,6 +150,20 @@ function normalizedCopiedSources(): string[] {
     .mock.calls.map(([source]) => String(source).replace(/\\+/g, '/'))
 }
 
+function expectBundledDocsSnapshot() {
+  const copies = jest
+    .mocked(cp)
+    .mock.calls.filter(([source]) =>
+      String(source).replace(/\\/g, '/').endsWith('/docs')
+    )
+  expect(copies).toHaveLength(1)
+  const [[, destination, options]] = copies
+  expect(String(destination).replace(/\\/g, '/')).toBe(
+    '/tmp/next-upgrade-test/docs'
+  )
+  expect(options).toEqual({ recursive: true })
+}
+
 function normalizedWriteFileCalls() {
   return normalizedFileWriteCalls().filter(([path]) =>
     String(path).includes('/skills/')
@@ -1750,14 +1764,12 @@ describe('agentic upgrade prompts', () => {
     expect(String(guide)).toMatch(
       /^Run npx @next\/codemod@\S+ upgrade 16\.3\.5 --yes --skip-adoption$/
     )
+    expectBundledDocsSnapshot()
     const copiedSources = normalizedCopiedSources()
     expect(copiedSources).toEqual(
       expect.arrayContaining([
         expect.stringContaining('/lib/upgrade/shared.md'),
         expect.stringContaining('/lib/upgrade/different-major.md'),
-        expect.stringContaining('/docs/app/guides/upgrading/codemods.md'),
-        expect.stringContaining('/docs/app/guides/upgrading/version-15.md'),
-        expect.stringContaining('/docs/app/guides/upgrading/version-16.md'),
       ])
     )
     expect(
@@ -2104,6 +2116,7 @@ describe('agentic upgrade prompts', () => {
       null
     )
 
+    expectBundledDocsSnapshot()
     expect(crossSpawn).toHaveBeenCalledTimes(1)
     expect(readFile).toHaveBeenCalledTimes(0)
     expect(normalizedFileWriteCalls()).toEqual(normalizedWriteFileCalls())

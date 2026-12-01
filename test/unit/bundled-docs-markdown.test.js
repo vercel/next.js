@@ -96,6 +96,19 @@ describe('bundled docs as Markdown', () => {
     }
   })
 
+  it.each([
+    '<PagesOnly>\n\nPages only.\n\n</PagesOnly>',
+    '{/* Editor note. */}',
+  ])('removes a trailing child before a kept wrapper closes: %s', (child) => {
+    const source = `Before.\n\n<AppOnly>\n\nKeep this.\n\n${child}\n\n</AppOnly>\n\nAfter.`
+    const output = toMarkdown(source, { relativePath: '01-app/page.mdx' })
+    expect(output.trim().split(/\n\s*\n/)).toEqual([
+      'Before.',
+      'Keep this.',
+      'After.',
+    ])
+  })
+
   it('resolves router tags inside a sentence', () => {
     const source = [
       'Edit the <AppOnly>`app/page.tsx`</AppOnly><PagesOnly>`pages/index.tsx`</PagesOnly> file and save it.',
