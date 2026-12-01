@@ -232,6 +232,7 @@ export async function exportAppPage(
         url: pathname,
         config: markdownAgentsConfig,
         authored,
+        postponed,
       })
       if (markdown) {
         fileWriter.append(

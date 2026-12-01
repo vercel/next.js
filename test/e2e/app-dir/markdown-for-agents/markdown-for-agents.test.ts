@@ -38,6 +38,28 @@ describe('markdown for agents', () => {
     expect(body).not.toContain('Footer chrome')
   })
 
+  it('converts the request-time HTML of a page with a dynamic hole', async () => {
+    const res = await next.fetch('/streamed', {
+      headers: { Accept: 'text/markdown' },
+    })
+    const body = await res.text()
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+    expect(body).toContain('# Streamed')
+    // With Cache Components the page has a prerendered shell. Markdown
+    // converted from that shell would only contain the Suspense fallback.
+    expect(body).toContain('Dynamic section rendered at request time')
+  })
+
+  it('serves page.md for a page with a dynamic hole', async () => {
+    const res = await next.fetch('/streamed-authored', {
+      headers: { Accept: 'text/markdown' },
+    })
+    const body = await res.text()
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+    expect(body).toContain('Authored markdown for a page with a dynamic hole.')
+    expect(body).not.toContain('Dynamic section')
+  })
+
   it('serves suffix URLs when markdown.suffix is enabled', async () => {
     const res = await next.fetch('/index.md')
     const body = await res.text()

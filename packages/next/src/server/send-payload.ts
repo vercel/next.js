@@ -127,11 +127,22 @@ export async function sendRenderResult({
         })
       : {}
     const url = canonicalPagePath((req.url || '/').split('?')[0] || '/')
+    // Markdown cached next to the HTML is either authored (`page.md` /
+    // `page.txt`) or was converted from a complete prerendered document.
+    // `buildCachedMarkdown` never caches Markdown converted from a PPR shell,
+    // so a PPR resume reconverts the resumed HTML unless the page has authored
+    // Markdown. `auto` mode always follows the HTML of this response, so a
+    // dynamic result (SSR or PPR resume) converts again there as well.
+    const cachedMarkdown =
+      precomputedMarkdown &&
+      (!result.isDynamic || markdownAgentsConfig.mode !== 'auto')
+        ? precomputedMarkdown
+        : undefined
     // Prerender copies page.md into the cache slot. Offer markdown from that
     // payload even when the source file is not on disk at request time
     // (`mode: 'authored'`).
-    const authoredForChoice = precomputedMarkdown
-      ? { ...authored, markdown: authored.markdown ?? precomputedMarkdown }
+    const authoredForChoice = cachedMarkdown
+      ? { ...authored, markdown: authored.markdown ?? cachedMarkdown }
       : authored
     const available = representationsForMode(
       markdownAgentsConfig,
@@ -144,28 +155,15 @@ export async function sendRenderResult({
     const wantsAlternate = Boolean(chosen && chosen !== 'html')
 
     if (wantsAlternate) {
-      // Auto-converted Markdown depends on the HTML for this request, so a
-      // dynamic result (SSR or PPR resume) must convert at request time.
-      // Authored Markdown (`authored`, or `prefer-authored` with a sibling
-      // file / prerendered cache slot) does not, and can be served as-is.
-      const markdownFromAuthoredSource = !shouldBufferHtmlForAgents(
-        markdownAgentsConfig,
-        authoredForChoice,
-        chosen
-      )
-      if (
-        chosen === 'markdown' &&
-        precomputedMarkdown &&
-        (!result.isDynamic || markdownFromAuthoredSource)
-      ) {
+      if (chosen === 'markdown' && cachedMarkdown) {
         const originalHtml = payload
-        payload = precomputedMarkdown
+        payload = cachedMarkdown
         markdownApplied = true
         res.setHeader('Content-Type', MARKDOWN_CONTENT_TYPE_HEADER)
         if (markdownAgentsConfig.tokenHeaders) {
           res.setHeader(
             'x-markdown-tokens',
-            String(estimateTokens(precomputedMarkdown))
+            String(estimateTokens(cachedMarkdown))
           )
           if (originalHtml) {
             res.setHeader(

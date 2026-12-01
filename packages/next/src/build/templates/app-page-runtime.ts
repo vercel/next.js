@@ -1268,6 +1268,7 @@ export function createAppPageEntrypoint({
               url: resolvedPathname,
               config: markdownAgentsConfig,
               authored,
+              postponed: metadata.postponed,
             })
           } catch {
             markdown = undefined
