@@ -52,8 +52,8 @@ jobs:
         id: bundled-docs
         run: |
           set -euo pipefail
-          changed="$(node scripts/run-for-change.mjs --type bundled-docs --exec echo true)"
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          node scripts/run-for-change.mjs --type bundled-docs \
+            --exec bash -c 'echo "changed=true" >> "$GITHUB_OUTPUT"'
 
       - name: check for turbopack only change
         id: turbopack-change
