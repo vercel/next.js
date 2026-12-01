@@ -1486,12 +1486,16 @@ impl DiskFileSystem {
     /// Starts tracking the outputs below `scope` for a build that owns `scope` exclusively until
     /// [`Self::finish_build_writes`]: nothing else may publish or write there in the meantime.
     ///
-    /// `previous` is where the outputs of the previous build were moved to before this one, with
-    /// the same layout as `scope`. Outputs that this build restores from the persistent cache take
-    /// the previous build's file if it has the content they want, instead of computing it again.
-    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: Option<PathBuf>) {
+    /// `previous` is a directory directly below `scope` that the outputs of the previous build
+    /// were moved to before this one, with the same layout as `scope`. Outputs that this build
+    /// restores from the persistent cache take the previous build's file if it has the content
+    /// they want, instead of computing it again.
+    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: Option<&RcStr>) {
+        let scope = self.to_sys_path_raw(scope);
+        // In the same representation as the outputs' paths.
+        let previous = previous.map(|previous| scope.join(&**previous));
         *self.inner.build_writes.lock() = Some(Arc::new(BuildWrites {
-            scope: self.to_sys_path_raw(scope),
+            scope,
             previous,
             state: Default::default(),
             drained: Default::default(),
@@ -2661,8 +2665,9 @@ impl DiskFileSystem {
                     // Nothing was moved: computed again instead.
                     Ok(None) | Err(_) => return Ok(false),
                 };
-                // A rename keeps the file's identity, length, mode and modification time: the
-                // output must be the file that was verified.
+                // A rename keeps the file's length, mode and modification time, and its identity
+                // on Unix: the output must look like the file that was verified. It cross-checks
+                // the move; the previous outputs aren't changed while the build reuses them.
                 let installed = {
                     let full_path = self.full_path.clone();
                     retry_blocking(move || Fingerprint::of(&full_path)).await

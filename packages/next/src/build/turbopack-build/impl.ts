@@ -9,6 +9,7 @@ import {
 } from '../handle-entrypoints'
 import { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import { promises as fs } from 'fs'
+import { deletePreviousOutputs } from './previous-outputs'
 import { PHASE_PRODUCTION_BUILD } from '../../shared/lib/constants'
 import loadConfig from '../../server/config'
 import type { Telemetry } from '../../telemetry/storage'
@@ -304,12 +305,8 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
       await project.writeAnalyzeData(appDirOnly)
     }
     await project.buildWrites('finish')
-    // What the build didn't reuse.
     if (NextBuildContext.turbopackPreviousOutputsDir) {
-      await fs.rm(NextBuildContext.turbopackPreviousOutputsDir, {
-        recursive: true,
-        force: true,
-      })
+      await deletePreviousOutputs(distDir)
     }
 
     const time = process.hrtime(startTime)

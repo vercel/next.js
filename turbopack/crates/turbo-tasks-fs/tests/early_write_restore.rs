@@ -336,10 +336,10 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = fs::canonicalize(dir.path())?;
     let dist = path.join("dist");
-    let previous = path.join("previous");
+    let previous = dist.join("previous");
     let root: RcStr = path.to_str().context("Non-UTF8 path")?.into();
 
-    let build = |root: RcStr, previous: Option<std::path::PathBuf>| {
+    let build = |root: RcStr, previous: Option<RcStr>| {
         let tt = open(cache.path());
         async move {
             tt.run_once(async move {
@@ -348,7 +348,7 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
                 let disk = fs_op.read_strongly_consistent().await?;
                 disk.begin_build_writes(
                     &*dist_path(fs_vc).read_strongly_consistent().await?,
-                    previous,
+                    previous.as_ref(),
                 );
                 read_strongly_consistent_and_apply_effects(
                     capture(write_dist_output(fs_vc)),
@@ -366,8 +366,13 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
     // Like `next build` cleaning its dist dir, keeping the outputs aside.
     let move_aside = || -> Result<()> {
         let _ = fs::remove_dir_all(&previous);
-        fs::rename(&dist, &previous)?;
-        fs::create_dir(&dist)?;
+        fs::create_dir(&previous)?;
+        for entry in fs::read_dir(&dist)? {
+            let entry = entry?;
+            if entry.file_name() != "previous" {
+                fs::rename(entry.path(), previous.join(entry.file_name()))?;
+            }
+        }
         Ok(())
     };
 
@@ -375,7 +380,7 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
     assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 1);
 
     move_aside()?;
-    build(root.clone(), Some(previous.clone())).await?;
+    build(root.clone(), Some("previous".into())).await?;
     assert_eq!(
         DIST_EXECUTIONS.load(Ordering::SeqCst),
         1,
@@ -390,7 +395,7 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
     // A previous output with other content isn't taken.
     move_aside()?;
     fs::write(previous.join("chunks/out.js"), "COMPILED")?;
-    build(root.clone(), Some(previous.clone())).await?;
+    build(root.clone(), Some("previous".into())).await?;
     assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 2);
     assert_eq!(fs::read_to_string(dist.join("chunks/out.js"))?, "compiled");
 
@@ -401,7 +406,7 @@ async fn restored_write_reuses_the_previous_build_output() -> Result<()> {
         let elsewhere = path.join("elsewhere");
         fs::rename(previous.join("chunks"), &elsewhere)?;
         std::os::unix::fs::symlink(&elsewhere, previous.join("chunks"))?;
-        build(root, Some(previous.clone())).await?;
+        build(root, Some("previous".into())).await?;
         assert_eq!(DIST_EXECUTIONS.load(Ordering::SeqCst), 3);
         assert_eq!(fs::read_to_string(elsewhere.join("out.js"))?, "compiled");
     }

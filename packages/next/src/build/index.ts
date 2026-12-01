@@ -222,7 +222,10 @@ import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot
 import type { UseCacheTrackerKey } from './webpack/plugins/telemetry-plugin/use-cache-tracker-utils'
 
 import { turbopackBuild } from './turbopack-build'
-import { moveOutputsAside } from './turbopack-build/previous-outputs'
+import {
+  moveOutputsAside,
+  PREVIOUS_OUTPUTS_DIR,
+} from './turbopack-build/previous-outputs'
 import { formatWarningsHeader } from './print-build-errors'
 import { inlineStaticEnv } from '../lib/inline-static-env'
 import { populateStaticEnv } from '../lib/static-env'
@@ -1394,8 +1397,8 @@ export default async function build(
         await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
           if (bundler === Bundler.Turbopack) {
             // Kept aside, so that the build can reuse the outputs it would compute again.
-            NextBuildContext.turbopackPreviousOutputsDir =
-              await moveOutputsAside(distDir, keep)
+            await moveOutputsAside(distDir, keep)
+            NextBuildContext.turbopackPreviousOutputsDir = PREVIOUS_OUTPUTS_DIR
           } else {
             await recursiveDeleteSyncWithAsyncRetries(distDir, keep)
           }
