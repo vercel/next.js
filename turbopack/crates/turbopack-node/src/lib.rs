@@ -19,14 +19,11 @@ pub mod embed_js;
 pub mod evaluate;
 pub mod execution_context;
 mod format;
-#[cfg(any(feature = "process_pool", feature = "worker_pool"))]
-#[cfg_attr(
-    not(any(
-        all(feature = "process_pool", not(target_family = "wasm")),
-        feature = "worker_pool"
-    )),
-    allow(dead_code)
-)]
+// Only used by the pools, which reap their idle workers.
+#[cfg(any(
+    all(feature = "process_pool", not(target_family = "wasm")),
+    feature = "worker_pool"
+))]
 mod idle_timeout;
 mod pool_stats;
 // The child-process pool needs `tokio::process` and a TCP listener, neither of which exists on
@@ -45,8 +42,7 @@ mod worker_pool;
 #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
 mod worker_pool_state;
 
-#[cfg(any(feature = "process_pool", feature = "worker_pool"))]
-pub use crate::idle_timeout::NodePoolOptions;
+pub use crate::backend::NodePoolOptions;
 
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 pub fn child_process_backend(pool_options: NodePoolOptions) -> Vc<Box<dyn backend::NodeBackend>> {

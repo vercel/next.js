@@ -34,10 +34,10 @@ use turbopack_ecmascript::magic_identifier::unmangle_identifiers;
 use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
-    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
+    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, NodeJsConnectError, Operation},
     format::FormattingMode,
-    idle_timeout::{NodePoolOptions, spawn_idle_reaper},
+    idle_timeout::spawn_idle_reaper,
     pool_stats::{AcquiredPermits, NodeJsPoolStats},
     source_map::apply_source_mapping,
 };
@@ -45,7 +45,7 @@ use crate::{
 mod heap_queue;
 #[cfg(test)]
 mod tests;
-use heap_queue::HeapQueue;
+use heap_queue::IdleHeapQueue;
 
 struct NodeJsPoolProcess {
     child: Option<Child>,
@@ -577,19 +577,16 @@ impl NodeJsPoolProcess {
 
 /// A pool's queue of idle processes.
 ///
-/// Only the pool holds it strongly. Operations, pre-warming and the idle reaper hold a
-/// [`WeakIdleProcessQueue`], so the queue is dropped together with the pool. The pool is owned by
-/// its `EvaluatePool` cell: when the cell is dropped (e.g. replaced after an invalidation, evicted,
-/// or dropped when turbo-tasks shuts down), the idle processes are killed, and processes that
+/// Only the pool holds it in an [`Arc`]. Operations, pre-warming and the idle reaper hold a
+/// [`Weak`], so the queue is dropped together with the pool. The pool is owned by its
+/// `EvaluatePool` cell: when the cell is dropped (e.g. replaced after an invalidation, evicted, or
+/// dropped when turbo-tasks shuts down), the idle processes are killed, and processes that
 /// in-flight operations or pre-warming return later are killed instead of being kept.
-type IdleProcessQueue = Arc<HeapQueue<NodeJsPoolProcess>>;
-
-/// A reference to a pool's [`IdleProcessQueue`] that doesn't keep it alive.
-type WeakIdleProcessQueue = Weak<HeapQueue<NodeJsPoolProcess>>;
+type IdleProcessQueue = IdleHeapQueue<NodeJsPoolProcess>;
 
 /// Returns `process` to its pool's idle queue. Once the pool is dropped, `process` is dropped
 /// instead, which kills it.
-fn return_idle_process(idle_processes: &WeakIdleProcessQueue, process: NodeJsPoolProcess) {
+fn return_idle_process(idle_processes: &Weak<IdleProcessQueue>, process: NodeJsPoolProcess) {
     if let Some(idle_processes) = idle_processes.upgrade() {
         idle_processes.push(process);
     }
@@ -654,7 +651,7 @@ struct ChildProcessPool {
     /// This pool's idle processes, dropped with the pool. Never clone it: other owners would keep
     /// idle processes alive after the pool is dropped. Hand out [`Arc::downgrade`]s instead.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    idle_processes: IdleProcessQueue,
+    idle_processes: Arc<IdleProcessQueue>,
     /// Semaphore to limit the number of concurrent operations in general
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     concurrency_semaphore: Arc<Semaphore>,
@@ -712,17 +709,12 @@ impl ChildProcessPool {
         debug: bool,
         pool_options: NodePoolOptions,
     ) -> Self {
-        let idle_processes: IdleProcessQueue = Arc::new(HeapQueue::new());
+        let idle_processes = Arc::new(IdleProcessQueue::new());
         let stats: Arc<Mutex<NodeJsPoolStats>> = Default::default();
         spawn_idle_reaper(&idle_processes, pool_options, {
             let stats = stats.clone();
             move |expired: Vec<NodeJsPoolProcess>| {
-                {
-                    let mut stats = stats.lock();
-                    for _ in &expired {
-                        stats.remove_worker();
-                    }
-                }
+                stats.lock().remove_workers(expired.len());
                 // Dropping the processes kills them.
                 drop(expired);
             }
@@ -932,7 +924,7 @@ struct ChildProcessOperation {
     // This is used for drop
     #[allow(dead_code)]
     permits: AcquiredPermits,
-    idle_processes: WeakIdleProcessQueue,
+    idle_processes: Weak<IdleProcessQueue>,
     start: Instant,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     allow_process_reuse: bool,

@@ -21,9 +21,8 @@ use turbo_tasks_fs::FileSystemPath;
 use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
-    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
+    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
-    idle_timeout::NodePoolOptions,
     pool_stats::AcquiredPermits,
     worker_pool::{
         operation::{

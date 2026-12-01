@@ -5,22 +5,13 @@ use std::{
     time::Duration,
 };
 
-use bincode::{Decode, Encode};
 use tokio::{
     select,
     sync::Notify,
     time::{Instant, sleep_until},
 };
-use turbo_tasks::NonLocalValue;
 
-/// Settings for the lifetime of the idle processes or workers of a Node.js pool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NonLocalValue, Encode, Decode)]
-pub struct NodePoolOptions {
-    /// How long a process or worker may stay idle before it is stopped.
-    pub idle_timeout: Duration,
-    /// The number of idle processes or workers a pool keeps regardless of `idle_timeout`.
-    pub min_idle: usize,
-}
+use crate::backend::NodePoolOptions;
 
 /// How far in the future the reaper sleeps when no idle item can expire. It is woken up by
 /// [`IdleQueue::idle_changed`] long before then.
@@ -115,41 +106,26 @@ async fn idle_reaper<Q: IdleQueue>(
     }
 }
 
-/// The result of [`split_expired`].
-pub(crate) struct SplitIdle<T> {
-    /// The expired items, still sorted.
-    pub(crate) expired: Vec<Idle<T>>,
-    /// The items to keep, still sorted.
-    pub(crate) kept: Vec<Idle<T>>,
-    /// The next expiry among the kept items that may expire.
-    pub(crate) next_expiry: Option<Instant>,
-}
-
-/// Splits `items`, sorted from the least to the most valuable to keep, into the ones that have
-/// expired and the ones to keep. The `min_idle` most valuable items are always kept.
-pub(crate) fn split_expired<T>(
-    items: Vec<Idle<T>>,
-    options: &NodePoolOptions,
+/// Removes the items of `items[..expirable]` that have been idle for longer than `idle_timeout`,
+/// in place: the other items keep their order.
+///
+/// Panics if `expirable` is greater than `items.len()`.
+pub(crate) fn extract_expired<T>(
+    items: &mut Vec<Idle<T>>,
+    expirable: usize,
+    idle_timeout: Duration,
     now: Instant,
-) -> SplitIdle<T> {
-    let may_expire = items.len().saturating_sub(options.min_idle);
-    let mut expired = Vec::new();
-    let mut kept = Vec::with_capacity(items.len());
-    let mut next_expiry: Option<Instant> = None;
-    for (index, idle) in items.into_iter().enumerate() {
-        if index < may_expire {
-            let expiry = idle.idle_since + options.idle_timeout;
-            if expiry <= now {
-                expired.push(idle);
-                continue;
-            }
-            next_expiry = Some(next_expiry.map_or(expiry, |next| next.min(expiry)));
-        }
-        kept.push(idle);
-    }
-    SplitIdle {
+) -> ExpiredIdle<T> {
+    let expired: Vec<T> = items
+        .extract_if(..expirable, |idle| idle.idle_since + idle_timeout <= now)
+        .map(|idle| idle.item)
+        .collect();
+    let next_expiry = items[..expirable - expired.len()]
+        .iter()
+        .map(|idle| idle.idle_since + idle_timeout)
+        .min();
+    ExpiredIdle {
         expired,
-        kept,
         next_expiry,
     }
 }
@@ -158,10 +134,7 @@ pub(crate) fn split_expired<T>(
 mod tests {
     use super::*;
 
-    const OPTIONS: NodePoolOptions = NodePoolOptions {
-        idle_timeout: Duration::from_secs(1),
-        min_idle: 1,
-    };
+    const TIMEOUT: Duration = Duration::from_secs(1);
 
     fn idle<T>(items: impl IntoIterator<Item = (T, Instant)>) -> Vec<Idle<T>> {
         items
@@ -170,55 +143,50 @@ mod tests {
             .collect()
     }
 
-    fn items<T>(idle: Vec<Idle<T>>) -> Vec<(T, Instant)> {
-        idle.into_iter()
-            .map(|Idle { item, idle_since }| (item, idle_since))
-            .collect()
+    fn items<T: Copy>(idle: &[Idle<T>]) -> Vec<T> {
+        idle.iter().map(|idle| idle.item).collect()
     }
 
     #[test]
-    fn keeps_min_idle_most_valuable_items() {
+    fn expires_only_expirable_items_and_keeps_order() {
         let start = Instant::now();
-        let now = start + Duration::from_secs(10);
-        let split = split_expired(
-            idle([("a", start), ("b", start), ("c", start)]),
-            &OPTIONS,
-            now,
-        );
-        assert_eq!(items(split.expired), vec![("a", start), ("b", start)]);
-        assert_eq!(items(split.kept), vec![("c", start)]);
-        assert_eq!(split.next_expiry, None);
-    }
-
-    #[test]
-    fn keeps_items_that_are_not_expired_yet() {
-        let start = Instant::now();
-        let now = start + Duration::from_millis(1500);
         let recent = start + Duration::from_millis(1000);
-        let split = split_expired(
-            idle([("old", start), ("recent", recent), ("best", start)]),
-            &OPTIONS,
-            now,
-        );
-        assert_eq!(items(split.expired), vec![("old", start)]);
-        assert_eq!(items(split.kept), vec![("recent", recent), ("best", start)]);
-        assert_eq!(split.next_expiry, Some(recent + OPTIONS.idle_timeout));
+        let now = start + Duration::from_millis(1500);
+        let mut queue = idle([("a", start), ("b", recent), ("c", start), ("d", start)]);
+
+        // "d" has expired too, but isn't expirable.
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = extract_expired(&mut queue, 3, TIMEOUT, now);
+        assert_eq!(expired, vec!["a", "c"]);
+        assert_eq!(items(&queue), vec!["b", "d"]);
+        assert_eq!(next_expiry, Some(recent + TIMEOUT));
     }
 
     #[test]
-    fn min_idle_zero_expires_everything() {
+    fn nothing_expirable() {
         let start = Instant::now();
-        let options = NodePoolOptions {
-            min_idle: 0,
-            ..OPTIONS
-        };
-        let split = split_expired(
-            idle([("a", start), ("b", start)]),
-            &options,
-            start + Duration::from_secs(1),
-        );
-        assert_eq!(items(split.expired), vec![("a", start), ("b", start)]);
-        assert!(split.kept.is_empty());
-        assert_eq!(split.next_expiry, None);
+        let mut queue = idle([("a", start), ("b", start)]);
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = extract_expired(&mut queue, 0, TIMEOUT, start + Duration::from_secs(10));
+        assert!(expired.is_empty());
+        assert_eq!(items(&queue), vec!["a", "b"]);
+        assert_eq!(next_expiry, None);
+    }
+
+    #[test]
+    fn everything_expires() {
+        let start = Instant::now();
+        let mut queue = idle([("a", start), ("b", start)]);
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = extract_expired(&mut queue, 2, TIMEOUT, start + TIMEOUT);
+        assert_eq!(expired, vec!["a", "b"]);
+        assert!(queue.is_empty());
+        assert_eq!(next_expiry, None);
     }
 }

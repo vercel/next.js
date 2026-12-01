@@ -15,9 +15,9 @@ use turbo_tasks_testing::{Registration, register, run_once_without_cache_check};
 
 use crate::{
     AssetsForSourceMapping,
+    backend::NodePoolOptions,
     evaluate::{EvaluatePool, Operation},
-    idle_timeout::NodePoolOptions,
-    process_pool::{ChildProcessPool, HeapQueue, NodeJsPoolProcess},
+    process_pool::{ChildProcessPool, IdleProcessQueue},
 };
 
 static REGISTRATION: Registration = register!();
@@ -36,7 +36,7 @@ async fn create_pool(worker: &str, concurrency: usize) -> Result<EvaluatePool> {
 async fn create_pool_with_queue(
     worker: &str,
     concurrency: usize,
-) -> Result<(EvaluatePool, Weak<HeapQueue<NodeJsPoolProcess>>)> {
+) -> Result<(EvaluatePool, Weak<IdleProcessQueue>)> {
     let vfs = VirtualFileSystem::new();
     let fs: Vc<Box<dyn turbo_tasks_fs::FileSystem>> = Vc::upcast(vfs);
     let fs = fs.to_resolved().await?;

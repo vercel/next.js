@@ -13,9 +13,8 @@ use tokio::{
 };
 
 use crate::{
-    idle_timeout::{
-        ExpiredIdle, Idle, IdleQueue, NodePoolOptions, SplitIdle, spawn_idle_reaper, split_expired,
-    },
+    backend::NodePoolOptions,
+    idle_timeout::{ExpiredIdle, Idle, IdleQueue, extract_expired, spawn_idle_reaper},
     pool_stats::NodeJsPoolStats,
 };
 
@@ -98,10 +97,7 @@ impl PoolState {
     fn close(&self) -> Vec<u32> {
         let workers = self.idle_workers.lock().take().unwrap_or_default();
         self.idle_changed.notify_waiters();
-        let mut stats = self.stats.lock();
-        for _ in &workers {
-            stats.remove_worker();
-        }
+        self.stats.lock().remove_workers(workers.len());
         workers.into_iter().map(|idle| idle.item).collect()
     }
 
@@ -119,27 +115,18 @@ impl PoolState {
 impl IdleQueue for PoolState {
     type Item = u32;
 
-    /// Keeps the most recently used workers, which [`PoolState::pop_idle`] hands out first.
+    /// Keeps the `min_idle` most recently used workers, which [`PoolState::pop_idle`] hands out
+    /// first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<u32>> {
-        let (expired, next_expiry) = {
+        let expired = {
             let mut idle_workers = self.idle_workers.lock();
             let idle_workers = idle_workers.as_mut()?;
-            let SplitIdle {
-                expired,
-                kept,
-                next_expiry,
-            } = split_expired(std::mem::take(idle_workers), options, now);
-            *idle_workers = kept;
-            (expired, next_expiry)
+            // The most recently used workers are at the end.
+            let expirable = idle_workers.len().saturating_sub(options.min_idle);
+            extract_expired(idle_workers, expirable, options.idle_timeout, now)
         };
-        let mut stats = self.stats.lock();
-        for _ in &expired {
-            stats.remove_worker();
-        }
-        Some(ExpiredIdle {
-            expired: expired.into_iter().map(|idle| idle.item).collect(),
-            next_expiry,
-        })
+        self.stats.lock().remove_workers(expired.expired.len());
+        Some(expired)
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {

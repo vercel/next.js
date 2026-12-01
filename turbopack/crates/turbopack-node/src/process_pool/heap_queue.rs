@@ -3,8 +3,9 @@ use std::{cmp::Ordering, collections::BinaryHeap, pin::pin, sync::Arc};
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
 
-use crate::idle_timeout::{
-    ExpiredIdle, Idle, IdleQueue, NodePoolOptions, SplitIdle, split_expired,
+use crate::{
+    backend::NodePoolOptions,
+    idle_timeout::{ExpiredIdle, Idle, IdleQueue, extract_expired},
 };
 
 // Queued items are ordered by the item only, not by the time they became idle.
@@ -31,14 +32,22 @@ impl<T: Ord> Eq for Idle<T> {}
 /// A queue of idle items that hands out the greatest item first.
 ///
 /// Dropping the queue drops its items, and wakes the idle reaper so that it ends.
-pub(super) struct HeapQueue<T> {
+pub(super) struct IdleHeapQueue<T> {
     heap: Mutex<BinaryHeap<Idle<T>>>,
     /// Notified when an item is pushed and when the queue is dropped. Both [`Self::pop`] and the
     /// idle reaper (see [`IdleQueue::idle_changed`]) wait on it.
     idle_changed: Arc<Notify>,
 }
 
-impl<T: Ord> HeapQueue<T> {
+impl<T> Drop for IdleHeapQueue<T> {
+    fn drop(&mut self) {
+        // The idle reaper only holds a weak reference to the queue: wake it so that it notices the
+        // queue is gone and ends. The queued items are dropped with the heap.
+        self.idle_changed.notify_waiters();
+    }
+}
+
+impl<T: Ord> IdleHeapQueue<T> {
     pub(super) fn new() -> Self {
         Self {
             heap: Mutex::new(BinaryHeap::new()),
@@ -70,31 +79,21 @@ impl<T: Ord> HeapQueue<T> {
     }
 }
 
-impl<T> Drop for HeapQueue<T> {
-    fn drop(&mut self) {
-        // The idle reaper only holds a weak reference to the queue: wake it so that it notices the
-        // queue is gone and ends. The queued items are dropped with the heap.
-        self.idle_changed.notify_waiters();
-    }
-}
-
-impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
+impl<T: Ord + Send + 'static> IdleQueue for IdleHeapQueue<T> {
     type Item = T;
 
-    /// Keeps the greatest items, which [`Self::pop`] hands out first.
+    /// Keeps the `min_idle` greatest items, which [`Self::pop`] hands out first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
         let mut heap = self.heap.lock();
         // `pop` takes items under the same lock, so every item in the heap is free to expire.
-        let SplitIdle {
-            expired,
-            kept,
-            next_expiry,
-        } = split_expired(std::mem::take(&mut *heap).into_sorted_vec(), options, now);
+        let kept: Vec<_> = (0..options.min_idle).map_while(|_| heap.pop()).collect();
+        // Neither conversion allocates: the heap is a `Vec` in heap order.
+        let mut items = std::mem::take(&mut *heap).into_vec();
+        let expirable = items.len();
+        let expired = extract_expired(&mut items, expirable, options.idle_timeout, now);
+        *heap = BinaryHeap::from(items);
         heap.extend(kept);
-        Some(ExpiredIdle {
-            expired: expired.into_iter().map(|idle| idle.item).collect(),
-            next_expiry,
-        })
+        Some(expired)
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {
@@ -106,16 +105,23 @@ impl<T: Ord + Send + 'static> IdleQueue for HeapQueue<T> {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+    use tokio::{
+        sync::mpsc,
+        task::JoinSet,
+        time::{Instant, timeout},
+    };
 
-    use super::HeapQueue;
-    use crate::idle_timeout::{NodePoolOptions, spawn_idle_reaper};
+    use super::IdleHeapQueue;
+    use crate::{
+        backend::NodePoolOptions,
+        idle_timeout::{ExpiredIdle, IdleQueue, spawn_idle_reaper},
+    };
 
     const WAIT: Duration = Duration::from_secs(10);
 
     #[tokio::test]
     async fn pop_hands_out_the_greatest_item_first() {
-        let queue = HeapQueue::new();
+        let queue = IdleHeapQueue::new();
         queue.push(1);
         queue.push(3);
         queue.push(2);
@@ -124,10 +130,33 @@ mod tests {
         assert_eq!(queue.pop().await, 1);
     }
 
+    #[tokio::test]
+    async fn expire_keeps_the_min_idle_greatest_items() {
+        let queue = IdleHeapQueue::new();
+        for item in [2, 4, 1, 3] {
+            queue.push(item);
+        }
+        let options = NodePoolOptions {
+            idle_timeout: Duration::from_secs(1),
+            min_idle: 2,
+        };
+        let ExpiredIdle {
+            mut expired,
+            next_expiry,
+        } = queue
+            .expire_idle(&options, Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        expired.sort_unstable();
+        assert_eq!(expired, vec![1, 2]);
+        assert_eq!(next_expiry, None);
+        assert_eq!(queue.pop().await, 4);
+        assert_eq!(queue.pop().await, 3);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn every_waiting_pop_gets_a_pushed_item() {
         const COUNT: usize = 64;
-        let queue = Arc::new(HeapQueue::new());
+        let queue = Arc::new(IdleHeapQueue::new());
         let mut pops = JoinSet::new();
         for _ in 0..COUNT {
             let queue = queue.clone();
@@ -144,7 +173,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropping_the_queue_ends_the_idle_reaper() {
-        let queue = Arc::new(HeapQueue::<u32>::new());
+        let queue = Arc::new(IdleHeapQueue::<u32>::new());
         let options = NodePoolOptions {
             idle_timeout: Duration::ZERO,
             min_idle: 0,
