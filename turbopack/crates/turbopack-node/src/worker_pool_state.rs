@@ -21,14 +21,15 @@ pub(crate) struct PoolState {
     /// The ids of the idle workers. `None` once the pool is closed.
     idle_workers: Mutex<Option<Vec<u32>>>,
     pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
-    /// Operations waiting for a worker to become idle.
+    /// Operations waiting for a worker to become idle, which receive the worker and its
+    /// generation.
     ///
     /// Lock order: `generation` before `waiters` before `idle_workers`.
-    waiters: Mutex<Vec<oneshot::Sender<u32>>>,
-    /// Incremented by [`Self::kill_all_workers`]. Workers acquired or spawned for an older
-    /// generation are terminated instead of being returned to the idle workers. The lock is held
-    /// while comparing the generation and returning a worker, so that a concurrent kill can't miss
-    /// it.
+    waiters: Mutex<Vec<oneshot::Sender<(u32, u64)>>>,
+    /// Incremented by [`Self::kill_all_workers`]. Workers of an older generation are terminated
+    /// instead of being returned to the idle workers, so idle workers always belong to the current
+    /// generation. The lock is held while comparing the generation and returning or popping a
+    /// worker, so that a concurrent kill can't miss it.
     generation: Mutex<u64>,
 }
 
@@ -48,29 +49,42 @@ impl PoolState {
         Self::default()
     }
 
-    /// Takes an idle worker, if there is one.
-    pub(crate) fn pop_idle(&self) -> Option<u32> {
-        self.idle_workers.lock().as_mut()?.pop()
+    /// Takes an idle worker, if there is one, and returns it with its generation.
+    pub(crate) fn pop_idle(&self) -> Option<(u32, u64)> {
+        // Idle workers belong to the current generation, as long as the lock is held.
+        let generation = self.generation.lock();
+        let worker_id = self.idle_workers.lock().as_mut()?.pop()?;
+        Some((worker_id, *generation))
     }
 
-    /// Takes an idle worker if there is one, or registers `waiter` to receive the next worker
-    /// that becomes idle otherwise.
-    pub(crate) fn pop_idle_or_wait(&self, waiter: oneshot::Sender<u32>) -> Option<u32> {
+    /// Takes an idle worker if there is one and returns it with its generation, or registers
+    /// `waiter` to receive the next worker that becomes idle otherwise.
+    pub(crate) fn pop_idle_or_wait(
+        &self,
+        waiter: oneshot::Sender<(u32, u64)>,
+    ) -> Option<(u32, u64)> {
+        let generation = self.generation.lock();
         let mut waiters = self.waiters.lock();
-        if let Some(worker_id) = self.pop_idle() {
-            return Some(worker_id);
+        if let Some(worker_id) = self
+            .idle_workers
+            .lock()
+            .as_mut()
+            .and_then(|idle| idle.pop())
+        {
+            return Some((worker_id, *generation));
         }
         waiters.push(waiter);
         None
     }
 
-    /// The current generation, see [`Self::kill_all_workers`].
+    /// The current generation, see [`Self::kill_all_workers`]. A newly created worker that hasn't
+    /// run an evaluation yet belongs to the current generation.
     pub(crate) fn generation(&self) -> u64 {
         *self.generation.lock()
     }
 
     /// Hands a worker that finished an operation to a waiting operation, or makes it idle.
-    /// `generation` is the [generation](Self::generation) read when the operation started.
+    /// `generation` is the generation of the worker, as returned when it was acquired.
     ///
     /// Returns the worker id back if the pool killed all workers since then, or if the pool is
     /// closed: the caller must terminate the worker.
@@ -86,7 +100,7 @@ impl PoolState {
         let mut waiters = self.waiters.lock();
         while let Some(waiter) = waiters.pop() {
             // Fails if the waiting operation was canceled; try the next one then.
-            if waiter.send(worker_id).is_ok() {
+            if waiter.send((worker_id, generation)).is_ok() {
                 return None;
             }
         }
@@ -354,7 +368,7 @@ mod tests {
         drop(canceled_rx);
 
         assert_eq!(state.return_worker(30, 0), None);
-        assert_eq!(rx.try_recv(), Ok(30));
+        assert_eq!(rx.try_recv(), Ok((30, 0)));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
     }
 
@@ -373,7 +387,7 @@ mod tests {
         assert!(registry.contains(&state_b));
         assert_eq!(terminated(4), vec![40]);
         assert_eq!(terminated(5), Vec::<u32>::new());
-        assert_eq!(state_b.pop_idle(), Some(50));
+        assert_eq!(state_b.pop_idle(), Some((50, 0)));
     }
 
     #[test]
@@ -409,12 +423,33 @@ mod tests {
         assert_eq!(state.kill_all_workers(), vec![80]);
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
 
-        // A worker of an operation that started before the kill is handed back for termination.
+        // A worker acquired before the kill is handed back for termination.
         assert_eq!(state.return_worker(81, old_generation), Some(81));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
 
-        // A worker of an operation that started after the kill is kept.
+        // A worker created after the kill belongs to the new generation and is kept.
         assert_eq!(state.return_worker(82, state.generation()), None);
         assert_eq!(state.idle_workers(), vec![82]);
+    }
+
+    #[test]
+    fn waiter_queued_across_kill_keeps_fresh_worker() {
+        let registry = leak_registry();
+        let registration = registry.register(9, record_termination);
+        let state: &Arc<PoolState> = &registration;
+
+        // An operation starts waiting for a worker before the kill.
+        let (tx, mut rx) = oneshot::channel();
+        assert_eq!(state.pop_idle_or_wait(tx), None);
+        assert_eq!(state.kill_all_workers(), Vec::<u32>::new());
+
+        // A worker of the new generation is handed to it, with the new generation.
+        let generation = state.generation();
+        assert_eq!(state.return_worker(90, generation), None);
+        assert_eq!(rx.try_recv(), Ok((90, generation)));
+
+        // So the waiting operation returns the worker to the pool when it finishes.
+        assert_eq!(state.return_worker(90, generation), None);
+        assert_eq!(state.pop_idle(), Some((90, generation)));
     }
 }
