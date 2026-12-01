@@ -423,6 +423,34 @@ const cases: {
     },
   },
   {
+    name: 'next.config.js rewrites with query and request query RSC',
+    pathname: '/hello/fred?a=1',
+    headers: {
+      rsc: '1',
+    },
+    expected: {
+      'x-nextjs-rewritten-path': '/other',
+      'x-nextjs-rewritten-query': 'a=1&key=value',
+    },
+  },
+  {
+    name: 'next.config.js rewrites with query and request query Prefetch RSC',
+    pathname: '/hello/fred?a=1',
+    headers: {
+      rsc: '1',
+      'next-router-prefetch': '1',
+      ...(process.env.__NEXT_CACHE_COMPONENTS === 'true'
+        ? {
+            'next-router-segment-prefetch': '/_tree',
+          }
+        : {}),
+    },
+    expected: {
+      'x-nextjs-rewritten-path': '/other',
+      'x-nextjs-rewritten-query': 'a=1&key=value',
+    },
+  },
+  {
     name: 'next.config.js rewrites with path-matched query HTML',
     pathname: '/rewrites-to-query/andrew',
     expected: {
@@ -438,7 +466,7 @@ const cases: {
     },
     expected: {
       'x-nextjs-rewritten-path': '/other',
-      'x-nextjs-rewritten-query': 'key=andrew',
+      'x-nextjs-rewritten-query': 'key=andrew&name=andrew',
     },
   },
   {
@@ -455,7 +483,7 @@ const cases: {
     },
     expected: {
       'x-nextjs-rewritten-path': '/other',
-      'x-nextjs-rewritten-query': 'key=andrew',
+      'x-nextjs-rewritten-query': 'key=andrew&name=andrew',
     },
   },
 ]
