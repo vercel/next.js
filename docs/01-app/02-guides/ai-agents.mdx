@@ -42,8 +42,12 @@ Older packages use numbered paths such as `01-app/02-guides/`. If your `AGENTS.m
 
 In versions that include `llms.txt`, search the index by topic, title, or filename. For example, searching for “modal” finds the Intercepting Routes page through its description:
 
-```bash
-rg -i 'modal' node_modules/next/dist/docs/llms.txt
+```bash filename="macOS or Linux"
+grep -i 'modal' node_modules/next/dist/docs/llms.txt
+```
+
+```powershell filename="PowerShell"
+Select-String -Pattern 'modal' -Path 'node_modules/next/dist/docs/llms.txt'
 ```
 
 Open the matching path relative to `dist/docs/`. If a term isn't in the index, search the Markdown files themselves.
