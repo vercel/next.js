@@ -1,0 +1,226 @@
+// Storm configuration for the Next.js repository (`vercel/next.js`).
+//
+// Starts from a Storm-managed Dockerfile-backed VCR base image (`scripts/storm/Dockerfile`,
+// content-addressed with `rust-toolchain.toml`) that bakes:
+// - OS packages: git, gcc, gcc-c++, make, and Amazon Linux 2023 Chromium shared libraries
+// - Toolchains: Node 20.9.0 (+ Corepack 0.34.7 and @napi-rs/cli 3.4.1), pnpm 12.9.1, Go 1.24.13
+// - Rust: rustup + pinned toolchain/components from `rust-toolchain.toml`, sccache, and cargo-nextest
+// - Browser: Playwright Chromium headless shell
+//
+// Storm hashes `scripts/storm/Dockerfile` and `rust-toolchain.toml` into a content-addressed VCR
+// tag, reuses the image automatically on a hit, and rebuilds it in a disposable BuildKit sandbox on
+// a miss (or via `pnpm storm:build-image`).
+//
+// The runner snapshot layers the compiled repository state on top of that VCR image:
+// - a shallow `git-fetch` of the `canary` merge-base commit
+// - a frozen `pnpm install` (skipping the published `@next/swc-*` download)
+// - a source build of the native bindings (`release-with-assertions`) with Cargo `target/` + sccache
+// - a Next.js build (`pnpm build --filter='!@turbopack/nft'`) with Turbo's local cache
+//
+// Publish merge-base snapshots to the project's shared snapshot index (for CI / team reuse):
+//   pnpm storm:build-snapshot --publish --base origin/canary
+import {
+  defineConfig,
+  vercelSandbox,
+  type InstallStep,
+  type RunnerStep,
+  type ToolchainStep,
+} from '@cnc-tools/storm/config'
+
+/** A step's script: it stops at the first failure. storm runs a step with a login shell in the repository's root. */
+const script = (...lines: readonly string[]): string =>
+  ['set -euo pipefail', ...lines].join('\n')
+
+// Verify toolchains baked into the VCR image against the base commit's `package.json` and `rust-toolchain.toml`.
+// When the VCR image already holds the exact versions, this step finishes in ~1s. If `canary` bumps pnpm or
+// `rust-toolchain.toml` before the VCR image ARG is updated, this step installs only the delta automatically.
+const TOOLCHAIN_SYNC_SCRIPT = String.raw`
+const fs = require('node:fs')
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+const pnpm = /^pnpm@(\d+\.\d+\.\d+)/.exec(pkg.packageManager ?? '')?.[1]
+if (!pnpm) {
+  console.error("package.json's packageManager isn't a pnpm version: " + String(pkg.packageManager))
+  process.exit(1)
+}
+const toml = fs.readFileSync('rust-toolchain.toml', 'utf8')
+const rustChannel = /^channel\s*=\s*"([A-Za-z0-9.-]+)"/m.exec(toml)?.[1]
+if (!rustChannel) {
+  console.error('rust-toolchain.toml has no channel')
+  process.exit(1)
+}
+const rawComponents = /^components\s*=\s*\[([^\]]*)\]/m.exec(toml)?.[1] ?? ''
+const rustComponents = [...rawComponents.matchAll(/"([a-z0-9-]+)"/g)]
+  .map(([, c]) => c)
+  .join(',')
+process.stdout.write([pnpm, rustChannel, rustComponents].join(' ') + '\n')
+`.trim()
+
+const VERIFY_TOOLCHAINS: ToolchainStep = {
+  label: 'Verifying toolchains (from VCR image)',
+  baseFiles: ['package.json', 'rust-toolchain.toml'],
+  script: script(
+    'export PATH="$HOME/.local/bin:$PATH"',
+    `STORM_VERSIONS="$(node - <<'STORM_VERSIONS_EOF'\n${TOOLCHAIN_SYNC_SCRIPT}\nSTORM_VERSIONS_EOF\n)"`,
+    'read -r STORM_PNPM_VERSION STORM_RUST_CHANNEL STORM_RUST_COMPONENTS <<< "$STORM_VERSIONS"',
+    'if [ "$(pnpm --version 2>/dev/null || true)" != "$STORM_PNPM_VERSION" ]; then',
+    '  corepack enable --install-directory "$HOME/.local/bin" pnpm',
+    '  corepack install -g "pnpm@$STORM_PNPM_VERSION"',
+    '  hash -r',
+    'fi',
+    'if ! rustc +"$STORM_RUST_CHANNEL" --version >/dev/null 2>&1; then',
+    '  if [ -n "$STORM_RUST_COMPONENTS" ]; then',
+    '    rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal --component "$STORM_RUST_COMPONENTS"',
+    '  else',
+    '    rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal',
+    '  fi',
+    'fi',
+    'node --version',
+    'pnpm --version',
+    'rustc +"$STORM_RUST_CHANNEL" --version',
+    'sccache --version',
+    'cargo nextest --version',
+    'go version',
+    'git --version',
+    'napi --help | sed -n 1p'
+  ),
+}
+
+// Skip the published `@next/swc-*` postinstall download so tests always load the native binary built from source.
+const INSTALL_SCRIPT = script(
+  'export NEXT_SKIP_NATIVE_POSTINSTALL=1',
+  'pnpm install --frozen-lockfile'
+)
+
+const SNAPSHOT_INSTALL: RunnerStep = {
+  label: 'Installing dependencies (pnpm install)',
+  script: INSTALL_SCRIPT,
+}
+
+// Skip per-run `pnpm install` when no dependency manifest, lockfile, or patch changed since the snapshot's base.
+const RUN_INSTALL: InstallStep = {
+  label: 'Updating dependencies (pnpm install)',
+  script: INSTALL_SCRIPT,
+  whenChanged: [
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'package.json',
+    '**/package.json',
+    'patches/**',
+  ],
+}
+
+// Build `next-napi-bindings` with the `release-with-assertions` cargo profile (matching CI).
+// Running the script text directly in `packages/next-swc` uses the `napi` 3.4.1 linked in `$HOME/.local/bin`
+// instead of the workspace's `@napi-rs/cli` 3.7.2 (which does not run on Node 20.9.0).
+// Cargo output and sccache remain inside the snapshot so per-run Rust builds are incremental.
+const NATIVE_SCRIPT = `node -p 'require("./package.json").scripts["build-native-release-with-assertions"]'`
+const NATIVE_BUILD = [
+  "TIMEFORMAT='The native build took %R seconds'",
+  `time (cd packages/next-swc && native="$(${NATIVE_SCRIPT})" && echo "$native" && eval "$native")`,
+  'if command -v sccache >/dev/null 2>&1; then sccache --show-stats | grep -E "Compile requests|Cache hits|Cache misses|Non-cacheable" || true; fi',
+]
+const NATIVE: RunnerStep = {
+  label: 'Building the native bindings (release-with-assertions)',
+  script: script(
+    ...NATIVE_BUILD,
+    'du -sh target packages/next-swc/native/*.node',
+    'df -h /'
+  ),
+}
+
+// Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
+// Turbo's local cache is preserved in the snapshot.
+const NEXT_BUILD = [
+  'export NEXT_TELEMETRY_DISABLED=1',
+  "pnpm build --filter='!@turbopack/nft'",
+]
+const BUILD: RunnerStep = {
+  label: 'Building Next.js (pnpm build)',
+  script: script(...NEXT_BUILD),
+}
+
+// Paths that affect `next-napi-bindings` (workspace Rust crates, cargo/toolchain config, and
+// `packages/next/package.json` read by `crates/next-napi-bindings/build.rs`).
+const NATIVE_BUILD_PATHS = [
+  'Cargo.toml',
+  'Cargo.lock',
+  'rust-toolchain.toml',
+  '.cargo',
+  'crates',
+  'turbopack',
+  'packages/next-swc',
+  'packages/next/package.json',
+].join(' ')
+
+// Run incremental native (only when Rust inputs changed since the snapshot's base) + JS builds.
+// Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink of `next-napi-bindings`.
+const RUN_BUILD: RunnerStep = {
+  label: 'Building changed native bindings and Next.js',
+  script: script(
+    'STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
+    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
+    ...NATIVE_BUILD.map((line) => `  ${line}`),
+    'else',
+    "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
+    'fi',
+    ...NEXT_BUILD
+  ),
+}
+
+// Playwright's install command is a <1s no-op when the VCR image already holds the repo's exact Chromium
+// headless shell revision, and automatically downloads the new revision if Playwright is bumped before the image.
+const VERIFY_CHROMIUM: RunnerStep = {
+  label: 'Verifying Chromium headless shell',
+  script: script(
+    'pnpm playwright install --only-shell chromium',
+    'shell="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"',
+    '"$shell" --version',
+    'if ldd "$shell" | grep "not found"; then echo "Chromium lacks the libraries above" >&2; exit 1; fi'
+  ),
+}
+
+export default defineConfig({
+  scope: 'vercel-internal-playground',
+  project: 'vercel-sandbox-default-project',
+  runner: vercelSandbox({
+    name: 'nextjs',
+    // Storm-managed Dockerfile-backed VCR image: content-addressed with `rust-toolchain.toml`,
+    // built in a disposable BuildKit sandbox on a miss, and reused automatically across runs.
+    image: {
+      kind: 'dockerfile',
+      dockerfile: 'scripts/storm/Dockerfile',
+      repository: 'nextjs-runner',
+      files: ['rust-toolchain.toml'],
+    },
+    snapshot: {
+      // The native build from scratch dominates snapshot creation, and cargo scales across all vCPUs.
+      vcpus: 32,
+      summary:
+        'VCR toolchains check, frozen install, native bindings, Next.js build, and Chromium check',
+      // Fetch the base commit directly from `origin` inside the build sandbox instead of uploading a ~53 MB archive.
+      source: { kind: 'git-fetch' },
+      toolchains: [VERIFY_TOOLCHAINS],
+      prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, VERIFY_CHROMIUM],
+    },
+    run: { install: RUN_INSTALL, build: RUN_BUILD },
+    // Matches CI's 16-core test runners (2 GiB RAM per vCPU).
+    vcpus: 16,
+    // Allow horizontal fan-out with `storm exec --sandboxes <N>` and `pnpm test-storm --sandboxes <N>`.
+    sandboxes: { max: 32 },
+    // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
+    timeout: '90m',
+    // CI `test turbopack dev` env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
+    env: {
+      TURBOPACK_DEV: '1',
+      __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',
+      RUST_BACKTRACE: '1',
+      NEXT_TELEMETRY_DISABLED: '1',
+      NEXT_TEST_PREFER_OFFLINE: '1',
+      BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1',
+      TEST_CONCURRENCY: '8',
+      TURBO_TASKS_AVAILABLE_PARALLELISM: '4',
+      NEXT_TURBOPACK_IO_CONCURRENCY: '64',
+    },
+    baseRefs: ['canary', 'origin/canary'],
+  }),
+})
