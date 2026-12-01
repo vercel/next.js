@@ -177,6 +177,8 @@ func matches(pattern []entry, segments []string) bool {
 			return len(segments) > i
 		case optionalRest:
 			return true
+		case literal, param:
+			// One segment each, checked below.
 		}
 		if i >= len(segments) {
 			return false

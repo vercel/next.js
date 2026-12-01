@@ -40,3 +40,9 @@ linters:
           - bodyclose
           - errcheck
           - forcetypeassert
+
+# `golangci-lint run` also reports files that gofmt would change, so CI
+# enforces gofmt formatting. `golangci-lint fmt` fixes them.
+formatters:
+  enable:
+    - gofmt
