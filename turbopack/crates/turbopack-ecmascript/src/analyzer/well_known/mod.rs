@@ -1467,8 +1467,7 @@ mod tests {
         assert_eq!(join(&arena, &[".", ".", "."]), ".");
     }
 
-    /// Cases involving absolute paths (a leading `/`) or empty-string inputs,
-    /// which `path_join` previously did not model the same way Node does.
+    /// Cases involving absolute paths (a leading `/`) or empty-string inputs.
     ///
     /// Mirrors additional rows of the `joinTests` table in Node's
     /// `test/parallel/test-path-join.js`:
