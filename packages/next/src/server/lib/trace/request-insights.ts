@@ -459,15 +459,28 @@ function sanitizeRecordedSpan(span: SpanStoreRecord): RequestInsightSpan {
     ...(isUserOpenTelemetrySpan
       ? {
           attributes: redactOpenTelemetryUrls(span.attributes),
-          links: span.links,
-          events: span.events,
+          links: span.links?.map((link) => ({
+            ...link,
+            attributes: redactOpenTelemetryUrls(link.attributes),
+          })),
+          events: span.events?.map((event) => ({
+            ...event,
+            name: redactUrls(event.name),
+            attributes: redactOpenTelemetryUrls(event.attributes),
+          })),
         }
       : {
           attributes: sanitizeSpanAttributes(span.attributes),
           links: sanitizeSpanLinks(span.links),
           events: sanitizeSpanEvents(span.events),
         }),
-    error: span.error,
+    error:
+      isUserOpenTelemetrySpan && span.error
+        ? {
+            type: span.error.type && redactUrls(span.error.type),
+            message: span.error.message && redactUrls(span.error.message),
+          }
+        : span.error,
   }
 }
 
@@ -661,16 +674,30 @@ function redactOpenTelemetryUrls(
   return (
     attributes &&
     Object.fromEntries(
-      Object.entries(attributes).map(([key, value]) => [
-        key,
-        key === 'url.query'
-          ? REDACTED_VALUE
-          : key === 'http.target'
-            ? sanitizeUrlAttribute(value)
-            : typeof value === 'string'
-              ? redactUrls(value)
-              : value,
-      ])
+      Object.entries(attributes).map(([key, value]) => {
+        if (key === 'url.query') {
+          return [key, REDACTED_VALUE]
+        }
+        const redact = key === 'http.target' ? sanitizeUrlAttribute : redactUrls
+        if (typeof value === 'string') {
+          return [key, redact(value)]
+        }
+        if (
+          Array.isArray(value) &&
+          value.every(
+            (item): item is string | null | undefined =>
+              item == null || typeof item === 'string'
+          )
+        ) {
+          return [
+            key,
+            value.map((item) =>
+              typeof item === 'string' ? redact(item) : item
+            ),
+          ]
+        }
+        return [key, value]
+      })
     )
   )
 }

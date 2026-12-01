@@ -956,22 +956,39 @@ describe('request insights', () => {
   it('drops URL credentials and query strings from OpenTelemetry spans', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_otel_urls' })
+    const url = 'https://user:pass@api.example.com/v1?api_key=secret'
 
     recordStoreSpan({
       category: 'opentelemetry',
-      name: 'fetch GET https://user:pass@api.example.com/v1?api_key=secret',
+      name: `fetch GET ${url}`,
       requestId: 'req_otel_urls',
       startTime: 100,
       durationMs: 5,
       attributes: {
-        'url.full': 'https://user:pass@api.example.com/v1?api_key=secret',
+        'url.full': url,
         'url.query': 'api_key=secret',
         'http.target': '/v1?api_key=secret',
         'db.statement': 'SELECT * FROM users WHERE id = ?',
       },
+      events: [
+        {
+          name: `request ${url}`,
+          timestamp: 101,
+          attributes: { 'url.full': url, 'url.query': 'api_key=secret' },
+        },
+      ],
+      links: [
+        {
+          traceId: 'linked_trace',
+          spanId: 'linked_span',
+          attributes: { 'http.target': '/v1?api_key=secret', urls: [url] },
+        },
+      ],
+      error: { type: 'FetchError', message: `failed ${url}` },
     })
 
-    expect(getRequestInsightsSnapshot().requests[0].spans[0]).toMatchObject({
+    const snapshot = getRequestInsightsSnapshot()
+    expect(snapshot.requests[0].spans[0]).toMatchObject({
       name: 'fetch GET https://api.example.com/v1?query=redacted',
       attributes: {
         'url.full': 'https://api.example.com/v1?query=redacted',
@@ -979,7 +996,30 @@ describe('request insights', () => {
         'http.target': '/v1?query=redacted',
         'db.statement': 'SELECT * FROM users WHERE id = ?',
       },
+      events: [
+        {
+          name: 'request https://api.example.com/v1?query=redacted',
+          attributes: {
+            'url.full': 'https://api.example.com/v1?query=redacted',
+            'url.query': 'redacted',
+          },
+        },
+      ],
+      links: [
+        {
+          attributes: {
+            'http.target': '/v1?query=redacted',
+            urls: ['https://api.example.com/v1?query=redacted'],
+          },
+        },
+      ],
+      error: {
+        type: 'FetchError',
+        message: 'failed https://api.example.com/v1?query=redacted',
+      },
     })
+    expect(JSON.stringify(snapshot)).not.toContain('api_key=secret')
+    expect(JSON.stringify(snapshot)).not.toContain('user:pass')
   })
 
   it('only exposes bounded URLs without query payloads', () => {
