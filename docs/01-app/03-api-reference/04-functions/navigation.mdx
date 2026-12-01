@@ -195,7 +195,9 @@ export function NextPost({ slug }) {
 
 The prefetch renders the code below `navigation()`, so the comments appear as soon as the user navigates. Uncached content, such as code after `connection()`, still waits for the navigation.
 
-When the deferred content reads request data, such as cookies or a param that was not prerendered, each of these prefetches is a server render for one user and one link, even on a route whose App Shell and per-link prefetches are served from static output. Next.js does not cache it on the server, and the navigation still renders the deferred content, so the prefetch is extra server work. Weigh it against how often users follow the link. Deferred content that reads no request data is already in the build's static output, so links load it without this opt-in. To require static output for the whole route, including the content below `navigation()`, set [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation). A `prefetch="navigation"` link to that route then loads only static output.
+When the deferred content reads request data, such as cookies or a param that was not prerendered, each of these prefetches is a server render for one user and one link. Next.js does not cache it on the server, and the navigation renders the content again, so weigh it against how often users follow the link.
+
+Deferred content that reads no request data is already in the build's static output, so any link loads it without the opt-in. To require that for the whole route, set [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation).
 
 Without Partial Prefetching, `prefetch="navigation"` behaves like `prefetch={true}`. To start the same prefetch from code, call [`router.prefetch(href, { kind: 'navigation' })`](/docs/app/api-reference/functions/use-router#routerprefetch).
 
