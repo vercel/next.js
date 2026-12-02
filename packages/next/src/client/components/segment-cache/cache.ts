@@ -476,13 +476,15 @@ export function getCurrentSegmentCacheVersion(): number {
  */
 export function invalidateEntirePrefetchCache(
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  // The router state's canonical URL, from the same state as `root`.
+  currentUrl: string
 ): void {
   currentRouteCacheVersion++
   currentSegmentCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
-  pingInvalidationListeners(nextUrl, root)
+  pingVisibleLinks(nextUrl, root, currentUrl)
+  pingInvalidationListeners(nextUrl, root, currentUrl)
 }
 
 /**
@@ -494,12 +496,14 @@ export function invalidateEntirePrefetchCache(
  */
 export function invalidateRouteCacheEntries(
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  // The router state's canonical URL, from the same state as `root`.
+  currentUrl: string
 ): void {
   currentRouteCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
-  pingInvalidationListeners(nextUrl, root)
+  pingVisibleLinks(nextUrl, root, currentUrl)
+  pingInvalidationListeners(nextUrl, root, currentUrl)
 }
 
 /**
@@ -511,12 +515,14 @@ export function invalidateRouteCacheEntries(
  */
 export function invalidateSegmentCacheEntries(
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  // The router state's canonical URL, from the same state as `root`.
+  currentUrl: string
 ): void {
   currentSegmentCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
-  pingInvalidationListeners(nextUrl, root)
+  pingVisibleLinks(nextUrl, root, currentUrl)
+  pingInvalidationListeners(nextUrl, root, currentUrl)
 }
 
 function attachInvalidationListener(task: PrefetchTask): void {
@@ -556,7 +562,8 @@ function notifyInvalidationListener(task: PrefetchTask): void {
 
 export function pingInvalidationListeners(
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  currentUrl: string
 ): void {
   // The rough equivalent of pingVisibleLinks, but for onInvalidate callbacks.
   // This is called when the Next-Url or the base tree changes, since those
@@ -566,7 +573,7 @@ export function pingInvalidationListeners(
     const tasks = invalidationListeners
     invalidationListeners = null
     for (const task of tasks) {
-      if (isPrefetchTaskDirty(task, nextUrl, root)) {
+      if (isPrefetchTaskDirty(task, nextUrl, root, currentUrl)) {
         notifyInvalidationListener(task)
       }
     }

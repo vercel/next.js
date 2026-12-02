@@ -795,7 +795,7 @@ describe('segment cache - vary params', () => {
     // Root params accessed via rootParams() are tracked in varyParams.
     // Different param values require separate prefetches.
     let act: ReturnType<typeof createRouterAct>
-    const browser = await next.browser('/root-params', {
+    const browser = await next.browser('/aaa/root-params-links', {
       beforePageLoad(p: Playwright.Page) {
         act = createRouterAct(p)
       },
@@ -991,9 +991,8 @@ describe('segment cache - vary params', () => {
     const initialToken = await browser.elementById('server-token').text()
     expect(await browser.elementById('client-query').text()).toBe('1')
 
-    // Reveal the links. This page is a live render, so nothing from its
-    // initial RSC payload was cached, and revealing the links prefetches the
-    // route.
+    // Reveal the links. The navigation would keep every segment, because
+    // none of them read the query, so there's nothing to prefetch.
     await act(async () => {
       await browser
         .elementByCss(
@@ -1005,15 +1004,25 @@ describe('segment cache - vary params', () => {
           'input[data-link-accordion="/navigation-reuse/query?x=3"]'
         )
         .click()
-    })
+    }, 'no-requests')
 
     // The page's output doesn't depend on the query, so the navigation keeps
-    // it: no request, same server output, but the client sees the new query.
+    // it: same server output, but the client sees the new query. Once it
+    // commits, the link to ?x=2 points at the current URL, so it prefetches
+    // the page's static data (see isSamePageNavigation), which doesn't
+    // include the token.
     await act(async () => {
       await browser
         .elementByCss('a[href="/navigation-reuse/query?x=2"]')
         .click()
-    }, 'no-requests')
+      await retry(async () => {
+        expect(await browser.elementById('client-query').text()).toBe('2')
+      })
+    }, [
+      { includes: 'Query page static header', kind: 'static' },
+      { includes: 'Server token', block: 'reject' },
+      { includes: '', kind: 'runtime', block: 'reject' },
+    ])
     expect(await browser.elementById('server-token').text()).toBe(initialToken)
     expect(await browser.elementById('client-query').text()).toBe('2')
 
@@ -1047,6 +1056,8 @@ describe('segment cache - vary params', () => {
         act = createRouterAct(page)
       },
     })
+    // The navigation would keep every segment, so there's nothing to
+    // prefetch.
     await act(async () => {
       await browser
         .elementByCss(
@@ -1058,7 +1069,7 @@ describe('segment cache - vary params', () => {
           'input[data-link-accordion="/navigation-reuse/query?x=3"]'
         )
         .click()
-    })
+    }, 'no-requests')
 
     // Refresh first. The BFCache entries for this page and its head are
     // written before the refresh response arrives; they must pick up the
@@ -1071,11 +1082,24 @@ describe('segment cache - vary params', () => {
     )
     const refreshedToken = await browser.elementById('server-token').text()
 
+    // Once the navigation commits, the link to ?x=2 points at the current
+    // URL, so it prefetches the page's static data, which doesn't include
+    // the token.
     await act(async () => {
       await browser
         .elementByCss('a[href="/navigation-reuse/query?x=2"]')
         .click()
-    }, 'no-requests')
+      await retry(async () => {
+        expect(await browser.elementById('client-query').text()).toBe('2')
+      })
+    }, [
+      { includes: 'Query page static header', kind: 'static' },
+      { includes: 'Server token', block: 'reject' },
+      { includes: '', kind: 'runtime', block: 'reject' },
+    ])
+    expect(await browser.elementById('server-token').text()).toBe(
+      refreshedToken
+    )
     expect(await browser.elementById('client-query').text()).toBe('2')
 
     // Back to ?x=1 restores the refreshed page from the BFCache.
@@ -1208,9 +1232,10 @@ describe('segment cache - vary params', () => {
     expect(await browser.eval('document.title')).toBe('Query title: 1')
     const initialToken = await browser.elementById('server-token').text()
 
-    // This page is a live render, so nothing from its initial RSC payload was
-    // cached, and revealing the link prefetches the route. The prefetch
-    // doesn't include the head, because the head reads the query.
+    // Revealing the link prefetches only what the navigation would replace.
+    // The layout didn't read the query, so its loading state isn't fetched.
+    // The head read the query, so it's prefetched, but its title is dynamic
+    // and isn't in the prefetch.
     await act(async () => {
       await browser
         .elementByCss(
@@ -1218,7 +1243,7 @@ describe('segment cache - vary params', () => {
         )
         .click()
     }, [
-      { includes: 'Loading metadata-query page...' },
+      { includes: 'Loading metadata-query page...', block: 'reject' },
       { includes: 'Query title: 2', block: 'reject' },
     ])
 
@@ -1245,5 +1270,146 @@ describe('segment cache - vary params', () => {
         initialToken
       )
     }
+  })
+
+  // @gate ledgers
+  it('does not prefetch a layout that did not read a path param when the navigation would keep it', async () => {
+    let page!: Playwright.Page
+    const startDate = Date.now()
+    const browser = await next.browser(
+      '/navigation-reuse/static-layout-param/a',
+      {
+        async beforePageLoad(p: Playwright.Page) {
+          page = p
+          await page.clock.install()
+          await page.clock.setFixedTime(startDate)
+        },
+      }
+    )
+    const act = createRouterAct(page)
+    expect(await browser.elementById('page-id').text()).toBe('Page id: a')
+
+    // The initial load wrote the layout into the prefetch cache, keyed so
+    // that every id can reuse it. Let that expire, so the prefetch below has
+    // to fetch again anything it still wants.
+    await page.clock.setFixedTime(startDate + 60 * 60 * 1000)
+
+    // Only the page read the param. The navigation will keep the layout's
+    // current data, so the prefetch fetches the page but not the layout, even
+    // though nothing in the cache can serve the layout anymore.
+    await act(async () => {
+      await browser
+        .elementByCss(
+          'input[data-link-accordion="/navigation-reuse/static-layout-param/b"]'
+        )
+        .click()
+    }, [
+      { includes: 'Static page header' },
+      { includes: 'Static layout above id', block: 'reject' },
+    ])
+  })
+
+  // @gate ledgers
+  it('does not prefetch the head when it did not read a path param and the navigation would keep it', async () => {
+    let page!: Playwright.Page
+    const startDate = Date.now()
+    const browser = await next.browser(
+      '/navigation-reuse/static-layout-param/a',
+      {
+        async beforePageLoad(p: Playwright.Page) {
+          page = p
+          await page.clock.install()
+          await page.clock.setFixedTime(startDate)
+        },
+      }
+    )
+    const act = createRouterAct(page)
+    expect(await browser.eval('document.title')).toBe(
+      'Static head for every id'
+    )
+
+    // The initial load wrote the head into the prefetch cache, keyed so that
+    // every id can reuse it. Let that expire, so the prefetch below has to
+    // fetch again anything it still wants.
+    await page.clock.setFixedTime(startDate + 60 * 60 * 1000)
+
+    // Only the page read the param. The navigation will keep the current
+    // head, so the prefetch fetches the page but not the head, even though
+    // nothing in the cache can serve the head anymore.
+    await act(async () => {
+      await browser
+        .elementByCss(
+          'input[data-link-accordion="/navigation-reuse/static-layout-param/b"]'
+        )
+        .click()
+    }, [
+      { includes: 'Static page header' },
+      { includes: 'Static head for every id', block: 'reject' },
+    ])
+  })
+
+  // @gate ledgers
+  it('starts a full prefetch at the page when the navigation would keep the dynamic layout above it', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/navigation-reuse/layout-param/a', {
+      beforePageLoad(page: Playwright.Page) {
+        act = createRouterAct(page)
+      },
+    })
+    const layoutToken = await browser.elementById('layout-token').text()
+
+    // The link to c is a full prefetch. Only the page read the param, so the
+    // runtime request starts at the page; the layout is not re-rendered.
+    await act(async () => {
+      await browser
+        .elementByCss(
+          'input[data-link-accordion="/navigation-reuse/layout-param/c"]'
+        )
+        .click()
+    }, [
+      { includes: 'Page id: c' },
+      { includes: 'Layout token', block: 'reject' },
+    ])
+
+    // The prefetch fetched everything the navigation needs.
+    await act(async () => {
+      await browser
+        .elementByCss('a[href="/navigation-reuse/layout-param/c"]')
+        .click()
+    }, 'no-requests')
+    expect(await browser.elementById('layout-token').text()).toBe(layoutToken)
+    expect(await browser.elementById('page-id').text()).toBe('Page id: c')
+  })
+
+  // A same-page navigation doesn't depend on vary params, so this runs with
+  // or without Ledgers.
+  it('prefetches the page and the head, but not the layout, for a link to the current URL', async () => {
+    let page!: Playwright.Page
+    const startDate = Date.now()
+    const browser = await next.browser('/navigation-reuse/same-url', {
+      async beforePageLoad(p: Playwright.Page) {
+        page = p
+        await page.clock.install()
+        await page.clock.setFixedTime(startDate)
+      },
+    })
+    const act = createRouterAct(page)
+
+    // The initial load wrote the page, the head, and the layout into the
+    // prefetch cache. Let that expire, so the prefetch below has to fetch
+    // again anything it still wants.
+    await page.clock.setFixedTime(startDate + 60 * 60 * 1000)
+
+    // A navigation to the current URL fetches the page and the head again,
+    // and keeps the layout. The prefetch fetches the same.
+    await act(async () => {
+      await browser
+        .elementByCss('input[data-link-accordion="/navigation-reuse/same-url"]')
+        .click()
+    }, [
+      { includes: 'Same URL head' },
+      { includes: 'Same URL page' },
+      { includes: 'Same URL layout', block: 'reject' },
+    ])
   })
 })

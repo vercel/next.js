@@ -1,6 +1,5 @@
 import {
-  compareParams,
-  ParamsChange,
+  didReadChangedParam,
   getSegmentVaryPathForRequest,
   getStaticSegmentVaryPathForRequest,
 } from './vary-path'
@@ -46,6 +45,7 @@ import {
 import type { CacheMap } from './cache-map'
 import type { NavigationLockPrefetch } from './navigation-testing-lock'
 import type { SegmentRequestKey } from '../../../shared/lib/segment-cache/segment-value-encoding'
+import { doesChangedSegmentRequireFullPageNavigation } from '../router-reducer/is-navigating-to-new-root-layout'
 import { cleanup } from './lru'
 
 const scheduleMicrotask =
@@ -69,6 +69,17 @@ export type PrefetchTask = {
   // isPrefetchTaskDirty, which relies on the router state holding one
   // RootRouteTree object per committed navigation (see AppRouterState.root).
   renderTreeAtTimeOfPrefetch: RootRouteTree<CacheNode>
+
+  // The router state's canonical URL that goes with
+  // renderTreeAtTimeOfPrefetch (AppRouterState.canonicalUrl). Compared in
+  // isPrefetchTaskDirty, so a URL change reschedules the task.
+  currentUrlAtTimeOfPrefetch: string
+
+  // Whether the link points at that URL, compared the way a navigation
+  // compares them (see isSamePageNavigation in app-router-state.ts). Like
+  // that navigation, the walks then fetch the leaf segments and the head
+  // instead of keeping them.
+  isSamePageNavigation: boolean
 
   /**
    * The cache versions at the time the task was initiated. Used to determine
@@ -302,8 +313,11 @@ export type IncludeDynamicData = null | 'full' | 'dynamic'
  * expected to be validated and normalized.
  *
  * @param key The RouteCacheKey to prefetch.
+ * @param href The URL to prefetch, the same form a navigation to it uses.
  * @param renderTreeAtTimeOfPrefetch The active render tree and head, and
  * their vary paths
+ * @param currentUrlAtTimeOfPrefetch The router state's canonical URL, from the
+ * same state as renderTreeAtTimeOfPrefetch.
  * @param prefetchStage The stage the link asks to be prefetched up to.
  * @param navigationLockPrefetch Testing API only. Non-null when this prefetch
  * drives a locked navigation (from `ensurePrefetchThenNavigate`); carries that
@@ -311,7 +325,9 @@ export type IncludeDynamicData = null | 'full' | 'dynamic'
  */
 export function schedulePrefetchTask(
   key: RouteCacheKey,
+  href: string,
   renderTreeAtTimeOfPrefetch: RootRouteTree<CacheNode>,
+  currentUrlAtTimeOfPrefetch: string,
   prefetchStage: AppStage,
   priority: PrefetchPriority,
   onInvalidate: null | (() => void),
@@ -336,6 +352,11 @@ export function schedulePrefetchTask(
   const task: PrefetchTask = {
     key,
     renderTreeAtTimeOfPrefetch,
+    currentUrlAtTimeOfPrefetch,
+    isSamePageNavigation: isSamePageNavigation(
+      href,
+      currentUrlAtTimeOfPrefetch
+    ),
     routeCacheVersion: getCurrentRouteCacheVersion(),
     segmentCacheVersion: getCurrentSegmentCacheVersion(),
     segmentCacheMap: taskSegmentCacheMap,
@@ -385,7 +406,9 @@ export function cancelPrefetchTask(task: PrefetchTask): void {
 
 export function reschedulePrefetchTask(
   task: PrefetchTask,
+  href: string,
   renderTreeAtTimeOfPrefetch: RootRouteTree<CacheNode>,
+  currentUrlAtTimeOfPrefetch: string,
   prefetchStage: AppStage,
   priority: PrefetchPriority
 ): void {
@@ -414,6 +437,11 @@ export function reschedulePrefetchTask(
     task === mostRecentlyHoveredLink ? PrefetchPriority.Intent : priority
 
   task.renderTreeAtTimeOfPrefetch = renderTreeAtTimeOfPrefetch
+  task.currentUrlAtTimeOfPrefetch = currentUrlAtTimeOfPrefetch
+  task.isSamePageNavigation = isSamePageNavigation(
+    href,
+    currentUrlAtTimeOfPrefetch
+  )
   task.prefetchStage = prefetchStage
 
   trackMostRecentlyHoveredLink(task)
@@ -427,10 +455,20 @@ export function reschedulePrefetchTask(
   pingPrefetchScheduler()
 }
 
+/**
+ * Whether a navigation to `href` from the router state whose canonical URL is
+ * `currentUrl` is a same-page navigation (see isSamePageNavigation in
+ * app-router-state.ts).
+ */
+function isSamePageNavigation(href: string, currentUrl: string): boolean {
+  return href === new URL(currentUrl, location.origin).href
+}
+
 export function isPrefetchTaskDirty(
   task: PrefetchTask,
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  currentUrl: string
 ): boolean {
   // This is used to quickly bail out of a prefetch task if the result is
   // guaranteed to not have changed since the task was initiated. This is
@@ -441,6 +479,7 @@ export function isPrefetchTaskDirty(
     task.routeCacheVersion !== getCurrentRouteCacheVersion() ||
     task.segmentCacheVersion !== getCurrentSegmentCacheVersion() ||
     task.renderTreeAtTimeOfPrefetch !== root ||
+    task.currentUrlAtTimeOfPrefetch !== currentUrl ||
     task.key.nextUrl !== nextUrl
   )
 }
@@ -851,6 +890,15 @@ function pingRootRouteTree(
       const tree = route.root.tree
 
       if (
+        doesNavigationGoFullPage(task.renderTreeAtTimeOfPrefetch.tree, tree)
+      ) {
+        // The navigation will be a full-page navigation (see
+        // updateRenderTreeOnNavigation in render-tree.ts), so there's nothing
+        // to prefetch, not even the head.
+        return PrefetchTaskExitStatus.Done
+      }
+
+      if (
         // If Partial Prefetching is enabled anywhere on the target route,
         // every link is prefetched per segment, and the stage it asks for only
         // controls how far. In practice, this means `<Link prefetch={true}>`
@@ -901,11 +949,13 @@ function pingRootRouteTree(
         }
 
         // The head is a one-node tree next to the route tree (see
-        // createMetadataRouteTree). We prefetch it like any segment the
-        // current page doesn't have. If the head was inlined into a page's
-        // bundle (HeadOutlined isn't set on the root), skip it here. It will
-        // arrive with that page's response, and its entry is checked as part
-        // of that page's bundle (see doesBundleNodeDeoptBundle).
+        // createMetadataRouteTree). We compare it against the current head
+        // and prefetch it the same way as the segments. If the head was
+        // inlined into a page's bundle (HeadOutlined isn't set on the root),
+        // skip it here. It's decided in that page's bundle, whether the page
+        // is fetched or kept (see isReplacedHeadInlinedInto). When a segment
+        // above the page deopts to a runtime request, the head arrives in
+        // that response, which always carries the head.
         const head = route.root.head
         if (
           !process.env.__NEXT_PREFETCH_INLINING ||
@@ -916,10 +966,11 @@ function pingRootRouteTree(
           (walkCanUseRuntimeRequests(route) &&
             !shouldSegmentAttemptStaticRequest(walkStage, head))
         ) {
-          const headExitStatus = pingNewPartOfCacheComponentsTree(
+          const headExitStatus = pingSharedPartOfCacheComponentsTree(
             now,
             task,
             route,
+            task.renderTreeAtTimeOfPrefetch.head,
             head,
             null,
             walkStage
@@ -950,33 +1001,34 @@ function pingRootRouteTree(
           // The runtime request goes up to the same stage as this pass.
           //
           // The traversal above filled in spawnedRuntimePrefetches with every
-          // subtree in the new part of the tree that needs a runtime
-          // prefetch. That includes the head, under its own request key, if
-          // its static request wasn't enough or never happened, whether it
-          // was checked on its own or as part of a page's bundle.
+          // fetched subtree that needs a runtime prefetch. That includes the
+          // head, under its own request key, if its static request wasn't
+          // enough or never happened, whether it was checked on its own or as
+          // part of a page's bundle.
           //
-          // If it's null, nothing in the new part of the tree needs a runtime
-          // prefetch, the head included.
+          // If it's null, nothing in the tree needs a runtime prefetch.
           const spawnedRuntimePrefetches = task.spawnedRuntimePrefetches
           if (spawnedRuntimePrefetches !== null) {
             const spawnedEntries = new Map<
               SegmentRequestKey,
               PendingSegmentCacheEntry
             >()
-            // The head has no position in the request tree — a runtime
-            // response carries it beside the segments (see
-            // writeServerResponseIntoCache in cache.ts) — so the head's
-            // own request tree is discarded.
-            pingRouteTreeAndIncludeDynamicData(
-              now,
-              task,
-              route,
-              head,
-              false,
-              spawnedEntries,
-              walkStage,
-              Completeness.CacheComplete
-            )
+            if (spawnedRuntimePrefetches.has(head.requestKey)) {
+              // The head has no position in the request tree — a runtime
+              // response carries it beside the segments (see
+              // writeServerResponseIntoCache in cache.ts) — so the head's
+              // own request tree is discarded.
+              pingRouteTreeAndIncludeDynamicData(
+                now,
+                task,
+                route,
+                head,
+                false,
+                spawnedEntries,
+                walkStage,
+                Completeness.CacheComplete
+              )
+            }
             const requestTree = pingRuntimePrefetches(
               now,
               task,
@@ -1026,29 +1078,27 @@ function pingRootRouteTree(
       // Prefetch multiple segments using a single runtime request.
       // TODO: We can consolidate this branch with previous one by modeling
       // it as if the first segment in the new tree has runtime prefetching
-      // enabled. Will do this as a follow-up refactor. Might want to remove
-      // the special metatdata case below first. In the meantime, it's not
-      // really that much duplication, just would be nice to remove one of
+      // enabled. Will do this as a follow-up refactor. In the meantime, it's
+      // not really that much duplication, just would be nice to remove one of
       // these codepaths.
       const spawnedEntries = new Map<
         SegmentRequestKey,
         PendingSegmentCacheEntry
       >()
-      // The head has no position in the request tree — a runtime response
-      // carries it beside the segments (see writeServerResponseIntoCache
-      // in cache.ts) — so the head's own request tree is discarded.
-      const head = route.root.head
-      pingRouteTreeAndIncludeDynamicData(
+      // The head takes the same per-segment decision as a child of the tree.
+      // It has no position in the request tree — a runtime response carries
+      // it beside the segments (see writeServerResponseIntoCache in cache.ts)
+      // — so the head's own request tree is discarded.
+      diffSegmentAgainstCurrent(
         now,
         task,
         route,
-        head,
-        false,
+        task.renderTreeAtTimeOfPrefetch.head,
+        route.root.head,
         spawnedEntries,
         // The head always uses the legacy full prefetch: it has no loading
         // boundary, so a loading-boundary request would skip it.
-        AppStage.Navigation,
-        Completeness.FullyComplete
+        AppStage.Navigation
       )
       const dynamicRequestTree = diffRouteTreeAgainstCurrent(
         now,
@@ -1250,35 +1300,117 @@ function addSpawnedRuntimePrefetch(
   }
 }
 
+/**
+ * Whether the navigation keeps a segment's current data, given that the route
+ * structure matches (see updateRenderTreeOnNavigation in render-tree.ts): the
+ * data read none of the params whose values changed, and it isn't a leaf
+ * segment (or the head) of a same-page navigation, which the navigation
+ * fetches again.
+ */
+function doesNavigationKeepSegmentData(
+  task: PrefetchTask,
+  currentTree: RouteTree<CacheNode>,
+  newTree: RouteTree<null>
+): boolean {
+  if (task.isSamePageNavigation && newTree.slots === null) {
+    return false
+  }
+  return !didReadChangedParam(
+    currentTree.varyPath,
+    newTree.varyPath,
+    currentTree.data.varyParams
+  )
+}
+
+/**
+ * Whether the navigation keeps the current head. The head makes the same
+ * comparisons as a segment (see pingSharedPartOfCacheComponentsTree).
+ */
+function doesNavigationKeepHead(
+  task: PrefetchTask,
+  route: FulfilledRouteCacheEntry
+): boolean {
+  const currentHead = task.renderTreeAtTimeOfPrefetch.head
+  const head = route.root.head
+  return (
+    doesRouteStructureMatch(currentHead, head) &&
+    doesNavigationKeepSegmentData(task, currentHead, head)
+  )
+}
+
+/**
+ * Whether a page the navigation keeps carries a head the navigation replaces
+ * (HeadInlinedIntoSelf). The head only arrives in that page's response, so
+ * the walk fetches the page's bundle for it. When the route's hints say not
+ * to try a static request for the head, it's deopted in its own walk instead
+ * (see pingRootRouteTree).
+ */
+function isReplacedHeadInlinedInto(
+  task: PrefetchTask,
+  route: FulfilledRouteCacheEntry,
+  tree: RouteTree<null>,
+  walkStage: AppStage
+): boolean {
+  return (
+    !!process.env.__NEXT_PREFETCH_INLINING &&
+    (tree.prefetchHints & PrefetchHint.HeadInlinedIntoSelf) !== 0 &&
+    (!walkCanUseRuntimeRequests(route) ||
+      shouldSegmentAttemptStaticRequest(walkStage, route.root.head)) &&
+    !doesNavigationKeepHead(task, route)
+  )
+}
+
+/**
+ * Whether the navigation from the current tree to the target will be a
+ * full-page navigation. Makes the navigation's check at every segment where
+ * the route structure stops matching (see updateRenderTreeOnNavigation in
+ * render-tree.ts).
+ */
+function doesNavigationGoFullPage(
+  currentTree: RouteTree<CacheNode>,
+  newTree: RouteTree<null>
+): boolean {
+  if (!doesRouteStructureMatch(currentTree, newTree)) {
+    return doesChangedSegmentRequireFullPageNavigation(currentTree, newTree)
+  }
+  const newSlots = newTree.slots
+  const currentSlots = currentTree.slots
+  if (newSlots !== null && currentSlots !== null) {
+    for (const [parallelRouteKey, newChild] of newSlots) {
+      const currentChild = currentSlots.get(parallelRouteKey)
+      if (
+        currentChild !== undefined &&
+        doesNavigationGoFullPage(currentChild, newChild)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 // TODO: Rename dynamic -> runtime throughout this module
 
 /**
  * The static walk over the part of the target route that also exists on the
  * current page: the current page's node and the target route's node at the
- * same position in the tree. It mirrors the navigation's traversal order (see
- * updateRenderTreeOnNavigation in render-tree.ts): first whether the route
- * position still matches — if not, this node begins the new part of the route
- * (pingNewPartOfCacheComponentsTree) — and then whether any of the node's
- * param values changed — if so, the node and everything below it begin the
- * new part of the route too. The walk does not consult which params a
- * segment read, so it prefetches more than the navigation replaces: the
- * navigation keeps data whose read params did not change and decides each
- * descendant on its own. A node the walk keeps gets the ordinary static
- * prefetch-stage request.
- * Its children continue here wherever the current page has a child in the
- * same slot; a child in a slot the current page doesn't have enters the new
- * part of the route directly.
+ * same position in the tree. It makes the same comparisons as the navigation,
+ * in the same order (see updateRenderTreeOnNavigation in render-tree.ts):
+ * first whether the route position still matches — if not, this node begins
+ * the new part of the route (pingNewPartOfCacheComponentsTree) — and then
+ * whether the node's current data read a param whose value changed. A node
+ * the navigation keeps is skipped — nothing is fetched for it, statically or
+ * via a runtime request. A node it replaces goes through the per-segment
+ * decision point (pingSegmentInCacheComponentsTree). Its children continue
+ * here wherever the current page has a child in the same slot; a child in a
+ * slot the current page doesn't have enters the new part of the route
+ * directly.
  *
- * A bundle can't span two stages. A kept node is prefetched up to the
- * prefetch stage, but during the Shell phase the new part is only prefetched
- * up to the shell. A bundle with both would fulfill the kept node's entry
- * with shell data. We also can't finish the bundle by fetching the new node
- * up to the prefetch stage, because that would prefetch past the shell
- * during the Shell phase, which only the Speculative phase is allowed to do.
- * So during the Shell phase, we drop the bundle wherever we move into the new
- * part, just like pingSegmentInCacheComponentsTree does. Nothing in a dropped
- * bundle was made Pending, so no entry gets stuck, and the Speculative pass
- * fetches the kept data later.
+ * A bundle can only start at a fetched segment, and a kept segment adds
+ * nothing of its own to one. But a replaced parent that's inlined into a
+ * kept child only arrives in that child's response, so a bundle that reaches
+ * a kept segment is finished there (finishOpenStaticBundle), the same way as
+ * at a runtime bailout.
  */
 function pingSharedPartOfCacheComponentsTree(
   now: number,
@@ -1298,42 +1430,47 @@ function pingSharedPartOfCacheComponentsTree(
       task,
       route,
       newTree,
-      walkStage === AppStage.Shell ? null : parentBundle,
-      walkStage
-    )
-  }
-  if (
-    compareParams(currentTree.varyPath, newTree.varyPath) !== ParamsChange.None
-  ) {
-    // A param changed. The navigation replaces only the data that read it and
-    // decides each descendant on its own (see updateRenderTreeOnNavigation in
-    // render-tree.ts); this walk doesn't know what each segment read, so it
-    // prefetches the whole subtree.
-    return pingNewPartOfCacheComponentsTree(
-      now,
-      task,
-      route,
-      newTree,
-      walkStage === AppStage.Shell ? null : parentBundle,
+      parentBundle,
       walkStage
     )
   }
 
-  // The navigation keeps this segment's current data. A kept segment always
-  // gets the normal static request, at the prefetch stage, whatever the
-  // phase. Shell requests, static or runtime, only apply to the new part of
-  // the tree, so this pass's stage doesn't matter here. (We also ignore
-  // whether it needs a runtime request. A kept segment is already rendered
-  // on the current page, so a runtime prefetch has nothing to add.)
-  const bundleInProgress = accumulateSegmentBundle(
-    now,
-    task,
-    route,
-    newTree,
-    parentBundle,
-    AppStage.Prefetch,
-    true
-  ).bundle
+  let bundleInProgress: SegmentBundle | null
+  if (doesNavigationKeepSegmentData(task, currentTree, newTree)) {
+    // The navigation keeps this segment's current data; nothing is fetched
+    // for it, except to finish a replaced parent's bundle, or to fetch a
+    // replaced head inlined into it.
+    if (
+      parentBundle !== null ||
+      isReplacedHeadInlinedInto(task, route, newTree, walkStage)
+    ) {
+      finishOpenStaticBundle(
+        now,
+        task,
+        route,
+        newTree,
+        parentBundle,
+        walkStage,
+        // Nothing else fetches the replaced parents or head, so they get the
+        // same static request as any fetched segment.
+        true
+      )
+    }
+    bundleInProgress = null
+  } else {
+    const accumulation = pingSegmentInCacheComponentsTree(
+      now,
+      task,
+      route,
+      newTree,
+      parentBundle,
+      walkStage
+    )
+    if (accumulation === null) {
+      return PrefetchTaskExitStatus.Done
+    }
+    bundleInProgress = accumulation.bundle
+  }
 
   // Recursively ping the children, continuing in lockstep with the current
   // page wherever it has a child in the same slot.
@@ -1376,7 +1513,7 @@ function pingSharedPartOfCacheComponentsTree(
           task,
           route,
           newTreeChild,
-          walkStage === AppStage.Shell ? null : bundleForChild,
+          bundleForChild,
           walkStage
         )
       }
@@ -1461,8 +1598,10 @@ function pingNewPartOfCacheComponentsTree(
 
 /**
  * The per-segment decision point of the static walk: the one place that
- * decides how a segment in the new part of the route — one the navigation
- * won't keep — is prefetched (pingNewPartOfCacheComponentsTree).
+ * decides how a segment the navigation won't keep is prefetched. Shared by
+ * the walk over the part of the route that also exists on the current page
+ * (pingSharedPartOfCacheComponentsTree) and the walk over the part that
+ * doesn't (pingNewPartOfCacheComponentsTree).
  *
  * When Cache Components is enabled (or PPR, or a fully static route when PPR
  * is disabled; those cases are treated equivalently to Cache Components), we
@@ -1517,13 +1656,16 @@ function pingSegmentInCacheComponentsTree(
     // If there's a pending static bundle from a parent, we need to finish
     // prefetching it before bailing out to runtime prefetching.
     if (parentBundle !== null) {
-      finishStaticBundleOnRuntimeBailout(
+      finishOpenStaticBundle(
         now,
         task,
         route,
         tree,
         parentBundle,
-        walkStage
+        walkStage,
+        // The batched runtime request covers the deopted subtree. See
+        // pingSegmentBundle.
+        false
       )
     }
     return null
@@ -1571,7 +1713,7 @@ function diffRouteTreeAgainstCurrent(
   // - Finds the segments that differ from the current route, comparing each
   //   segment the same way the navigation will (see
   //   updateRenderTreeOnNavigation in render-tree.ts): its route position,
-  //   then whether any of its param values changed.
+  //   then whether its current data read a param that changed.
   // - Constructs a request tree (FlightRouterState) that describes which
   //   segments need to be prefetched and which ones are already cached.
   // - Creates a set of pending cache entries for the segments that need to
@@ -1610,11 +1752,11 @@ function diffRouteTreeAgainstCurrent(
  * The per-segment decision of a runtime request's tree walk
  * (diffRouteTreeAgainstCurrent): the segment at this position of the target
  * route, and the current page's segment at the same position, if it has one.
- * A segment the navigation keeps — same route position, and none of its param
- * values changed — is omitted from the request and the walk continues into
- * its children. Otherwise this segment begins a part of the tree that needs
- * to be prefetched (unless everything is already cached), requested according
- * to the legacy dynamic prefetch's stage.
+ * A segment the navigation keeps — same route position, and its current data
+ * read none of the params that changed — is omitted from the request and the
+ * walk continues into its children. Otherwise this segment begins a part of
+ * the tree that needs to be prefetched (unless everything is already cached),
+ * requested according to the legacy dynamic prefetch's stage.
  */
 function diffSegmentAgainstCurrent(
   now: number,
@@ -1627,9 +1769,7 @@ function diffSegmentAgainstCurrent(
 ): FlightRouterState {
   if (oldTree !== undefined && doesRouteStructureMatch(oldTree, newTree)) {
     // This segment is already part of the current route.
-    if (
-      compareParams(oldTree.varyPath, newTree.varyPath) === ParamsChange.None
-    ) {
+    if (doesNavigationKeepSegmentData(task, oldTree, newTree)) {
       // The navigation keeps its data. Keep traversing.
       return diffRouteTreeAgainstCurrent(
         now,
@@ -2146,14 +2286,13 @@ function pingSegmentBundle(
   // The stage this pass prefetches up to (see pingRootRouteTree).
   walkStage: AppStage,
   // False when finishing an open bundle chain on a runtime-prefetch bailout
-  // (finishStaticBundleOnRuntimeBailout). The finish exists only to fetch
-  // data the batched runtime request won't cover — Empty entries in the
-  // chain — so it must not spawn revalidations over entries that are
-  // already settled or in flight: the chain's terminal segments are inside
-  // the deopted subtree, and re-fetching their static bundle would at best
-  // duplicate the runtime request and at worst replace a runtime-complete
-  // entry (e.g. a runtime shell entry) with a less complete static
-  // fallback response.
+  // (finishOpenStaticBundle). The finish exists only to fetch data the
+  // batched runtime request won't cover — Empty entries in the chain — so it
+  // must not spawn revalidations over entries that are already settled or in
+  // flight: the chain's terminal segments are inside the deopted subtree,
+  // and re-fetching their static bundle would at best duplicate the runtime
+  // request and at worst replace a runtime-complete entry (e.g. a runtime
+  // shell entry) with a less complete static fallback response.
   spawnRevalidations: boolean
 ): boolean {
   // What we expect the bundle's static request to return. During the Shell
@@ -2499,11 +2638,13 @@ function accumulateSegmentBundle(
 
   // Not bundled. Build a single-node bundle and ping it. If this page
   // accepts the head (HeadInlinedIntoSelf), prepend the head's cache entry
-  // to the bundle.
+  // to the bundle, unless the navigation keeps the current head. Then the
+  // head's entry isn't checked, fetched, or registered for a runtime request.
   let effectiveParent: SegmentBundle | null = parentBundle
   if (
     process.env.__NEXT_PREFETCH_INLINING &&
-    tree.prefetchHints & PrefetchHint.HeadInlinedIntoSelf
+    tree.prefetchHints & PrefetchHint.HeadInlinedIntoSelf &&
+    !doesNavigationKeepHead(task, route)
   ) {
     effectiveParent = {
       tree: route.root.head,
@@ -2536,16 +2677,26 @@ function accumulateSegmentBundle(
   return { bundle: null, needsRuntimeRequest }
 }
 
-function finishStaticBundleOnRuntimeBailout(
+/**
+ * Finishes an open bundle at a segment that doesn't make a static request of
+ * its own: one that deopts to a runtime prefetch, or one the navigation
+ * keeps. The parents in the bundle are inlined into this segment's response,
+ * so that response is the only way to fetch them. Any needs-runtime signal
+ * from finishing the bundle is dropped: the segment's own decision is already
+ * made. At a runtime bailout, only Empty entries are fetched; at a kept
+ * segment, the parents get the same static request as any fetched segment.
+ */
+function finishOpenStaticBundle(
   now: number,
   task: PrefetchTask,
   route: FulfilledRouteCacheEntry,
   tree: RouteTree<null>,
-  parentBundle: SegmentBundle,
+  // Null when finishing only for a replaced head inlined into a kept page.
+  parentBundle: SegmentBundle | null,
   // The same walk stage the parent bundle was accumulated with.
-  // Any needs-runtime signal from finishing the bundle is dropped: the
-  // caller is already deopting this subtree to a runtime prefetch.
-  walkStage: AppStage
+  walkStage: AppStage,
+  // See pingSegmentBundle.
+  spawnRevalidations: boolean
 ): void {
   const bundle = accumulateSegmentBundle(
     now,
@@ -2554,10 +2705,7 @@ function finishStaticBundleOnRuntimeBailout(
     tree,
     parentBundle,
     walkStage,
-    // The batched runtime request covers the deopted subtree; only fetch
-    // Empty entries the chain would otherwise strand — never spawn
-    // revalidations over settled or in-flight ones. See pingSegmentBundle.
-    false
+    spawnRevalidations
   ).bundle
   if (bundle === null) {
     return
@@ -2565,13 +2713,14 @@ function finishStaticBundleOnRuntimeBailout(
   if (tree.slots !== null) {
     for (const childTree of tree.slots.values()) {
       if (childTree.prefetchHints & PrefetchHint.ParentInlinedIntoSelf) {
-        finishStaticBundleOnRuntimeBailout(
+        finishOpenStaticBundle(
           now,
           task,
           route,
           childTree,
           bundle,
-          walkStage
+          walkStage,
+          spawnRevalidations
         )
         return
       }

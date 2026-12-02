@@ -380,7 +380,7 @@ export function serverActionReducer(
         // invalidate both caches until we have a way to detect cookie
         // mutations on the client.
         if (revalidationKind === ActionDidRevalidateStaticAndDynamic) {
-          invalidateEntirePrefetchCache(nextUrl, state.root)
+          invalidateEntirePrefetchCache(nextUrl, state.root, state.canonicalUrl)
         }
 
         // Start a cooldown before re-prefetching to allow CDN cache
