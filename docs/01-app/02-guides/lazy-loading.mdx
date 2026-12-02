@@ -277,7 +277,7 @@ export default function Page() {
 }
 ```
 
-The `preload()` method returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load, including one that failed. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
+The `preload()` method returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load, including one that failed. When the component renders after a failed load, the error reaches the nearest [error boundary](/docs/app/getting-started/error-handling), so handle or report it there. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
 
 A preloaded component can still suspend when it first renders. If the component sets `loading` or `ssr: false`, open it in a transition, as in the example, so React shows it without the fallback once its code has loaded.
 
@@ -420,7 +420,7 @@ export default function Page() {
 }
 ```
 
-`preload()` returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load, including one that failed. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
+`preload()` returns a `Promise<void>`, which fails with the loader's error if the module fails to load. Calling it again, or rendering the component, reuses the same load, including one that failed. When the component renders after a failed load, its `loading` component receives the `error`, so handle or report it there. For a component with `ssr: false`, `preload()` resolves without loading the module on the server.
 
 ### With no SSR
 
