@@ -45,18 +45,20 @@ jest.mock('next/dist/telemetry/post-telemetry-payload', () => ({
 
 describe('telemetry preference storage', () => {
   let directory: string
-  let cwdSpy: jest.SpyInstance
   const originalDisabled = process.env.NEXT_TELEMETRY_DISABLED
   const originalDebug = process.env.NEXT_TELEMETRY_DEBUG
 
   const telemetry = (distDir: string) =>
-    new Telemetry({ distDir: join(directory, distDir), skipNotify: true })
+    new Telemetry({
+      projectDir: mockProjectDirectory,
+      distDir: join(directory, distDir),
+      skipNotify: true,
+    })
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'next-telemetry-opt-out-'))
     mockPreferencesDirectory = join(directory, 'preferences')
     mockProjectDirectory = join(directory, 'app')
-    cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(mockProjectDirectory)
     mockIsCI = false
     mockPreferencesUnavailable = false
     jest.mocked(isDocker).mockReturnValue(false)
@@ -66,7 +68,6 @@ describe('telemetry preference storage', () => {
   })
 
   afterEach(async () => {
-    cwdSpy.mockRestore()
     if (originalDisabled === undefined) {
       delete process.env.NEXT_TELEMETRY_DISABLED
     } else {

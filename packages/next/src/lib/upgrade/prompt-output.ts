@@ -141,6 +141,7 @@ export async function showUpgradeMenu(
     process.env.NEXT_TELEMETRY_DISABLED = options.telemetryDisabled
   }
   const telemetry = new Telemetry({
+    projectDir: dir,
     distDir: path.join(dir, context.distDir),
     skipNotify: true,
   })
