@@ -590,7 +590,7 @@ mod graph_tests {
         ident::AssetIdent,
         module::{Module, ModuleSideEffects},
         module_graph::{
-            GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+            GraphCollectingMode, GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
             chunk_group_info::{ChunkGroupEntry, EntryHeuristics},
         },
         reference::{ModuleReference, ModuleReferences, SingleChunkableModuleReference},
@@ -735,6 +735,7 @@ mod graph_tests {
             )),
             ModuleGraphOptions {
                 include_binding_usage: true,
+                collecting_mode: GraphCollectingMode::CompleteGraph,
                 ..Default::default()
             },
         );

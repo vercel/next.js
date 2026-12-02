@@ -200,6 +200,7 @@ impl Asset for ServerNftJsonAsset {
                     include_traced: true,
                     include_binding_usage: false,
                     force_activated: false,
+                    collecting_mode: Default::default(),
                 },
             )],
             None,

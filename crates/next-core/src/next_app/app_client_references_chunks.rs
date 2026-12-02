@@ -91,8 +91,8 @@ async fn derived_isolated_merged_groups(
             }
             // A reference may be imported both directly and through async chunks inside its server
             // component.
-            // Follow async importer ancestry, not every group containing the shared proxy:
-            // unrelated pages' merged groups can also contain other client entries.
+            // For async groups, follow importer ancestry, not every group containing the shared
+            // proxy: unrelated pages' merged groups can also contain other client entries.
             for group in source_groups.iter() {
                 if let ChunkGroupKind::Async(module) = &group.kind
                     && chunk_group_info
@@ -100,6 +100,11 @@ async fn derived_isolated_merged_groups(
                         .await?
                         .contains(&server_component_index)
                 {
+                    indices.insert(group.index);
+                } else if matches!(&group.kind, ChunkGroupKind::Collected(_)) {
+                    // Each emitted action module has its own collected group. Client references
+                    // reached through the action use that group as their parent, rather than the
+                    // server component's group.
                     indices.insert(group.index);
                 }
             }
