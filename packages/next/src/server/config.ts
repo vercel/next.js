@@ -32,7 +32,6 @@ import { loadWebpackHook } from './config-utils'
 import { imageConfigDefault } from '../shared/lib/image-config'
 import type { ImageConfig } from '../shared/lib/image-config'
 import { loadEnvConfig, updateInitialEnv } from '@next/env'
-import { SWITCHYARD_ENV } from './lib/switchyard-env'
 import { flushTelemetry } from '../telemetry/flush-telemetry'
 import {
   findRootDirAndLockFiles,
@@ -2674,29 +2673,6 @@ function enforceExperimentalFeatures(
       (isDefaultConfig && !config.experimental.cachedNavigations))
   ) {
     config.experimental.cachedNavigations = true
-  }
-
-  // Lets CI run whole suites behind Switchyard without editing each fixture's
-  // config. Only `next start` runs Switchyard, so the variable only applies
-  // when the production server loads the config; `next build` and `next dev`
-  // don't report a feature they don't use.
-  if (
-    process.env[SWITCHYARD_ENV] === '1' &&
-    phase === PHASE_PRODUCTION_SERVER &&
-    // We do respect an explicit value in the user config.
-    (config.experimental.switchyard === undefined ||
-      (isDefaultConfig && !config.experimental.switchyard))
-  ) {
-    config.experimental.switchyard = true
-
-    if (configuredExperimentalFeatures) {
-      addConfiguredExperimentalFeature(
-        configuredExperimentalFeatures,
-        'switchyard',
-        true,
-        `enabled by \`${SWITCHYARD_ENV}\``
-      )
-    }
   }
 
   // TODO: Remove this once strictRouteTypes is the default.

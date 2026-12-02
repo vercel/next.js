@@ -4,10 +4,7 @@
  * can't import this, spell them out.
  */
 
-/**
- * `1` sets `experimental.switchyard` when `next start` loads the config, unless
- * the config sets it. Lets CI run whole suites behind switchyard.
- */
+/** `1` makes `next start` run behind switchyard. */
 export const SWITCHYARD_ENV = '__NEXT_EXPERIMENTAL_SWITCHYARD'
 
 /** Path to a switchyard executable; checked before the bundled one. */

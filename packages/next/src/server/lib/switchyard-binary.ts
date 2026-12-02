@@ -3,9 +3,8 @@ import targets from '../switchyard/targets.json'
 import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
 
 /**
- * Where `next start` gets the switchyard executable when Switchyard is on
- * (`experimental.switchyard`). The launcher
- * only needs a path to a program that speaks the CLI contract in
+ * Where `next start --experimental-new-server` gets the Switchyard executable.
+ * The launcher only needs a path to a program that speaks the CLI contract in
  * src/server/switchyard/main.go; how that program is produced can change by
  * adding a source here.
  *
@@ -48,7 +47,7 @@ export function findSwitchyardBinary(
   )
   if (!goarch || !isTarget) {
     return {
-      error: `Switchyard has no switchyard binary for ${input.platform}/${input.arch}. ${HOW_TO_GET_ONE}`,
+      error: `No Switchyard binary is available for ${input.platform}/${input.arch}. ${HOW_TO_GET_ONE}`,
     }
   }
   const bundled = path.join(
@@ -60,6 +59,6 @@ export function findSwitchyardBinary(
   return input.exists(bundled)
     ? { source: 'bundled', path: bundled }
     : {
-        error: `Switchyard needs the switchyard binary for ${input.platform}/${input.arch}, which isn't in this build of next (expected ${bundled}). ${HOW_TO_GET_ONE}`,
+        error: `This build of Next.js is missing the Switchyard binary for ${input.platform}/${input.arch} (expected ${bundled}). ${HOW_TO_GET_ONE}`,
       }
 }
