@@ -12,6 +12,7 @@
   "license": "MIT",
   "scripts": {
     "build-native": "napi build --platform -p next-native-imports-napi --manifest-path ../../Cargo.toml --release --no-js -o ../next/native --dts ../../next-native-imports/native.d.ts",
+    "build-native-release": "napi build --platform -p next-native-imports-napi --manifest-path ../../Cargo.toml --release --no-js -o ../next/native --dts ../../next-native-imports/native.d.ts",
     "build-native-release-with-assertions": "napi build --platform -p next-native-imports-napi --manifest-path ../../Cargo.toml --profile release-with-assertions --no-js -o ../next/native --dts ../../next-native-imports/native.d.ts",
     "build-native-auto": "node maybe-build-native.mjs",
     "clean": "node ../../scripts/rm.mjs native.d.ts ../next/native"

@@ -10,6 +10,10 @@
         "$TURBO_ROOT$/errors/**"
       ],
       "outputs": ["dist/**"]
+    },
+    "pack-for-isolated-tests": {
+      "inputs": ["$TURBO_DEFAULT$", "dist/**", "native/*.node"],
+      "outputs": ["packed.tgz"]
     }
   }
 }

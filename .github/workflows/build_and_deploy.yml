@@ -257,6 +257,11 @@ jobs:
     env:
       # Disable all build caches for production/staging/force-preview deploys
       NEXT_SKIP_BUILD_CACHE: ${{ contains(fromJSON('["production","staging","force-preview"]'), needs.deploy-target.outputs.value) && '1' || '' }}
+      # The native imports addon (packages/next-native-imports) ships in `next` for these
+      # targets only, its package.json's `napi.targets`. On the Linux legs,
+      # scripts/docker-native-build.sh builds it for gnu.
+      # test/unit/native-imports-addon-platforms.test.ts checks this list against them.
+      BUILD_NATIVE_IMPORTS: ${{ contains(fromJSON('["aarch64-apple-darwin","x86_64-apple-darwin","x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu"]'), matrix.target) && '1' || '' }}
     permissions:
       contents: read
       id-token: write
@@ -323,7 +328,9 @@ jobs:
         id: native-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: packages/next-swc/native
+          path: |
+            packages/next-swc/native
+            packages/next/native
           key: build-and-deploy-native-cache-${{ matrix.target }}-${{ steps.rust-fingerprint.outputs.hash }}
 
       # This is a simplified version of
@@ -421,7 +428,9 @@ jobs:
         if: ${{ matrix.docker && steps.native-cache.outputs.cache-hit != 'true' && !env.NEXT_SKIP_BUILD_CACHE }}
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: packages/next-swc/native
+          path: |
+            packages/next-swc/native
+            packages/next/native
           key: build-and-deploy-native-cache-${{ matrix.target }}-${{ steps.rust-fingerprint.outputs.hash }}
 
       - name: 'Build'
@@ -435,9 +444,16 @@ jobs:
           node -v
           npm i -g "@napi-rs/cli@${NAPI_CLI_VERSION}"
           TURBO_CACHE_FLAG="${NEXT_SKIP_BUILD_CACHE:+--force}"
-          pnpm dlx turbo@${TURBO_VERSION} run ${{ matrix.build_task }} ${TURBO_ARGS} ${TURBO_CACHE_FLAG} -- --target ${{ matrix.target }}
+          TURBO_FILTER_FLAG=""
+          if [ -z "$BUILD_NATIVE_IMPORTS" ]; then
+            TURBO_FILTER_FLAG="--filter=!@next/native-imports"
+          fi
+          pnpm dlx turbo@${TURBO_VERSION} run ${{ matrix.build_task }} ${TURBO_ARGS} ${TURBO_CACHE_FLAG} ${TURBO_FILTER_FLAG} -- --target ${{ matrix.target }}
           if [ "${{ matrix.os }}" != "windows" ]; then
             strip -x packages/next-swc/native/next-swc.*.node
+          fi
+          if [ -n "$BUILD_NATIVE_IMPORTS" ]; then
+            strip -x packages/next/native/next-native-imports.*.node
           fi
 
       - name: 'check build cache status'
@@ -482,6 +498,14 @@ jobs:
         with:
           name: next-swc-binaries-${{ matrix.target }}
           path: packages/next-swc/native/next-swc.*.node
+
+      - name: Upload native imports artifact
+        if: ${{ env.BUILD_NATIVE_IMPORTS }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: next-native-imports-binaries-${{ matrix.target }}
+          path: packages/next/native/next-native-imports.*.node
+          if-no-files-found: error
 
       - name: Upload turbo summary artifact
         if: ${{ !matrix.docker }}
@@ -595,6 +619,13 @@ jobs:
           merge-multiple: true
           path: packages/next-swc/native
 
+      # Into `next`, whose tarball ships them.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: next-native-imports-binaries-*
+          merge-multiple: true
+          path: packages/next/native
+
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: wasm-binaries-*
@@ -665,6 +696,13 @@ jobs:
           pattern: next-swc-binaries-*
           merge-multiple: true
           path: packages/next-swc/native
+
+      # Into `next`, whose tarball ships them.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: next-native-imports-binaries-*
+          merge-multiple: true
+          path: packages/next/native
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
