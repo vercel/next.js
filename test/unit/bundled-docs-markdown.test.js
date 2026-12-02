@@ -137,6 +137,60 @@ describe('bundled docs as Markdown', () => {
     )
   })
 
+  it('drops the separator when a router-only prefix disappears', () => {
+    const source = '<AppOnly>Dynamic</AppOnly> pages render on the server.'
+    expect(toMarkdown(source, { relativePath: '02-pages/guide.mdx' })).toBe(
+      'pages render on the server.'
+    )
+    expect(toMarkdown(source, { relativePath: '01-app/guide.mdx' })).toBe(
+      'Dynamic pages render on the server.'
+    )
+  })
+
+  it('checks error fix cards against the headings in the installed Markdown', () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('fs')
+    const { tmpdir } = require('os')
+    const { spawnSync } = require('child_process')
+    const dir = mkdtempSync(join(tmpdir(), 'bundled-docs-links-'))
+    const page = join(dir, 'messages', 'example.md')
+    const check = () =>
+      spawnSync(
+        process.execPath,
+        [join(__dirname, 'bundled-docs-check-links.mjs'), dir],
+        { encoding: 'utf8' }
+      )
+    try {
+      mkdirSync(join(dir, 'messages'))
+      writeFileSync(
+        join(dir, 'llms.txt'),
+        '[Fix](messages/example.md#use-cache-1)'
+      )
+      const source = [
+        '<FixCard title="Read the fix" href="#missing-heading" />',
+        '## Use `cache`',
+        '## Use `cache`',
+        '```md\n## Missing heading\n[Example](missing.md)\n```',
+      ].join('\n\n')
+      const render = (mdx) =>
+        toMarkdown(mdx, { relativePath: 'messages/example.mdx' })
+      writeFileSync(page, render(source))
+      const broken = check()
+      expect(broken.status).toBe(1)
+      expect(broken.stderr.trim()).toBe(
+        'messages/example.md:1: missing heading: #missing-heading'
+      )
+      writeFileSync(
+        page,
+        render(source.replace('#missing-heading', '#use-cache'))
+      )
+      const fixed = check()
+      expect(fixed.stderr).toBe('')
+      expect(fixed.status).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it.each(['> ', '> > '])(
     'preserves the quote depth of router-specific blocks with prefix %j',
     (quote) => {

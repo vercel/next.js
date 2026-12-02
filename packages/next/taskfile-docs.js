@@ -326,13 +326,16 @@ function resolveBody(tree, router, body, inline) {
         continue
       }
       const last = out.at(-1)
-      if (
-        removedInline &&
-        last?.type === 'text' &&
-        nodes[0].type === 'text' &&
-        /^[\s.,;:)]/.test(nodes[0].value)
-      ) {
-        last.value = last.value.replace(/ $/, '')
+      if (removedInline && nodes[0].type === 'text') {
+        if (
+          !last &&
+          (parent.type === 'paragraph' || parent.type === 'heading')
+        ) {
+          // A separator after a discarded prefix would serialize as &#x20;.
+          nodes[0].value = nodes[0].value.trimStart()
+        } else if (last?.type === 'text' && /^[\s.,;:)]/.test(nodes[0].value)) {
+          last.value = last.value.replace(/ $/, '')
+        }
       }
       removedInline = false
 
