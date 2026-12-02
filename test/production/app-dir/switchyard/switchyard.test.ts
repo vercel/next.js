@@ -28,7 +28,22 @@ describe('switchyard', () => {
     externalUpgrades = []
     const externalPort = await findPort()
     const wsServer = new WebSocket.Server({ noServer: true })
-    externalServer = http.createServer((_req, res) => res.end('external'))
+    externalServer = http.createServer(async (req, res) => {
+      if (req.url === '/body') {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(chunk)
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify({
+            body: Buffer.concat(chunks).toString(),
+            probe: req.headers['x-probe'] ?? null,
+            original: req.headers['x-original'] ?? null,
+          })
+        )
+        return
+      }
+      res.end('external')
+    })
     externalServer.on('upgrade', (req, socket, head) => {
       externalUpgrades.push(req.url!)
       wsServer.handleUpgrade(req, socket, head, (client) => {
@@ -47,6 +62,31 @@ describe('switchyard', () => {
 
   afterAll(() => {
     externalServer?.close()
+  })
+
+  it('replays concurrent rewrite bodies after removing the framing headers', async () => {
+    // Alternate lengths and overrides on pooled upstream connections. A body
+    // sent with Content-Length: 0 can otherwise become the next HTTP request.
+    await Promise.all(
+      Array.from({ length: 40 }, async (_, i) => {
+        const replace = i % 2 === 0
+        const body = `request-${i}:` + 'x'.repeat(replace ? 32 : 7)
+        const response = await next.fetch(
+          `/proxy-body/${i}${replace ? '?replace' : ''}`,
+          {
+            method: i % 3 === 0 ? 'OPTIONS' : 'DELETE',
+            headers: { 'x-original': 'remove me' },
+            body,
+          }
+        )
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({
+          body,
+          probe: replace ? 'replacement' : null,
+          original: null,
+        })
+      })
+    )
   })
 
   async function echo(

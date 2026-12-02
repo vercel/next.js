@@ -374,6 +374,27 @@ describe('native-proxy-go', () => {
     }
   )
 
+  it.each(['empty', 'replace'])(
+    'keeps Host empty and the body intact for a Go route with %s headers',
+    async (mode) => {
+      const response = await next.fetch(
+        `/native-proxy/options?headers=${mode}&rewrite=1&native=1`,
+        {
+          method: 'DELETE',
+          headers: { 'x-original': 'remove me' },
+          body: 'body after replacement',
+        }
+      )
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        host: '',
+        body: 'body after replacement',
+        fromGo: mode === 'replace' ? 'options' : '',
+        original: '',
+      })
+    }
+  )
+
   it.each(['Next', 'Rewrite'])(
     '%s preserves Flight headers when replacing request headers with an empty set',
     async (helper) => {

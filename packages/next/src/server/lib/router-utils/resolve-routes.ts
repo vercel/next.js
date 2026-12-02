@@ -697,7 +697,9 @@ export function getResolveRoutes(
 
             debug('middleware res', middlewareRes.status, middlewareHeaders)
 
-            if (middlewareHeaders['x-middleware-override-headers']) {
+            if (
+              middlewareHeaders['x-middleware-override-headers'] !== undefined
+            ) {
               const overriddenHeaders: Set<string> = new Set()
               let overrideHeaders: string | string[] =
                 middlewareHeaders['x-middleware-override-headers']
@@ -707,7 +709,8 @@ export function getResolveRoutes(
               }
 
               for (const key of overrideHeaders) {
-                overriddenHeaders.add(key.trim())
+                const name = key.trim()
+                if (name) overriddenHeaders.add(name)
               }
               delete middlewareHeaders['x-middleware-override-headers']
 

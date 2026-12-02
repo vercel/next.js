@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Socket } from 'net'
 import type { NextUrlWithParsedQuery } from '../../request-meta'
+import { getRequestMeta } from '../../request-meta'
 
 import url from 'url'
 import { stringifyQuery } from '../../server-route-utils'
@@ -31,6 +32,18 @@ export async function proxyRequest(
   const { ProxyServer } =
     require('next/dist/compiled/httpxy') as typeof import('next/dist/compiled/httpxy')
 
+  const headers: Record<string, string> = {
+    'x-forwarded-host': req.headers.host || '',
+  }
+  const replayBodySize = getRequestMeta(req, 'replayBodySize')
+  if (replayBodySize !== undefined) {
+    // Request-header overrides do not remove the buffered body. Frame its
+    // actual length even when the override removed Content-Length, otherwise
+    // DELETE/OPTIONS are sent with length 0 and body bytes corrupt keep-alive.
+    headers['content-length'] = String(replayBodySize)
+    delete req.headers['transfer-encoding']
+  }
+
   const proxy = new ProxyServer({
     target,
     changeOrigin: true,
@@ -39,9 +52,7 @@ export async function proxyRequest(
     // we limit proxy requests to 30s by default, in development
     // we don't time out WebSocket requests to allow proxying
     proxyTimeout: proxyTimeout === null ? undefined : proxyTimeout || 30_000,
-    headers: {
-      'x-forwarded-host': req.headers.host || '',
-    },
+    headers,
   })
 
   let finished = false

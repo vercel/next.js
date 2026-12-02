@@ -28,4 +28,30 @@ describe('proxy-headers-live-view', () => {
     const $ = await next.render$('/')
     expect($('p').text()).toBe('hello world')
   })
+
+  it.each(['empty', 'replace'])(
+    'applies %s request headers without discarding the body',
+    async (headers) => {
+      for (const rewrite of [false, true]) {
+        for (const method of ['GET', 'POST', 'DELETE', 'OPTIONS']) {
+          const body = method === 'GET' ? undefined : 'body after replacement'
+          const response = await next.fetch(
+            `/header-overrides?headers=${headers}${rewrite ? '&rewrite' : ''}`,
+            {
+              method,
+              headers: { 'x-original': 'remove me', cookie: 'original=value' },
+              body,
+            }
+          )
+          expect(response.status).toBe(200)
+          expect(await response.json()).toEqual({
+            body: body ?? '',
+            original: null,
+            added: headers === 'replace' ? 'replacement' : null,
+            cookie: null,
+          })
+        }
+      }
+    }
+  )
 })
