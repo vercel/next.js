@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.5.0-rc.4",
+  "version": "16.5.0-rc.5",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",
