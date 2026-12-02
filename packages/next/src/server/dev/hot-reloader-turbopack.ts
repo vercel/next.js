@@ -1796,8 +1796,11 @@ export async function createHotReloaderTurbopack(
           clientStates.delete(client)
 
           if (htmlRequestId) {
-            clientsByHtmlRequestId.delete(htmlRequestId)
-            deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            // The document can have reconnected with another socket already.
+            if (clientsByHtmlRequestId.get(htmlRequestId) === client) {
+              clientsByHtmlRequestId.delete(htmlRequestId)
+              deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            }
           } else {
             clientsWithoutHtmlRequestId.delete(client)
           }
