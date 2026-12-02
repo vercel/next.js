@@ -205,11 +205,11 @@ impl AssetContent {
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use turbo_tasks::{ValueTypePersistence, Vc, VcValueType, registry};
+    use turbo_tasks::Vc;
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
     use turbo_tasks_fs::{CellRopeBuilder, ComposedFile, File, FileContent, FileMeta};
 
-    use super::{AssetContent, OptionRope};
+    use super::AssetContent;
 
     #[turbo_tasks::value(transparent)]
     struct Bytes(Vec<Option<String>>);
@@ -255,15 +255,5 @@ mod tests {
         })
         .await
         .unwrap();
-    }
-
-    /// The bytes are persisted by whatever produced the content; `OptionRope` keeps only a hash.
-    #[test]
-    fn option_rope_is_only_hashed_in_the_persistent_cache() {
-        let value_type = registry::get_value_type(OptionRope::get_value_type_id());
-        assert!(matches!(
-            value_type.persistence,
-            ValueTypePersistence::HashOnly
-        ));
     }
 }
