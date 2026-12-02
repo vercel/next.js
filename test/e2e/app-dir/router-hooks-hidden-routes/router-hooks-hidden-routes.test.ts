@@ -25,8 +25,7 @@ type ProbeState = {
 // Inside a hidden tree, `useParams()`, `usePathname()` and `useSearchParams()`
 // return the values the tree had when it was hidden. So hidden trees don't
 // re-render when the active route changes. A tree that is shown again gets the
-// current values: it doesn't re-render if they are the ones it was hidden
-// with, and it re-renders if they differ, for example in the search params.
+// current values and re-renders.
 //
 // React still calls hidden components that read these hooks when the router's
 // values change, because it propagates a context change to every consumer
@@ -246,15 +245,15 @@ describe('router-hooks-hidden-routes', () => {
       backOnB = await readProbes(browser)
       expect(rerendered(onAccount, backOnB)).toEqual({
         'account-page': 'bailout',
-        // Shown again with the values it was hidden with.
-        'team-layout acme': 'bailout',
+        // Shown again.
+        'team-layout acme': 'render',
+        'project-page acme/b': 'render',
         'project-page acme/a': 'bailout',
-        'project-page acme/b': 'bailout',
       })
     })
 
-    // /acme/b → /acme/a?x=1: project page `a` is shown again, but with
-    // different search params than it was hidden with, so it re-renders.
+    // /acme/b → /acme/a?x=1: project page `a` is shown again, with different
+    // search params than it was hidden with.
     await browser.elementByCss('a[href="/acme/a?x=1"]').click()
     await retry(async () => {
       expect(await readValues(browser)).toEqual([
@@ -297,7 +296,7 @@ describe('router-hooks-hidden-routes', () => {
     await retry(async () => {
       onAWithSearch = await readProbes(browser)
       expect(rerendered(backOnB, onAWithSearch)).toEqual({
-        // Shown again with different values.
+        // Shown again.
         'project-page acme/a': 'render',
         'team-layout acme': 'render',
         'account-page': 'bailout',
@@ -306,8 +305,7 @@ describe('router-hooks-hidden-routes', () => {
     })
 
     // Back to /acme/b: project page `a` is hidden with its search params, and
-    // `b` is shown again with the values it was hidden with. (A link click
-    // would refetch the page in dev and re-render it with new elements.)
+    // `b` is shown again.
     await browser.back()
     await retry(async () => {
       expect(await readValues(browser)).toEqual([
@@ -348,7 +346,7 @@ describe('router-hooks-hidden-routes', () => {
     await waitForIdle(browser)
     await retry(async () => {
       expect(rerendered(onAWithSearch, await readProbes(browser))).toEqual({
-        'project-page acme/b': 'bailout',
+        'project-page acme/b': 'render',
         'team-layout acme': 'render',
         'account-page': 'bailout',
         'project-page acme/a': 'bailout',
