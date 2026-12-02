@@ -33,6 +33,7 @@ export type NextStartOptions = {
   keepAliveTimeout?: number
   experimentalNextConfigStripTypes?: boolean
   experimentalCpuProf?: boolean
+  experimentalNewServer?: boolean
 }
 
 /**
@@ -84,7 +85,10 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     process.on('SIGINT', () => saveCpuProfile())
   }
 
-  const start = isSwitchyardEnabled() ? startSwitchyard : startServer
+  const start =
+    options.experimentalNewServer || isSwitchyardEnabled()
+      ? startSwitchyard
+      : startServer
   await start({
     dir,
     isDev: false,
