@@ -234,6 +234,17 @@ describe('native-route-go', () => {
       next.fetch('/explicit-methods', { method })
     )
   })
+  it(
+    'responds with 405 for TRACE on a Go route',
+    async () => {
+      // Fetch forbids TRACE, so send the request through Node's HTTP client.
+      const response = await fetchViaRawHttp(next.url, '/explicit-methods', {
+        method: 'TRACE',
+      })
+      expect(response.status).toBe(405)
+    },
+    coldGoBuildTimeout
+  )
   it('uses Node routing, rewrites and proxy exactly once and coexists with JS and Pages', async () => {
     expect(await data('/rewritten/rewritten')).toMatchObject({
       id: 'rewritten',
