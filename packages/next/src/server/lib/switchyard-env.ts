@@ -4,7 +4,10 @@
  * can't import this, spell them out.
  */
 
-/** `1` makes `next start` run behind switchyard. */
+/**
+ * `1` makes `next start` run behind switchyard, like `experimental.switchyard`
+ * in next.config.
+ */
 export const SWITCHYARD_ENV = '__NEXT_EXPERIMENTAL_SWITCHYARD'
 
 /** Path to a switchyard executable; checked before the bundled one. */

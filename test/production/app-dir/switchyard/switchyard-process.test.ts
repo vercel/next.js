@@ -446,6 +446,18 @@ describe('switchyard process', () => {
     unchangedBehavior('1')
   })
 
+  // @force-gate switchyardBinary
+  describe('with experimental.switchyard', () => {
+    it('puts switchyard on the public port', async () => {
+      const { child, port } = await startNext({
+        flag: undefined,
+        env: { SWITCHYARD_TEST_CONFIG: '1' },
+      })
+      expect(await listenersOf(port)).toEqual([await switchyardOf(child.pid!)])
+      expect(await getText(port)).toMatchObject({ status: 200 })
+    })
+  })
+
   it('next dev ignores the variable', async () => {
     const { child, port } = await startNext({ flag: '1' }, 'dev')
     expect(await getText(port)).toMatchObject({ status: 200 })

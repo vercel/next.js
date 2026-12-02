@@ -526,6 +526,14 @@ export interface DeprecatedConfig {
 export interface ExperimentalConfig {
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
+
+  /**
+   * Run `next start` behind Switchyard, a Go server that owns the public port
+   * and forwards requests to the Next.js server. Needs a `next` build that
+   * includes the switchyard binary. `__NEXT_EXPERIMENTAL_SWITCHYARD=1` turns it
+   * on too.
+   */
+  switchyard?: boolean
   /**
    * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
    * `next dev` manages upgrade instructions in AGENTS.md using this policy.
@@ -2776,6 +2784,7 @@ export interface NextConfigRuntime {
   experimental: Pick<
     NextConfigComplete['experimental'],
     | 'goRoutes'
+    | 'switchyard'
     | 'taint'
     | 'agentFeedback'
     | 'serverActions'
@@ -2905,6 +2914,7 @@ export function getNextConfigRuntime(
     externalBrowserRuntime: ex.externalBrowserRuntime,
 
     goRoutes: ex.goRoutes,
+    switchyard: ex.switchyard,
     trustHostHeader: ex.trustHostHeader,
     isExperimentalCompile: ex.isExperimentalCompile,
   } satisfies Requiredish<NextConfigRuntime['experimental']>

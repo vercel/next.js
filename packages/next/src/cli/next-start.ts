@@ -24,6 +24,9 @@ import {
   isPortIsReserved,
 } from '../lib/helpers/get-reserved-port'
 import * as Log from '../build/output/log'
+import loadConfig from '../server/config'
+import type { NextConfigRuntime } from '../server/config-shared'
+import { PHASE_PRODUCTION_SERVER } from '../shared/lib/constants'
 
 export type NextStartOptions = {
   port: number
@@ -84,7 +87,20 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     process.on('SIGINT', () => saveCpuProfile())
   }
 
-  const start = isSwitchyardEnabled() ? startSwitchyard : startServer
+  // Whether to run behind Switchyard decides which process takes the port, so
+  // the config has to be read before anything listens. Without Switchyard the
+  // config would load after the port opens (in router-server). Loading it here
+  // with the same phase makes that later load a cache hit, and with
+  // `silent: false` its warnings and timing line still print once.
+  let config: NextConfigRuntime
+  try {
+    config = await loadConfig(PHASE_PRODUCTION_SERVER, dir, { silent: false })
+  } catch (err) {
+    console.error(err)
+    return process.exit(1)
+  }
+
+  const start = isSwitchyardEnabled(config) ? startSwitchyard : startServer
   await start({
     dir,
     isDev: false,

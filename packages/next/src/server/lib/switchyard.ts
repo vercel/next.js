@@ -16,23 +16,30 @@ import type { SwitchyardRouteTable } from './switchyard-route-table'
 import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './switchyard-env'
 import { formatHostname } from './format-hostname'
 import { printAndExit } from './utils'
+import type { NextConfigRuntime } from '../config-shared'
 
 // DEBUG=next:switchyard shows what Node tells Switchyard: whether it may
 // route route.go requests directly (or why not), and each worker.
 const debug = setupDebug('next:switchyard')
 
 /**
- * `next start` with __NEXT_EXPERIMENTAL_SWITCHYARD=1: a Go process
- * (src/server/switchyard) owns the public port and forwards every request,
- * unchanged, to Node on a private loopback port.
+ * `next start` with `experimental.switchyard` or
+ * __NEXT_EXPERIMENTAL_SWITCHYARD=1: a Go process (src/server/switchyard) owns
+ * the public port and forwards every request, unchanged, to Node on a private
+ * loopback port.
  *
  *   client ──► switchyard :3000 ──► Node 127.0.0.1:<OS-chosen>
  *
  * Node is the parent. Switchyard exits when Node closes its stdin, and Node
  * exits 1 if Switchyard dies.
  */
-export function isSwitchyardEnabled(): boolean {
-  return process.env[SWITCHYARD_ENV] === '1'
+export function isSwitchyardEnabled(
+  config: Pick<NextConfigRuntime, 'experimental'>
+): boolean {
+  return (
+    process.env[SWITCHYARD_ENV] === '1' ||
+    config.experimental.switchyard === true
+  )
 }
 
 export async function startSwitchyard(
