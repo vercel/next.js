@@ -1,11 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
-use serde::{
-    Serialize, Serializer,
-    ser::{SerializeMap, SerializeStruct},
-};
+use serde::{Serialize, Serializer, ser::SerializeMap};
 
-use crate::{FxDashMap, backend::TaskExecutionAbortReason, macro_helpers::NativeFunction};
+use crate::{FxDashMap, macro_helpers::NativeFunction};
 
 /// An API for optionally enabling, updating, and reading aggregated statistics.
 #[derive(Default)]
@@ -57,46 +54,6 @@ impl TaskStatistics {
         self.with_task_type_statistics(native_fn, |stats| stats.execution_completed += 1)
     }
 
-    pub fn increment_abort_requested(
-        &self,
-        native_fn: &'static NativeFunction,
-        reason: TaskExecutionAbortReason,
-    ) {
-        self.with_task_type_statistics(native_fn, |stats| match reason {
-            TaskExecutionAbortReason::Inactive => stats.abort_requested_inactive += 1,
-        })
-    }
-
-    pub fn increment_abort_observed(
-        &self,
-        native_fn: &'static NativeFunction,
-        reason: TaskExecutionAbortReason,
-    ) {
-        self.with_task_type_statistics(native_fn, |stats| match reason {
-            TaskExecutionAbortReason::Inactive => stats.abort_observed_inactive += 1,
-        })
-    }
-
-    pub fn increment_abort_raced_completion(
-        &self,
-        native_fn: &'static NativeFunction,
-        reason: TaskExecutionAbortReason,
-    ) {
-        self.with_task_type_statistics(native_fn, |stats| match reason {
-            TaskExecutionAbortReason::Inactive => stats.abort_raced_completion_inactive += 1,
-        })
-    }
-
-    pub fn increment_abort_skipped(
-        &self,
-        native_fn: &'static NativeFunction,
-        reason: TaskExecutionAbortReason,
-    ) {
-        self.with_task_type_statistics(native_fn, |stats| match reason {
-            TaskExecutionAbortReason::Inactive => stats.abort_skipped_inactive += 1,
-        })
-    }
-
     fn with_task_type_statistics(
         &self,
         native_fn: &'static NativeFunction,
@@ -111,7 +68,7 @@ impl TaskStatistics {
 }
 
 /// Statistics for an individual function.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize)]
 pub struct TaskFunctionStatistics {
     /// Calls of the function that found an existing task, in memory or in the persistent cache.
     pub cache_hit: u32,
@@ -120,63 +77,9 @@ pub struct TaskFunctionStatistics {
     /// How often a task of the function started executing. This also counts re-executions of
     /// existing tasks, e.g. after an invalidation, which their callers count as a `cache_hit`.
     pub executions: u32,
-
-    pub execution_completed: u64,
-    pub abort_requested_inactive: u64,
-    pub abort_observed_inactive: u64,
-    pub abort_raced_completion_inactive: u64,
-    pub abort_skipped_inactive: u64,
-}
-
-impl TaskFunctionStatistics {
-    fn has_abort_activity(&self) -> bool {
-        self.abort_requested_inactive != 0
-            || self.abort_observed_inactive != 0
-            || self.abort_raced_completion_inactive != 0
-            || self.abort_skipped_inactive != 0
-    }
-}
-
-impl Serialize for TaskFunctionStatistics {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let has_abort_activity = self.has_abort_activity();
-        let mut len = 3;
-        if has_abort_activity {
-            len += 1;
-            len += [
-                self.abort_requested_inactive,
-                self.abort_observed_inactive,
-                self.abort_raced_completion_inactive,
-                self.abort_skipped_inactive,
-            ]
-            .into_iter()
-            .filter(|value| *value != 0)
-            .count();
-        }
-
-        let mut state = serializer.serialize_struct("TaskFunctionStatistics", len)?;
-        state.serialize_field("cache_hit", &self.cache_hit)?;
-        state.serialize_field("cache_miss", &self.cache_miss)?;
-        state.serialize_field("executions", &self.executions)?;
-        if has_abort_activity {
-            state.serialize_field("execution_completed", &self.execution_completed)?;
-            macro_rules! serialize_nonzero {
-                ($field:ident) => {
-                    if self.$field != 0 {
-                        state.serialize_field(stringify!($field), &self.$field)?;
-                    }
-                };
-            }
-            serialize_nonzero!(abort_requested_inactive);
-            serialize_nonzero!(abort_observed_inactive);
-            serialize_nonzero!(abort_raced_completion_inactive);
-            serialize_nonzero!(abort_skipped_inactive);
-        }
-        state.end()
-    }
+    /// Executions that reached completion bookkeeping instead of being aborted. This includes
+    /// errors and stale results that require re-execution.
+    pub execution_completed: u32,
 }
 
 impl Serialize for TaskStatistics {
@@ -220,30 +123,12 @@ mod tests {
     }
 
     #[test]
-    fn cache_only_statistics_keep_existing_shape() {
-        let stats = TaskFunctionStatistics {
-            cache_hit: 3,
-            cache_miss: 2,
-            executions: 5,
-            execution_completed: 5,
-            ..Default::default()
-        };
-        assert_eq!(
-            serde_json::to_value(stats).unwrap(),
-            json!({ "cache_hit": 3, "cache_miss": 2, "executions": 5 })
-        );
-    }
-
-    #[test]
-    fn abort_activity_adds_denominators_and_nonzero_counters() {
+    fn statistics_include_completed_executions() {
         let stats = TaskFunctionStatistics {
             cache_hit: 3,
             cache_miss: 2,
             executions: 5,
             execution_completed: 4,
-            abort_requested_inactive: 1,
-            abort_observed_inactive: 1,
-            ..Default::default()
         };
         assert_eq!(
             serde_json::to_value(stats).unwrap(),
@@ -252,8 +137,6 @@ mod tests {
                 "cache_miss": 2,
                 "executions": 5,
                 "execution_completed": 4,
-                "abort_requested_inactive": 1,
-                "abort_observed_inactive": 1,
             })
         );
     }

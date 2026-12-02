@@ -2333,11 +2333,15 @@ impl TurboTasksBackend {
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> Option<TaskPriority> {
         let mut ctx = self.execute_context(turbo_tasks);
+        // Readers have been dropped, but accessed lazy reads and refused refinements can leave
+        // execution-local keys behind. Convert them while the old execution is still in progress,
+        // before exposing any state that a connection could schedule again.
+        if self.should_track_dependencies() {
+            self.convert_remaining_provisional_cell_dependencies_at_task_completion(
+                &mut ctx, task_id,
+            );
+        }
         let mut task = ctx.task(task_id, TaskDataCategory::All);
-        let TaskTypeRef::Cached(task_type) = task.get_task_type() else {
-            unreachable!("only cached native tasks have abort handles")
-        };
-        let native_fn = task_type.native_fn;
         // This callback is reached only from CaptureFutureOutcome::Aborted. That outcome is
         // mutually exclusive with successful completion, and no other abort request or connection
         // transition consumes a running execution's state.
@@ -2350,8 +2354,6 @@ impl TurboTasksBackend {
         let abort_reason = in_progress
             .abort_reason()
             .expect("an observed abort must have a recorded trigger");
-        self.task_statistics
-            .map(|stats| stats.increment_abort_observed(native_fn, abort_reason));
         Span::current().record("abort_trigger", abort_reason.as_str());
         // `outdated_collectibles` is generation-local bookkeeping initialized at execution start.
         // The aborted generation will never reach completion cleanup, so discard it before
@@ -2508,7 +2510,6 @@ impl TurboTasksBackend {
                     done_event,
                     marked_as_completed: false,
                     new_children: Default::default(),
-                    native_fn,
                     collectible_deltas: Default::default(),
                     abort_handle,
                     abort_state: AtomicU8::new(0),
@@ -2797,13 +2798,7 @@ impl TurboTasksBackend {
             // The task future completed without observing a concurrent abort request. From this
             // point on, use the ordinary completion bookkeeping: stale tasks re-execute and
             // inactive tasks finalize into a state a later GC pass can collect.
-            if let Some(reason) = in_progress.disarm_abort()
-                && let Some(native_fn) = native_fn
-            {
-                self.task_statistics
-                    .map(|stats| stats.increment_abort_raced_completion(native_fn, reason));
-                Span::current().record("abort_trigger", reason.as_str());
-            }
+            in_progress.disarm_abort();
         }
         let is_recomputation = task.is_dirty().is_none();
         // Without dependency tracking, the SessionDependent dirty state is never read (no session

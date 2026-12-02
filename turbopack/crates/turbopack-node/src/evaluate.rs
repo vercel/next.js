@@ -713,8 +713,9 @@ pub async fn get_evaluate_entries(
 /// evaluated result automatically.
 ///
 /// `non_cancelable` for the same reason as [`evaluate_webpack_loader`][crate::transforms::webpack]:
-/// the evaluation drives a Node.js pool operation, and dropping this future mid-operation can lose
-/// a result the pool already produced.
+/// dropping a pool operation releases its worker for reuse without canceling the JavaScript or
+/// draining its protocol messages. Aborting mid-evaluation could therefore return a still-busy
+/// worker to the pool, corrupting request/response state for the next evaluation.
 #[turbo_tasks::function(non_cancelable)]
 pub async fn evaluate(
     entries: ResolvedVc<EvaluateEntries>,

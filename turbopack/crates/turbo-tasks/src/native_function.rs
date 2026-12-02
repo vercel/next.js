@@ -218,7 +218,7 @@ pub struct NativeFunction {
     /// (filesystem, environment, network) that may change between sessions.
     pub is_session_dependent: bool,
 
-    /// Whether an in-flight execution may be aborted when invalidated or no longer active.
+    /// Whether an in-flight execution may be aborted.
     pub is_cancelable: bool,
 }
 impl_ptr_identity!(NativeFunction);

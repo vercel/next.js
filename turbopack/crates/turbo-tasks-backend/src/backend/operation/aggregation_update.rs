@@ -5262,7 +5262,6 @@ mod follower_debt_tests {
                 marked_as_completed: false,
                 done_event: turbo_tasks::event::Event::new(|| || "inactive abort test".into()),
                 new_children: Default::default(),
-                native_fn: None,
                 collectible_deltas: Default::default(),
                 abort_handle: Some(handle.clone()),
                 abort_state: Default::default(),

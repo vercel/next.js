@@ -251,9 +251,6 @@ pub struct InProgressStateInner {
     /// Children that should be connected to the task and have their active_count decremented
     /// once the task completes.
     pub new_children: FxHashSet<TaskId>,
-    /// The executing native function, kept transiently so Meta-only liveness paths can attribute
-    /// abort telemetry without restoring task data.
-    pub native_fn: Option<&'static turbo_tasks::macro_helpers::NativeFunction>,
     /// Actual changes made to the current collectible set by this execution, after re-emissions
     /// reconciled against `outdated_collectibles`. Abortion reverses these deltas so only the last
     /// completed generation remains visible.
@@ -268,16 +265,7 @@ pub struct InProgressStateInner {
 
 const ABORT_REASON_MASK: u8 = 0b0000_0001;
 const ABORT_DISARMED: u8 = 0b0000_0010;
-const ABORT_OUTCOME_RECORDED: u8 = 0b0000_0100;
 const ABORT_NONE: u8 = 0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AbortRequestOutcome {
-    Accepted,
-    Skipped,
-    RacedCompletion,
-    Duplicate,
-}
 
 impl InProgressStateInner {
     fn decode_abort_reason(state: u8) -> Option<TaskExecutionAbortReason> {
@@ -293,28 +281,14 @@ impl InProgressStateInner {
         Self::decode_abort_reason(self.abort_state.load(Ordering::Acquire))
     }
 
-    pub fn request_abort(&self, reason: TaskExecutionAbortReason) -> AbortRequestOutcome {
+    pub fn request_abort(&self, reason: TaskExecutionAbortReason) {
         let mut state = self.abort_state.load(Ordering::Acquire);
         loop {
-            if state == ABORT_DISARMED {
-                match self.abort_state.compare_exchange(
-                    ABORT_DISARMED,
-                    ABORT_OUTCOME_RECORDED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return AbortRequestOutcome::RacedCompletion,
-                    Err(current) => {
-                        state = current;
-                        continue;
-                    }
-                }
-            }
-            if state == ABORT_OUTCOME_RECORDED {
-                return AbortRequestOutcome::Duplicate;
+            if state & ABORT_DISARMED != 0 {
+                return;
             }
 
-            // At most one request is attributed to this execution.
+            // Preserve the first trigger for abort recovery.
             let mut new_state = state;
             let first_request = state & ABORT_REASON_MASK == ABORT_NONE;
             if first_request {
@@ -334,38 +308,18 @@ impl InProgressStateInner {
                     }
                 }
             }
-            if !first_request {
-                return AbortRequestOutcome::Duplicate;
-            }
-            return if let Some(abort_handle) = &self.abort_handle {
+            if first_request && let Some(abort_handle) = &self.abort_handle {
                 abort_handle.abort();
-                AbortRequestOutcome::Accepted
-            } else {
-                AbortRequestOutcome::Skipped
-            };
+            }
+            return;
         }
     }
 
     /// Prevent new abort requests after the task future completed successfully. Invalidation may
     /// still mark the task stale, which the ordinary completion bookkeeping handles.
-    pub fn disarm_abort(&mut self) -> Option<TaskExecutionAbortReason> {
-        let state = self.abort_state.load(Ordering::Acquire);
-        let raced = self
-            .abort_handle
-            .as_ref()
-            .is_some_and(AbortHandle::is_aborted)
-            .then(|| Self::decode_abort_reason(state))
-            .flatten();
+    pub fn disarm_abort(&mut self) {
         self.abort_handle = None;
-        self.abort_state.store(
-            if state == ABORT_NONE {
-                ABORT_DISARMED
-            } else {
-                ABORT_OUTCOME_RECORDED
-            },
-            Ordering::Release,
-        );
-        raced
+        self.abort_state.fetch_or(ABORT_DISARMED, Ordering::Release);
     }
 }
 
@@ -381,7 +335,6 @@ mod abort_state_tests {
             marked_as_completed: false,
             done_event: Event::new(|| || "abort state test".to_string()),
             new_children: FxHashSet::default(),
-            native_fn: None,
             collectible_deltas: FxHashMap::default(),
             abort_handle,
             abort_state: AtomicU8::new(ABORT_NONE),
@@ -391,54 +344,37 @@ mod abort_state_tests {
     #[test]
     fn first_abort_trigger_wins() {
         let mut state = in_progress(true);
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::Accepted
-        );
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::Duplicate
-        );
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert!(state.abort_handle.as_ref().unwrap().is_aborted());
         assert_eq!(
             state.abort_reason(),
             Some(TaskExecutionAbortReason::Inactive)
         );
-        assert_eq!(
-            state.disarm_abort(),
-            Some(TaskExecutionAbortReason::Inactive)
-        );
+        state.disarm_abort();
+        assert!(state.abort_handle.is_none());
     }
 
     #[test]
-    fn unabortable_execution_is_skipped_once() {
+    fn unabortable_execution_has_no_handle() {
         let mut state = in_progress(false);
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::Skipped
-        );
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::Duplicate
-        );
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert!(state.abort_handle.is_none());
         assert_eq!(
             state.abort_reason(),
             Some(TaskExecutionAbortReason::Inactive)
         );
-        assert_eq!(state.disarm_abort(), None);
+        state.disarm_abort();
     }
 
     #[test]
-    fn request_after_disarm_records_one_completion_race() {
+    fn request_after_disarm_does_not_abort() {
         let mut state = in_progress(true);
-        assert_eq!(state.disarm_abort(), None);
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::RacedCompletion
-        );
-        assert_eq!(
-            state.request_abort(TaskExecutionAbortReason::Inactive),
-            AbortRequestOutcome::Duplicate
-        );
+        state.disarm_abort();
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert_eq!(state.abort_reason(), None);
     }
 }
 

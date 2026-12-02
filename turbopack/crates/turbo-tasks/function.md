@@ -148,8 +148,7 @@ naturally re-execute when the session-dependent task they depend on produces a n
 ### `non_cancelable`
 
 Prevents an in-flight execution from being aborted when the task becomes inactive.
-Turbo-task functions are cancelable by default. Invalidation alone does not abort a running task;
-it finishes and is re-executed if its result is stale.
+Turbo-task functions are cancelable by default.
 
 Use this only when dropping the function's future can leave external state inconsistent or lose an
 operation that cannot be replayed. Prefer making the unsafe section cancellation-safe or moving it

@@ -135,15 +135,14 @@ async fn select_subtree(
     Ok(Vc::cell(selected))
 }
 
-/// Invalidation alone must not abort active work. Check the synchronous request counter before
-/// releasing the old future; then strong consistency must wait for exactly one fresh execution.
+/// Invalidation alone must not abort active work. Release the old future explicitly; then
+/// strong consistency must wait for exactly one fresh execution.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalidation_keeps_active_execution_running() {
     let (tt, _dir) = create_tt("invalidation_keeps_active_execution_running");
     tt.task_statistics().enable();
     let control = TransientInstance::new(ExecutionControl::new());
     turbo_tasks::run_once(tt.clone(), {
-        let tt = tt.clone();
         let control = control.clone();
         async move {
             let input = ReadRef::resolved_cell(ReadRef::new_owned(ChangingInput {
@@ -153,14 +152,6 @@ async fn invalidation_keeps_active_execution_running() {
             let driver = async {
                 control.wait_for_started(1).await;
                 input.await?.state.set(1);
-                assert_eq!(
-                    tt.task_statistics()
-                        .get()
-                        .unwrap()
-                        .get(&BLOCKING_TASK_FUNCTION)
-                        .abort_requested_inactive,
-                    0
-                );
                 assert_eq!(control.dropped.load(Ordering::Acquire), 0);
                 control.releases[0].notify_one();
                 control.wait_for_started(2).await;
@@ -181,7 +172,6 @@ async fn invalidation_keeps_active_execution_running() {
         .get(&BLOCKING_TASK_FUNCTION);
     assert_eq!(stats.executions, 2);
     assert_eq!(stats.execution_completed, 2);
-    assert_eq!(stats.abort_observed_inactive, 0);
     tt.stop_and_wait().await;
 }
 
@@ -233,8 +223,6 @@ async fn disconnect_and_reconnect(stale: bool) {
         .get(&BLOCKING_TASK_FUNCTION);
     assert_eq!(stats.executions, 2);
     assert_eq!(stats.execution_completed, 1);
-    assert_eq!(stats.abort_requested_inactive, 1);
-    assert_eq!(stats.abort_observed_inactive, 1);
     tt.stop_and_wait().await;
 }
 
@@ -255,7 +243,6 @@ async fn non_cancelable_inactive_execution_runs_to_completion() {
     tt.task_statistics().enable();
     let control = TransientInstance::new(ExecutionControl::new());
     turbo_tasks::run_once(tt.clone(), {
-        let tt = tt.clone();
         let control = control.clone();
         async move {
             let selector = ReadRef::resolved_cell(ReadRef::new_owned(ChangingInput {
@@ -269,20 +256,6 @@ async fn non_cancelable_inactive_execution_runs_to_completion() {
             control.wait_for_started(1).await;
             selector.await?.state.set(1);
             parent.read_strongly_consistent().await?;
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while tt
-                    .task_statistics()
-                    .get()
-                    .unwrap()
-                    .get(&NON_CANCELABLE_BLOCKING_TASK_FUNCTION)
-                    .abort_skipped_inactive
-                    == 0
-                {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("no inactive request was recorded");
             assert_eq!(control.dropped.load(Ordering::Acquire), 0);
             control.releases[0].notify_one();
             assert_eq!(
@@ -302,7 +275,5 @@ async fn non_cancelable_inactive_execution_runs_to_completion() {
         .unwrap()
         .get(&NON_CANCELABLE_BLOCKING_TASK_FUNCTION);
     assert_eq!(stats.execution_completed, 1);
-    assert_eq!(stats.abort_skipped_inactive, 1);
-    assert_eq!(stats.abort_observed_inactive, 0);
     tt.stop_and_wait().await;
 }

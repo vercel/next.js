@@ -42,9 +42,7 @@ use crate::{
         storage::{SpecificTaskDataCategory, StorageWriteGuard, TaskEntryGuard, TrackOutcome},
         storage_schema::{ActivenessAccessors, TaskStorage, TaskStorageAccessors},
     },
-    data::{
-        AbortRequestOutcome, CellRef, CollectibleRef, Dirtyness, InProgressState, TransientTask,
-    },
+    data::{CellRef, CollectibleRef, Dirtyness, InProgressState, TransientTask},
 };
 
 /// Whether a task still has caller interest, as distinct from scheduling-only
@@ -65,12 +63,7 @@ pub fn abort_if_inactive(task: &TaskGuard<'_>, ctx: &ExecuteContext<'_>) {
         && !has_task_callers(task)
         && let Some(InProgressState::InProgress(in_progress)) = task.get_in_progress()
     {
-        let outcome = in_progress.request_abort(TaskExecutionAbortReason::Inactive);
-        ctx.track_abort_request(
-            in_progress.native_fn,
-            TaskExecutionAbortReason::Inactive,
-            outcome,
-        );
+        in_progress.request_abort(TaskExecutionAbortReason::Inactive);
     }
 }
 
@@ -1379,31 +1372,6 @@ impl<'e> ExecuteContext<'e> {
             collector(task.id());
         }
     }
-    pub fn track_abort_request(
-        &self,
-        native_fn: Option<&'static NativeFunction>,
-        reason: TaskExecutionAbortReason,
-        outcome: AbortRequestOutcome,
-    ) {
-        let Some(native_fn) = native_fn else {
-            return;
-        };
-        if !matches!(outcome, AbortRequestOutcome::Duplicate) {
-            self.backend().task_statistics.map(|stats| {
-                stats.increment_abort_requested(native_fn, reason);
-                match outcome {
-                    AbortRequestOutcome::Accepted | AbortRequestOutcome::Duplicate => {}
-                    AbortRequestOutcome::Skipped => {
-                        stats.increment_abort_skipped(native_fn, reason)
-                    }
-                    AbortRequestOutcome::RacedCompletion => {
-                        stats.increment_abort_raced_completion(native_fn, reason)
-                    }
-                }
-            });
-        }
-    }
-
     pub fn should_track_dependencies(&self) -> bool {
         self.backend().should_track_dependencies()
     }
