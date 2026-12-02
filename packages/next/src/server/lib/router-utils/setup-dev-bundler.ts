@@ -520,11 +520,22 @@ async function startWatcher(
     // Startup only waits this long for Watchpack to observe the files found by
     // the snapshot above, so a file it never reports cannot stall the server.
     const initialScanDeadline = initialWatchTime + 30_000
-    // Watchpack doesn't await its listeners, and a scan awaits between reading
-    // the file snapshot and publishing the route state. Run one scan at a time
-    // and coalesce the events that arrive meanwhile into one trailing scan, so
-    // an older scan can't interleave with, or publish after, a newer one.
-    const scheduleScan = serializeAndCoalesce(async () => {
+    // The error the previous scan threw, if it threw one. See `scheduleScan`
+    // below.
+    let previousScanError: Error | null = null
+    // The HMR server error this watcher set last, so a recovering scan knows
+    // whether the previous scan's error is still the one shown.
+    let currentHmrServerError: Error | null = null
+    const setHmrServerError = (error: Error) => {
+      currentHmrServerError = error
+      hotReloader.setHmrServerError(error)
+    }
+    const clearHmrServerError = () => {
+      currentHmrServerError = null
+      hotReloader.clearHmrServerError()
+    }
+
+    const scan = async () => {
       const isInitialScan = !hadInitialScan
       let writeEnvDefinitions = false
       let typescriptStatusFromLastAggregation = enabledTypeScript
@@ -973,9 +984,9 @@ async function startWatcher(
             const pagesPath = path.relative(dir, pagesPageFilePaths.get(p)!)
             errorMessage += `  "${pagesPath}" - "${appPath}"\n`
           }
-          hotReloader.setHmrServerError(new Error(errorMessage))
+          setHmrServerError(new Error(errorMessage))
         } else if (numConflicting === 0) {
-          hotReloader.clearHmrServerError()
+          clearHmrServerError()
         }
       }
 
@@ -1247,9 +1258,9 @@ async function startWatcher(
       // the problem to connected clients instead of throwing from this watcher.
       if (!opts.turbo) {
         if (numConflicting === 0 && routeMatchingError) {
-          hotReloader.setHmrServerError(routeMatchingError)
+          setHmrServerError(routeMatchingError)
         } else if (numConflicting === 0 && previousRouteMatchingErrors) {
-          hotReloader.clearHmrServerError()
+          clearHmrServerError()
         }
       }
       previousRouteMatchingErrors = routeMatchingErrorsKey
@@ -1626,6 +1637,45 @@ async function startWatcher(
           resolved = true
         } else {
           Log.warn('Failed to reload dynamic routes:', e)
+        }
+      }
+    }
+
+    // Watchpack doesn't await its listeners, and a scan awaits between reading
+    // the file snapshot and publishing the route state. Run one scan at a time
+    // and coalesce the events that arrive meanwhile into one trailing scan, so
+    // an older scan can't interleave with, or publish after, a newer one.
+    const scheduleScan = serializeAndCoalesce(async () => {
+      if (previousScanError) {
+        // The previous scan's error replaced any conflicting-page or
+        // route-matching error. Let this scan report those again.
+        previousConflictingPagePaths = new Set()
+        previousRouteMatchingErrors = null
+      }
+
+      try {
+        await scan()
+        // Only clear the previous scan's error once a scan succeeds, and only
+        // if this scan didn't replace it with another error. Clearing reloads
+        // connected clients.
+        if (previousScanError && currentHmrServerError === previousScanError) {
+          clearHmrServerError()
+        }
+        previousScanError = null
+      } catch (err) {
+        // The scan can throw before it reaches its own error handling, e.g.
+        // for conflicting Proxy files. Report the error and keep the dev
+        // server running, so the next scan can recover once the files are
+        // fixed. Startup must not wait for a scan that will never complete.
+        const error = err instanceof Error ? err : new Error(String(err))
+        if (error.message !== previousScanError?.message) {
+          Log.error(error.message)
+        }
+        previousScanError = error
+        setHmrServerError(error)
+        if (!resolved) {
+          resolve()
+          resolved = true
         }
       }
     })
