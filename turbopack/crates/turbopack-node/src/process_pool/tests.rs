@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Weak};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -11,8 +15,9 @@ use turbo_tasks_testing::{Registration, register, run_once_without_cache_check};
 
 use crate::{
     AssetsForSourceMapping,
+    backend::NodePoolOptions,
     evaluate::{EvaluatePool, Operation},
-    process_pool::{ChildProcessPool, HeapQueue, NodeJsPoolProcess},
+    process_pool::{ChildProcessPool, IdleProcessQueue},
 };
 
 static REGISTRATION: Registration = register!();
@@ -31,7 +36,7 @@ async fn create_pool(worker: &str, concurrency: usize) -> Result<EvaluatePool> {
 async fn create_pool_with_queue(
     worker: &str,
     concurrency: usize,
-) -> Result<(EvaluatePool, Weak<HeapQueue<NodeJsPoolProcess>>)> {
+) -> Result<(EvaluatePool, Weak<IdleProcessQueue>)> {
     let vfs = VirtualFileSystem::new();
     let fs: Vc<Box<dyn turbo_tasks_fs::FileSystem>> = Vc::upcast(vfs);
     let fs = fs.to_resolved().await?;
@@ -52,8 +57,13 @@ async fn create_pool_with_queue(
         root_path,
         concurrency,
         false,
+        // No idle process expires within a test.
+        NodePoolOptions {
+            idle_timeout: Duration::from_secs(3600),
+            min_idle: 0,
+        },
     );
-    let idle_processes = pool.idle_processes.downgrade();
+    let idle_processes = Arc::downgrade(&pool.idle_processes);
     Ok((pool.into_evaluate_pool(), idle_processes))
 }
 
@@ -311,9 +321,9 @@ async fn test_pool_drop_during_pre_warm() {
         pool.pre_warm();
         drop(pool);
 
-        // Pre-warming keeps the queue alive until the process has booted. It then pushes the
-        // process into the queue, which was closed when the pool was dropped, so the process is
-        // dropped (killing it) and nothing references the queue anymore.
+        // Dropping the pool drops its idle queue: pre-warming and the idle reaper only hold weak
+        // references to it. The pre-warmed process is killed once it has booted, because it can't
+        // be returned to the queue anymore.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while idle_processes.strong_count() > 0 {
             assert!(

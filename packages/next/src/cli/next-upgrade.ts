@@ -1,7 +1,15 @@
 import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
 import { existsSync } from 'fs'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import {
+  access,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path'
 import { major, prerelease, valid } from 'next/dist/compiled/semver'
@@ -50,7 +58,7 @@ const SKILLS_CLI_VERSION = '1.5.26'
 type PrepareUpgradeDocumentInput = {
   directory: string
   runDirectory: string
-  bundledDocs: string
+  prepareBundledDoc: (document: string) => Promise<string>
   nextVersion: string
   document: UpgradeDocument
 }
@@ -59,11 +67,7 @@ async function prepareUpgradeDocument(
   input: PrepareUpgradeDocumentInput
 ): Promise<string> {
   if (input.document.startsWith('docs/')) {
-    const path = input.document.slice('docs/'.length)
-    const destination = join(input.runDirectory, input.document)
-    await mkdir(dirname(destination), { recursive: true })
-    await cp(join(input.bundledDocs, path), destination)
-    return destination
+    return input.prepareBundledDoc(input.document)
   }
 
   const match = /^skills\/(.+)\/SKILL\.md$/.exec(input.document)
@@ -536,6 +540,19 @@ export async function spawnNextUpgrade(
         guideDirectory,
         'future-defaults.md'
       )
+      // Bundled pages link to each other by relative path. Keep their tree
+      // together even if the agent replaces node_modules during the upgrade.
+      let copiedDocs = false
+      async function prepareBundledDoc(document: string): Promise<string> {
+        if (!copiedDocs) {
+          await cp(bundledDocs, join(runDirectory, 'docs'), { recursive: true })
+          copiedDocs = true
+        }
+        const destination = join(runDirectory, document)
+        await access(destination)
+        return destination
+      }
+
       const guidesSpinner = createSpinner('Preparing upgrade')
 
       try {
@@ -544,49 +561,19 @@ export async function spawnNextUpgrade(
         await cp(join(bundledGuides, `${guideName}.md`), guidePath)
 
         if (crossesMajor) {
-          await mkdir(join(runDirectory, 'docs/01-app/02-guides/upgrading'), {
-            recursive: true,
-          })
-          await cp(
-            join(bundledDocs, '01-app/02-guides/upgrading/codemods.md'),
-            join(runDirectory, 'docs/01-app/02-guides/upgrading/codemods.md')
-          )
+          await prepareBundledDoc('docs/app/guides/upgrading/codemods.md')
           for (
             let version = major(result.installedVersion) + 1;
             version <= major(result.targetVersion);
             version++
           ) {
-            const router = version < 14 ? '02-pages' : '01-app'
-            const destination = join(
-              runDirectory,
-              'docs',
-              router,
-              '02-guides/upgrading',
-              `version-${version}.md`
-            )
-            await mkdir(dirname(destination), { recursive: true })
-            await cp(
-              join(
-                bundledDocs,
-                router,
-                '02-guides/upgrading',
-                `version-${version}.md`
-              ),
-              destination
+            const router = version < 14 ? 'pages' : 'app'
+            await prepareBundledDoc(
+              `docs/${router}/guides/upgrading/version-${version}.md`
             )
           }
           if (major(result.installedVersion) < 13) {
-            await mkdir(
-              join(runDirectory, 'docs/02-pages/02-guides/upgrading'),
-              { recursive: true }
-            )
-            await cp(
-              join(bundledDocs, '02-pages/02-guides/upgrading/codemods.md'),
-              join(
-                runDirectory,
-                'docs/02-pages/02-guides/upgrading/codemods.md'
-              )
-            )
+            await prepareBundledDoc('docs/pages/guides/upgrading/codemods.md')
           }
         }
 
@@ -646,7 +633,7 @@ export async function spawnNextUpgrade(
                   await prepareUpgradeDocument({
                     directory: baseDir,
                     runDirectory,
-                    bundledDocs,
+                    prepareBundledDoc,
                     nextVersion: result.targetVersion,
                     document,
                   })
