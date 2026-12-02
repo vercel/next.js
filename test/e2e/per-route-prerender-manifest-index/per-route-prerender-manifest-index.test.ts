@@ -26,11 +26,12 @@ describe('per-route-prerender-manifest-index', () => {
     await expectPage('/blog', 'blog index page')
   })
 
-  // TODO(deploy-test-completion): Re-enable these in deploy mode.
+  // TODO(deploy-test-completion): Re-enable these on Vercel deployments.
   // Pages-router `/index` route resolution differs in Vercel's deploy
   // infrastructure (`/index` serves `/`, `/index/foo` 404s), like in
-  // `test/e2e/route-index` and `test/e2e/index-index`.
-  // @force-gate !deploy
+  // `test/e2e/route-index` and `test/e2e/index-index`. Other deployment hosts
+  // still run them.
+  // @force-gate !vercel
   describe('routes at or below /index', () => {
     it('serves /index', async () => {
       await expectPage('/index', 'index index page')
