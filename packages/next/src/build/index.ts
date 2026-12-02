@@ -577,8 +577,6 @@ export type PrerenderManifestRouteRuntime =
     // Compile/collecting page info: derived from the output pathname and router kind,
     // including paths returned by generateStaticParams/getStaticPaths.
     | 'dataRoute'
-    // Prerendering: classifies the emitted response as empty, initial, or complete.
-    | 'response'
     // Prerendering: classifies the output as static or requiring dynamic/resume work.
     | 'compute'
     // Collecting page info: the route's ensureStatic: 'navigation' configuration.
@@ -587,6 +585,8 @@ export type PrerenderManifestRouteRuntime =
     // Only needed in next start mode.
     Pick<
       PrerenderManifestRoute,
+      // Prerendering: classifies the emitted response as empty, initial, or complete.
+      | 'response'
       // Prerendering: presence depends on whether a complete static RSC payload was emitted.
       // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
       | 'prefetchDataRoute'
@@ -614,9 +614,6 @@ export type DynamicPrerenderManifestRouteRuntime =
     | 'remainingPrerenderableParams'
     // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
     | 'dataRoute'
-    // Prerendering: shell completeness; collecting page info supplies the classification
-    // for blocking matchers without a prerendered shell and Pages Router fallbacks.
-    | 'response'
     // Prerendering: shell execution requirements; collecting page info supplies the
     // static/dynamic/blocking policy for matchers without a prerendered shell.
     | 'compute'
@@ -628,6 +625,9 @@ export type DynamicPrerenderManifestRouteRuntime =
     // Only needed in next start mode.
     Pick<
       DynamicPrerenderManifestRoute,
+      // Prerendering: shell completeness; collecting page info supplies the classification
+      // for blocking matchers without a prerendered shell and Pages Router fallbacks.
+      | 'response'
       // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
       | 'prefetchDataRoute'
       // Prerendering: the fallback shell's collected cache lifetime.
