@@ -45,6 +45,22 @@ describe('getRouteRegex', () => {
 })
 
 describe('getNamedRouteRegex', () => {
+  it('should require the interception marker for an optional catch-all param', () => {
+    const { namedRegex } = getNamedRouteRegex('/optional/(.)[[...slug]]', {
+      prefixRouteKeys: true,
+    })
+    const re = new RegExp(namedRegex)
+
+    expect(re.exec('/optional/(.)double/double')?.groups).toEqual({
+      nxtIslug: 'double/double',
+    })
+    // An empty optional catch-all is rewritten to just the marker.
+    expect(re.exec('/optional/(.)')?.groups).toEqual({ nxtIslug: undefined })
+    // The intercepting route must not match its parent route.
+    expect(re.test('/optional')).toBe(false)
+    expect(re.test('/optional/double')).toBe(false)
+  })
+
   it('should handle interception markers adjacent to dynamic path segments', () => {
     const regex = getNamedRouteRegex('/photos/(.)[author]/[id]', {
       prefixRouteKeys: true,

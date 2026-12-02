@@ -265,8 +265,14 @@ function getSafeKeyFromSegment({
 
   return {
     key,
+    // An interception marker is always required, also for an optional
+    // catch-all, so that the intercepting route never matches its
+    // non-intercepted parent route (e.g. `/a/(.)[[...b]]` must not match `/a`).
+    // Only the segments after the marker are optional.
     pattern: optional
-      ? `(?:/${interceptionPrefix}${pattern})?`
+      ? interceptionPrefix
+        ? `/${interceptionPrefix}${pattern}?`
+        : `(?:/${pattern})?`
       : `/${interceptionPrefix}${pattern}`,
     cleanedKey: cleanedKey,
     optional,
