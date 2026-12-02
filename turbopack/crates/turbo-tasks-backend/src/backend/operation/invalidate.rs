@@ -1,7 +1,10 @@
 use smallvec::SmallVec;
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::TaskDirtyCause;
-use turbo_tasks::{TaskExecutionReason, TaskId, TaskPriority, event::EventDescription};
+use turbo_tasks::{
+    TaskExecutionReason, TaskId, TaskPriority, backend::TaskExecutionAbortReason,
+    event::EventDescription,
+};
 
 use crate::{
     backend::{
@@ -141,6 +144,11 @@ pub(super) fn make_task_dirty_without_scheduling(
         )
         .entered();
         in_progress.stale = true;
+        // Transient once futures cannot be recreated; other transient tasks have no abort handle.
+        // Native functions may opt out of cancellation.
+        if !in_progress.once_task {
+            in_progress.request_abort(TaskExecutionAbortReason::Invalidation);
+        }
     }
     let current = task.get_dirty();
     let parent_priority = ctx.get_current_task_priority();

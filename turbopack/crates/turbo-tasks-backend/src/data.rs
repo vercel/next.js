@@ -263,8 +263,9 @@ pub struct InProgressStateInner {
     pub abort_state: AtomicU8,
 }
 
-const ABORT_REASON_MASK: u8 = 0b0000_0001;
-const ABORT_DISARMED: u8 = 0b0000_0010;
+const ABORT_REASON_MASK: u8 = 0b0000_0011;
+const ABORT_UNNEEDED: u8 = 0b0000_0100;
+const ABORT_DISARMED: u8 = 0b0000_1000;
 const ABORT_NONE: u8 = 0;
 
 impl InProgressStateInner {
@@ -273,8 +274,15 @@ impl InProgressStateInner {
             value if value == TaskExecutionAbortReason::Inactive as u8 => {
                 Some(TaskExecutionAbortReason::Inactive)
             }
+            value if value == TaskExecutionAbortReason::Invalidation as u8 => {
+                Some(TaskExecutionAbortReason::Invalidation)
+            }
             _ => None,
         }
+    }
+
+    pub fn abort_when_unneeded(&self) -> bool {
+        self.abort_state.load(Ordering::Acquire) & ABORT_UNNEEDED != 0
     }
 
     pub fn abort_reason(&self) -> Option<TaskExecutionAbortReason> {
@@ -290,6 +298,10 @@ impl InProgressStateInner {
 
             // Preserve the first trigger for abort recovery.
             let mut new_state = state;
+            // Loss of caller interest must suppress restart even if invalidation was first.
+            if reason == TaskExecutionAbortReason::Inactive {
+                new_state |= ABORT_UNNEEDED;
+            }
             let first_request = state & ABORT_REASON_MASK == ABORT_NONE;
             if first_request {
                 new_state |= reason as u8;
@@ -344,15 +356,29 @@ mod abort_state_tests {
     #[test]
     fn first_abort_trigger_wins() {
         let mut state = in_progress(true);
+        state.request_abort(TaskExecutionAbortReason::Invalidation);
+        assert!(!state.abort_when_unneeded());
         state.request_abort(TaskExecutionAbortReason::Inactive);
-        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert!(state.abort_when_unneeded());
         assert!(state.abort_handle.as_ref().unwrap().is_aborted());
+        assert_eq!(
+            state.abort_reason(),
+            Some(TaskExecutionAbortReason::Invalidation)
+        );
+        state.disarm_abort();
+        assert!(state.abort_handle.is_none());
+    }
+
+    #[test]
+    fn inactivity_then_invalidation_preserves_first_trigger() {
+        let state = in_progress(true);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Invalidation);
+        assert!(state.abort_when_unneeded());
         assert_eq!(
             state.abort_reason(),
             Some(TaskExecutionAbortReason::Inactive)
         );
-        state.disarm_abort();
-        assert!(state.abort_handle.is_none());
     }
 
     #[test]
