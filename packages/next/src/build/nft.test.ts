@@ -44,7 +44,6 @@ describe('mapNftFileEntries', () => {
           source,
           destination: path.relative(baseRoot, source),
           hash: `hash-${index}`,
-          needsHash: false,
           symlinkTarget: undefined,
           symlinkCrossesRoot: false,
         }
@@ -161,7 +160,6 @@ describe('mapNftFileEntries', () => {
               source,
               destination: filesystem.relative(repoRoot, source),
               hash: `hash-${index}`,
-              needsHash: false,
               symlinkTarget: undefined,
               symlinkCrossesRoot: false,
             }
@@ -185,7 +183,6 @@ describe('mapNftFileEntries', () => {
                 source,
                 destination: filesystem.relative(repoRoot, source),
                 hash: undefined,
-                needsHash: false,
                 symlinkTarget: undefined,
                 symlinkCrossesRoot: false,
               }
@@ -227,7 +224,6 @@ describe('mapNftFileEntries', () => {
               filesystem.resolve(traceDirectory, 'shared/link')
             ),
             hash: 'base-hash',
-            needsHash: false,
             symlinkTarget: target,
             symlinkCrossesRoot: false,
           },
@@ -243,7 +239,6 @@ describe('mapNftFileEntries', () => {
               'base-link'
             ),
             hash: 'external-hash',
-            needsHash: false,
             symlinkTarget: target,
             symlinkCrossesRoot: true,
           },
@@ -259,7 +254,6 @@ describe('mapNftFileEntries', () => {
               'shared-link'
             ),
             hash: 'same-root-hash',
-            needsHash: false,
             symlinkTarget: filesystem.join(
               'next_additional_roots',
               'external',
@@ -328,30 +322,6 @@ describe('mapNftFileEntries', () => {
       })
     }
   )
-
-  it('marks explicit null hashes as needing a hash, but not absent hashes', () => {
-    const withNull: NftJson = {
-      version: 1,
-      files: ['hashed.txt', 'unhashed.txt'],
-      fileHashes: ['hash-0', null],
-    }
-    expect(
-      mapNftFileEntries(withNull, nativeTraceFilePath, nativeRepoRoot).map(
-        (entry) => [entry.hash, entry.needsHash]
-      )
-    ).toEqual([
-      ['hash-0', false],
-      [undefined, true],
-    ])
-
-    // Webpack NFTs have no hashes at all, nothing is explicitly unhashed.
-    const withoutHashes: NftJson = { version: 1, files: ['asset.txt'] }
-    expect(
-      mapNftFileEntries(withoutHashes, nativeTraceFilePath, nativeRepoRoot).map(
-        (entry) => [entry.hash, entry.needsHash]
-      )
-    ).toEqual([[undefined, false]])
-  })
 
   it('does not treat sibling prefixes as paths inside the base root', () => {
     const onBaseRootEscape = jest.fn()

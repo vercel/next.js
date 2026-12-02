@@ -92,7 +92,7 @@ use crate::{
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
-    nft_json::NftJsonAsset,
+    nft_json::{NftJsonAsset, app_prerender_manifest_route_dir},
     paths::{
         all_asset_paths, all_paths_in_root, get_asset_paths_from_root, get_js_paths_from_root,
         get_wasm_paths_from_root, paths_to_bindings, wasm_paths_to_bindings,
@@ -3749,6 +3749,7 @@ impl AppEndpoint {
                         NftJsonAsset::new(
                             project,
                             Some(app_function_name(&app_entry.original_name).into()),
+                            Some(app_prerender_manifest_route_dir(&app_entry.pathname)),
                             *rsc_chunk,
                             additional_assets,
                             self.trace_result(),

@@ -17,7 +17,8 @@ import { normalizeAppPath } from '../router/utils/app-paths'
  * - For `pages`, `page` must already be `normalizePagePath(route)`, which isn't
  *   idempotent (`/` -> `/index` -> `/index/index`).
  *
- * This must match `prerender_manifest_route_dir` in
+ * This must match `app_prerender_manifest_route_dir` and
+ * `pages_prerender_manifest_route_dir` in
  * `crates/next-api/src/nft_json.rs`.
  */
 export function getPrerenderManifestRouteDir(

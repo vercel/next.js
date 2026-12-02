@@ -901,7 +901,8 @@ export async function handleBuildComplete({
           repoRoot,
           `${entryFilePath}.nft.json`,
           syntheticSymlinks,
-          config.outputHashSalt || ''
+          config.outputHashSalt || '',
+          bundler
         )
         Object.assign(
           assets,
@@ -1473,7 +1474,8 @@ export async function handleBuildComplete({
               repoRoot,
               `${descriptorPath}.nft.json`,
               syntheticSymlinks,
-              salt
+              salt,
+              bundler
             )
             const { assets, assetsHashes } = goRouteExecutable
             for (const [destination, source] of Object.entries(tracedAssets)) {
@@ -3149,7 +3151,8 @@ async function getSharedNodeAssets({
       repoRoot,
       path.join(distDir, 'server', 'instrumentation.js.nft.json'),
       syntheticSymlinks,
-      salt
+      salt,
+      bundler
     )
 
     const fileOutputPath = path.relative(
@@ -3183,8 +3186,7 @@ async function getSharedNodeAssets({
   for (const file of requiredServerFiles) {
     const filePath = path.join(dir, file)
     if (filePath === path.join(distDir, PRERENDER_MANIFEST)) {
-      // Ignore, this is not needed at runtime and we already pass all of this information via the
-      // adapter API instead.
+      // Ignore, instead per-route prerender manifests are used at runtime.
       continue
     }
     const fileOutputPath = path.relative(repoRoot, filePath)
@@ -3236,15 +3238,14 @@ async function loadNFT(
   repoRoot: string,
   traceFilePath: string,
   syntheticSymlinks: SyntheticSymlinkManager,
-  salt: string
+  salt: string,
+  bundler: Bundler
 ): Promise<{ entryHash?: string }> {
   const nft = JSON.parse(await fs.readFile(traceFilePath, 'utf8')) as NftJson
 
   for (const entry of mapNftFileEntries(nft, traceFilePath, repoRoot)) {
     let source = entry.source
-    // Files written after the NFT (e.g. per-route prerender manifests) have no
-    // precomputed hash.
-    let hash = entry.needsHash ? await hashFile(salt, source) : entry.hash
+    let hash = entry.hash
 
     if (entry.symlinkCrossesRoot) {
       if (entry.symlinkTarget === undefined) {
@@ -3257,7 +3258,12 @@ async function loadNFT(
         '.'
       hash = hashLinkTarget(salt, linkTarget)
       source = syntheticSymlinks.createLink(entry.source, linkTarget, hash)
+    } else if (hash === undefined && bundler === Bundler.Turbopack) {
+      // Turbopack hashes the files it traces, but not the ones written after
+      // it (e.g. the per-route prerender manifests).
+      hash = await hashFile(salt, source)
     }
+
     assets[entry.destination] = source
     if (hash) {
       assetsHashes[entry.destination] = hash
