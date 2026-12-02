@@ -25,7 +25,7 @@ import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import isError from '../lib/is-error'
 import type { NodeFileTraceReasons } from '@vercel/nft'
 import type { RoutesUsingEdgeRuntime } from './utils'
-import { PRERENDER_MANIFEST } from '../shared/lib/constants'
+import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 
 const debug = debugOriginal('next:build:build-traces')
 
@@ -491,13 +491,10 @@ export async function collectBuildTraces({
             // are not real routes.
             //
             // `entryName` is the page run through `normalizePagePath` (e.g.
-            // `app/index/handler/route` -> `app/index/index/handler/route`).
-            // For app routes the manifest lives at the normalized route path of
-            // the page, which is shared by all the app paths serving it (a page
-            // and its parallel slots). Pages routes get one each, at
-            // `entryName`. This must match the writer in `build/index.ts` and
-            // `RouteModule`, which also decode `%5F` (routable `_`-prefixed
-            // folders).
+            // `app/index/handler/route` -> `app/index/index/handler/route`), so
+            // app pages are denormalized first. Pages routes are looked up by
+            // `normalizePagePath(route)`, which is what `entryName` already has.
+            // See `getPrerenderManifestRouteDir`.
             const routePrerenderManifest =
               (isApp || isPages) &&
               entryName !== 'pages/_app' &&
@@ -509,16 +506,16 @@ export async function collectBuildTraces({
                         distDir,
                         'server',
                         isApp
-                          ? path.join(
+                          ? getPrerenderManifestRoutePath(
                               'app',
-                              normalizeAppPath(
-                                denormalizePagePath(
-                                  entryName.substring('app'.length)
-                                )
-                              ).replace(/%5F/g, '_')
+                              denormalizePagePath(
+                                entryName.substring('app'.length)
+                              )
                             )
-                          : entryName,
-                        PRERENDER_MANIFEST
+                          : getPrerenderManifestRoutePath(
+                              'pages',
+                              entryName.substring('pages'.length)
+                            )
                       )
                     )
                     .replace(/\\/g, '/')

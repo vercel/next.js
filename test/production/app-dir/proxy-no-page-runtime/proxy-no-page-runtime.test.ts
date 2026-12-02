@@ -92,7 +92,9 @@ describe('proxy-no-page-runtime', () => {
       )
       expect(
         assets.some((file) =>
-          /\.next\/server\/app\/(.+\/)?prerender-manifest\.json$/.test(file)
+          /\.next\/server\/manifests\/app\/(.+\/)?prerender-manifest\.json$/.test(
+            file
+          )
         )
       ).toBe(true)
     }

@@ -101,6 +101,7 @@ import type { __ApiPreviewProps } from '../server/api-utils'
 import loadConfig from '../server/config'
 import type { BuildManifest } from '../server/get-page-files'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
+import { getPrerenderManifestRouteDir } from '../shared/lib/page-path/prerender-manifest-route-path'
 import { getPagePath } from '../server/require'
 import * as ciEnvironment from '../server/ci-info'
 import {
@@ -3394,32 +3395,24 @@ export default async function build(
           dynamicRoutes: { [route: string]: DynamicPrerenderManifestRoute }
         }
       >()
-      // Keyed by the route's output path, so that the manifest sits next to the
-      // route's other output and is reachable from its `.nft.json`.
+      // Keyed by the directory (relative to `.next/server`) of the manifest that
+      // the route loads at runtime, see `getPrerenderManifestRouteDir`.
       //
-      // `outputPath` must already be the route's output path, not its route
-      // path: for pages that means it has been through `normalizePagePath`,
-      // which is not idempotent (`/` -> `/index` -> `/index/index`).
+      // For app routes, `page` is the app page: several of them can serve the
+      // same route (a page and its parallel slots), and they share a single
+      // manifest, so that the data doesn't get split across variants that each
+      // only see part of it. For pages routes, `page` must already be the
+      // route's output path, i.e. have been through `normalizePagePath`, which
+      // is not idempotent (`/` -> `/index` -> `/index/index`).
       function getPrerenderRoutesEntry(
         pageType: 'app' | 'pages',
-        outputPath: string
+        page: string
       ) {
-        if (pageType === 'app') {
-          // Several app paths can serve the same route: a page and its parallel
-          // slots (`/foo/page` and `/foo/@slot/page`) both serve `/foo`. They
-          // share a single manifest at the normalized path, so that the data
-          // doesn't get split across variants that each only see part of it.
-          outputPath = path.posix.join(
-            'app',
-            normalizeAppPath(outputPath).replace(/%5F/g, '_')
-          )
-        } else {
-          outputPath = path.posix.join('pages', outputPath)
-        }
-        let entry = prerenderRoutes.get(outputPath)
+        const manifestDir = getPrerenderManifestRouteDir(pageType, page)
+        let entry = prerenderRoutes.get(manifestDir)
         if (!entry) {
           entry = { routes: {}, dynamicRoutes: {} }
-          prerenderRoutes.set(outputPath, entry)
+          prerenderRoutes.set(manifestDir, entry)
         }
         return entry
       }
@@ -4949,12 +4942,12 @@ export default async function build(
       }
 
       // Write the per-route prerender manifests which are used by the Next.js runtime.
-      for (const [page, manifest] of prerenderRoutes) {
-        await mkdir(path.join(distDir, SERVER_DIRECTORY, page), {
+      for (const [manifestDir, manifest] of prerenderRoutes) {
+        await mkdir(path.join(distDir, SERVER_DIRECTORY, manifestDir), {
           recursive: true,
         })
         await writePrerenderManifest(
-          path.join(distDir, SERVER_DIRECTORY, page),
+          path.join(distDir, SERVER_DIRECTORY, manifestDir),
           {
             version: 4,
             routes: Object.fromEntries(
