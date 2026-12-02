@@ -173,6 +173,10 @@ func checkQuery(query string) string {
 	if query == "" {
 		return "empty query"
 	}
+	// Node's URL serialization escapes literal apostrophes in the query.
+	if strings.ContainsRune(query, '\'') {
+		return "query characters"
+	}
 	seen := map[string]bool{}
 	previous := ""
 	for _, pair := range strings.Split(query, "&") {

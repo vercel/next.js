@@ -165,7 +165,6 @@ describe('switchyard-go', () => {
       '?r=it%27s',
       '?&&a=1',
       '?q=hello%20world&tags=a%2Cb',
-      "?q=caf%C3%A9&a=(b)!*'",
       '?=x',
       '?tags=a,b',
       '?a=%2A',
@@ -174,6 +173,11 @@ describe('switchyard-go', () => {
     ])('preserves the original query %s', async (query) => {
       const got = await received(`/go/echo${query}`)
       expect(got.requestURI).toBe(`/go/echo${query}`)
+    })
+
+    it('serializes literal apostrophes in the query through Node', async () => {
+      const got = await received("/go/echo?q=caf%C3%A9&a=(b)!*'")
+      expect(got.requestURI).toBe('/go/echo?q=caf%C3%A9&a=(b)!*%27')
     })
 
     it.each([

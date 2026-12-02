@@ -182,7 +182,7 @@
     {
       "table": "app",
       "target": "/api/echo?q=caf%C3%A9&a=(b)!*'",
-      "route": "/api/echo/route"
+      "node": "query characters"
     },
     { "table": "app", "target": "/api/echo?=x", "route": "/api/echo/route" },
     {
