@@ -547,7 +547,6 @@ export function createAppPageEntrypoint({
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = Boolean(prerenderedRoute?.prefetchDataRoute)
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
@@ -569,7 +568,9 @@ export function createAppPageEntrypoint({
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
-      (isMinimalMode ? hasPostponedState : !staticPrefetchDataRoute) &&
+      (isMinimalMode
+        ? hasPostponedState
+        : !Boolean(prerenderedRoute?.prefetchDataRoute)) &&
       // Do not serve `ensureStatic = "navigation"` with a dynamic response,
       // (we want to do a blocking prerender instead)
       // TODO(ensure-static): express this in a cleaner way
