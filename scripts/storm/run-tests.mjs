@@ -8,12 +8,98 @@
 // 1. Prints the sandbox CPU model for visibility into host performance.
 // 2. Stages `storm-test-timings.json` -> `test-timings.json` (gitignored) for balanced sharding.
 // 3. Configures mode (`dev` | `start`), bundler (`turbo` | `webpack` | `rspack`), and experimental flags.
-// 4. When `--group i/n` is given, computes this sandbox's deterministic slice via `run-tests.js --print-tests`,
-//    sorts the slice longest-first by stored timings (avoiding long tail stragglers), and executes `run-tests.js`.
+// 4. Resolves explicit test file/directory targets and invokes `run-tests.js` once with
+//    read-only timings and longest-first ordering after group assignment.
 
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const TEST_FILE_REGEX = /\.test\.(js|ts|tsx)$/
+const IGNORED_DIRS = new Set(['node_modules', '.next'])
+
+function collectTestFiles(dir, repoRoot, out) {
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRS.has(entry.name)) continue
+      collectTestFiles(path.join(dir, entry.name), repoRoot, out)
+    } else if (entry.isFile() && TEST_FILE_REGEX.test(entry.name)) {
+      const rel = path
+        .relative(repoRoot, path.join(dir, entry.name))
+        .split(path.sep)
+        .join('/')
+      out.push(rel)
+    }
+  }
+}
+
+export function resolveTestTargets(targets, repoRoot = process.cwd()) {
+  const resolved = []
+  const seen = new Set()
+
+  for (const target of targets) {
+    const absPath = path.resolve(repoRoot, target)
+    const relPath = path.relative(repoRoot, absPath).split(path.sep).join('/')
+    if (
+      relPath === '..' ||
+      relPath.startsWith('../') ||
+      path.isAbsolute(relPath)
+    ) {
+      throw new Error(`Test path must be inside the repository: ${target}`)
+    }
+
+    let stat
+    try {
+      stat = fs.statSync(absPath)
+    } catch {
+      throw new Error(`Test path does not exist: ${target}`)
+    }
+
+    if (stat.isDirectory()) {
+      const found = []
+      collectTestFiles(absPath, repoRoot, found)
+      if (found.length === 0) {
+        throw new Error(
+          `No test files (*.test.{js,ts,tsx}) found under directory: ${target}`
+        )
+      }
+      for (const file of found) {
+        if (!seen.has(file)) {
+          seen.add(file)
+          resolved.push(file)
+        }
+      }
+    } else if (stat.isFile()) {
+      if (!TEST_FILE_REGEX.test(relPath)) {
+        throw new Error(
+          `Unsupported test path (expected a *.test.{js,ts,tsx} file or directory): ${target}`
+        )
+      }
+      if (!seen.has(relPath)) {
+        seen.add(relPath)
+        resolved.push(relPath)
+      }
+    } else {
+      throw new Error(`Unsupported test path: ${target}`)
+    }
+  }
+
+  return resolved
+}
+
+function readValue(argv, index, flag) {
+  const value = argv[index]
+  if (value === undefined) {
+    console.error(`Missing value for ${flag}`)
+    process.exit(2)
+  }
+  return value
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -29,12 +115,15 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--mode') opts.mode = argv[++i]
-    else if (arg === '--bundler') opts.bundler = argv[++i]
-    else if (arg === '--type') opts.type = argv[++i]
-    else if (arg === '--test-pattern') opts.testPattern = argv[++i]
-    else if (arg === '--group' || arg === '-g') opts.group = argv[++i]
-    else if (arg === '--timings-file') opts.timingsFile = argv[++i]
+    if (arg === '--mode') opts.mode = readValue(argv, ++i, arg)
+    else if (arg === '--bundler') opts.bundler = readValue(argv, ++i, arg)
+    else if (arg === '--type') opts.type = readValue(argv, ++i, arg)
+    else if (arg === '--test-pattern')
+      opts.testPattern = readValue(argv, ++i, arg)
+    else if (arg === '--group' || arg === '-g')
+      opts.group = readValue(argv, ++i, arg)
+    else if (arg === '--timings-file')
+      opts.timingsFile = readValue(argv, ++i, arg)
     else if (arg === '--experimental') opts.experimental = true
     else if (arg === '--') {
       opts.tests.push(...argv.slice(i + 1))
@@ -111,104 +200,49 @@ function stageTimings(timingsFile) {
   if (!fs.existsSync(target) && fs.existsSync(source)) {
     fs.copyFileSync(source, target)
   }
-  if (fs.existsSync(target)) {
-    return JSON.parse(fs.readFileSync(target, 'utf8'))
-  }
-  return null
-}
-
-function selectGroupFiles(opts, env, timings) {
-  const listArgs = ['run-tests.js']
-  if (opts.testPattern) {
-    listArgs.push('--test-pattern', opts.testPattern)
-  } else if (opts.type) {
-    listArgs.push('--type', opts.type)
-  }
-  if (timings) {
-    listArgs.push('--timings', '--require-timings')
-  }
-  listArgs.push('-g', opts.group, '--print-tests')
-  if (opts.tests.length > 0) {
-    listArgs.push(...opts.tests)
-  }
-
-  const output = execFileSync(process.execPath, listArgs, {
-    env,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  })
-
-  const lines = output.split(/\r?\n/)
-  const totalMatch = lines
-    .map((line) => /^total:\s*(\d+)$/.exec(line))
-    .find(Boolean)
-  const expectedTotal = totalMatch ? Number(totalMatch[1]) : null
-
-  const startIdx = lines.findIndex((line) => /Running tests:$/.test(line))
-  const files =
-    startIdx === -1
-      ? []
-      : lines
-          .slice(startIdx + 1)
-          .map((line) => line.trim())
-          .filter((line) => /\.test\.(js|ts|tsx)$/.test(line))
-
-  if (expectedTotal === 0 && files.length === 0) {
-    console.log(
-      `[storm-run-tests] Group ${opts.group} has 0 test files; nothing to run.`
-    )
-    return []
-  }
-
-  if (
-    files.length === 0 ||
-    (expectedTotal !== null && files.length !== expectedTotal)
-  ) {
-    console.error(
-      `[storm-run-tests] Unexpected --print-tests output for group ${opts.group} (parsed ${files.length}, expected ${expectedTotal}):\n${output}`
-    )
-    process.exit(1)
-  }
-
-  // Sort longest-first so long test files start immediately across all TEST_CONCURRENCY workers.
-  if (timings) {
-    files.sort((a, b) => (timings[b] || 1) - (timings[a] || 1))
-  }
-
-  console.log(
-    `[storm-run-tests] Group ${opts.group}: ${files.length} test files (mode=${opts.mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''})`
-  )
-  return files
+  return fs.existsSync(target)
 }
 
 function main() {
   const opts = parseArgs(process.argv.slice(2))
-  logHostInfo()
-  const env = buildEnv(opts)
-  const timings = stageTimings(opts.timingsFile)
-
-  let runArgs
-  if (opts.group) {
-    const files = selectGroupFiles(opts, env, timings)
-    if (files.length === 0) {
-      process.exit(0)
-    }
-    runArgs = ['run-tests.js']
-    if (opts.type) {
-      runArgs.push('--type', opts.type)
-    }
-    runArgs.push(...files)
-  } else {
-    runArgs = ['run-tests.js']
-    if (opts.testPattern) {
-      runArgs.push('--test-pattern', opts.testPattern)
-    } else if (opts.type) {
-      runArgs.push('--type', opts.type)
-    }
-    if (opts.tests.length > 0) {
-      runArgs.push(...opts.tests)
+  let resolvedTests = []
+  if (opts.tests.length > 0) {
+    try {
+      resolvedTests = resolveTestTargets(opts.tests, process.cwd())
+    } catch (err) {
+      console.error(`[storm-run-tests] ${err.message}`)
+      process.exit(2)
     }
   }
+
+  logHostInfo()
+  const env = buildEnv(opts)
+  const hasTimings = stageTimings(opts.timingsFile)
+
+  const runArgs = ['run-tests.js']
+  if (opts.testPattern) {
+    runArgs.push('--test-pattern', opts.testPattern)
+  } else if (opts.type) {
+    runArgs.push('--type', opts.type)
+  }
+  if (opts.group) {
+    if (hasTimings) {
+      runArgs.push(
+        '--timings',
+        '--require-timings',
+        '--no-update-timings',
+        '--sort-longest-first'
+      )
+    }
+    runArgs.push('-g', opts.group)
+  }
+  if (resolvedTests.length > 0) {
+    runArgs.push(...resolvedTests)
+  }
+
+  console.log(
+    `[storm-run-tests] mode=${opts.mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''}${opts.group ? `, group=${opts.group}` : ''}${resolvedTests.length > 0 ? `, explicitFiles=${resolvedTests.length}` : ''}`
+  )
 
   const res = spawnSync(process.execPath, runArgs, {
     env,
@@ -221,4 +255,18 @@ function main() {
   process.exit(res.status ?? 1)
 }
 
-main()
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return (
+      fs.realpathSync(process.argv[1]) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    )
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule()) {
+  main()
+}
