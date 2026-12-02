@@ -37,7 +37,9 @@ use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
-    evaluate::{EvaluateOperation, EvaluatePool, NodeJsConnectError, Operation},
+    evaluate::{
+        EvaluateOperation, EvaluatePool, NodeJsConnectError, NodeJsConnectErrorKind, Operation,
+    },
     format::FormattingMode,
     pool_stats::{AcquiredPermits, NodeJsPoolStats},
     source_map::apply_source_mapping,
@@ -322,9 +324,12 @@ impl NodeJsPoolProcess {
         debug: bool,
     ) -> Result<Self> {
         let guard = duration_span!("Node.js process startup", blocking = false);
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .context("binding to a port")?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|err| {
+            anyhow::Error::new(NodeJsConnectError {
+                kind: NodeJsConnectErrorKind::BindFailed,
+                details: format!("binding to 127.0.0.1: {err}"),
+            })
+        })?;
         let port = listener.local_addr().context("getting port")?.port();
         let mut cmd = Command::new("node");
         cmd.current_dir(cwd);
@@ -391,7 +396,11 @@ impl NodeJsPoolProcess {
                     Ok(status) => {
                         let (stdout, stderr) = get_output(&mut child).await?;
                         if status.code() == Some(CONNECT_FAILED_EXIT_CODE) {
-                            return Err(NodeJsConnectError { stderr }.into());
+                            return Err(NodeJsConnectError {
+                                kind: NodeJsConnectErrorKind::ConnectFailed,
+                                details: stderr,
+                            }
+                            .into());
                         }
                         bail!("node process exited before we could connect to it with {status}\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
                     }
@@ -405,7 +414,11 @@ impl NodeJsPoolProcess {
             _ = sleep(timeout) => {
                 let _ = child.start_kill();
                 let (stdout, stderr) = get_output(&mut child).await?;
-                bail!("timed out waiting for the Node.js process to connect ({timeout:?} timeout)\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
+                return Err(NodeJsConnectError {
+                    kind: NodeJsConnectErrorKind::ConnectTimedOut,
+                    details: format!("timed out waiting for the Node.js process to connect ({timeout:?} timeout)\nProcess output:\n{stdout}\nProcess error output:\n{stderr}"),
+                }
+                .into());
             },
         };
         connection.set_nodelay(true)?;
@@ -735,6 +748,10 @@ struct ChildProcessPool {
     debug: bool,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     stats: Arc<Mutex<NodeJsPoolStats>>,
+    /// A connect error of a pre-warmed process. It is reported to the next operation
+    /// that boots up a process, so that it counts as an attempt of that operation.
+    #[turbo_tasks(unsafe_ignore, debug_ignore)]
+    pre_warm_connect_error: Arc<Mutex<Option<NodeJsConnectError>>>,
 }
 
 impl ChildProcessPool {
@@ -787,6 +804,7 @@ impl ChildProcessPool {
             shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
             debug,
             stats: Default::default(),
+            pre_warm_connect_error: Default::default(),
         }
     }
 
@@ -889,6 +907,7 @@ impl EvaluateOperation for ChildProcessPool {
         let bootup_semaphore = self.bootup_semaphore.clone();
         let idle_processes = IdleProcessQueue::clone(&self.idle_processes);
         let stats = self.stats.clone();
+        let pre_warm_connect_error = self.pre_warm_connect_error.clone();
 
         tokio::spawn(async move {
             let Ok(bootup_permit) = bootup_semaphore.clone().acquire_owned().await else {
@@ -909,7 +928,13 @@ impl EvaluateOperation for ChildProcessPool {
                     // the process.
                     idle_processes.push(process);
                 }
-                Err(_e) => {
+                Err(e) => {
+                    // Operations waited for this process to boot up, so don't hide that it
+                    // could not connect, e.g. after waiting for the whole connect timeout.
+                    // This is stored before the bootup permit is released.
+                    if let Some(connect_error) = NodeJsConnectError::find(&e) {
+                        *pre_warm_connect_error.lock() = Some(connect_error.clone());
+                    }
                     let mut s = stats.lock();
                     s.finished_booting_worker();
                     s.remove_worker();
@@ -941,6 +966,9 @@ impl ChildProcessPool {
             },
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
+                if let Some(connect_error) = self.pre_warm_connect_error.lock().take() {
+                    return Err(anyhow::Error::new(connect_error).context("pre-warming a new process"));
+                }
                 {
                     self.stats.lock().add_booting_worker();
                 }

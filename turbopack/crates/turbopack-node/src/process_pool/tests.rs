@@ -11,7 +11,9 @@ use turbo_tasks_testing::{Registration, register, run_once_without_cache_check};
 
 use crate::{
     AssetsForSourceMapping,
-    evaluate::{EvaluatePool, Operation},
+    evaluate::{
+        EvaluateOperation, EvaluatePool, NodeJsConnectError, NodeJsConnectErrorKind, Operation,
+    },
     process_pool::{ChildProcessPool, HeapQueue, NodeJsPoolProcess},
 };
 
@@ -32,6 +34,12 @@ async fn create_pool_with_queue(
     worker: &str,
     concurrency: usize,
 ) -> Result<(EvaluatePool, Weak<HeapQueue<NodeJsPoolProcess>>)> {
+    let pool = create_child_process_pool(worker, concurrency).await?;
+    let idle_processes = pool.idle_processes.downgrade();
+    Ok((pool.into_evaluate_pool(), idle_processes))
+}
+
+async fn create_child_process_pool(worker: &str, concurrency: usize) -> Result<ChildProcessPool> {
     let vfs = VirtualFileSystem::new();
     let fs: Vc<Box<dyn turbo_tasks_fs::FileSystem>> = Vc::upcast(vfs);
     let fs = fs.to_resolved().await?;
@@ -43,7 +51,7 @@ async fn create_pool_with_queue(
     let assets: Vc<AssetsForSourceMapping> = Vc::cell(Default::default());
     let assets = assets.to_resolved().await?;
 
-    let pool = ChildProcessPool::new(
+    Ok(ChildProcessPool::new(
         std::env::current_dir()?,
         test_worker(worker),
         FxHashMap::default(),
@@ -52,9 +60,7 @@ async fn create_pool_with_queue(
         root_path,
         concurrency,
         false,
-    );
-    let idle_processes = pool.idle_processes.downgrade();
-    Ok((pool.into_evaluate_pool(), idle_processes))
+    ))
 }
 
 /// Shorthand: create a pool with the echo worker.
@@ -296,6 +302,49 @@ async fn test_pool_pre_warm_failure() {
             "failed pre_warm should not leave phantom workers"
         );
         assert_eq!(stats.booting_workers, 0);
+    })
+    .await;
+}
+
+#[cfg(all(feature = "process_pool", not(feature = "worker_pool")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_pre_warm_connect_error_is_reported() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_child_process_pool("pool_test_connect_failed_worker.js", 2)
+            .await
+            .unwrap();
+
+        pool.pre_warm();
+
+        // Wait until the pre-warmed process failed to connect.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while pool.pre_warm_connect_error.lock().is_none() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "pre_warm did not fail within timeout"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The next operation gets the pre-warm's connect error instead of booting another
+        // process, so the failed pre-warm counts as an attempt.
+        let err = pool.operation().await.err().expect("operation should fail");
+        assert!(
+            format!("{err:#}").contains("pre-warming a new process"),
+            "unexpected error: {err:#}"
+        );
+        let connect_error = NodeJsConnectError::find(&err).expect("a connect error");
+        assert_eq!(connect_error.kind, NodeJsConnectErrorKind::ConnectFailed);
+        assert!(connect_error.details.contains("ECONNREFUSED"));
+
+        // The error is reported only once: the following operation boots a new process (which
+        // fails to connect again).
+        let err = pool.operation().await.err().expect("operation should fail");
+        assert!(
+            !format!("{err:#}").contains("pre-warming a new process"),
+            "unexpected error: {err:#}"
+        );
+        assert!(NodeJsConnectError::find(&err).is_some());
     })
     .await;
 }

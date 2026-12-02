@@ -425,25 +425,49 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
+/// Why a Node.js process could not be connected over the loopback interface.
+#[turbo_tasks::value(shared)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NodeJsConnectErrorKind {
+    /// The child process tried to connect and got an error, e.g. the connection
+    /// was refused or the network was unreachable.
+    ConnectFailed,
+    /// The child process did not connect within the connect timeout. This can
+    /// mean connections are silently dropped, but also that the process was
+    /// just slow to start, e.g. on an overloaded machine.
+    ConnectTimedOut,
+    /// We could not open the local port the child process connects to.
+    BindFailed,
+}
+
 /// A Node.js process could not connect back to us over the loopback interface.
 ///
 /// Backends return this when acquiring a worker operation so that it can be
-/// reported as an actionable issue. This is not a bug in the evaluated code and
-/// retrying will not help, it usually means a sandbox blocks local networking.
-#[derive(Debug)]
+/// reported as an actionable issue. This is not a bug in the evaluated code.
+/// Except for a timeout, retrying will not help: it usually means a sandbox
+/// blocks local networking.
+#[derive(Debug, Clone)]
 pub(crate) struct NodeJsConnectError {
-    /// The error output of the child process, which contains the reason the
-    /// connection failed.
-    pub(crate) stderr: String,
+    pub(crate) kind: NodeJsConnectErrorKind,
+    /// Details about why the connection failed, e.g. the error output of the
+    /// child process or the OS error.
+    pub(crate) details: String,
 }
 
 impl std::fmt::Display for NodeJsConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "The Node.js child process could not connect to the parent process\n{}",
-            self.stderr
-        )
+        let message = match self.kind {
+            NodeJsConnectErrorKind::ConnectFailed => {
+                "The Node.js child process could not connect to the parent process"
+            }
+            NodeJsConnectErrorKind::ConnectTimedOut => {
+                "Timed out waiting for the Node.js child process to connect to the parent process"
+            }
+            NodeJsConnectErrorKind::BindFailed => {
+                "Could not open a local port for the Node.js child process to connect to"
+            }
+        };
+        write!(f, "{message}\n{}", self.details)
     }
 }
 
@@ -451,26 +475,42 @@ impl std::error::Error for NodeJsConnectError {}
 
 impl NodeJsConnectError {
     /// Finds a [`NodeJsConnectError`] anywhere in the cause chain of `err`.
-    fn find(err: &anyhow::Error) -> Option<&Self> {
+    pub(crate) fn find(err: &anyhow::Error) -> Option<&Self> {
         err.chain().find_map(|cause| cause.downcast_ref::<Self>())
     }
 }
 
-struct PoolErrorHandler;
+#[derive(Default)]
+struct PoolErrorHandler {
+    /// How many connect timeouts were retried so far.
+    retried_timeouts: usize,
+}
 
 /// Number of attempts before we start slowing down the retry.
 const MAX_FAST_ATTEMPTS: usize = 5;
 /// Total number of attempts.
 const MAX_ATTEMPTS: usize = MAX_FAST_ATTEMPTS * 2;
+/// How many connect timeouts are retried before giving up. A timeout may be a
+/// slow process startup, but each one takes the whole connect timeout.
+const MAX_RETRIED_TIMEOUTS: usize = 1;
 
 impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        // A process that cannot connect to us will not be able to on a retry either.
-        if attempt >= MAX_ATTEMPTS || NodeJsConnectError::find(&err).is_some() {
-            RetryPolicy::ForwardError(err)
-        } else if attempt >= MAX_FAST_ATTEMPTS {
+        if attempt >= MAX_ATTEMPTS {
+            return RetryPolicy::ForwardError(err);
+        }
+        if let Some(connect_error) = NodeJsConnectError::find(&err) {
+            if connect_error.kind != NodeJsConnectErrorKind::ConnectTimedOut
+                || self.retried_timeouts >= MAX_RETRIED_TIMEOUTS
+            {
+                // A process that cannot connect to us will not be able to on a retry either.
+                return RetryPolicy::ForwardError(err);
+            }
+            self.retried_timeouts += 1;
+        }
+        if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
         } else {
             RetryPolicy::Repeat
@@ -561,7 +601,7 @@ pub(crate) async fn custom_evaluate(
                 .await?;
             Ok(operation)
         },
-        PoolErrorHandler,
+        PoolErrorHandler::default(),
     )
     .await;
     let mut operation = match operation {
@@ -573,9 +613,10 @@ pub(crate) async fn custom_evaluate(
                         evaluate_context.context_source_for_issue(),
                     ),
                     crash_context: evaluate_context.crash_context_prefix(),
+                    kind: connect_error.kind,
                     // Connection errors happen first thing on startup, so we shouldn't be too
                     // worried about this being overly long.
-                    stderr: connect_error.stderr.as_str().trim().into(),
+                    details: connect_error.details.as_str().trim().into(),
                 }
                 .resolved_cell()
                 .emit();
@@ -973,8 +1014,11 @@ struct NodeJsConnectIssue {
     source: IssueSource,
     /// What was being evaluated, e.g. the loader chain.
     crash_context: Option<RcStr>,
-    /// Error output of the child process, describing why the connection failed.
-    stderr: RcStr,
+    /// Why the connection failed.
+    kind: NodeJsConnectErrorKind,
+    /// Details about the failure, e.g. the error output of the child process or
+    /// the OS error.
+    details: RcStr,
 }
 
 #[async_trait]
@@ -1003,30 +1047,46 @@ impl Issue for NodeJsConnectIssue {
     }
 
     async fn description(&self) -> Result<Option<StyledString>> {
-        let mut first_line = vec![StyledString::Text(rcstr!(
-            "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
-             processes that communicate with it over a loopback TCP connection, but the child \
-             process was unable to connect"
-        ))];
+        let mut first_line = vec![StyledString::Text(match self.kind {
+            NodeJsConnectErrorKind::ConnectFailed => rcstr!(
+                "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
+                 processes that communicate with it over a loopback TCP connection, but the child \
+                 process was unable to connect"
+            ),
+            NodeJsConnectErrorKind::ConnectTimedOut => rcstr!(
+                "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
+                 processes that communicate with it over a loopback TCP connection, but the child \
+                 process did not connect in time"
+            ),
+            NodeJsConnectErrorKind::BindFailed => rcstr!(
+                "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
+                 processes that communicate with it over a loopback TCP connection, but Turbopack \
+                 could not open a local port for them"
+            ),
+        })];
 
         if let Some(crash_context) = &self.crash_context {
             first_line.push(StyledString::Text(rcstr!(" while evaluating ")));
             first_line.push(StyledString::Code(crash_context.clone()));
         };
         first_line.push(StyledString::Text(rcstr!(":")));
+        let cause = match self.kind {
+            NodeJsConnectErrorKind::ConnectFailed | NodeJsConnectErrorKind::BindFailed => rcstr!(
+                "This is likely caused by a sandbox or firewall that blocks local connections."
+            ),
+            NodeJsConnectErrorKind::ConnectTimedOut => rcstr!(
+                "This can be caused by a sandbox or firewall that silently blocks local \
+                 connections, or by Node.js starting very slowly, e.g. on an overloaded machine."
+            ),
+        };
         Ok(Some(StyledString::Stack(vec![
             StyledString::Line(first_line),
-            StyledString::Code(self.stderr.clone()),
-            StyledString::Line(vec![
-                StyledString::Text(rcstr!(
-                    "This is likely caused by a sandbox or firewall that blocks connections. \
-                     Allow local connections, or run this code using worker threads by setting "
-                )),
-                StyledString::Code(rcstr!(
-                    "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
-                )),
-                StyledString::Text(rcstr!(" in your Next.js config.")),
-            ]),
+            StyledString::Code(self.details.clone()),
+            StyledString::Line(vec![StyledString::Text(cause)]),
+            StyledString::Line(vec![StyledString::Text(rcstr!(
+                "Allow local connections, or run this code in worker threads instead of child \
+                 processes. See the documentation link for how to configure this."
+            ))]),
         ])))
     }
 
@@ -1034,5 +1094,91 @@ impl Issue for NodeJsConnectIssue {
         rcstr!(
             "https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackPluginRuntimeStrategy"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use anyhow::anyhow;
+    use futures_retry::{ErrorHandler, RetryPolicy};
+
+    use super::{
+        MAX_ATTEMPTS, MAX_FAST_ATTEMPTS, NodeJsConnectError, NodeJsConnectErrorKind,
+        PoolErrorHandler,
+    };
+
+    fn connect_error(kind: NodeJsConnectErrorKind) -> anyhow::Error {
+        // Wrapped in context like the pool does, to check the cause chain is searched.
+        anyhow::Error::new(NodeJsConnectError {
+            kind,
+            details: String::new(),
+        })
+        .context("creating new process")
+    }
+
+    fn is_forwarded(policy: RetryPolicy<anyhow::Error>) -> bool {
+        matches!(policy, RetryPolicy::ForwardError(_))
+    }
+
+    #[test]
+    fn connect_failures_are_not_retried() {
+        for kind in [
+            NodeJsConnectErrorKind::ConnectFailed,
+            NodeJsConnectErrorKind::BindFailed,
+        ] {
+            let mut handler = PoolErrorHandler::default();
+            assert!(is_forwarded(handler.handle(1, connect_error(kind))));
+        }
+    }
+
+    #[test]
+    fn connect_timeout_is_retried_once() {
+        let mut handler = PoolErrorHandler::default();
+        let timeout = || connect_error(NodeJsConnectErrorKind::ConnectTimedOut);
+        assert!(!is_forwarded(handler.handle(1, timeout())));
+        assert!(is_forwarded(handler.handle(2, timeout())));
+    }
+
+    #[test]
+    fn connect_timeout_after_other_errors_is_retried_once() {
+        let mut handler = PoolErrorHandler::default();
+        assert!(!is_forwarded(handler.handle(1, anyhow!("bad worker"))));
+        assert!(!is_forwarded(handler.handle(
+            2,
+            connect_error(NodeJsConnectErrorKind::ConnectTimedOut)
+        )));
+        assert!(!is_forwarded(handler.handle(3, anyhow!("bad worker"))));
+        assert!(is_forwarded(handler.handle(
+            4,
+            connect_error(NodeJsConnectErrorKind::ConnectTimedOut)
+        )));
+    }
+
+    #[test]
+    fn other_errors_keep_retry_policy() {
+        let mut handler = PoolErrorHandler::default();
+        for attempt in 1..MAX_FAST_ATTEMPTS {
+            assert!(
+                matches!(
+                    handler.handle(attempt, anyhow!("bad worker")),
+                    RetryPolicy::Repeat
+                ),
+                "attempt {attempt} should be repeated immediately"
+            );
+        }
+        for attempt in MAX_FAST_ATTEMPTS..MAX_ATTEMPTS {
+            assert!(
+                matches!(
+                    handler.handle(attempt, anyhow!("bad worker")),
+                    RetryPolicy::WaitRetry(duration) if duration == Duration::from_secs(1)
+                ),
+                "attempt {attempt} should be retried after a delay"
+            );
+        }
+        assert!(is_forwarded(
+            handler.handle(MAX_ATTEMPTS, anyhow!("bad worker"))
+        ));
     }
 }
