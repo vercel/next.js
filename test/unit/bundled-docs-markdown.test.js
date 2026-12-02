@@ -159,6 +159,7 @@ describe('bundled docs as Markdown', () => {
         expect(toMarkdown(source, { relativePath: path + '/guide.mdx' })).toBe(
           [
             quote + 'Shared note.',
+            quote.trimEnd(),
             quote + `Use the ${label} Router.`,
             '',
             'Outside the quote.',
@@ -645,12 +646,28 @@ describe('bundled docs as Markdown', () => {
     expect(toMarkdown(source, { relativePath: '01-app/page.mdx' })).toBe(
       [
         '| Option | App | Pages |',
-        '| --- | --- | --- |',
-        '| `a` | ✓ | ✗ |',
+        '| ------ | --- | ----- |',
+        '| `a`    | ✓   | ✗     |',
         '',
         'Name them as `<Check />` in prose.',
       ].join('\n')
     )
+  })
+
+  it('keeps fenced examples inside native HTML readable as Markdown', () => {
+    const source =
+      '<AppOnly>\n\n<table>\n<tr>\n<td>\n\n```js switcher\nlet x = 1\n```\n\n</td>\n</tr>\n</table>\n\n</AppOnly>'
+    const output = toMarkdown(source, { relativePath: '01-app/page.mdx' })
+    expect(output).toContain('<td>\n\n```js\nlet x = 1\n```\n\n</td>')
+  })
+
+  it('fails on unknown components even inside another kept wrapper', () => {
+    expect(() =>
+      toMarkdown(
+        '<AppOnly>\n\n<FixCardGrid>\n<Mystery />\n</FixCardGrid>\n\n</AppOnly>',
+        { relativePath: '01-app/page.mdx' }
+      )
+    ).toThrow(/No bundled Markdown conversion for <Mystery>/)
   })
 
   it('names a docs file the way pages refer to it', () => {

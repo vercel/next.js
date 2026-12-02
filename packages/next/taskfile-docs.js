@@ -13,19 +13,8 @@
 //   text they carry.
 // - A page's related links, or a section's child links, below its body.
 //
-// The page is parsed as MDX and the tree is used for positions only: each
-// construct is cut out of, or replaced in, the original text. Matching these by
-// pattern goes wrong per shape (a tag inside a sentence, inside a table cell,
-// nested, or written `</PagesOnly >`), and re-serializing the tree would
-// reformat every table and list. This is the approach nextjs.org's own
-// Markdown output takes. Code blocks are never changed, apart from the fence
-// line of a paired sample.
-
 const { load, JSON_SCHEMA } = require('js-yaml')
 const { bundledDocPath } = require('./taskfile-doc-links')
-
-const KEPT_BY_ROUTER = { app: 'AppOnly', pages: 'PagesOnly' }
-const ROUTER_TAGS = new Set(['AppOnly', 'PagesOnly'])
 
 /** The router a bundled file belongs to, from its path under the docs root. */
 function routerOf(relativePath) {
@@ -112,6 +101,10 @@ function snippetLines(node, title) {
   })
 }
 
+const text = (value) => ({ type: 'text', value })
+const paragraph = (children) => ({ type: 'paragraph', children })
+const link = (label, url) => ({ type: 'link', url, children: [text(label)] })
+
 /**
  * A `<FixCard>` the way nextjs.org renders it as Markdown: its group and its
  * title linked to its section, then its lines of code.
@@ -123,9 +116,13 @@ function fixCard(node) {
   if (!title) throw new Error('<FixCard> without a title')
   const snippets = snippetLines(node, title)
   const label = group ? `${group[0].toUpperCase()}${group.slice(1)}: ` : ''
-  const lines = [`${label}${href ? `[${title}](${href})` : title}`]
-  if (snippets.length) lines.push('', '```', ...snippets, '```')
-  return lines.join('\n')
+  const heading = paragraph([
+    ...(label ? [text(label)] : []),
+    href ? link(title, href) : text(title),
+  ])
+  return snippets.length
+    ? [heading, { type: 'code', value: snippets.join('\n') }]
+    : [heading]
 }
 
 // The docs site serves root-relative media from its public Blob store.
@@ -136,19 +133,24 @@ function mediaUrl(src) {
   return host ? `https://${host}${src}` : null
 }
 
+// The Markdown image's alt is plain text; its fallback can retain inline code.
+const plainText = (nodes) =>
+  nodes.map((n) => n.value ?? n.alt ?? plainText(n.children ?? [])).join('')
+
 /** An `<Image>` as a Markdown image that opens, with its alt text. */
-function image(node) {
+function image(node, inline) {
   const alt = attribute(node, 'alt') ?? ''
   const src = mediaUrl(attribute(node, 'srcLight') ?? attribute(node, 'src'))
-  if (src) return `![${alt}](${src})`
-  return alt ? `_${alt}_` : ''
+  const children = inline(alt)
+  if (src) return [{ type: 'image', alt: plainText(children), url: src }]
+  return alt ? [{ type: 'emphasis', children }] : []
 }
 
 /** A `<Video>` as a link to it, labelled with its caption. */
 function video(node) {
   const src = mediaUrl(attribute(node, 'src'))
   const caption = attribute(node, 'caption')
-  return src && caption ? `[${caption}](${src})` : (caption ?? '')
+  return caption ? [src ? link(caption, src) : text(caption)] : []
 }
 
 /** A note to docs authors, written as an MDX comment. */
@@ -207,288 +209,148 @@ const linkList = (children) =>
     )
     .join('\n')
 
-/**
- * The body of a page as Markdown. `router` is `'app'`, `'pages'` or `null`
- * (a page that belongs to neither keeps both routers' content).
- */
-function convertBody(parse, body, router) {
-  const tree = parse(body)
-  // Cuts and replacements against `body`, by offset. They never overlap: a
-  // removed node is not walked into.
-  const edits = []
-  const start = (node) => node.position.start.offset
-  const end = (node) => node.position.end.offset
-  const lineStart = (offset) => body.lastIndexOf('\n', offset - 1) + 1
-  const fromLine = (node, prefix = /^[ \t]*$/) => {
-    const at = lineStart(start(node))
-    return prefix.test(body.slice(at, start(node))) ? at : start(node)
-  }
-  // When a whole line disappears its quote markers go with it. A replacement
-  // on that line, such as an image, keeps the markers around its new text.
-  const wrapperPrefix = /^[ \t>]*$/
-  const afterNewline = (at) =>
-    at + (body.startsWith('\r\n', at) ? 2 : body[at] === '\n' ? 1 : 0)
+// Native HTML that the bundled docs intentionally retain. New components
+// must define their Markdown representation before they can enter the bundle.
+const nativeTags = new Set(
+  'br details div span summary sup table tbody td th thead tr'.split(' ')
+)
 
-  const closingLines = new Set()
+// MDX indents children of JSX. In Markdown, four spaces would turn examples
+// inside an HTML table into an indented code block containing literal fences.
+function nativeHtml(node, parent, state, info) {
+  if (node.openTag.endsWith('/>') || node.name === 'br') return node.openTag
+  const close = '</' + node.name + '>'
+  if (!node.children.length) return node.openTag + close
+  if (node.type === 'mdxJsxTextElement')
+    return node.openTag + state.containerPhrasing(node, info) + close
+  if (
+    node.position.start.line === node.position.end.line &&
+    node.children.length === 1 &&
+    node.children[0].type === 'paragraph'
+  ) {
+    return (
+      node.openTag + state.containerPhrasing(node.children[0], info) + close
+    )
+  }
+  return [node.openTag, state.containerFlow(node, info), close].join('\n\n')
+}
 
-  /** Remove a block and the blank line after it. */
-  const removeFlow = (node) => {
-    const from = fromLine(node, wrapperPrefix)
-    let to = afterNewline(end(node))
-    // A blank line ends a blockquote. Keep it so the next paragraph stays out.
-    // A kept wrapper already removes the blank line after its last child.
-    if (!closingLines.has(to) && !body.slice(from, start(node)).includes('>')) {
-      to = afterNewline(to)
-    }
-    edits.push({ start: from, end: to, text: '' })
-  }
-  /** Remove something inside a sentence, without leaving a doubled space or one before punctuation. */
-  const removeText = (node) => {
-    let from = start(node)
-    const to = end(node)
-    const after = body[to]
-    if (
-      body[from - 1] === ' ' &&
-      (after === undefined || /[ \n.,;:)]/.test(after))
-    ) {
-      from--
-    }
-    edits.push({ start: from, end: to, text: '' })
-  }
-  /** Keep what is inside a tag and drop the tag itself. */
-  const unwrap = (node) => {
-    const children = node.children ?? []
-    if (children.length === 0) {
-      if (node.type === 'mdxJsxFlowElement') removeFlow(node)
-      else removeText(node)
-      return
-    }
-    const first = start(children[0])
-    const last = end(children.at(-1))
-    if (node.type === 'mdxJsxFlowElement') {
-      // The opening tag's lines, up to the line the content starts on.
-      const contentLine = lineStart(first)
-      edits.push({
-        start:
-          contentLine > start(node)
-            ? fromLine(node, wrapperPrefix)
-            : fromLine(node),
-        end: contentLine > start(node) ? contentLine : first,
-        text: '',
-      })
-      // From the end of the content's last line through the closing tag's line.
-      const closing = afterNewline(last)
-      closingLines.add(closing)
-      edits.push({
-        start: closing,
-        end: afterNewline(end(node)),
-        text: '',
-      })
-    } else {
-      edits.push({ start: start(node), end: first, text: '' })
-      edits.push({ start: last, end: end(node), text: '' })
-    }
-  }
-  /** Replace a block with Markdown, at the start of its line. */
-  const replaceFlow = (node, text) => {
-    if (text === '') removeFlow(node)
-    else edits.push({ start: fromLine(node), end: end(node), text })
-  }
-  const replace = (node, text) => {
-    if (node.type === 'mdxJsxFlowElement') replaceFlow(node, text)
-    else edits.push({ start: start(node), end: end(node), text })
-  }
-  const indentOf = (offset) =>
-    body.slice(lineStart(offset)).match(/^ */)[0].length
-  /**
-   * Text that was indented under a wrapper loses that indentation with it:
-   * as many spaces as the wrapper's content sits in from the wrapper itself,
-   * counted by line so nested wrappers add up. A wrapper that did not indent
-   * its content changes nothing, and neither does a code block that is not
-   * indented with the rest: its leading spaces are its own.
-   */
-  const indents = new Map()
-  const dedent = (node) => {
-    const children = node.children ?? []
-    if (children.length === 0) return
-    const base = indentOf(start(node))
-    const width = indentOf(start(children[0])) - base
-    if (width <= 0) return
-    const skipped = []
-    const findCode = (parent) => {
-      for (const child of parent.children ?? []) {
-        if (child.type !== 'code') findCode(child)
-        else if (indentOf(start(child)) < base + width) {
-          skipped.push([lineStart(start(child)), end(child)])
-        }
-      }
-    }
-    findCode(node)
-    const to = end(children.at(-1))
-    for (
-      let at = lineStart(start(children[0])) - 1;
-      at !== -1 && at < to;
-      at = body.indexOf('\n', at + 1)
-    ) {
-      const line = at + 1
-      if (skipped.some(([from, until]) => line >= from && line <= until)) {
-        continue
-      }
-      indents.set(line, (indents.get(line) ?? 0) + width)
-    }
+// Resolve website constructs in their parent, so a flow element becomes blocks
+// and an inline element remains part of its sentence or table cell.
+function resolveBody(tree, router, body, inline) {
+  const handlers = {
+    AppOnly: (n) => (router === 'pages' ? [] : walk(n)),
+    PagesOnly: (n) => (router === 'app' ? [] : walk(n)),
+    FixCardGrid: walk,
+    FixCard: fixCard,
+    Image: (node) => image(node, inline),
+    Video: video,
+    Check: () => [text('✓')],
+    Cross: () => [text('✗')],
   }
 
-  // TypeScript samples whose JavaScript twin has been dropped.
-  const taken = new Set()
-  const walk = (parent) => {
-    const children = parent.children ?? []
-    for (let i = 0; i < children.length; i++) {
-      const node = children[i]
-
-      if (isComment(node)) {
-        if (node.type === 'mdxFlowExpression') removeFlow(node)
-        else removeText(node)
-        continue
+  let changes = 0
+  function resolve(node) {
+    if (isComment(node) || node.type === 'mdxjsEsm') return []
+    if (isJsx(node)) {
+      if (Object.hasOwn(handlers, node.name)) {
+        const nodes = handlers[node.name](node)
+        return node.type === 'mdxJsxFlowElement' &&
+          ['text', 'image', 'link', 'emphasis'].includes(nodes[0]?.type)
+          ? [paragraph(nodes)]
+          : nodes
       }
-
-      if (node.type === 'code') {
-        if (!isPaired(node)) continue
-        if (/^jsx?$/.test(node.lang ?? '')) {
-          // The TypeScript sample this one repeats: the nearest one in the
-          // samples directly above that has no twin yet. Pairs are usually
-          // written ts, js; some pages write ts, ts, js, js.
-          let twin = null
-          for (let j = i - 1; j >= 0 && isPaired(children[j]); j--) {
-            const above = children[j]
-            if (/^tsx?$/.test(above.lang ?? '') && !taken.has(above)) {
-              twin = above
-              break
-            }
-          }
-          if (twin) {
-            taken.add(twin)
-            // With the blank line before it.
-            edits.push({
-              start: end(children[i - 1]),
-              end: end(node),
-              text: '',
-            })
-            continue
-          }
-        }
-        // Only the fence line changes: the code is untouched.
-        const lineEnd = body.indexOf('\n', start(node))
-        const fence = body.slice(
-          start(node),
-          lineEnd === -1 ? end(node) : lineEnd
-        )
-        edits.push({
-          start: start(node),
-          end: start(node) + fence.length,
-          text: fence.replace(/\s+switcher(?=\s|$)/, ''),
-        })
-        continue
-      }
-
-      if (!isJsx(node)) {
-        walk(node)
-        continue
-      }
-
-      if (ROUTER_TAGS.has(node.name)) {
-        if (router && KEPT_BY_ROUTER[router] !== node.name) {
-          if (node.type === 'mdxJsxFlowElement') removeFlow(node)
-          else removeText(node)
-        } else {
-          unwrap(node)
-          walk(node)
-        }
-        continue
-      }
-      if (node.name === 'FixCardGrid') {
-        // Its cards are indented under it; as Markdown they start the line.
-        const cards = (node.children ?? [])
-          .filter((child) => child.name === 'FixCard')
-          .map(fixCard)
-          .filter(Boolean)
-        replaceFlow(node, cards.join('\n\n'))
-        continue
-      }
-      if (node.name === 'FixCard') {
-        replace(node, fixCard(node))
-        continue
-      }
-      if (node.name === 'Image') {
-        replace(node, image(node))
-        continue
-      }
-      if (node.name === 'Video') {
-        replace(node, video(node))
-        continue
-      }
-      if (node.name === 'Check' || node.name === 'Cross') {
-        replace(node, node.name === 'Check' ? '✓' : '✗')
-        continue
-      }
-      // An anchor the website keeps for old links: nothing to read.
+      const hasOnly = (name) => node.attributes.every((a) => a.name === name)
+      if (node.name === 'span' && !node.children.length && hasOnly('id'))
+        return []
       if (
-        node.name === 'span' &&
-        (node.children ?? []).length === 0 &&
-        (node.attributes ?? []).every((entry) => entry.name === 'id')
-      ) {
-        if (node.type === 'mdxJsxFlowElement') removeFlow(node)
-        else removeText(node)
-        continue
-      }
-      // A wrapper that only carries inline CSS: keep what is inside it.
-      if (
-        (node.name === 'div' || node.name === 'span') &&
-        (node.attributes ?? []).length > 0 &&
-        node.attributes.every((entry) => entry.name === 'style')
-      ) {
-        unwrap(node)
-        if (node.type === 'mdxJsxFlowElement') dedent(node)
-        walk(node)
-        continue
-      }
-      if (node.name && /^[A-Z]/.test(node.name)) {
+        ['div', 'span'].includes(node.name) &&
+        node.attributes.length &&
+        hasOnly('style')
+      )
+        return walk(node)
+      if (!nativeTags.has(node.name))
         throw new Error(
           'No bundled Markdown conversion for <' + node.name + '>'
         )
-      }
-      walk(node)
-    }
-  }
-  walk(tree)
-
-  // A construct inside a dedented wrapper is itself cut or replaced from the
-  // start of its line, indentation included, so the dedent of that line is
-  // already covered: applying both would shift the text and eat characters.
-  const overlaps = (a, b) =>
-    a.start === b.start || (a.start < b.end && b.start < a.end)
-  const dedents = []
-  for (const [at, width] of indents) {
-    const indent = body.slice(at, at + width).match(/^ */)[0].length
-    const edit = { start: at, end: at + indent, text: '' }
-    if (indent && !edits.some((cut) => overlaps(edit, cut))) dedents.push(edit)
-  }
-  const applied = [...edits, ...dedents].sort(
-    (a, b) => b.start - a.start || b.end - a.end
-  )
-
-  let out = body
-  let from = Infinity
-  for (const edit of applied) {
-    // Two edits of the same text would corrupt the page: fail the build.
-    if (edit.end > from) {
+      // The parser located the last attribute, including any quoted '>'.
+      const after =
+        node.attributes.at(-1)?.position.end.offset ??
+        node.position.start.offset
+      node.openTag = body.slice(
+        node.position.start.offset,
+        body.indexOf('>', after) + 1
+      )
+    } else if (
+      node.type === 'mdxTextExpression' ||
+      node.type === 'mdxFlowExpression'
+    ) {
       throw new Error(
-        `Overlapping edits at offset ${edit.start}: ${JSON.stringify(body.slice(edit.start, edit.end))}`
+        'No bundled Markdown conversion for expression: ' + node.value
       )
     }
-    from = edit.start
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
+    return null
   }
-  return out
+
+  function walk(parent) {
+    let availableTs = 0
+    let removedInline = false
+    const out = []
+    for (const node of parent.children) {
+      const before = changes
+      // Only adjacent switcher siblings form a group: ts, ts, js, js is valid.
+      if (!isPaired(node)) availableTs = 0
+      else {
+        changes++
+        if (/^tsx?$/.test(node.lang)) availableTs++
+        if (/^jsx?$/.test(node.lang) && availableTs > 0) {
+          availableTs--
+          continue
+        }
+        node.meta =
+          node.meta.replace(/(^|\s+)switcher(?=\s|$)/, '').trim() || null
+      }
+
+      let nodes = resolve(node)
+      if (nodes !== null) changes++
+      else {
+        if (node.children) node.children = walk(node)
+        nodes = [node]
+      }
+      if (!nodes.length) {
+        if (
+          node.type === 'mdxJsxTextElement' ||
+          node.type === 'mdxTextExpression'
+        )
+          removedInline = true
+        continue
+      }
+      const last = out.at(-1)
+      if (
+        removedInline &&
+        last?.type === 'text' &&
+        nodes[0].type === 'text' &&
+        /^[\s.,;:)]/.test(nodes[0].value)
+      ) {
+        last.value = last.value.replace(/ $/, '')
+      }
+      removedInline = false
+
+      if (parent === tree && changes === before) {
+        // Pass untouched top-level Markdown straight through the writer.
+        const { start, end } = node.position
+        out.push({
+          type: 'html',
+          value: body.slice(start.offset - start.column + 1, end.offset),
+        })
+      } else out.push(...nodes)
+    }
+    if (removedInline && out.at(-1)?.type === 'text')
+      out.at(-1).value = out.at(-1).value.trimEnd()
+    return out
+  }
+  tree.children = walk(tree)
+  return changes ? tree : null
 }
 
 /**
@@ -503,14 +365,50 @@ function convertBody(parse, body, router) {
  */
 async function createConverter() {
   // ESM-only packages, used at build time and never shipped.
-  const [{ unified }, { default: remarkParse }, { default: remarkMdx }] =
-    await Promise.all([
-      import('unified'),
-      import('remark-parse'),
-      import('remark-mdx'),
-    ])
-  const parser = unified().use(remarkParse).use(remarkMdx)
-  const parse = (body) => parser.parse(body)
+  const [
+    { unified },
+    { default: parse },
+    { default: mdx },
+    { default: gfm },
+    { default: stringify },
+  ] = await Promise.all([
+    import('unified'),
+    import('remark-parse'),
+    import('remark-mdx'),
+    import('remark-gfm'),
+    import('remark-stringify'),
+  ])
+  const parser = unified().use(parse).use(gfm).use(mdx)
+  const writer = unified()
+    .use(gfm)
+    .use(stringify, {
+      handlers: {
+        mdxJsxTextElement: nativeHtml,
+        mdxJsxFlowElement: nativeHtml,
+      },
+      bullet: '-',
+      fences: true,
+      emphasis: '_',
+      listItemIndent: 'one',
+    })
+  // Some fallback captions contain authored inline Markdown, e.g. `src`.
+  const plain = unified().use(parse)
+  const inline = (label) => {
+    const nodes = plain.parse(label).children
+    return nodes.length === 1 && nodes[0].type === 'paragraph'
+      ? nodes[0].children
+      : [text(label)]
+  }
+  function convertBody(body, router) {
+    const tree = resolveBody(parser.parse(body), router, body, inline)
+    if (!tree) return body
+    const markdown = writer.stringify(tree)
+    if (!markdown.trim()) return ''
+    return (
+      (body.startsWith('\n') ? '\n' : '') +
+      (body.endsWith('\n') ? markdown : markdown.trimEnd())
+    )
+  }
 
   return function toMarkdown(
     source,
@@ -524,7 +422,6 @@ async function createConverter() {
       throw new Error(relativePath + ': missing shared page ' + shared)
     }
     const converted = convertBody(
-      parse,
       sharedSource != null ? splitFrontmatter(sharedSource).body : body,
       router
     )
