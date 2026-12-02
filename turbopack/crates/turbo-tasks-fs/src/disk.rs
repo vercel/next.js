@@ -38,8 +38,8 @@ use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
     AnyhowWrapper, CellRope, CompletionWithTimestamps, ComposedFile, DiskFileSystemMap, File,
     FileComparison, FileContent, FileMeta, FileSystem, FileSystemEntryType, FileSystemPath,
-    FileSystemPathOption, LinkContent, LinkTarget, PersistedFileContent, RawDirectoryContent,
-    RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
+    FileSystemPathOption, LinkContent, LinkTarget, Mtime, PersistedFileContent,
+    RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
     completion_with_timestamps::system_time_to_nanos,
     created_dirs::CreatedDirs,
@@ -1025,7 +1025,7 @@ impl DiskFileSystem {
     ) -> Result<Vc<CompletionWithTimestamps>> {
         if self.inner.is_path_denied(&fs_path) {
             return Ok(CompletionWithTimestamps {
-                mtime: None,
+                mtime: Mtime::NotFound,
                 listen_timestamp: system_time_to_nanos(SystemTime::now()),
             }
             .cell());
@@ -1034,13 +1034,18 @@ impl DiskFileSystem {
         self.inner.register_read_invalidator(&full_path).await?;
         // Events from this point on invalidate this task.
         let listen_timestamp = system_time_to_nanos(SystemTime::now());
-        let mtime = retry_blocking(|| std::fs::metadata(&*full_path))
+        let metadata = retry_blocking(|| std::fs::metadata(&*full_path))
             .instrument(tracing::info_span!("stat file", name = ?full_path))
             .concurrency_limited(&self.inner.read_semaphore)
-            .await
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .map(system_time_to_nanos);
+            .await;
+        // Errors other than "not found" mean the file might have changed at any point.
+        let mtime = match metadata {
+            Ok(metadata) => metadata.modified().map_or(Mtime::Unknown, |mtime| {
+                Mtime::Known(system_time_to_nanos(mtime))
+            }),
+            Err(err) if err.kind() == ErrorKind::NotFound => Mtime::NotFound,
+            Err(_) => Mtime::Unknown,
+        };
         Ok(CompletionWithTimestamps {
             mtime,
             listen_timestamp,

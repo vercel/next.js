@@ -865,7 +865,9 @@ impl EvaluateContext for WebpackLoaderContext {
                             let Some(started) = state.evaluation_started else {
                                 return Ok(false);
                             };
-                            let Some(path) = resolve_loader_path(&self.cwd, p).await? else {
+                            // Best effort: a path that can't be resolved gives no signal. The
+                            // content subscriptions above report real errors.
+                            let Ok(Some(path)) = resolve_loader_path(&self.cwd, p).await else {
                                 return Ok(false);
                             };
                             let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
