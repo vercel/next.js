@@ -11,7 +11,7 @@ import {
   Option,
 } from 'next/dist/compiled/commander'
 
-import { warn } from '../build/output/log'
+import { info, warn } from '../build/output/log'
 import semver from 'next/dist/compiled/semver'
 import { bold, cyan, italic } from '../lib/picocolors'
 import { formatCliHelpOutput } from '../lib/format-cli-help-output'
@@ -37,7 +37,15 @@ import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
-import type { NextRequestInsightsOptions } from '../cli/next-request-insights.js'
+import type {
+  GetRequestInsightOptions,
+  ListRequestInsightsOptions,
+} from '../cli/next-request-insights.js'
+import { captureOriginalEnv } from '../lib/upgrade/original-env'
+
+// Before anything below changes process.env, so agent upgrades can hand the
+// coding agent the user's environment.
+captureOriginalEnv()
 
 /**
  * Create `.next-profiles` (with its `.gitignore`) when profiling/tracing is
@@ -110,6 +118,8 @@ class NextRootCommand extends Command {
       // its caller's environment instead of forcing all child commands into
       // production mode merely because they were launched through this CLI.
       if (commandName !== 'upgrade' || !event.getOptionValue('agent')) {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(process.env as any).NODE_ENV = process.env.NODE_ENV || defaultEnv
         process.env.NEXT_RUNTIME = 'nodejs'
       }
@@ -198,6 +208,14 @@ program
   )
   .option('--analyze', 'Analyze bundle output. Only compatible with Turbopack.')
   .addOption(new Option('--experimental-analyze').hideHelp())
+  .addOption(new Option('--no-lint').hideHelp())
+  .on('option:no-lint', () => {
+    program.error(
+      'error: The --no-lint option has been removed in Next.js 16. next build no longer runs linting.\n' +
+        'Remove --no-lint from your build command and run ESLint or Biome directly if needed.\n' +
+        'Read more: https://nextjs.org/docs/app/guides/upgrading/version-16#next-lint-command'
+    )
+  })
   .option('-d, --debug', 'Enables a more verbose build output.')
   .option(
     '--debug-prerender',
@@ -562,6 +580,10 @@ program
     '--experimental-cpu-prof',
     'Enable CPU profiling. Profiles are saved to .next-profiles/ on exit.'
   )
+  .option(
+    '--experimental-new-server',
+    'Use the experimental Switchyard server (requires a Switchyard binary).'
+  )
   .action((directory: string, options: NextStartOptions) => {
     if (options.experimentalNextConfigStripTypes) {
       process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
@@ -664,9 +686,36 @@ program
       'Upgrade with an agent to security, latest, or experimental-future. Defaults to security.'
     ).conflicts('revision')
   )
+  .addOption(
+    new Option(
+      '--ci [policy]',
+      'Set up scheduled GitHub upgrades with the security or latest policy.'
+    ).conflicts(['agent', 'revision', 'internalNudgeId'])
+  )
   // Keep nudge attribution available to agents without exposing it in public help.
   .addOption(new Option('--internal-nudge-id <id>').hideHelp())
   .action(async (directory, options) => {
+    if (options.ci !== undefined) {
+      const { setupUpgradeCI } = await import('../lib/upgrade/setup-ci.js')
+      const result = await setupUpgradeCI({
+        directory: directory ?? '.',
+        policy: options.ci,
+      })
+      if (result.status === 'cancelled') {
+        info('Setup cancelled.')
+      }
+
+      if (
+        result.status === 'blocked' ||
+        result.status === 'failed' ||
+        result.status === 'cancelled'
+      ) {
+        process.exitCode = 1
+      }
+
+      return
+    }
+
     const mod = await import('../cli/next-upgrade.js')
     await mod.spawnNextUpgrade(
       directory,
@@ -710,34 +759,84 @@ program
   )
   .usage('[directory] [options]')
 
-program
+const requestInsights = program
   .command('experimental-request-insights')
   .description(
-    'Inspect experimental Request Insights from a running Next.js dev server.'
+    'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
+requestInsights
+  .command('legacy', { isDefault: true, hidden: true })
+  .argument('[directory]')
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the raw Request Insights snapshot as JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(20)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights({ ...options, sort: 'newest' }, directory, true)
+    )
+  )
+
+requestInsights.addHelpText(
+  'after',
+  `
+Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+List requests: next experimental-request-insights list
+Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
+)
+
+requestInsights
+  .command('list')
+  .alias('ls')
+  .description('List recent Request Insights.')
   .argument(
     '[directory]',
-    `A directory containing the Next.js application. ${italic(
-      'If no directory is provided, the current directory will be used.'
-    )}`
+    'A directory containing the Next.js application. Defaults to the current directory.'
   )
-  .option(
-    '--url <url>',
-    'Override automatic discovery with the complete HTTP(S) URL of the running Next.js dev server.'
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output request summaries as JSON.')
+  .option('--route <route>', 'Match a route template or request URL pathname.')
+  .addOption(
+    new Option('--sort <order>', 'Sort requests by newest or start time.')
+      .choices(['newest', 'start'])
+      .default('newest')
   )
-  .option('--json', 'Print raw request insight JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(10)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights(options, directory)
+    )
+  )
+
+requestInsights
+  .command('get')
+  .description('Inspect one request by ID.')
+  .argument('<request-id>', 'A full request ID or unambiguous prefix.')
+  .argument(
+    '[directory]',
+    'A directory containing the Next.js application. Defaults to the current directory.'
+  )
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the complete request as JSON.')
   .addOption(
     new Option(
-      '--limit <count>',
-      'Maximum number of recent request summaries to print.'
-    ).argParser(parseValidPositiveInteger)
+      '--kind <kind>',
+      'Select the request or its Instant Insights entry when both share an ID.'
+    ).choices(['request', 'instant-insights'])
   )
-  .action((directory: string, options: NextRequestInsightsOptions) => {
-    return import('../cli/next-request-insights.js').then((mod) =>
-      mod.nextRequestInsights(options, directory)
-    )
-  })
-  .usage('[directory] [options]')
+  .action(
+    (requestId: string, directory: string, options: GetRequestInsightOptions) =>
+      import('../cli/next-request-insights.js').then((mod) =>
+        mod.getRequestInsight(requestId, options, directory)
+      )
+  )
 
 const internal = program
   .command('internal')
@@ -917,7 +1016,7 @@ internal
 internal
   .command('static-routes-info')
   .description(
-    'Analyze a built Next.js app and report per-route bundle sizes across server bundled JS, server source maps, server unbundled, client JS, client source maps, and client CSS categories.'
+    'Analyze a built Next.js app and report per-route bundle sizes across server bundled JS, server source maps, server unbundled, client JS, client source maps, and client CSS categories. Loads executable build manifests. Only analyze builds you trust.'
   )
   .argument(
     '[directory]',

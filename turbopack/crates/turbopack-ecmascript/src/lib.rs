@@ -16,8 +16,10 @@ pub mod chunk;
 pub mod chunk_list;
 pub mod code_gen;
 mod collect_module;
+pub mod content_type_source_transform;
 mod directive;
 pub mod embed_js;
+pub mod emit_options;
 mod errors;
 pub mod hmr;
 pub mod json_source_transform;
@@ -92,7 +94,7 @@ use turbopack_core::{
     chunk::{
         AsyncModuleInfo, ChunkItem, ChunkableModule, ChunkingContext, EvaluatableAsset,
         MergeableModule, MergeableModuleExposure, MergeableModules, MergeableModulesExposed,
-        MinifyType, ModuleChunkItemIdExt, ModuleId,
+        ModuleChunkItemIdExt, ModuleId,
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
@@ -122,6 +124,7 @@ use crate::{
     },
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, CodeGens, ModifiableAst},
     directive::parse_module_turbopack_directives,
+    emit_options::EcmascriptEmitOptions,
     merged_module::MergedEcmascriptModule,
     parse::{IdentCollector, ParseResult, generate_js_source_map, parse},
     path_visitor::{ApplyVisitors, Visitors},
@@ -445,10 +448,10 @@ pub trait EcmascriptParsable {
 pub struct EnvVarInfo {
     /// List of environment variables accessed at runtime (not inlined) in the module.
     pub runtime: OrderedAutoMap<RcStr, EnvVarAccessMode>,
-    // TODO add this back once we can do it without regressing performance
-    // Whether the module potentially references all environment variables (because of a
-    // non-statically analyzeable `process.env`).
-    // pub runtime_all: Option<IssueSource>,
+    /// Set if the module potentially references all environment variables (because of a
+    /// non-statically analyzable `process.env` access, e.g. `process.env[key]` or passing
+    /// `process.env` to a function).
+    pub runtime_all: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
@@ -1243,7 +1246,7 @@ impl EcmascriptModuleContent {
             ..
         } = &*input;
 
-        let minify = chunking_context.minify_type().await?;
+        let ecma_emit = EcmascriptEmitOptions::get_or_default(**chunking_context).await?;
 
         let content = process_parse_result(
             *parsed,
@@ -1251,7 +1254,7 @@ impl EcmascriptModuleContent {
             *specified_module_type,
             *source_map_generation_options,
             *original_source_map,
-            *minify,
+            &ecma_emit,
             Some(&*input),
             None,
         )
@@ -1273,7 +1276,7 @@ impl EcmascriptModuleContent {
             specified_module_type,
             source_map_generation_options,
             None,
-            MinifyType::NoMinify,
+            EcmascriptEmitOptions::default_ref(),
             None,
             None,
         )
@@ -1317,12 +1320,17 @@ impl EcmascriptModuleContent {
 
             let globals_merged = Globals::default();
 
+            // Use the options from an arbitrary module, since they should all be the same with
+            // regards to emit_options and chunking_context.
+            let options = module_options.last().unwrap().await?;
+            let ecma_emit =
+                EcmascriptEmitOptions::get_or_default(*options.chunking_context).await?;
+
             let contents = module_options
                 .iter()
                 .map(async |options| {
                     let options = options.await?;
                     let EcmascriptModuleContentOptions {
-                        chunking_context,
                         parsed,
                         module,
                         specified_module_type,
@@ -1337,7 +1345,7 @@ impl EcmascriptModuleContent {
                         *specified_module_type,
                         *source_map_generation_options,
                         *original_source_map,
-                        *chunking_context.minify_type().await?,
+                        &ecma_emit,
                         Some(&*options),
                         Some(ScopeHoistingOptions {
                             module: *module,
@@ -1367,10 +1375,6 @@ impl EcmascriptModuleContent {
             let (merged_ast, comments, source_maps, original_source_maps, lookup_table) =
                 merge_modules(contents, &entry_points, &globals_merged).await?;
 
-            // Use the options from an arbitrary module, since they should all be the same with
-            // regards to minify_type and chunking_context.
-            let options = module_options.last().unwrap().await?;
-
             let modules_header_width = modules.len().next_power_of_two().trailing_zeros();
             let content = CodeGenResult {
                 program: merged_ast,
@@ -1390,7 +1394,7 @@ impl EcmascriptModuleContent {
                 original_source_map: CodeGenResultOriginalSourceMap::ScopeHoisting(
                     original_source_maps,
                 ),
-                minify: *options.chunking_context.minify_type().await?,
+                indent: ecma_emit.indent,
                 scope_hoisting_syntax_contexts: None,
             };
 
@@ -1477,7 +1481,7 @@ async fn merge_modules(
     Program,
     Vec<CodeGenResultComments>,
     Vec<CodeGenResultSourceMap>,
-    SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>,
+    SmallVec<[OriginalSourceMap; 1]>,
     Arc<Mutex<Vec<ModulePosition>>>,
 )> {
     struct SetSyntaxContextVisitor<'a> {
@@ -1847,12 +1851,12 @@ async fn merge_modules(
 
     let original_source_maps = contents
         .iter_mut()
-        .flat_map(|(_, content)| match content.original_source_map {
+        .flat_map(|(_, content)| match &content.original_source_map {
             CodeGenResultOriginalSourceMap::ScopeHoisting(_) => unreachable!(
                 "Didn't expect nested CodeGenResultOriginalSourceMap::ScopeHoisting: {:?}",
                 content.original_source_map
             ),
-            CodeGenResultOriginalSourceMap::Single(map) => map,
+            CodeGenResultOriginalSourceMap::Single(map) => map.clone(),
         })
         .collect();
 
@@ -1964,7 +1968,8 @@ struct CodeGenResult {
     is_esm: bool,
     strict: bool,
     original_source_map: CodeGenResultOriginalSourceMap,
-    minify: MinifyType,
+    /// Whether to indent JS output.
+    indent: bool,
     #[allow(clippy::type_complexity)]
     /// (Map<Module, corresponding context for imports>, `eval_context.imports.exports_ids`)
     scope_hoisting_syntax_contexts: Option<(
@@ -1984,7 +1989,7 @@ async fn process_parse_result(
     specified_module_type: SpecifiedModuleType,
     source_map_generation_options: SourceMapGenerationOptions,
     original_source_map: Option<ResolvedVc<Box<dyn GenerateSourceMap>>>,
-    minify: MinifyType,
+    emit_options: &EcmascriptEmitOptions,
     options: Option<&EcmascriptModuleContentOptions>,
     scope_hoisting_options: Option<ScopeHoistingOptions<'_>>,
 ) -> Result<CodeGenResult> {
@@ -2058,7 +2063,7 @@ async fn process_parse_result(
                             _ => Default::default(),
                         };
 
-                    let prepend_ident_comment = if matches!(minify, MinifyType::NoMinify) {
+                    let prepend_ident_comment = if emit_options.merged_module_comments {
                         Some(Comment {
                             kind: CommentKind::Line,
                             span: DUMMY_SP,
@@ -2210,8 +2215,20 @@ async fn process_parse_result(
                 },
                 is_esm,
                 strict,
-                original_source_map: CodeGenResultOriginalSourceMap::Single(original_source_map),
-                minify,
+                original_source_map: CodeGenResultOriginalSourceMap::Single(
+                    original_source_map
+                        .map(|map| {
+                            let file_name = source_map
+                                .files()
+                                .first()
+                                .context("Parsed source map has no source file")?
+                                .name
+                                .clone();
+                            anyhow::Ok((file_name, map))
+                        })
+                        .transpose()?,
+                ),
+                indent: emit_options.indent,
                 scope_hoisting_syntax_contexts: retain_syntax_context
                     // TODO ideally don't clone here
                     .map(|(_, ctxts, _, export_contexts)| (ctxts, export_contexts.into_owned())),
@@ -2251,7 +2268,7 @@ async fn process_parse_result(
                         is_esm: false,
                         strict: false,
                         original_source_map: CodeGenResultOriginalSourceMap::Single(None),
-                        minify: MinifyType::NoMinify,
+                        indent: true,
                         scope_hoisting_syntax_contexts: None,
                     }
                 }
@@ -2281,7 +2298,7 @@ async fn process_parse_result(
                         is_esm: false,
                         strict: false,
                         original_source_map: CodeGenResultOriginalSourceMap::Single(None),
-                        minify: MinifyType::NoMinify,
+                        indent: true,
                         scope_hoisting_syntax_contexts: None,
                     }
                 }
@@ -2396,7 +2413,7 @@ async fn emit_content(
         is_esm,
         strict,
         original_source_map,
-        minify,
+        indent,
         scope_hoisting_syntax_contexts: _,
     } = content;
 
@@ -2428,7 +2445,7 @@ async fn emit_content(
             &mut bytes,
             generate_source_map.then_some(&mut mappings),
         );
-        if matches!(minify, MinifyType::Minify { .. }) {
+        if !indent {
             wr.set_indent_str("");
         }
 
@@ -2449,7 +2466,12 @@ async fn emit_content(
     let original_source_maps = if generate_source_map && source_map_generation_options.full {
         original_source_map
             .iter()
-            .map(|map| map.generate_source_map(SourceMapType::Full))
+            .map(async |(file_name, map)| {
+                anyhow::Ok((
+                    file_name,
+                    map.generate_source_map(SourceMapType::Full).await?,
+                ))
+            })
             .try_join()
             .await?
     } else {
@@ -2457,8 +2479,10 @@ async fn emit_content(
     };
     let original_source_maps = original_source_maps
         .iter()
-        .filter_map(|map| map.as_content())
-        .map(|map| map.content())
+        .filter_map(|(file_name, map)| {
+            map.as_content()
+                .map(|map| (Some(*file_name), map.content()))
+        })
         .collect::<Vec<_>>();
 
     let shallow_source_map = if generate_source_map && source_map_generation_options.shallow {
@@ -2989,20 +3013,21 @@ impl SourceMapperExt for CodeGenResultSourceMap {
     }
 }
 
+type OriginalSourceMap = (Arc<FileName>, ResolvedVc<Box<dyn GenerateSourceMap>>);
+
 #[derive(Debug)]
 enum CodeGenResultOriginalSourceMap {
-    Single(Option<ResolvedVc<Box<dyn GenerateSourceMap>>>),
-    ScopeHoisting(SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>),
+    Single(Option<OriginalSourceMap>),
+    ScopeHoisting(SmallVec<[OriginalSourceMap; 1]>),
 }
 
 impl CodeGenResultOriginalSourceMap {
-    fn iter(&self) -> impl Iterator<Item = ResolvedVc<Box<dyn GenerateSourceMap>>> {
-        match self {
-            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter().copied()),
-            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => {
-                Either::Right(maps.iter().copied())
-            }
-        }
+    fn iter(&self) -> impl Iterator<Item = (&FileName, ResolvedVc<Box<dyn GenerateSourceMap>>)> {
+        let maps = match self {
+            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter()),
+            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => Either::Right(maps.iter()),
+        };
+        maps.map(|(file_name, map)| (file_name.as_ref(), *map))
     }
 }
 
