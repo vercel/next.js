@@ -14,6 +14,8 @@
         "../../**/Cargo.toml",
         "../../Cargo.lock",
         "../../rust-toolchain.toml",
+        // The native imports addon's `napi.targets`, which a `next-api` test checks.
+        "../../packages/next-native-imports/package.json",
       ],
       "outputs": ["../../target/.rust-fingerprint"],
       "cache": false,

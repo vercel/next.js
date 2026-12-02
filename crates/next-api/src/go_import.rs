@@ -85,20 +85,53 @@ impl CustomModuleType for GoImportModuleType {
     }
 }
 
-/// Every `.go` file of a package resolves to the package's one module.
+/// Every `.go` file of a package resolves to the package's one module. For a platform `next`
+/// doesn't ship the addon for, the import is a build error.
 #[turbo_tasks::function]
 async fn go_import_module(
     project: ResolvedVc<Project>,
     source: ResolvedVc<Box<dyn Source>>,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
 ) -> Result<Vc<Box<dyn Module>>> {
-    let directory = source.ident().await?.path.parent();
+    let path = source.ident().await?.path.clone();
+    let directory = path.parent();
+    let session = go_session(project).await?.await?;
+    let (goos, goarch) = (&session.go_context.goos, &session.go_context.goarch);
+    if !SUPPORTED_PLATFORMS.contains(&(goos.as_str(), goarch.as_str())) {
+        GoImportIssue {
+            path,
+            source: None,
+            title: format!("Go imports aren't supported on {goos}/{goarch} yet").into(),
+            description: format!(
+                "A Go package is compiled for the platform the app is built for, and `next` only \
+                 ships the addon that calls it for {}.",
+                SUPPORTED_PLATFORMS
+                    .iter()
+                    .map(|(goos, goarch)| format!("{goos}/{goarch}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .into(),
+        }
+        .resolved_cell()
+        .emit();
+        return failed_module(directory, module_asset_context).await;
+    }
     Ok(go_package_module(
         *project,
         directory,
         *module_asset_context,
     ))
 }
+
+/// The platforms `next` ships the addon for, as `GOOS`/`GOARCH`: the addon's `napi.targets`
+/// (`packages/next-native-imports/package.json`).
+const SUPPORTED_PLATFORMS: [(&str, &str); 4] = [
+    ("darwin", "arm64"),
+    ("darwin", "amd64"),
+    ("linux", "amd64"),
+    ("linux", "arm64"),
+];
 
 /// Scans the package in `directory` and reports its problems. A clean package is compiled into
 /// a C shared library, emitted with the page's chunks, and the module is its generated JS
@@ -694,5 +727,38 @@ export const Object = bind(library, 2, false);
 export const Promise = bind(library, 3, true);
 "#
         );
+    }
+
+    #[test]
+    fn supported_platforms_are_the_addon_targets() {
+        let package: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/next-native-imports/package.json"
+        ))
+        .unwrap();
+        let mut targets: Vec<(&str, &str)> = package["napi"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| {
+                let target = target.as_str().unwrap();
+                let goarch = match target.split('-').next().unwrap() {
+                    "x86_64" => "amd64",
+                    "aarch64" => "arm64",
+                    _ => panic!("unexpected arch in {target}"),
+                };
+                let goos = if target.contains("-darwin") {
+                    "darwin"
+                } else if target.contains("-linux-") {
+                    "linux"
+                } else {
+                    panic!("unexpected OS in {target}")
+                };
+                (goos, goarch)
+            })
+            .collect();
+        targets.sort();
+        let mut supported = SUPPORTED_PLATFORMS.to_vec();
+        supported.sort();
+        assert_eq!(supported, targets);
     }
 }
