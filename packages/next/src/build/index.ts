@@ -577,14 +577,14 @@ export type PrerenderManifestRouteRuntime =
     // Compile/collecting page info: derived from the output pathname and router kind,
     // including paths returned by generateStaticParams/getStaticPaths.
     | 'dataRoute'
-    // Prerendering: classifies the output as static or requiring dynamic/resume work.
-    | 'compute'
     // Collecting page info: the route's ensureStatic: 'navigation' configuration.
     | '_isEnsureStaticPage'
   > &
     // Only needed in next start mode.
     Pick<
       PrerenderManifestRoute,
+      // Prerendering: classifies the output as static or requiring dynamic/resume work.
+      | 'compute'
       // Prerendering: classifies the emitted response as empty, initial, or complete.
       | 'response'
       // Prerendering: presence depends on whether a complete static RSC payload was emitted.
@@ -602,8 +602,11 @@ export type DynamicPrerenderManifestRouteRuntime =
     DynamicPrerenderManifestRoute,
     // Collecting page info: route kind and Cache Components/PPR configuration.
     | 'renderingMode'
-    // Collecting page info: fallback/param policy; prerendering can change an empty
-    // shell's inferred fallback to blocking.
+    // Collecting page info: fallback/param policy is sufficient for minimal mode.
+    // Prerendering can change an empty shell's inferred fallback from a pathname
+    // to null (blocking), but only next start needs that distinction. Minimal-mode
+    // policy checks only distinguish false; shell keys use the matched route key
+    // when fallback is null, equivalent to the pathname before this adjustment.
     | 'fallback'
     // Collecting page info: associates a generated fallback matcher with its source page.
     | 'fallbackSourceRoute'
@@ -614,9 +617,6 @@ export type DynamicPrerenderManifestRouteRuntime =
     | 'remainingPrerenderableParams'
     // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
     | 'dataRoute'
-    // Prerendering: shell execution requirements; collecting page info supplies the
-    // static/dynamic/blocking policy for matchers without a prerendered shell.
-    | 'compute'
     // Collecting page info: params restricted by the route's param-matching policy.
     | 'notFoundParams'
     // Collecting page info: the route's ensureStatic: 'navigation' configuration.
@@ -625,6 +625,9 @@ export type DynamicPrerenderManifestRouteRuntime =
     // Only needed in next start mode.
     Pick<
       DynamicPrerenderManifestRoute,
+      // Prerendering: shell execution requirements; collecting page info supplies the
+      // static/dynamic/blocking policy for matchers without a prerendered shell.
+      | 'compute'
       // Prerendering: shell completeness; collecting page info supplies the classification
       // for blocking matchers without a prerendered shell and Pages Router fallbacks.
       | 'response'
