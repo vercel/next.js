@@ -21,6 +21,8 @@ pub enum TaskDirtyCause {
         collectible_type: TraitTypeId,
     },
     Invalidator,
+    /// Execution stopped because no active caller needs its result.
+    BecameInactive,
     Unknown,
 }
 
@@ -83,6 +85,9 @@ impl std::fmt::Display for TaskDirtyCause {
                 )
             }
             TaskDirtyCause::Invalidator => write!(f, "invalidator"),
+            TaskDirtyCause::BecameInactive => {
+                write!(f, "execution aborted after becoming inactive")
+            }
             TaskDirtyCause::Unknown => write!(f, "unknown"),
         }
     }

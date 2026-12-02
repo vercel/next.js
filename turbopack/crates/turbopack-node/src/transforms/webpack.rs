@@ -583,7 +583,9 @@ impl WebpackLoadersProcessedAsset {
 
 /// Runs the loaders. Returns `None` when the transformed source doesn't exist or when an error was
 /// emitted as an issue.
-#[turbo_tasks::function]
+// The Node.js evaluator pool may consume a loader result before this future resolves. Dropping it
+// mid-operation can lose that result and leave subsequent HMR reads stale.
+#[turbo_tasks::function(non_cancelable)]
 pub(super) async fn evaluate_webpack_loader(
     webpack_loader_context: WebpackLoaderContext,
 ) -> Result<Vc<Option<RcStr>>> {

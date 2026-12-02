@@ -15,7 +15,7 @@ use crate::{
         TaskDataCategory,
         operation::{
             AggregationUpdateQueue, ExecuteContext, TaskGuard,
-            invalidate::make_task_dirty_without_scheduling,
+            invalidate::{MakeTaskDirtyOptions, make_task_dirty_without_scheduling},
         },
         storage_schema::TaskStorageAccessors,
     },
@@ -316,19 +316,22 @@ fn invalidate_cell_dependents(
         }
         if let Some(parent_priority) = make_task_dirty_without_scheduling(
             &mut dependent,
-            make_stale,
-            #[cfg(feature = "task_dirty_cause")]
-            TaskDirtyCause::CellChange {
-                value_type: cell_ref.cell.type_id(),
-                keys: if has_updated_key_hashes {
-                    keys.iter()
-                        .map(|key| match key.map(CellKey::kind) {
-                            Some(CellKeyKind::Hash(k)) => Some(k),
-                            None | Some(CellKeyKind::Provisional(_)) => None,
-                        })
-                        .collect()
-                } else {
-                    Default::default()
+            MakeTaskDirtyOptions {
+                make_stale,
+                schedule_when_active: true,
+                #[cfg(feature = "task_dirty_cause")]
+                cause: TaskDirtyCause::CellChange {
+                    value_type: cell_ref.cell.type_id(),
+                    keys: if has_updated_key_hashes {
+                        keys.iter()
+                            .map(|key| match key.map(CellKey::kind) {
+                                Some(CellKeyKind::Hash(k)) => Some(k),
+                                None | Some(CellKeyKind::Provisional(_)) => None,
+                            })
+                            .collect()
+                    } else {
+                        Default::default()
+                    },
                 },
             },
             &mut queue,
@@ -458,6 +461,10 @@ mod invalidate_cell_dependents_tests {
                     done_event: Event::new(|| || "test done_event".to_string()),
                     marked_as_completed: false,
                     new_children: Default::default(),
+                    native_fn: None,
+                    collectible_deltas: Default::default(),
+                    abort_handle: None,
+                    abort_state: Default::default(),
                 },
             )));
             for k in setup.current_keys {

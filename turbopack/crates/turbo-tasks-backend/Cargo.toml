@@ -45,6 +45,7 @@ crossbeam-utils = { workspace = true }
 dashmap = { workspace = true, features = ["raw-api"]}
 either = { workspace = true, optional = true }
 fs-err = { workspace = true }
+futures = { workspace = true }
 hashbrown = { workspace = true }
 indexmap = { workspace = true }
 jiff = "0.2.10"

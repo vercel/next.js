@@ -96,12 +96,12 @@ use crate::{
     backend::{
         TaskDataCategory,
         operation::{
-            ExecuteContext, TaskGuard,
+            ExecuteContext, TaskGuard, abort_if_inactive,
             aggregation_edge::{
                 EdgeSide, EdgeTransition, FollowerCountChange, apply_follower_delta,
                 edge_balance_side, edge_write_side, follower_delta, net_debt,
             },
-            invalidate::make_task_dirty_internal,
+            invalidate::{MakeTaskDirtyOptions, make_task_dirty_internal},
         },
         storage_schema::{ActivenessAccessors, TaskStorageAccessors},
     },
@@ -1846,9 +1846,12 @@ impl AggregationUpdateQueue {
                         let make_stale = !task.outdated_collectibles_dependencies_contains(&target);
                         make_task_dirty_internal(
                             &mut task,
-                            make_stale,
-                            #[cfg(feature = "task_dirty_cause")]
-                            TaskDirtyCause::CollectiblesChange { collectible_type },
+                            MakeTaskDirtyOptions {
+                                make_stale,
+                                schedule_when_active: true,
+                                #[cfg(feature = "task_dirty_cause")]
+                                cause: TaskDirtyCause::CollectiblesChange { collectible_type },
+                            },
                             self,
                             ctx,
                         );
@@ -2448,6 +2451,7 @@ impl AggregationUpdateQueue {
         let followers = get_followers(&follower);
         // if uppers became empty, it might be collectible, check now.
         if follower.is_upper_empty() {
+            abort_if_inactive(&follower, ctx);
             ctx.note_maybe_collectible(&follower);
         }
         drop(follower);
@@ -3338,6 +3342,9 @@ impl AggregationUpdateQueue {
         self.check_optimization_pending(&task);
         let is_new = !task.is_active();
         let is_zero = task.add_active_count(task_id, -1) == 0;
+        if is_zero {
+            abort_if_inactive(&task, ctx);
+        }
         debug_assert!(
             !(is_new && is_zero),
             // This allows us to but the `if is_zero` block in the else branch of the `if is_new`
@@ -5236,6 +5243,89 @@ mod follower_debt_tests {
             "the upper must be noted as maybe collectible, noted: {:?}",
             noted.borrow()
         );
+    }
+
+    fn install_abortable_execution(
+        tt: &TurboTasks<TurboTasksBackend>,
+        task_id: u32,
+    ) -> futures::future::AbortHandle {
+        use crate::data::{InProgressState, InProgressStateInner};
+
+        let (handle, _registration) = futures::future::AbortHandle::new_pair();
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task_id), TaskDataCategory::All);
+        task.set_output(OutputValue::Cell(collectible().cell));
+        task.set_in_progress(InProgressState::InProgress(Box::new(
+            InProgressStateInner {
+                stale: false,
+                once_task: false,
+                marked_as_completed: false,
+                done_event: turbo_tasks::event::Event::new(|| || "inactive abort test".into()),
+                new_children: Default::default(),
+                native_fn: None,
+                collectible_deltas: Default::default(),
+                abort_handle: Some(handle.clone()),
+                abort_state: Default::default(),
+            },
+        )));
+        // This scheduling promise is not independent caller interest.
+        task.activeness_state_mut_or_insert(id(task_id))
+            .set_active_until_clean();
+        handle
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inner_upper_keeps_zero_count_execution_needed_until_removed() {
+        let tt = setup_with_data(&[(1, ROOT), (2, ROOT)], false);
+        run(&tt, [add(1, 2)]);
+        let handle = install_abortable_execution(&tt, 2);
+        {
+            let mut ctx = ExecuteContext::new(&tt);
+            ctx.task(id(2), TaskDataCategory::Meta)
+                .add_active_count(id(2), 1);
+        }
+        run(
+            &tt,
+            [AggregationUpdateJob::DecreaseActiveCount { task: id(2) }],
+        );
+        assert_eq!(effects(&tt, 2).2, 0);
+        assert!(
+            !handle.is_aborted(),
+            "an inner caller still needs this execution"
+        );
+        run(&tt, [remove(1, 2)]);
+        assert!(
+            handle.is_aborted(),
+            "removing the last inner caller must abort"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn root_interest_prevents_inactive_abort_but_scheduling_state_does_not() {
+        let tt = setup_with_data(&[(1, ROOT)], false);
+        let handle = install_abortable_execution(&tt, 1);
+        {
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(1), TaskDataCategory::Meta);
+            task.activeness_state_mut_or_insert(id(1)).root_ty =
+                Some(crate::data::RootType::RootTask);
+            task.add_active_count(id(1), 1);
+        }
+        run(
+            &tt,
+            [AggregationUpdateJob::DecreaseActiveCount { task: id(1) }],
+        );
+        assert!(!handle.is_aborted(), "root tasks retain their own interest");
+        {
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(1), TaskDataCategory::Meta);
+            task.get_activeness_state_mut().unwrap().unset_root_type();
+            crate::backend::operation::abort_if_inactive(&task, &ctx);
+            assert!(
+                handle.is_aborted(),
+                "active-until-clean alone must not retain dead work"
+            );
+        }
     }
 
     /// Give fixtures output and session-clean dirty state so active traversal observes data without

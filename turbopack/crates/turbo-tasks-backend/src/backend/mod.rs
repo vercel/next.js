@@ -15,12 +15,13 @@ use std::{
     hash::BuildHasherDefault,
     mem::take,
     pin::Pin,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, atomic::AtomicU8},
     time::SystemTime,
 };
 
 use anyhow::{Result, bail};
 use auto_hash_map::{AutoMap, AutoSet};
+use futures::future::AbortHandle;
 use gc::DEFAULT_GC_ROOT_TTL;
 pub use gc::{GcPassResult, GcStats, TtlCounter};
 use hashbrown::hash_table::Entry;
@@ -68,9 +69,10 @@ use crate::{
         activity::{ActivityMonitor, BackendActivity, IdleDeadlineStrategy},
         operation::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
-            OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
-            compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, make_task_dirty_internal, prepare_new_children, update_cell,
+            MakeTaskDirtyOptions, OutdatedEdge, TaskGuard, TaskType, TaskTypeRef,
+            capture_all_edges, cleanup_old_edges, compute_leaf_distance_update, connect_child,
+            connect_children, get_aggregation_number, get_uppers, has_task_callers, invalidate,
+            make_task_dirty_internal, prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -2325,6 +2327,134 @@ impl TurboTasksBackend {
         drop(in_progress_cells);
     }
 
+    fn task_execution_aborted(
+        &self,
+        task_id: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Option<TaskPriority> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let mut task = ctx.task(task_id, TaskDataCategory::All);
+        let TaskTypeRef::Cached(task_type) = task.get_task_type() else {
+            unreachable!("only cached native tasks have abort handles")
+        };
+        let native_fn = task_type.native_fn;
+        // This callback is reached only from CaptureFutureOutcome::Aborted. That outcome is
+        // mutually exclusive with successful completion, and no other abort request or connection
+        // transition consumes a running execution's state.
+        let in_progress = match task.take_in_progress() {
+            Some(InProgressState::InProgress(in_progress)) => in_progress,
+            state => panic!(
+                "aborted task execution must own InProgressState::InProgress, found {state:?}"
+            ),
+        };
+        let abort_reason = in_progress
+            .abort_reason()
+            .expect("an observed abort must have a recorded trigger");
+        self.task_statistics
+            .map(|stats| stats.increment_abort_observed(native_fn, abort_reason));
+        Span::current().record("abort_trigger", abort_reason.as_str());
+        // `outdated_collectibles` is generation-local bookkeeping initialized at execution start.
+        // The aborted generation will never reach completion cleanup, so discard it before
+        // reversing that generation's actual current-collectible deltas below.
+        let outdated_collectibles = task
+            .iter_outdated_collectibles()
+            .map(|(collectible, _)| *collectible)
+            .collect::<Vec<_>>();
+        for collectible in outdated_collectibles {
+            task.remove_outdated_collectibles(&collectible);
+        }
+        let InProgressStateInner {
+            done_event,
+            mut new_children,
+            collectible_deltas,
+            ..
+        } = *in_progress;
+
+        // Only children that were not already connected received a speculative active-count
+        // increment during this execution. See [`connect_child::connect_child`].
+        for child in task.iter_children() {
+            new_children.remove(&child);
+        }
+
+        let in_progress_cells = task.take_in_progress_cells();
+        if let Some(cells) = &in_progress_cells {
+            // A dead task discards these cell states. Wake every waiter first so it retries against
+            // the dirty task; otherwise it could hang or read stale/missing in-progress cell data.
+            for state in cells.values() {
+                state.event.notify(usize::MAX);
+            }
+        }
+
+        // Restore collectibles while still owning the old generation's guard. A reconnect must
+        // not start another generation between taking its state and rolling back its deltas.
+        // Canary stages outgoing collectible changes until clean; reversal nets against that
+        // pending state rather than publishing the aborted generation.
+        let mut queue = AggregationUpdateQueue::new();
+        operation::UpdateCollectibleOperation::rollback(&mut task, collectible_deltas, &mut queue);
+        if !new_children.is_empty() {
+            queue.push(AggregationUpdateJob::DecreaseActiveCounts {
+                task_ids: new_children.drain().collect(),
+            });
+        }
+        // An abandoned execution cannot finish the scheduling-only active-until-clean
+        // promise. Clear it when no caller remains, so a later connection or strong read can
+        // activate and schedule the dirty task again instead of assuming it is still running.
+        if !has_task_callers(&task) {
+            if let Some(state) = task.get_activeness_state_mut() {
+                state.unset_active_until_clean();
+            }
+            task.remove_activeness_state_if_empty();
+        }
+        make_task_dirty_internal(
+            &mut task,
+            MakeTaskDirtyOptions {
+                // The execution's in-progress state has been taken, so nothing remains to mark
+                // stale.
+                make_stale: false,
+                schedule_when_active: false,
+                #[cfg(feature = "task_dirty_cause")]
+                cause: TaskDirtyCause::BecameInactive,
+            },
+            &mut queue,
+            &mut ctx,
+        );
+        drop(task);
+        queue.execute(&mut ctx);
+
+        // A connection may race with dropping the aborted future. Re-check liveness after the
+        // dirty transition so a revived task is not left dirty but unscheduled.
+        let mut task = ctx.task(task_id, TaskDataCategory::All);
+        if task.get_in_progress().is_some() {
+            // A reader/connection already scheduled (or started) the dirty task while the abort
+            // callback propagated its dirty transition. Keep that execution and only release
+            // listeners attached to the aborted execution.
+            done_event.notify(usize::MAX);
+            drop(task);
+            drop(in_progress_cells);
+            return None;
+        }
+        let should_schedule = if self.should_track_activeness() {
+            has_task_callers(&task)
+        } else {
+            !task.is_gc_collectible()
+        };
+        let priority = if should_schedule {
+            let priority = compute_stale_priority(&task);
+            let old = task.set_in_progress(InProgressState::Scheduled {
+                done_event,
+                reason: TaskExecutionReason::Stale,
+            });
+            debug_assert!(old.is_none(), "InProgress already exists");
+            Some(priority)
+        } else {
+            done_event.notify(usize::MAX);
+            None
+        };
+        drop(task);
+        drop(in_progress_cells);
+        priority
+    }
+
     fn try_start_task_execution(
         &self,
         task_id: TaskId,
@@ -2333,6 +2463,7 @@ impl TurboTasksBackend {
     ) -> Option<TaskExecutionSpec<'_>> {
         let execution_reason;
         let task_type;
+        let abort_registration;
         #[cfg(feature = "task_dirty_cause")]
         let cause;
         {
@@ -2359,6 +2490,17 @@ impl TurboTasksBackend {
                     _ => None,
                 };
             }
+            let native_fn = match &task_type {
+                TaskType::Cached(task_type) => Some(task_type.native_fn),
+                TaskType::Transient(_) => None,
+            };
+            let (abort_handle, registration) = if native_fn.is_some_and(|f| f.is_cancelable) {
+                let (abort_handle, registration) = AbortHandle::new_pair();
+                (Some(abort_handle), Some(registration))
+            } else {
+                (None, None)
+            };
+            abort_registration = registration;
             let old = task.set_in_progress(InProgressState::InProgress(Box::new(
                 InProgressStateInner {
                     stale: false,
@@ -2366,6 +2508,10 @@ impl TurboTasksBackend {
                     done_event,
                     marked_as_completed: false,
                     new_children: Default::default(),
+                    native_fn,
+                    collectible_deltas: Default::default(),
+                    abort_handle,
+                    abort_state: AtomicU8::new(0),
                 },
             )));
             debug_assert!(old.is_none(), "InProgress already exists");
@@ -2433,6 +2579,7 @@ impl TurboTasksBackend {
                 self.track_execution_by_fn(native_fn);
                 (
                     native_fn.span(
+                        task_id,
                         task_id.persistence(),
                         execution_reason,
                         priority,
@@ -2456,7 +2603,11 @@ impl TurboTasksBackend {
                 (span, future)
             }
         };
-        Some(TaskExecutionSpec { future, span })
+        Some(TaskExecutionSpec {
+            future,
+            span,
+            abort_registration,
+        })
     }
 
     /// Returns `Some(priority)` if the task became stale during execution and needs to be
@@ -2634,6 +2785,26 @@ impl TurboTasksBackend {
         has_invalidator: bool,
     ) -> Result<TaskExecutionCompletePrepareResult, TaskPriority> {
         let mut task = ctx.task(task_id, TaskDataCategory::All);
+        let native_fn = match task.get_task_type() {
+            TaskTypeRef::Cached(task_type) => Some(task_type.native_fn),
+            TaskTypeRef::Transient(_) => None,
+        };
+        if let Some(native_fn) = native_fn {
+            self.task_statistics
+                .map(|stats| stats.increment_execution_completed(native_fn));
+        }
+        if let Some(InProgressState::InProgress(in_progress)) = task.get_in_progress_mut() {
+            // The task future completed without observing a concurrent abort request. From this
+            // point on, use the ordinary completion bookkeeping: stale tasks re-execute and
+            // inactive tasks finalize into a state a later GC pass can collect.
+            if let Some(reason) = in_progress.disarm_abort()
+                && let Some(native_fn) = native_fn
+            {
+                self.task_statistics
+                    .map(|stats| stats.increment_abort_raced_completion(native_fn, reason));
+                Span::current().record("abort_trigger", reason.as_str());
+            }
+        }
         let is_recomputation = task.is_dirty().is_none();
         // Without dependency tracking, the SessionDependent dirty state is never read (no session
         // restore), so skip the work
@@ -3001,9 +3172,12 @@ impl TurboTasksBackend {
             }
             make_task_dirty_internal(
                 &mut dependent,
-                make_stale,
-                #[cfg(feature = "task_dirty_cause")]
-                cause.clone(),
+                MakeTaskDirtyOptions {
+                    make_stale,
+                    schedule_when_active: true,
+                    #[cfg(feature = "task_dirty_cause")]
+                    cause: cause.clone(),
+                },
                 queue,
                 ctx,
             );
@@ -3157,6 +3331,7 @@ impl TurboTasksBackend {
             stale,
             marked_as_completed: _,
             new_children,
+            ..
         }) = in_progress
         else {
             panic!("Task execution completed, but task is not in progress: {task:#?}");
@@ -4220,6 +4395,14 @@ impl Backend for TurboTasksBackend {
 
     fn task_execution_canceled(&self, task: TaskId, turbo_tasks: &TurboTasks<Self>) {
         self.task_execution_canceled(task, turbo_tasks)
+    }
+
+    fn task_execution_aborted(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<Self>,
+    ) -> Option<TaskPriority> {
+        self.task_execution_aborted(task, turbo_tasks)
     }
 
     fn try_start_task_execution(

@@ -35,7 +35,16 @@ pub fn connect_child(
         let Some(InProgressState::InProgress(InProgressStateInner { new_children, .. })) =
             parent_task.get_in_progress()
         else {
-            panic!("Task is not in progress while calling another task: {parent_task:?}");
+            // A local task can finish connecting after its parent's future has been dropped.
+            debug_assert!(
+                parent_task.is_dirty().is_some(),
+                "child call escaped a clean non-executing parent: {parent_task:?}"
+            );
+            drop(parent_task);
+            if release_construction_ref {
+                self::release_construction_ref(child_task_id, &mut ctx);
+            }
+            return;
         };
 
         // Quick skip if the child was already connected before
@@ -132,7 +141,21 @@ pub fn connect_child(
         let Some(InProgressState::InProgress(InProgressStateInner { new_children, .. })) =
             parent_task.get_in_progress_mut()
         else {
-            panic!("Task is not in progress while calling another task: {parent_task:?}");
+            // The aggregation queue released the parent guard; abort cleanup may have won.
+            debug_assert!(
+                parent_task.is_dirty().is_some(),
+                "child connect lost a clean non-executing parent: {parent_task:?}"
+            );
+            drop(parent_task);
+            if ctx.should_track_activeness() {
+                AggregationUpdateQueue::run(
+                    AggregationUpdateJob::DecreaseActiveCount {
+                        task: child_task_id,
+                    },
+                    &mut ctx,
+                );
+            }
+            return;
         };
 
         // Really add the child to the new children set
@@ -250,6 +273,10 @@ mod tests {
                     done_event: Event::new(|| || "test done_event".to_string()),
                     marked_as_completed: false,
                     new_children: Default::default(),
+                    native_fn: None,
+                    collectible_deltas: Default::default(),
+                    abort_handle: None,
+                    abort_state: Default::default(),
                 },
             )));
         }
