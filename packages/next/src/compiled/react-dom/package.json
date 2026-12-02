@@ -67,10 +67,10 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "scheduler": "0.28.0-canary-a1612768-20261130"
+    "scheduler": "0.28.0-canary-7d301100-20261202"
   },
   "peerDependencies": {
-    "react": "19.3.0-canary-a1612768-20261130"
+    "react": "19.3.0-canary-7d301100-20261202"
   },
   "browser": {
     "./server.js": "./server.browser.js",
