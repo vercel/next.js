@@ -5,6 +5,7 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import { getSocketUrl } from '../get-socket-url'
 import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
+import { reportHmrConnectionFailure } from '../hmr-connection-error'
 
 let source: WebSocket
 
@@ -24,6 +25,8 @@ export function sendMessage(data: string) {
 let reconnections = 0
 let reloading = false
 let serverSessionId: number | null = null
+// Whether the socket has connected at least once during this page load.
+let hasConnected = false
 
 export function connectHMR(options: { path: string; assetPrefix: string }) {
   let timer: ReturnType<typeof setTimeout>
@@ -33,6 +36,7 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
 
     function handleOnline() {
       logQueue.onSocketReady(source)
+      hasConnected = true
       reconnections = 0
       window.console.log('[HMR] connected')
     }
@@ -74,8 +78,17 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
       source.onclose = null
       source.close()
       reconnections++
+
+      if (!hasConnected) {
+        // The socket never connected during this page load, e.g. because the
+        // dev server rejected this page's origin.
+        reportHmrConnectionFailure()
+      }
+
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
-      if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
+      // If the socket never connected, a reload would fail the same way and
+      // dismiss the error, so keep retrying instead.
+      if (hasConnected && reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
         reloading = true
         window.location.reload()
         return

@@ -92,6 +92,8 @@ export type DevRenderContext = {
   readonly serverComponentsHmrCache: ServerComponentsHmrCache | undefined
   readonly hmrRefreshHash: string | undefined
   readonly initialHmrVersion: string | undefined
+  /** See `blockedDevOriginHost` in `request-meta.ts`. */
+  readonly blockedDevOriginHost: string | undefined
 }
 
 export interface AppPageRouteHandlerContext extends RouteModuleHandleContext {

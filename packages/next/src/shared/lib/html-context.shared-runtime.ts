@@ -10,6 +10,8 @@ export type HtmlProps = {
   __NEXT_DATA__: NEXT_DATA
   nonce?: string
   initialHmrVersion?: string
+  /** Dev only. See `blockedDevOriginHost` in `server/request-meta.ts`. */
+  blockedDevOriginHost?: string
   dangerousAsPath: string
   docComponentsRendered: {
     Html?: boolean
