@@ -48,6 +48,8 @@ describe('webpack-loader-inline-requests', () => {
       resourceQuery: '?directory',
       resourceFragment: '#fragment',
     },
+    renamedPrefixed: '.renamed { color: red; }',
+    renamedInline: '.renamed { color: red; }',
     distinctPackageQueryIds: true,
     distinctPackageFragmentIds: true,
     optional: 'missing',

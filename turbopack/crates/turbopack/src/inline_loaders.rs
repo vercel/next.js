@@ -261,6 +261,8 @@ impl InlineLoaderSource {
         )
         .await?;
         let mut loaders = this.loaders.await?.to_vec();
+        // Inline loaders run after configured ones, so their output type wins over a rule's `as`.
+        let has_inline_loaders = !loaders.is_empty();
         let mut configured_loaders = Vec::new();
         let mut rename_as = None;
         'rules: for rule in &options.rules {
@@ -275,7 +277,9 @@ impl InlineLoaderSource {
                                     if !this.skip_configured_loaders {
                                         configured_loaders.push(transform.loaders().await?);
                                     }
-                                    rename_as = (*transform.rename_as().await?).clone();
+                                    if !has_inline_loaders {
+                                        rename_as = (*transform.rename_as().await?).clone();
+                                    }
                                 }
                             }
                         }

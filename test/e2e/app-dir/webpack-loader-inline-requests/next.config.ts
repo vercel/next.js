@@ -3,6 +3,7 @@ import type { NextConfig } from 'next'
 const rules = {
   '*.requestgen': { loaders: ['./loaders/generate.cjs'], as: '*.js' },
   '*.configured.js': { loaders: ['./loaders/configured.cjs'] },
+  '*.renamed-css': { loaders: ['./loaders/identity.cjs'], as: '*.css' },
   '*.multi.js': {
     loaders: [
       {

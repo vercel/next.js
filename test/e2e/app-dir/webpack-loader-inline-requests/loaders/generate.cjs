@@ -73,6 +73,8 @@ module.exports.pitch = function () {
     packageQueryOnly: `!!${value}!to-string-loader?query-only`,
     packageFragmentOnly: `!!${value}!to-string-loader#fragment-only`,
     directoryResource: `!!${value}!./directory?directory#fragment`,
+    renamedPrefixed: '!!../loaders/text.cjs!./styles.renamed-css',
+    renamedInline: '../loaders/text.cjs!./styles.renamed-css',
   }
   return `
     import relative from ${JSON.stringify(requests.relative)};
