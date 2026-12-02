@@ -423,6 +423,11 @@ async function startWatcher(
   })
 
   let resolved = false
+  // The error the last route scan threw before completing, if it threw one.
+  // While it is set the published routing state (including the Proxy
+  // matcher) can't be trusted, so the router rejects requests. See
+  // `scheduleScan` and `getRouteScanError` below.
+  let routeScanError: Error | null = null
   let prevSortedRoutes: string[] = []
   let hasComputedSortedRoutes = false
 
@@ -520,9 +525,6 @@ async function startWatcher(
     // Startup only waits this long for Watchpack to observe the files found by
     // the snapshot above, so a file it never reports cannot stall the server.
     const initialScanDeadline = initialWatchTime + 30_000
-    // The error the previous scan threw, if it threw one. See `scheduleScan`
-    // below.
-    let previousScanError: Error | null = null
     // The HMR server error this watcher set last, so a recovering scan knows
     // whether the previous scan's error is still the one shown.
     let currentHmrServerError: Error | null = null
@@ -1646,7 +1648,7 @@ async function startWatcher(
     // and coalesce the events that arrive meanwhile into one trailing scan, so
     // an older scan can't interleave with, or publish after, a newer one.
     const scheduleScan = serializeAndCoalesce(async () => {
-      if (previousScanError) {
+      if (routeScanError) {
         // The previous scan's error replaced any conflicting-page or
         // route-matching error. Let this scan report those again.
         previousConflictingPagePaths = new Set()
@@ -1654,24 +1656,28 @@ async function startWatcher(
       }
 
       try {
+        // A scan that completes, including one whose tail is handled by the
+        // scan's own try/catch, has published the route definitions, rewrites
+        // and Proxy matcher, so requests can be served again.
         await scan()
         // Only clear the previous scan's error once a scan succeeds, and only
         // if this scan didn't replace it with another error. Clearing reloads
         // connected clients.
-        if (previousScanError && currentHmrServerError === previousScanError) {
+        if (routeScanError && currentHmrServerError === routeScanError) {
           clearHmrServerError()
         }
-        previousScanError = null
+        routeScanError = null
       } catch (err) {
         // The scan can throw before it reaches its own error handling, e.g.
         // for conflicting Proxy files. Report the error and keep the dev
         // server running, so the next scan can recover once the files are
-        // fixed. Startup must not wait for a scan that will never complete.
+        // fixed. Startup must not wait for a scan that will never complete,
+        // and the router rejects requests until a scan succeeds.
         const error = err instanceof Error ? err : new Error(String(err))
-        if (error.message !== previousScanError?.message) {
+        if (error.message !== routeScanError?.message) {
           Log.error(error.message)
         }
-        previousScanError = error
+        routeScanError = error
         setHmrServerError(error)
         if (!resolved) {
           resolve()
@@ -1752,6 +1758,14 @@ async function startWatcher(
     hotReloader,
     requestHandler,
     logErrorWithOriginalStack,
+    /**
+     * The error the last route scan threw before completing, if it threw one.
+     * The routing state, including the Proxy matcher, may be incomplete while
+     * it's set, so requests must not be routed.
+     */
+    getRouteScanError(): Error | null {
+      return routeScanError
+    },
 
     async ensureMiddleware(requestUrl?: string) {
       if (!serverFields.actualMiddlewareFile) return
