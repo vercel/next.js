@@ -1,4 +1,4 @@
-import { serializeAndCoalesce } from 'next/dist/server/lib/router-utils/serialize-and-coalesce'
+import { serializeAndCoalesce } from './serialize-and-coalesce'
 
 function createControlledTask() {
   let active = 0

@@ -1,3 +1,5 @@
+import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
+
 /**
  * Wraps an async task so that runs never overlap, and triggers that arrive
  * while a run is active are coalesced into a single trailing run.
@@ -10,36 +12,20 @@
  * - A rejected run still releases the runner, so pending and later triggers
  *   keep running.
  *
- * Each trigger returns the promise of the run that handles it. The runner
- * doesn't observe that promise itself: if the caller drops it, a rejection
- * surfaces as an unhandled rejection, like it would for an async event
- * listener.
+ * Each trigger returns the promise of the run that handles it, which rejects
+ * if that run's task does.
  */
 export function serializeAndCoalesce(
   task: () => Promise<void>
 ): () => Promise<void> {
   let isRunning = false
-  let pendingRun:
-    | { promise: Promise<void>; resolve: (run: Promise<void>) => void }
-    | undefined
+  let pendingRun: PromiseWithResolvers<void> | undefined
 
-  const start = (): Promise<void> => {
+  const start = async (): Promise<void> => {
     isRunning = true
-    let markSettled!: () => void
-    const settled = new Promise<void>((resolve) => {
-      markSettled = resolve
-    })
-    // Settlement is tracked separately so that no handler is attached to the
-    // returned promise.
-    const run = (async () => {
-      try {
-        await task()
-      } finally {
-        markSettled()
-      }
-    })()
-
-    settled.then(() => {
+    try {
+      await task()
+    } finally {
       if (pendingRun) {
         const { resolve } = pendingRun
         pendingRun = undefined
@@ -47,22 +33,14 @@ export function serializeAndCoalesce(
       } else {
         isRunning = false
       }
-    })
-
-    return run
+    }
   }
 
   return function trigger() {
     if (!isRunning) {
       return start()
     }
-    if (!pendingRun) {
-      let resolve!: (run: Promise<void>) => void
-      const promise = new Promise<void>((r) => {
-        resolve = r
-      })
-      pendingRun = { promise, resolve }
-    }
+    pendingRun ??= createPromiseWithResolvers<void>()
     return pendingRun.promise
   }
 }

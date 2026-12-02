@@ -1629,10 +1629,7 @@ async function startWatcher(
         }
       }
     })
-    wp.on('aggregated', () => {
-      // A rejected scan surfaces as an unhandled rejection, as before.
-      void scheduleScan()
-    })
+    wp.on('aggregated', scheduleScan)
 
     wp.watch({ directories: [dir], startTime: 0 })
   })
