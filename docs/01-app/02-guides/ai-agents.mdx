@@ -227,6 +227,20 @@ Then give the agent this prompt:
 After every edit, verify the page still works at runtime using the next-dev-loop Skill.
 ```
 
+### `next-performance`
+
+The [`next-performance`](https://www.skills.sh/vercel/next.js/next-performance) skill diagnoses whether a slowdown comes from an App Router server request or browser-side JavaScript. It uses [Request Insights](/docs/app/guides/request-insights) for server latency and routes browser bundle problems to [`next-bundle-optimizer`](#next-bundle-optimizer).
+
+```bash filename="Terminal"
+npx skills add vercel/next.js --skill next-performance
+```
+
+Ask the agent to diagnose before changing the application:
+
+```prompt
+Diagnose why this Next.js app is slow using the next-performance Skill.
+```
+
 ### `next-bundle-optimizer`
 
 The [`next-bundle-optimizer`](https://www.skills.sh/vercel/next.js/next-bundle-optimizer) skill uses Turbopack's bundle analyzer to identify sources of large client-side bundles that impact your site's initial load performance.
