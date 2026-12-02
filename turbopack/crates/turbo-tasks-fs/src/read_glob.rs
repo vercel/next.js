@@ -6,8 +6,8 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{Completion, ResolvedVc, TryJoinIterExt, Vc, turbobail};
 
 use crate::{
-    DirectoryContent, DirectoryEntry, FileSystem, FileSystemEntryType, FileSystemPath, LinkContent,
-    glob::Glob,
+    DirectoryContent, DirectoryEntry, DiskFileSystem, FileSystem, FileSystemEntryType,
+    FileSystemPath, GlobCompletionWithTimestamps, LinkContent, glob::Glob,
 };
 
 #[turbo_tasks::value]
@@ -273,6 +273,112 @@ async fn track_glob_internal(
         completions.iter().try_join()
     )?;
     Ok(Completion::new())
+}
+
+/// Like [`track_glob`], but tracks the matching files with
+/// [`DiskFileSystem::track_file_with_timestamps`], so that callers can detect whether a matching
+/// file might have changed before the tracking started. See
+/// [`GlobCompletionWithTimestamps::may_have_changed_since`].
+///
+/// Files on file systems other than [`DiskFileSystem`] are only tracked by reading them, since
+/// they can't change behind Turbopack's back.
+#[turbo_tasks::function(fs)]
+pub async fn track_glob_with_timestamps(
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    let directory = resolve_glob_root(directory).await?;
+    track_glob_with_timestamps_internal("", directory, glob, include_dot_files).await
+}
+
+#[turbo_tasks::function(fs)]
+async fn track_glob_with_timestamps_inner(
+    prefix: RcStr,
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    track_glob_with_timestamps_internal(&prefix, directory, glob, include_dot_files).await
+}
+
+async fn track_glob_with_timestamps_internal(
+    prefix: &str,
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    let dir = read_dir_for_track_glob(directory.clone(), include_dot_files).await?;
+    let glob_value = glob.await?;
+    let mut files = Vec::new();
+    let mut reads = Vec::new();
+    let mut inner = Vec::new();
+    let mut types = Vec::new();
+    match &*dir {
+        DirectoryContent::Entries(entries) => {
+            for (segment, entry) in entries.iter() {
+                // Same traversal as `track_glob_internal`.
+                let entry_path = if prefix.is_empty() {
+                    segment.clone()
+                } else {
+                    format!("{prefix}/{segment}").into()
+                };
+
+                match resolve_symlink_safely(entry.clone()).await? {
+                    DirectoryEntry::Directory(path) => {
+                        if glob_value.can_match_in_directory(&entry_path) {
+                            inner.push(track_glob_with_timestamps_inner(
+                                entry_path,
+                                path.clone(),
+                                glob,
+                                include_dot_files,
+                            ));
+                        }
+                    }
+                    DirectoryEntry::File(path) => {
+                        if glob_value.matches(&entry_path) {
+                            match ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs) {
+                                Some(fs) => files.push(fs.track_file_with_timestamps(path.clone())),
+                                None => reads.push(path.read()),
+                            }
+                        }
+                    }
+                    DirectoryEntry::Symlink(symlink_path) => turbobail!(
+                        "resolve_symlink_safely() should have resolved all symlinks or returned \
+                         an error, but found unresolved symlink at path: '{entry_path}'. Found \
+                         path: '{symlink_path}'. Please report this as a bug.",
+                    ),
+                    DirectoryEntry::Other(path) => {
+                        if glob_value.matches(&entry_path) {
+                            types.push(path.get_type())
+                        }
+                    }
+                    // See `track_glob_internal`.
+                    DirectoryEntry::Error(_) => {}
+                }
+            }
+        }
+        DirectoryContent::NotFound => {}
+    }
+    let (files, inner, _, _) = try_join!(
+        files.iter().try_join(),
+        inner.iter().try_join(),
+        reads.iter().try_join(),
+        types.iter().try_join(),
+    )?;
+    let latest_untracked_change = files
+        .iter()
+        .filter_map(|file| file.latest_untracked_change())
+        .chain(
+            inner
+                .iter()
+                .filter_map(|inner| inner.latest_untracked_change),
+        )
+        .max();
+    Ok(GlobCompletionWithTimestamps {
+        latest_untracked_change,
+    }
+    .cell())
 }
 
 // This task shields callers that want to ignore dot files from being invalidated when they change

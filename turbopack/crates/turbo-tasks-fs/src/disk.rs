@@ -10,6 +10,7 @@ use std::{
     ops::ControlFlow,
     path::{Component, MAIN_SEPARATOR, Path, PathBuf, Prefix},
     sync::{Arc, LazyLock, Weak},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -35,11 +36,12 @@ use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
 #[cfg(windows)]
 use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
-    AnyhowWrapper, CellRope, ComposedFile, DiskFileSystemMap, File, FileComparison, FileContent,
-    FileMeta, FileSystem, FileSystemEntryType, FileSystemPath, FileSystemPathOption, LinkContent,
-    LinkTarget, PersistedFileContent, RawDirectoryContent, RawDirectoryEntry, WriteLinkContent,
-    WriteLinkTargetType,
+    AnyhowWrapper, CellRope, CompletionWithTimestamps, ComposedFile, DiskFileSystemMap, File,
+    FileComparison, FileContent, FileMeta, FileSystem, FileSystemEntryType, FileSystemPath,
+    FileSystemPathOption, LinkContent, LinkTarget, PersistedFileContent, RawDirectoryContent,
+    RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
+    completion_with_timestamps::system_time_to_nanos,
     created_dirs::CreatedDirs,
     invalidation::Write,
     invalidator_map::InvalidatorMap,
@@ -1001,6 +1003,49 @@ impl DiskFileSystem {
             }
         }
         Ok(Completion::new())
+    }
+
+    /// Tracks a file consumed by an external reader that reports the file only after reading it
+    /// (for example a webpack loader). Like [`DiskFileSystem::track_file`], this invalidates the
+    /// calling task for every event of the file.
+    ///
+    /// The result also reports when the tracking started and the file's modification time, so that
+    /// the reader can detect whether the file might have changed between its read and the start of
+    /// the tracking. See [`CompletionWithTimestamps::may_have_changed_since`].
+    ///
+    /// This is intentionally not `session_dependent`: [`CompletionWithTimestamps`] is never equal
+    /// to itself, so re-executing it in every session would invalidate every reader on every
+    /// restore. Readers need a separate content dependency (e.g. [`FileSystem::read`]) to observe
+    /// changes between sessions. A restored result reports a `listen_timestamp` from a previous
+    /// session.
+    #[turbo_tasks::function(fs)]
+    pub async fn track_file_with_timestamps(
+        &self,
+        fs_path: FileSystemPath,
+    ) -> Result<Vc<CompletionWithTimestamps>> {
+        if self.inner.is_path_denied(&fs_path) {
+            return Ok(CompletionWithTimestamps {
+                mtime: None,
+                listen_timestamp: system_time_to_nanos(SystemTime::now()),
+            }
+            .cell());
+        }
+        let full_path = Arc::new(self.to_sys_path_raw(&fs_path));
+        self.inner.register_read_invalidator(&full_path).await?;
+        // Events from this point on invalidate this task.
+        let listen_timestamp = system_time_to_nanos(SystemTime::now());
+        let mtime = retry_blocking(|| std::fs::metadata(&*full_path))
+            .instrument(tracing::info_span!("stat file", name = ?full_path))
+            .concurrency_limited(&self.inner.read_semaphore)
+            .await
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .map(system_time_to_nanos);
+        Ok(CompletionWithTimestamps {
+            mtime,
+            listen_timestamp,
+        }
+        .cell())
     }
 }
 
