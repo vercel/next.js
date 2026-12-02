@@ -137,13 +137,22 @@ function mediaUrl(src) {
 const plainText = (nodes) =>
   nodes.map((n) => n.value ?? n.alt ?? plainText(n.children ?? [])).join('')
 
-/** An `<Image>` as a Markdown image that opens, with its alt text. */
+/** Keep the image description and the visible caption separate. */
 function image(node, inline) {
   const alt = attribute(node, 'alt') ?? ''
   const src = mediaUrl(attribute(node, 'srcLight') ?? attribute(node, 'src'))
   const children = inline(alt)
-  if (src) return [{ type: 'image', alt: plainText(children), url: src }]
-  return alt ? [{ type: 'emphasis', children }] : []
+  const media = []
+  if (src) media.push({ type: 'image', alt: plainText(children), url: src })
+  else if (alt) media.push({ type: 'emphasis', children })
+
+  const caption = attribute(node, 'caption')
+  if (!caption) return media
+  const label = inline(caption)
+  if (node.type === 'mdxJsxFlowElement') {
+    return [...media.map((item) => paragraph([item])), paragraph(label)]
+  }
+  return media.length ? [...media, text(' '), ...label] : label
 }
 
 /** A `<Video>` as a link to it, labelled with its caption. */

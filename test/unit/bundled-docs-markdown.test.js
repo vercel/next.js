@@ -575,6 +575,7 @@ describe('bundled docs as Markdown', () => {
       '',
       '<Image',
       '  alt="App Folder Structure"',
+      '  caption="Folders in the app directory."',
       '  srcLight="/docs/light/app.png"',
       '  srcDark="/docs/dark/app.png"',
       '  width="1600"',
@@ -597,8 +598,22 @@ describe('bundled docs as Markdown', () => {
         '[Analyzer walkthrough](https://media.example.test/videos/analyzer.mp4)',
         '',
         '![App Folder Structure](https://media.example.test/docs/light/app.png)',
+        '',
+        'Folders in the app directory.',
       ].join('\n')
     )
+  })
+
+  it('keeps image captions visible with or without a media host', () => {
+    const caption = 'Next.js Bundle Analyzer import chain view'
+    const input = {
+      relativePath: '01-app/package-bundling.mdx',
+      source: `<Image caption="${caption}" srcLight="/docs/light/bundle-analyzer.png" />`,
+    }
+    expect(run(input)).toBe(
+      `![](https://media.example.test/docs/light/bundle-analyzer.png)\n\n${caption}`
+    )
+    expect(run(input, '')).toBe(caption)
   })
 
   it('keeps media descriptions and external URLs without a configured store', () => {
