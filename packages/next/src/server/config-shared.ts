@@ -530,8 +530,7 @@ export interface ExperimentalConfig {
   /**
    * Run `next start` behind Switchyard, a Go server that owns the public port
    * and forwards requests to the Next.js server. Needs a `next` build that
-   * includes the switchyard binary. `__NEXT_EXPERIMENTAL_SWITCHYARD=1` turns it
-   * on too.
+   * includes the switchyard binary.
    */
   switchyard?: boolean
   /**

@@ -4,7 +4,7 @@ import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
 
 /**
  * Where `next start` gets the switchyard executable when Switchyard is on
- * (`experimental.switchyard` or __NEXT_EXPERIMENTAL_SWITCHYARD=1). The launcher
+ * (`experimental.switchyard`). The launcher
  * only needs a path to a program that speaks the CLI contract in
  * src/server/switchyard/main.go; how that program is produced can change by
  * adding a source here.

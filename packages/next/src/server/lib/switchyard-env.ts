@@ -5,8 +5,8 @@
  */
 
 /**
- * `1` makes `next start` run behind switchyard, like `experimental.switchyard`
- * in next.config.
+ * `1` sets `experimental.switchyard` when `next start` loads the config, unless
+ * the config sets it. Lets CI run whole suites behind switchyard.
  */
 export const SWITCHYARD_ENV = '__NEXT_EXPERIMENTAL_SWITCHYARD'
 
