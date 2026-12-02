@@ -10,6 +10,11 @@ import { installBindings } from '../swc/install-bindings'
 import type { JestTransformerConfig } from '../swc/jest-transformer'
 import type { Config } from '@jest/types'
 
+import {
+  createJestResolverConfig,
+  setJestResolverConfig,
+} from './jest-resolver-config'
+
 const DEFAULT_TRANSPILED_PACKAGES: string[] = require('../../lib/default-transpiled-packages.json')
 
 async function getConfig(dir: string) {
@@ -74,19 +79,19 @@ export default function nextJest(options: { dir?: string } = {}) {
       let isEsmProject = false
       let pagesDir: string | undefined
       let serverComponents: boolean | undefined
+      const configDir = options.dir ? resolve(options.dir) : undefined
 
-      if (options.dir) {
-        const resolvedDir = resolve(options.dir)
-        const packageConfig = loadClosestPackageJson(resolvedDir)
+      if (configDir) {
+        const packageConfig = loadClosestPackageJson(configDir)
         isEsmProject = packageConfig.type === 'module'
 
-        nextConfig = await getConfig(resolvedDir)
-        const findPagesDirResult = findPagesDir(resolvedDir)
+        nextConfig = await getConfig(configDir)
+        const findPagesDirResult = findPagesDir(configDir)
         serverComponents = !!findPagesDirResult.appDir
         pagesDir = findPagesDirResult.pagesDir
-        setUpEnv(resolvedDir)
+        setUpEnv(configDir)
         // TODO: revisit when bug in SWC is fixed that strips `.css`
-        const result = await loadJsConfig(resolvedDir, nextConfig)
+        const result = await loadJsConfig(configDir, nextConfig)
         jsConfig = result.jsConfig
         resolvedBaseUrl = result.resolvedBaseUrl
       }
@@ -145,38 +150,54 @@ export default function nextJest(options: { dir?: string } = {}) {
         configDir: options.dir,
       }
 
+      const resolverConfig = createJestResolverConfig({
+        baseUrl: resolvedBaseUrl?.baseUrl,
+        isImplicit: resolvedBaseUrl?.isImplicit ?? !resolvedBaseUrl?.baseUrl,
+        paths: jsConfig?.compilerOptions?.paths,
+        resolver: resolvedJestConfig.resolver,
+      })
+
+      if (configDir) {
+        setJestResolverConfig(configDir, resolverConfig)
+      }
+
+      const moduleNameMapper: Record<string, string | string[]> = {
+        // Handle CSS imports (with CSS modules)
+        // https://jestjs.io/docs/webpack#mocking-css-modules
+        '^.+\\.module\\.(css|sass|scss)$': require.resolve('./object-proxy.js'),
+
+        // Handle CSS imports (without CSS modules)
+        '^.+\\.(css|sass|scss)$': require.resolve('./__mocks__/styleMock.js'),
+
+        // Handle image imports
+        '^.+\\.(png|jpg|jpeg|gif|webp|avif|ico|bmp)$': require.resolve(
+          `./__mocks__/fileMock.js`
+        ),
+
+        // Keep .svg to it's own rule to make overriding easy
+        '^.+\\.(svg)$': require.resolve(`./__mocks__/fileMock.js`),
+
+        // Handle @next/font
+        '@next/font/(.*)': require.resolve('./__mocks__/nextFontMock.js'),
+        // Handle next/font
+        'next/font/(.*)': require.resolve('./__mocks__/nextFontMock.js'),
+        // Disable server-only
+        '^server-only$': require.resolve('./__mocks__/empty.js'),
+
+        // custom config comes last to ensure the above rules are matched,
+        // fixes the case where @pages/(.*) -> src/pages/$! doesn't break
+        // CSS/image mocks
+        ...(resolvedJestConfig.moduleNameMapper || {}),
+      }
+
+      const resolver = resolverConfig.baseUrl
+        ? require.resolve('./resolver')
+        : resolvedJestConfig.resolver
+
       return {
         ...resolvedJestConfig,
-
-        moduleNameMapper: {
-          // Handle CSS imports (with CSS modules)
-          // https://jestjs.io/docs/webpack#mocking-css-modules
-          '^.+\\.module\\.(css|sass|scss)$':
-            require.resolve('./object-proxy.js'),
-
-          // Handle CSS imports (without CSS modules)
-          '^.+\\.(css|sass|scss)$': require.resolve('./__mocks__/styleMock.js'),
-
-          // Handle image imports
-          '^.+\\.(png|jpg|jpeg|gif|webp|avif|ico|bmp)$': require.resolve(
-            `./__mocks__/fileMock.js`
-          ),
-
-          // Keep .svg to it's own rule to make overriding easy
-          '^.+\\.(svg)$': require.resolve(`./__mocks__/fileMock.js`),
-
-          // Handle @next/font
-          '@next/font/(.*)': require.resolve('./__mocks__/nextFontMock.js'),
-          // Handle next/font
-          'next/font/(.*)': require.resolve('./__mocks__/nextFontMock.js'),
-          // Disable server-only
-          '^server-only$': require.resolve('./__mocks__/empty.js'),
-
-          // custom config comes last to ensure the above rules are matched,
-          // fixes the case where @pages/(.*) -> src/pages/$! doesn't break
-          // CSS/image mocks
-          ...(resolvedJestConfig.moduleNameMapper || {}),
-        },
+        moduleNameMapper,
+        ...(resolver ? { resolver } : {}),
         testPathIgnorePatterns: [
           // Don't look for tests in node_modules
           '/node_modules/',
