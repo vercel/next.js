@@ -675,7 +675,9 @@ async function navigateToUnknownRoute(
     null, // No pending entry
     navigationSeed.root,
     couldBeIntercepted,
-    createHrefFromUrl(canonicalUrl),
+    // Store a hashless canonical URL: the entry is shared across hashes, and
+    // a later same-route hash nav appends `url.hash` to it.
+    createHrefFromUrl(canonicalUrl, false),
     navigationSeed.renderedSearch,
     supportsPerSegmentPrefetching,
     false // hasDynamicRewrite - not a retry, rewrite detection happens during traversal
