@@ -172,7 +172,8 @@ const transform = (
     const loadersWithOptions = loaders.map((config) => {
       const { loader, options } =
         typeof config === 'string' ? { loader: config, options: {} } : config
-      const suffixStart = loader.search(/[?#]/)
+      // Like webpack's rule `loader`, only `?` starts options: a `#` may be part of the path.
+      const suffixStart = loader.indexOf('?')
       const loaderPath =
         suffixStart === -1 ? loader : loader.slice(0, suffixStart)
       const suffix = suffixStart === -1 ? '' : loader.slice(suffixStart)

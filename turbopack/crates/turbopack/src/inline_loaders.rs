@@ -170,6 +170,9 @@ pub(crate) async fn resolve_inline_request(
     for loader in loader_requests {
         let end = loader.find(['?', '#']).unwrap_or(loader.len());
         let (path, suffix) = loader.split_at(end);
+        // The loader runner only splits a loader on `?`, so a fragment without options would
+        // stay on the resolved path. Loader fragments aren't used, so drop it.
+        let suffix = if suffix.starts_with('#') { "" } else { suffix };
         let Some(loader_request) = resource_request(&parent, path).await? else {
             return Ok(Some(unresolved(affecting_sources)));
         };
