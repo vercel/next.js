@@ -551,13 +551,6 @@ export function createAppPageEntrypoint({
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
       prerenderManifestEntry?._isEnsureStaticPage === true
-    const rscPrerenderCompleteness = getRscPrerenderCompleteness(
-      prerenderManifestEntry
-    )
-    const shouldBlockOnPrerender =
-      rscPrerenderCompleteness === 'complete' ||
-      isEnsureStaticPage ||
-      prerenderManifestEntry?.compute === 'blocking'
 
     const isDynamicRSCRequest =
       isPPREnabled &&
@@ -1547,6 +1540,14 @@ export function createAppPageEntrypoint({
                 isFallback: false,
               }
             )
+
+            const rscPrerenderCompleteness = getRscPrerenderCompleteness(
+              prerenderManifestEntry
+            )
+            const shouldBlockOnPrerender =
+              rscPrerenderCompleteness === 'complete' ||
+              isEnsureStaticPage ||
+              prerenderManifestEntry?.compute === 'blocking'
 
             // The blocking policy applies when cached output is missing or
             // expired. The response cache coalesces concurrent prerenders for
