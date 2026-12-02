@@ -5,7 +5,11 @@ import {
   snapshotBaseDir,
 } from '../../../apps/bundle-analyzer/lib/snapshot'
 import { validateGraphDump } from '../../lib/analyze-graph-schema'
-import { shouldUseTurbopack } from 'next-test-utils'
+import {
+  findAllTelemetryEvents,
+  retry,
+  shouldUseTurbopack,
+} from 'next-test-utils'
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -145,6 +149,7 @@ describe('next analyze', () => {
     const name = 'server / preview'
     let serveProcess: ChildProcess | undefined
     let stdoutBuffer = ''
+    let stderrBuffer = ''
     let resolveUrl!: (url: string) => void
     let rejectUrl!: (err: Error) => void
     const urlPromise = new Promise<string>((resolve, reject) => {
@@ -157,10 +162,17 @@ describe('next analyze', () => {
     )
     const exit = next
       .runCommand(['analyze', '--port', '0', '--snapshot', name], {
+        env: {
+          NEXT_TELEMETRY_DEBUG: '1',
+          NEXT_TELEMETRY_SKILL: 'unrelated-skill',
+        },
         onStdout(msg) {
           stdoutBuffer += msg
           const match = stdoutBuffer.match(/http:\/\/[^\s]+/)
           if (match) resolveUrl(match[0])
+        },
+        onStderr(msg) {
+          stderrBuffer += msg
         },
         instance(p) {
           serveProcess = p
@@ -193,6 +205,17 @@ describe('next analyze', () => {
       )
       expect(saved.status).toBe(200)
       expect(await saved.json()).toMatchObject({ name })
+      await retry(async () => {
+        expect(
+          findAllTelemetryEvents(stderrBuffer, 'NEXT_ANALYZE_COMPLETED')
+        ).toEqual([
+          expect.objectContaining({
+            success: true,
+            mode: 'server',
+            fromSkill: 'unrelated-skill',
+          }),
+        ])
+      })
     } finally {
       serveProcess?.kill()
       await exit.catch(() => {})
@@ -207,8 +230,22 @@ describe('next analyze', () => {
     )
     const name = 'JSON snapshot'
     const captureArgs = ['analyze', '--output', '--snapshot', name]
-    const fresh = await next.runCommand(captureArgs)
+    const fresh = await next.runCommand(captureArgs, {
+      env: {
+        NEXT_TELEMETRY_DEBUG: '1',
+        NEXT_TELEMETRY_SKILL: 'next-bundle-optimizer',
+      },
+    })
     expect(fresh).toMatchObject({ exitCode: 0 })
+    expect(
+      findAllTelemetryEvents(fresh.cliOutput, 'NEXT_ANALYZE_COMPLETED')
+    ).toEqual([
+      expect.objectContaining({
+        success: true,
+        mode: 'output',
+        fromSkill: 'next-bundle-optimizer',
+      }),
+    ])
     expect(fresh.stdout).toContain('Analyzing a production build')
     const analyzeDir = path.join(next.testDir, '.next/diagnostics/analyze')
     const snapshotDir = path.join(
@@ -601,11 +638,25 @@ describe('next analyze', () => {
   }, 120_000)
 
   it('replays a snapshot created by next build --analyze', async () => {
-    const build = await next.runCommand(['build', '--analyze'])
+    const build = await next.runCommand(['build', '--analyze'], {
+      env: {
+        NEXT_TELEMETRY_DEBUG: '1',
+        NEXT_TELEMETRY_SKILL: 'next-bundle-optimizer',
+      },
+    })
     if (build.exitCode !== 0)
       throw new Error(
         `next build --analyze failed: ${build.stderr}\n${build.stdout}`
       )
+    expect(
+      findAllTelemetryEvents(build.cliOutput, 'NEXT_ANALYZE_COMPLETED')
+    ).toEqual([
+      expect.objectContaining({
+        success: true,
+        mode: 'build',
+        fromSkill: 'next-bundle-optimizer',
+      }),
+    ])
     const analyzeDir = path.join(next.testDir, '.next/diagnostics/analyze')
     const history = JSON.parse(
       readFileSync(path.join(analyzeDir, 'history/history.json'), 'utf8')

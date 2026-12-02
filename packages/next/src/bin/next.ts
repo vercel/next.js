@@ -339,15 +339,19 @@ const analyzeCommand = program
   .action((directory: string, options: NextAnalyzeOptions) => {
     const { nextAnalyze } =
       require('../cli/next-analyze.js') as typeof import('../cli/next-analyze.js')
+    const { flushTelemetry } =
+      require('../telemetry/flush-telemetry.js') as typeof import('../telemetry/flush-telemetry.js')
     return nextAnalyze(options, directory)
-      .then(() => {
+      .then(async () => {
         if (options.output) {
+          await flushTelemetry()
           // The Next.js process is held open by something on the event loop. Exit manually like the `build` command does.
           // TODO: Fix the underlying issue so this is not necessary.
           process.exit(0)
         }
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        await flushTelemetry()
         console.error(error)
         process.exit(1)
       })
