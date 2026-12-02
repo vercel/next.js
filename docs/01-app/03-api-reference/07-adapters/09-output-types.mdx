@@ -166,13 +166,15 @@ ISR-enabled routes and static prerenders:
   config: {
     allowQuery?: string[]     // Allowed query parameters considered for the cache key
     allowHeader?: string[]    // Allowed headers for ISR
-    bypassFor?: RouteHas[]    // Cache bypass conditions
+    bypassFor?: Array<RouteHas | { type: 'method'; value: string }>  // Cache bypass conditions
     renderingMode?: 'STATIC' | 'PARTIALLY_STATIC'  // STATIC: fully static, PARTIALLY_STATIC: PPR-enabled
     partialFallback?: boolean  // Serves a partial fallback shell that should be upgraded to a full route in the background
     bypassToken?: string      // Generated token that signals the prerender cache should be bypassed
   }
 }
 ```
+
+The `config.bypassFor` list contains `RouteHas` conditions by default. A `method` condition is emitted only when the adapter declares `supportsPrerenderMethodBypass` in [`getCapabilities`](/docs/app/api-reference/adapters/api-reference#getcapabilitiescontext).
 
 ### Prerender classification
 
@@ -240,8 +242,8 @@ See [Supporting immutable static assets](/docs/app/api-reference/adapters/immuta
   id: string           // Route identifier
   filePath: string     // Path to the built file
   pathname: string      // Always '/_middleware'
-  sourcePage: string    // Always 'middleware'
-  runtime: 'nodejs' | 'edge' // Runtime the route is built for
+  sourcePage: string    // 'middleware', or the proxy source for a Go proxy
+  runtime: 'nodejs' | 'edge' | 'go' // Runtime the route is built for
   assets: Record<string, string>  // Traced dependencies (key: relative path from repo root, value: absolute path)
   assetsHashes: Record<string, string>  // Content hashes of each `assets` entry (key: same as `assets`, value: content hash)
   wasmAssets?: Record<string, string>  // Bundled wasm files (key: name, value: absolute path)
@@ -263,3 +265,5 @@ See [Supporting immutable static assets](/docs/app/api-reference/adapters/immuta
   }
 }
 ```
+
+With the experimental [`proxy.go`](/docs/app/api-reference/file-conventions/proxy-go) convention, the middleware output uses `runtime: 'go'`. The `filePath` points to a compiled executable, and `sourcePage` is `/proxy` or `/src/proxy`.
