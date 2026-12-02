@@ -12,14 +12,32 @@ describe('per-route-prerender-manifest-index', () => {
     files: __dirname,
   })
 
-  it.each([
-    ['/', 'root page'],
-    ['/index', 'index index page'],
-    ['/index/foo', 'index foo page'],
-    ['/blog', 'blog index page'],
-  ])('serves %s', async (pathname, text) => {
+  async function expectPage(pathname: string, text: string) {
     const res = await next.fetch(pathname)
     expect(res.status).toBe(200)
     expect(await res.text()).toContain(text)
+  }
+
+  it('serves /', async () => {
+    await expectPage('/', 'root page')
+  })
+
+  it('serves /blog', async () => {
+    await expectPage('/blog', 'blog index page')
+  })
+
+  // TODO(deploy-test-completion): Re-enable these in deploy mode.
+  // Pages-router `/index` route resolution differs in Vercel's deploy
+  // infrastructure (`/index` serves `/`, `/index/foo` 404s), like in
+  // `test/e2e/route-index` and `test/e2e/index-index`.
+  // @force-gate !deploy
+  describe('routes at or below /index', () => {
+    it('serves /index', async () => {
+      await expectPage('/index', 'index index page')
+    })
+
+    it('serves /index/foo', async () => {
+      await expectPage('/index/foo', 'index foo page')
+    })
   })
 })

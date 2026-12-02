@@ -23,8 +23,8 @@ function walk(dir: string, files: string[] = []): string[] {
 // build writes after tracing. Each route's file trace must list the one that it
 // loads, also when the route's entry file isn't named after the route (routes
 // below a directory named `index`) and for automatically static pages, whose
-// trace adapters still use (the `/404` output). That the routes serve is
-// covered in deploy mode too by `test/e2e/per-route-prerender-manifest-index`.
+// trace adapters still use (the `/404` output). That routes at or below
+// `/index` serve is covered by `test/e2e/per-route-prerender-manifest-index`.
 
 // This test reads build output from the filesystem, which is not available in
 // deploy mode, and uses its own adapter to record the adapter outputs.
