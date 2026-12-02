@@ -123,7 +123,7 @@ function getBaseSWCOptions({
 
   return {
     jsc: {
-      ...(resolvedBaseUrl && paths
+      ...(resolvedBaseUrl && paths && !jest
         ? {
             baseUrl: resolvedBaseUrl.baseUrl,
             paths,
