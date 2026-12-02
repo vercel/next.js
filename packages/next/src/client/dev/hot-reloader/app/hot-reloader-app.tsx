@@ -8,9 +8,9 @@ import {
   REACT_REFRESH_FULL_RELOAD,
   REACT_REFRESH_FULL_RELOAD_FROM_ERROR,
 } from '../shared'
+import { readMcpErrorState } from '../mcp-error-state'
 import {
   dispatcher,
-  getSerializedOverlayState,
   getSegmentTrieData,
 } from 'next/dist/compiled/next-devtools'
 import { ReplaySsrOnlyErrors } from '../../../../next-devtools/userspace/app/errors/replay-ssr-only-errors'
@@ -26,7 +26,6 @@ import type {
   HmrMessageSentToBrowser,
   TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
-import type { McpErrorStateResponse } from '../../../../shared/lib/mcp-error-types'
 import type { McpPageMetadataResponse } from '../../../../shared/lib/mcp-page-metadata-types'
 import { useUntrackedPathname } from '../../../components/navigation-untracked'
 import reportHmrLatency from '../../report-hmr-latency'
@@ -578,14 +577,7 @@ export function processMessage(
       return
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE: {
-      const errorState = getSerializedOverlayState()
-      const response: McpErrorStateResponse = {
-        event: HMR_MESSAGE_SENT_TO_SERVER.MCP_ERROR_STATE_RESPONSE,
-        requestId: message.requestId,
-        errorState,
-        url: window.location.href,
-      }
-      sendMessage(JSON.stringify(response))
+      sendMessage(JSON.stringify(readMcpErrorState(message)))
       return
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_PAGE_METADATA: {

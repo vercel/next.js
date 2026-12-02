@@ -1,4 +1,5 @@
 import path from 'path'
+import { launchStandaloneSession } from './test-utils'
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, retry } from 'next-test-utils'
 import { createTestDataServer } from 'test-data-service/writer'
@@ -91,6 +92,67 @@ describe('mcp-server check_route tool', () => {
       ok: true,
       validation: { status: 'validated', errors: [] },
     })
+  })
+
+  it('scopes browser findings to the exact page and keeps independent tabs on the same URL', async () => {
+    const path = '/member?view=one'
+    const args = { path, requireBrowser: true }
+    const check = () => callMcpTool(next.url, 'check_route', args)
+    expect(await check()).toMatchObject({
+      ok: false,
+      validation: { status: 'validated', errors: [] },
+      browser: { status: 'not-observed', matchingTabs: 0 },
+    })
+
+    const member = await launchStandaloneSession(next.url, path)
+    try {
+      await member.page
+        .context()
+        .addCookies([{ name: 'test-member', value: 'yes', url: next.url }])
+      await member.page.reload()
+      await member.page.getByRole('button', { name: 'Member action' }).click()
+      const visitor = await launchStandaloneSession(next.url, path + '#visitor')
+      try {
+        await visitor.page.getByText('Visitor', { exact: true }).waitFor()
+        await retry(async () => {
+          const result = await check()
+          expect(result).toMatchObject({
+            ok: false,
+            validation: { status: 'validated', errors: [] },
+            browser: {
+              status: 'observed',
+              matchingTabs: 2,
+              sessionErrors: [
+                {
+                  url: path,
+                  runtimeErrors: expect.arrayContaining([
+                    expect.objectContaining({
+                      message: expect.stringContaining('Member action failed'),
+                    }),
+                  ]),
+                },
+              ],
+            },
+          })
+        })
+        const otherQuery = await callMcpTool(next.url, 'check_route', {
+          path: '/member?view=two',
+          requireBrowser: true,
+        })
+        expect(otherQuery).toMatchObject({
+          ok: false,
+          browser: {
+            status: 'not-observed',
+            matchingTabs: 0,
+            sessionErrors: [],
+          },
+        })
+      } finally {
+        await visitor.close()
+      }
+    } finally {
+      await member.close()
+    }
   })
 
   it('still reports the blocking route after a request that bypassed server caches', async () => {

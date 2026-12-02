@@ -76,6 +76,8 @@ export const getOrCreateMcpServer = (options: McpServerOptions) => {
   }
 
   registerCheckRouteTool(mcpServer, {
+    sendHmrMessage: options.sendHmrMessage,
+    getActiveConnectionCount: options.getActiveConnectionCount,
     getDevServerUrl: options.getDevServerUrl,
     cacheComponents: Boolean(options.nextConfig.cacheComponents),
     compileRoute: options.compileRoute,

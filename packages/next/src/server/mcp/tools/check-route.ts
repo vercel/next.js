@@ -10,6 +10,17 @@
  * session cookies and cache settings do not affect that request.
  */
 import { randomUUID } from 'node:crypto'
+import { djb2Hash } from '../../../shared/lib/hash'
+import type { OverlayState } from '../../../next-devtools/dev-overlay/shared'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  type HmrMessageSentToBrowser,
+} from '../../dev/hot-reloader-types'
+import {
+  createBrowserRequest,
+  DEFAULT_BROWSER_REQUEST_TIMEOUT_MS,
+} from './utils/browser-communication'
+import { formatErrors, type FormattedErrorsOutput } from './utils/format-errors'
 import { NEXT_HTML_REQUEST_ID_HEADER } from '../../../client/components/app-router-headers'
 import type { McpServer } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/mcp'
 import { mcpTelemetryTracker } from '../mcp-telemetry-tracker'
@@ -31,6 +42,8 @@ export function registerCheckRouteTool(
   server: McpServer,
   options: {
     getDevServerUrl: () => string | undefined
+    sendHmrMessage: (message: HmrMessageSentToBrowser) => void
+    getActiveConnectionCount: () => number
     cacheComponents: boolean
     compileRoute?: (opts: {
       path?: string
@@ -41,15 +54,21 @@ export function registerCheckRouteTool(
     'check_route',
     {
       description:
-        'Check one route of the running dev server without a browser. ' +
+        'Check one route of the running dev server. No browser is required. ' +
         'Compiles the route, requests it, and waits for the Cache Components validation of that request. ' +
-        'Returns { path, routeSpecifier, httpStatus, compilationIssues, validation, ok }. ' +
+        'The browser field reports current error overlays from responding tabs on this exact URL. ' +
         '`validation.errors` holds the blocking-route and instant errors that `next dev` would print for the route, ' +
         'each as { message, location, stack } where `location` is the `file:line:column` in the app source, ' +
         'such as uncached or request-time data read outside <Suspense>. ' +
         'Use this after editing a route to check development validation findings. ' +
-        'The request does not use browser cookies or interception. A redirect, timeout, or skipped validation is not a pass.',
+        'The fresh request does not use browser cookies. For a session-dependent issue, reproduce it in a tab, keep it on the affected URL and set requireBrowser: true. A clean overlay is an observation, not a replay of the interaction.',
       inputSchema: {
+        requireBrowser: z
+          .boolean()
+          .optional()
+          .describe(
+            'Require a matching tab and complete browser responses before reporting success.'
+          ),
         path: z
           .string()
           .describe(
@@ -57,7 +76,7 @@ export function registerCheckRouteTool(
           ),
       },
     },
-    async ({ path }) => {
+    async ({ path, requireBrowser }) => {
       mcpTelemetryTracker.recordToolCall('mcp/check_route')
 
       const devServerUrl = options.getDevServerUrl()
@@ -82,6 +101,18 @@ export function registerCheckRouteTool(
       }
       const url = target.pathname + target.search
 
+      const browserUrl = new URL(
+        process.env.__NEXT_DEV_BROWSER_ORIGIN || devServerUrl
+      )
+      // Copy URL components individually: never reparse a pathname as an authority.
+      browserUrl.pathname = target.pathname
+      browserUrl.search = target.search
+      const browserResult = observeBrowser(
+        browserUrl,
+        options.sendHmrMessage,
+        options.getActiveConnectionCount
+      )
+
       let routeSpecifier: string | undefined
       let compilationIssues: FormattedIssue[] = []
       if (options.compileRoute) {
@@ -91,10 +122,17 @@ export function registerCheckRouteTool(
           compilationIssues = compiled.issues
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-            return failure({ path, notFound: true })
+            return failure({
+              path,
+              notFound: true,
+              ok: false,
+              browser: await browserResult,
+            })
           }
           return failure({
             path,
+            ok: false,
+            browser: await browserResult,
             error: error instanceof Error ? error.message : String(error),
           })
         }
@@ -126,12 +164,14 @@ export function registerCheckRouteTool(
             path: url,
             routeSpecifier,
             compilationIssues,
+            browser: await browserResult,
             validation: describe(undefined),
             ok: false,
           })
         }
         return failure({
           path,
+          browser: await browserResult,
           error: error instanceof Error ? error.message : String(error),
         })
       }
@@ -161,7 +201,10 @@ export function registerCheckRouteTool(
         validation = describe(await settled.result)
       }
 
+      const browser = await browserResult
       const ok =
+        browser.sessionErrors.length === 0 &&
+        (!requireBrowser || browser.status === 'observed') &&
         response.ok &&
         compilationIssues.every(
           ({ severity }) =>
@@ -180,6 +223,7 @@ export function registerCheckRouteTool(
               httpStatus: response.status,
               compilationIssues,
               validation,
+              browser,
               ok,
             }),
           },
@@ -187,6 +231,51 @@ export function registerCheckRouteTool(
       }
     }
   )
+}
+
+// Read the overlay of each matching tab independently. Coalescing by URL would
+// let a clean signed-out tab overwrite a finding from a signed-in one.
+async function observeBrowser(
+  target: URL,
+  sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
+  getActiveConnectionCount: () => number
+): Promise<{
+  status: 'observed' | 'not-observed' | 'partial'
+  matchingTabs: number
+  sessionErrors: FormattedErrorsOutput['sessionErrors']
+}> {
+  const connectionCount = getActiveConnectionCount()
+  try {
+    const responses = await createBrowserRequest<OverlayState | null>(
+      {
+        type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
+        // Do not broadcast the caller’s query string to every connected tab.
+        targetUrlHash: djb2Hash(target.href),
+      },
+      sendHmrMessage,
+      connectionCount,
+      DEFAULT_BROWSER_REQUEST_TIMEOUT_MS
+    )
+    const matching = responses.filter(({ url }) => url === target.href)
+    const snapshots = matching.flatMap(({ data }) => (data ? [data] : []))
+    const results = await Promise.all(
+      snapshots.map((state) => formatErrors(new Map([[target.href, state]])))
+    )
+    const partial =
+      responses.length !== connectionCount ||
+      snapshots.length !== matching.length
+    return {
+      status: partial
+        ? 'partial'
+        : snapshots.length
+          ? 'observed'
+          : 'not-observed',
+      matchingTabs: snapshots.length,
+      sessionErrors: results.flatMap((result) => result.sessionErrors),
+    }
+  } catch {
+    return { status: 'partial', matchingTabs: 0, sessionErrors: [] }
+  }
 }
 
 function describe(result: DevValidationResult | undefined): Validation {

@@ -31,9 +31,9 @@
 
 /// <reference types="webpack/module.d.ts" />
 
+import { readMcpErrorState } from '../mcp-error-state'
 import {
   dispatcher,
-  getSerializedOverlayState,
   getSegmentTrieData,
 } from 'next/dist/compiled/next-devtools'
 import { register } from '../../../../next-devtools/userspace/pages/pages-dev-overlay-setup'
@@ -432,14 +432,7 @@ function processMessage(message: HmrMessageSentToBrowser) {
       // These action types are handled in src/client/page-bootstrap.ts
       break
     case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE: {
-      const errorState = getSerializedOverlayState()
-      const response = {
-        event: HMR_MESSAGE_SENT_TO_SERVER.MCP_ERROR_STATE_RESPONSE,
-        requestId: message.requestId,
-        errorState,
-        url: window.location.href,
-      }
-      sendMessage(JSON.stringify(response))
+      sendMessage(JSON.stringify(readMcpErrorState(message)))
       break
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_PAGE_METADATA: {
