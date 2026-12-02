@@ -606,25 +606,39 @@ describe('bundled docs as Markdown', () => {
 
   it('keeps image captions visible with or without a media host', () => {
     const caption = 'Next.js Bundle Analyzer import chain view'
+    const alt =
+      'The posts page imports ChevronLeftIcon.js through transitions.tsx.'
     const input = {
       relativePath: '01-app/package-bundling.mdx',
-      source: `<Image caption="${caption}" srcLight="/docs/light/bundle-analyzer.png" />`,
+      source: `<Image alt="${alt}" caption="${caption}" srcLight="/docs/light/bundle-analyzer.png" />`,
     }
     expect(run(input)).toBe(
-      `![](https://media.example.test/docs/light/bundle-analyzer.png)\n\n${caption}`
+      `![${alt}](https://media.example.test/docs/light/bundle-analyzer.png)\n\n${caption}`
     )
-    expect(run(input, '')).toBe(caption)
+    expect(run(input, '')).toBe(`_${alt}_\n\n${caption}`)
+  })
+
+  it('requires alt on docs images even when they have a source and caption', () => {
+    const page = { relativePath: '01-app/media.mdx' }
+    expect(() =>
+      toMarkdown(
+        '<Image src="/docs/analyzer.png" caption="Import chain" />',
+        page
+      )
+    ).toThrow(/<Image> requires a string alt attribute/)
   })
 
   it('rejects an image with no source or description and a video with no source', () => {
     const page = { relativePath: '01-app/media.mdx' }
-    expect(() => toMarkdown('<Image />', page)).toThrow(/<Image> without/)
+    expect(() => toMarkdown('<Image alt="" />', page)).toThrow(
+      /<Image> without/
+    )
     expect(() => toMarkdown('<Video caption="Walkthrough" />', page)).toThrow(
       /<Video> without a src/
     )
   })
 
-  it('links an uncaptioned video and retains source-only media without a store', () => {
+  it('links an uncaptioned video and retains its source without a store', () => {
     const relativePath = '01-app/media.mdx'
     const video = {
       source: '<Video src="/videos/analyzer.mp4" />',
@@ -634,9 +648,17 @@ describe('bundled docs as Markdown', () => {
       '[Video](https://media.example.test/videos/analyzer.mp4)'
     )
     expect(run(video, '')).toBe('/videos/analyzer.mp4')
-    expect(
-      run({ source: '<Image src="/docs/analyzer.png" />', relativePath }, '')
-    ).toBe('/docs/analyzer.png')
+  })
+
+  it('accepts an explicitly decorative image without a caption', () => {
+    const input = {
+      source: '<Image alt="" src="/docs/decoration.png" />',
+      relativePath: '01-app/media.mdx',
+    }
+    expect(run(input)).toBe(
+      '![](https://media.example.test/docs/decoration.png)'
+    )
+    expect(run(input, '')).toBe('')
   })
 
   it('keeps media descriptions and external URLs without a configured store', () => {

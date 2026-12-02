@@ -140,7 +140,12 @@ const plainText = (nodes) =>
 
 /** Keep the image description and the visible caption separate. */
 function image(node, inline) {
-  const alt = attribute(node, 'alt') ?? ''
+  const alt = attribute(node, 'alt')
+  if (alt === null) {
+    throw new Error(
+      '<Image> requires a string alt attribute (use alt="" for a decorative image)'
+    )
+  }
   const source = attribute(node, 'srcLight') || attribute(node, 'src')
   const caption = attribute(node, 'caption')
   if (!source && !alt && !caption) {
@@ -151,7 +156,6 @@ function image(node, inline) {
   const media = []
   if (src) media.push({ type: 'image', alt: plainText(children), url: src })
   else if (alt) media.push({ type: 'emphasis', children })
-  else if (!caption) media.push(text(source))
 
   if (!caption) return media
   const label = inline(caption)
