@@ -9863,6 +9863,7 @@ dependencies = [
  "swc_ecma_react_compiler",
  "swc_fork_react_compiler",
  "swc_sourcemap",
+ "tempfile",
  "thread_local",
  "tokio",
  "tracing",
