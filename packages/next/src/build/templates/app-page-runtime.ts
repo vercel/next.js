@@ -557,7 +557,7 @@ export function createAppPageEntrypoint({
       isRSCRequest &&
       !isStaticPrefetchRequest &&
       // In minimal mode, supplied postponed state takes precedence over
-      // `staticPrefetchDataRoute`. The build sets that value when it emits a
+      // `prerenderedRoute?.prefetchDataRoute`. The build sets that value when it emits a
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
