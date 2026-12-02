@@ -149,34 +149,31 @@ describe('switchyard-go', () => {
       })
     })
 
-    // Node parses the query and writes it out again before calling the
-    // worker, so the worker can see a different query string than the client
-    // sent.
+    // The original query spelling survives both Node forwarding and direct
+    // requests. Only the router's private parameter handoff is removed.
     it.each([
-      ['?key=one&key=two', '?key=one&key=two'],
-      ['?a', '?a='],
-      ['?a=%7e', '?a=~'],
-      ['?b=1&a=2&b=3', '?b=1&b=3&a=2'],
-      ['?b=1&2=x&1=y', '?1=y&2=x&b=1'],
-      ['?__proto__=1&k=2', '?k=2'],
-      ['?constructor=x', '?constructor=&constructor=x'],
-      ['?a==b', '?a=%3Db'],
-      ['?a+b', '?a%20b='],
-      ['?a=1;b=2', '?a=1%3Bb%3D2'],
-      ['?r=it%27s', "?r=it's"],
-      ['?&&a=1', '?a=1'],
-      // Already in the form Node writes: unchanged, so these can go direct.
-      ['?q=hello%20world&tags=a%2Cb', '?q=hello%20world&tags=a%2Cb'],
-      ["?q=caf%C3%A9&a=(b)!*'", "?q=caf%C3%A9&a=(b)!*'"],
-      ['?=x', '?=x'],
-      // Written differently by Node.
-      ['?tags=a,b', '?tags=a%2Cb'],
-      ['?a=%2A', '?a=*'],
-      ['?x=%FF', '?x=%EF%BF%BD'],
-      ['?', ''],
-    ])('rewrites the query %s as %s', async (sent, expected) => {
-      const got = await received(`/go/echo${sent}`)
-      expect(got.requestURI).toBe(`/go/echo${expected}`)
+      '?key=one&key=two',
+      '?a',
+      '?a=%7e',
+      '?b=1&a=2&b=3',
+      '?b=1&2=x&1=y',
+      '?__proto__=1&k=2',
+      '?constructor=x',
+      '?a==b',
+      '?a+b',
+      '?a=1;b=2',
+      '?r=it%27s',
+      '?&&a=1',
+      '?q=hello%20world&tags=a%2Cb',
+      "?q=caf%C3%A9&a=(b)!*'",
+      '?=x',
+      '?tags=a,b',
+      '?a=%2A',
+      '?x=%FF',
+      '?',
+    ])('preserves the original query %s', async (query) => {
+      const got = await received(`/go/echo${query}`)
+      expect(got.requestURI).toBe(`/go/echo${query}`)
     })
 
     it.each([

@@ -408,6 +408,46 @@ describe('native-route-go', () => {
       await next.start()
     }
   })
+  it('preserves admitted trailing slashes in Go request URLs', async () => {
+    const config = await next.readFile('next.config.ts')
+    try {
+      for (const option of [
+        'trailingSlash: true',
+        'skipTrailingSlashRedirect: true',
+      ]) {
+        await next.stop()
+        await next.patchFile(
+          'next.config.ts',
+          config.replace('experimental:', `${option},\n  experimental:`)
+        )
+        await next.start()
+        for (const [source, id] of [
+          ['/native/slash/', 'slash'],
+          ['/rewritten/slash/', 'slash'],
+        ]) {
+          expect(await data(`${source}?raw=a+b&raw=%2f`)).toMatchObject({
+            id,
+            path: source,
+            requestURI: `${source}?raw=a+b&raw=%2f`,
+          })
+        }
+        const response = await next.fetch('/adapter-static/?raw=a+b')
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({
+          path: '/adapter-static/',
+          requestURI: '/adapter-static/?raw=a+b',
+        })
+        const control = await next.fetch('/control/slash/')
+        expect(control.status).toBe(200)
+        expect(await control.json()).toMatchObject({ path: '/control/slash/' })
+      }
+    } finally {
+      await next.stop()
+      await next.patchFile('next.config.ts', config)
+      await next.start()
+    }
+  })
+
   it('preserves repeated request headers and cancels streaming responses', async () => {
     await new Promise<void>((resolve, reject) => {
       const req = request(

@@ -67,7 +67,14 @@ describe('native route worker events', () => {
     frontServer = http.createServer((req, res) => {
       const page = req.url!.slice(1)
       manager
-        .invoke(`/${page}`, `${page}.native.json`, req, res, req.url!)
+        .invoke(
+          `/${page}`,
+          `${page}.native.json`,
+          req,
+          res,
+          req.url!,
+          undefined
+        )
         .catch((error: Error) => {
           res.statusCode = 500
           res.end(error.message)
