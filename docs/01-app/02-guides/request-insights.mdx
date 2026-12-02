@@ -1,18 +1,19 @@
 ---
 title: Diagnosing slow development requests with Request Insights
 nav_title: Request Insights
-description: Inspect server traces and fetch waterfalls to find what delays App Router responses in development with Request Insights.
+description: Inspect request timelines and server fetches to find what delays App Router responses in development with Request Insights.
 version: experimental
 related:
   links:
     - app/api-reference/cli/next
+    - app/guides/open-telemetry
     - app/guides/devtools
     - app/guides/debugging
 ---
 
-Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a server trace and fetch waterfall for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
+Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
 
-You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents).
+You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Request Insights is enabled by default in `next dev`. To turn it off, set `experimental.requestInsights` to `false` in `next.config.js` and restart `next dev`.
 
 ## Example
 
@@ -22,13 +23,11 @@ As an example, we'll use the Request Insights panel in Next.js DevTools to diagn
 
 Suppose `http://localhost:3000/reports` takes `3.65s` to respond in `next dev`. From the browser alone, you can't tell whether that delay is on-demand route compilation or slow server work in the route itself.
 
-Request Insights is enabled by default in `next dev`. To turn it off, set `experimental.requestInsights` to `false` in `next.config.js` and restart `next dev`.
-
 Click the Next.js DevTools button in the corner of the browser and select **Request Insights**. The **Requests** list shows completed requests from newest to oldest with their route, type (`Page load`, `RSC`, `API`), duration, and status. Because loading a page can trigger multiple requests, use these columns to find and select the `3.65s` `/reports` `Page load` row.
 
-### Step 2: Read the trace and fetch waterfall
+### Step 2: Inspect the request timeline
 
-Selecting the `3.65s` `/reports` request opens its overview, **Trace** waterfall, **React Server Components** timings, and **Fetches** table:
+Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline, **React Server Components** timings, and **Fetches** table:
 
 <Image
   alt="Request Insights highlighting a 3.53-second metadata fetch"
@@ -47,6 +46,44 @@ The trace places each server operation on the request timeline, nested under the
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
 
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to reveal internal framework handoffs such as `route to render` between routing and rendering.
+
+### Step 3: Include database queries and other OpenTelemetry spans
+
+By default, Request Insights records Next.js spans and `fetch` calls. If a request is slow because of work that doesn't use `fetch`, such as a database query, Redis lookup, or custom application logic, that wait appears as an unattributed gap on the parent span.
+
+If your app or database client emits [OpenTelemetry](/docs/app/guides/open-telemetry) spans, register `createRequestInsightsSpanProcessor()` from `next/experimental/request-insights` in `instrumentation.ts` to feed those spans directly into Request Insights during `next dev`:
+
+```ts filename="instrumentation.ts" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+```js filename="instrumentation.js" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+Spans from OpenTelemetry database instrumentations or `@opentelemetry/api` then appear on the Request Insights timeline nested under the Next.js span that started them, without needing an external OpenTelemetry collector. Click an OpenTelemetry span in the trace to inspect its attributes (such as `db.query.summary` or `db.operation.name`), or use the **Filter** menu to filter requests by **OpenTelemetry** activity. Outside `next dev`, `createRequestInsightsSpanProcessor()` is a no-op.
 
 ## CLI for scripts and coding agents
 
@@ -120,7 +157,7 @@ Add `--json` to `list` for machine-readable summaries, or to `get` for the compl
 
 ## Next steps
 
-You now know how to find a retained request in Request Insights, read its trace and fetch waterfall to locate what delayed the response, and query request timelines from the CLI.
+You now know how to find a retained request in Request Insights, read its trace and fetches to locate what delayed the response, and query request timelines from the CLI.
 
 Next, learn how to:
 
