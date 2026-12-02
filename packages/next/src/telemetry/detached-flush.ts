@@ -37,7 +37,7 @@ setTimeout(() => process.exit(0), 10 * 60 * 1000).unref()
     throw err
   }
 
-  const telemetry = new Telemetry({ projectDir, distDir })
+  const telemetry = new Telemetry({ projectDir, distDir, skipNotify: true })
   await telemetry.record(events)
   await telemetry.flush()
 
