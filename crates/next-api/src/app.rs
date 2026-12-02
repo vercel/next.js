@@ -1,4 +1,7 @@
-use anyhow::{Context, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use next_core::{
     app_structure::{
@@ -8,9 +11,9 @@ use next_core::{
     },
     get_edge_resolve_options_context, get_next_package,
     next_app::{
-        AppEntry, AppPage, get_app_client_references_chunks, get_app_client_shared_chunk_group,
-        get_app_page_entry, get_app_route_entry, get_client_references_chunks_for_hmr,
-        metadata::route::get_app_metadata_route_entry,
+        AppEntry, AppPage, AppPath, get_app_client_references_chunks,
+        get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
+        get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
@@ -32,49 +35,60 @@ use next_core::{
     },
     next_server_component::NextServerComponentTransition,
     next_server_utility::{NEXT_SERVER_UTILITY_MERGE_TAG, NextServerUtilityTransition},
-    parse_segment_config_from_source,
-    segment_config::{NextSegmentConfig, ParseSegmentMode},
+    pages_structure::PagesDirectoryStructure,
     util::{NextRuntime, app_function_name, module_styles_rule_condition, styles_rule_condition},
 };
+use rustc_hash::FxHashMap;
 use smallvec::smallvec;
 use tracing::{Instrument, field::Empty};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, FxIndexMap, NonLocalValue, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
-    fxindexset,
+    Completion, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
+    ValueToString, Vc, fxindexset,
 };
-use turbo_tasks_fs::{File, FileContent, FileSystemPath};
+use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
+use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{
     ModuleAssetContext,
     module_options::{ModuleOptionsContext, RuleCondition, transition_rule::TransitionRule},
     transition::{FullContextTransition, Transition, TransitionOptions},
 };
 use turbopack_core::{
-    asset::AssetContent,
+    asset::{AssetContent, no_hash_salt},
     chunk::{
         ChunkGroupResult, ChunkingContext, ChunkingContextExt, EvaluatableAsset, EvaluatableAssets,
         HmrChunkListSource, availability_info::AvailabilityInfo,
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
+    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
         binding_usage_info::compute_binding_usage_info,
-        chunk_group_info::{ChunkGroup, ChunkGroupEntry, EntryHeuristics},
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference::all_assets_from_entries,
     reference_type::{CommonJsReferenceSubType, CssReferenceSubType, ReferenceTypeCondition},
-    resolve::{ResolveErrorMode, origin::PlainResolveOrigin, parse::Request, pattern::Pattern},
+    resolve::{
+        FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
+        pattern::Pattern,
+    },
     virtual_output::VirtualOutputAsset,
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
+use turbopack_go::{
+    GoBuildOutcome, GoBuildSession, GoDeclarations, GoSessionPool, GoSourceSelection, GoSourceSet,
+    GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
+    go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
+};
 use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::ResolveOptionsContext};
 
 use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
+    go_config::go_entry_config,
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -86,7 +100,8 @@ use crate::{
     project::{BaseAndFullModuleGraph, Project},
     route::{
         AnalyzeChunkGroup, AnalyzeChunkGroups, AnalyzeClientEntries, AnalyzeClientReference,
-        AppPageRoute, Endpoint, EndpointOutput, EndpointOutputPaths, ModuleGraphs, Route, Routes,
+        AppPageRoute, Endpoint, EndpointOutput, EndpointOutputPaths, FirstLoadChunks, ModuleGraphs,
+        Route, Routes,
     },
     server_actions::{build_server_actions_loader, create_server_actions_manifest},
     service_worker::service_worker_output_assets,
@@ -102,12 +117,7 @@ pub struct AppProject {
 #[turbo_tasks::value(transparent)]
 pub struct OptionAppProject(Option<ResolvedVc<AppProject>>);
 
-impl AppProject {}
-impl AppProject {
-    pub fn client_transition_name() -> RcStr {
-        rcstr!("next-ecmascript-client-reference")
-    }
-}
+pub static CLIENT_TRANSITION_NAME: RcStr = rcstr!("next-ecmascript-client-reference");
 
 #[turbo_tasks::value_impl]
 impl AppProject {
@@ -142,7 +152,7 @@ impl AppProject {
             client_transition: Some(ResolvedVc::upcast(
                 self.client_transition().to_resolved().await?,
             )),
-            ecmascript_client_reference_transition_name: Some(Self::client_transition_name()),
+            ecmascript_client_reference_transition_name: Some(CLIENT_TRANSITION_NAME.clone()),
         }
         .cell())
     }
@@ -152,7 +162,7 @@ impl AppProject {
         let this = self.await?;
         Ok(ServerContextType::AppRoute {
             app_dir: this.app_dir.clone(),
-            ecmascript_client_reference_transition_name: Some(Self::client_transition_name()),
+            ecmascript_client_reference_transition_name: Some(CLIENT_TRANSITION_NAME.clone()),
         }
         .cell())
     }
@@ -185,14 +195,16 @@ impl AppProject {
 
     #[turbo_tasks::function]
     async fn client_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
         Ok(get_client_module_options_context(
-            self.project().project_path().owned().await?,
-            self.project().execution_context(),
-            self.project().client_compile_time_info().environment(),
+            project.project_path().owned().await?,
+            project.execution_context(),
+            project.client_compile_time_info().environment(),
             self.client_ty().owned().await?,
-            self.project().next_mode(),
-            self.project().next_config(),
-            self.project().encryption_key(),
+            project.next_mode(),
+            project.next_config(),
+            project.encryption_key(),
+            project.client_source_map_generation_options(),
         ))
     }
 
@@ -215,67 +227,75 @@ impl AppProject {
 
     #[turbo_tasks::function]
     async fn rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
         Ok(get_server_module_options_context(
-            self.project().project_path().owned().await?,
-            self.project().execution_context(),
+            project.project_path().owned().await?,
+            project.execution_context(),
             self.rsc_ty().owned().await?,
-            self.project().next_mode(),
-            self.project().next_config(),
+            project.next_mode(),
+            project.next_config(),
             NextRuntime::NodeJs,
-            self.project().encryption_key(),
-            self.project().server_compile_time_info().environment(),
-            self.project().client_compile_time_info().environment(),
-            *self.project().should_write_nft_manifests().await?,
+            project.encryption_key(),
+            project.server_compile_time_info().environment(),
+            project.client_compile_time_info().environment(),
+            *project.should_trace().await?,
+            project.server_source_map_generation_options(),
         ))
     }
 
     #[turbo_tasks::function]
     async fn edge_rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
         Ok(get_server_module_options_context(
-            self.project().project_path().owned().await?,
-            self.project().execution_context(),
+            project.project_path().owned().await?,
+            project.execution_context(),
             self.rsc_ty().owned().await?,
-            self.project().next_mode(),
-            self.project().next_config(),
+            project.next_mode(),
+            project.next_config(),
             NextRuntime::Edge,
-            self.project().encryption_key(),
-            self.project().edge_compile_time_info().environment(),
-            self.project().client_compile_time_info().environment(),
+            project.encryption_key(),
+            project.edge_compile_time_info().environment(),
+            project.client_compile_time_info().environment(),
             // There is no NFT on edge
             false,
+            project.server_source_map_generation_options(),
         ))
     }
 
     #[turbo_tasks::function]
     async fn route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
         Ok(get_server_module_options_context(
-            self.project().project_path().owned().await?,
-            self.project().execution_context(),
+            project.project_path().owned().await?,
+            project.execution_context(),
             self.route_ty().owned().await?,
-            self.project().next_mode(),
-            self.project().next_config(),
+            project.next_mode(),
+            project.next_config(),
             NextRuntime::NodeJs,
-            self.project().encryption_key(),
-            self.project().server_compile_time_info().environment(),
-            self.project().client_compile_time_info().environment(),
-            *self.project().should_write_nft_manifests().await?,
+            project.encryption_key(),
+            project.server_compile_time_info().environment(),
+            project.client_compile_time_info().environment(),
+            *project.should_trace().await?,
+            project.server_source_map_generation_options(),
         ))
     }
 
     #[turbo_tasks::function]
     async fn edge_route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
         Ok(get_server_module_options_context(
-            self.project().project_path().owned().await?,
-            self.project().execution_context(),
+            project.project_path().owned().await?,
+            project.execution_context(),
             self.route_ty().owned().await?,
-            self.project().next_mode(),
-            self.project().next_config(),
+            project.next_mode(),
+            project.next_config(),
             NextRuntime::Edge,
-            self.project().encryption_key(),
-            self.project().edge_compile_time_info().environment(),
-            self.project().client_compile_time_info().environment(),
+            project.encryption_key(),
+            project.edge_compile_time_info().environment(),
+            project.client_compile_time_info().environment(),
             // There is no NFT on edge
             false,
+            project.server_source_map_generation_options(),
         ))
     }
 
@@ -362,7 +382,7 @@ impl AppProject {
         Ok(TransitionOptions {
             named_transitions: [
                 (
-                    AppProject::client_transition_name(),
+                    CLIENT_TRANSITION_NAME.clone(),
                     ecmascript_client_reference_transition.to_resolved().await?,
                 ),
                 (
@@ -464,7 +484,7 @@ impl AppProject {
     pub(crate) async fn route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
             (
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 self.ecmascript_client_reference_transition()
                     .to_resolved()
                     .await?,
@@ -515,7 +535,7 @@ impl AppProject {
     async fn edge_route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
             (
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 self.edge_ecmascript_client_reference_transition()
                     .to_resolved()
                     .await?,
@@ -603,7 +623,8 @@ impl AppProject {
             self.project().encryption_key(),
             self.project().server_compile_time_info().environment(),
             self.project().client_compile_time_info().environment(),
-            *self.project().should_write_nft_manifests().await?,
+            *self.project().should_trace().await?,
+            self.project().server_source_map_generation_options(),
         ))
     }
 
@@ -621,6 +642,7 @@ impl AppProject {
             self.project().client_compile_time_info().environment(),
             // There is no NFT on edge
             false,
+            self.project().server_source_map_generation_options(),
         ))
     }
 
@@ -847,6 +869,13 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
+    pub async fn has_go_routes(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(self.app_entrypoints().await?.values().any(
+            |entry| matches!(entry, AppEntrypoint::AppGoRoute { .. }),
+        )))
+    }
+
+    #[turbo_tasks::function]
     pub async fn route_keys(self: Vc<Self>) -> Result<Vc<Vec<RcStr>>> {
         let app_entrypoints = self.app_entrypoints();
         Ok(Vc::cell(
@@ -892,8 +921,14 @@ impl AppProject {
         if *self.project.per_page_module_graph().await? {
             let next_mode = self.project.next_mode();
             let next_mode_ref = next_mode.await?;
-            let should_trace = *self.project.should_write_nft_manifests().await?;
+            let should_trace = *self.project.should_trace().await?;
             let should_read_binding_usage = next_mode_ref.is_production();
+            let remove_unused_imports = *self
+                .project
+                .next_config()
+                .turbopack_remove_unused_imports(next_mode)
+                .await?;
+            let graph_options = self.project.module_graph_options().await?;
 
             // Implements layout segment optimization to compute a graph "chain" for each layout
             // segment
@@ -939,8 +974,7 @@ impl AppProject {
                             ),
                         ]),
                         visited_modules,
-                        should_trace,
-                        should_read_binding_usage,
+                        graph_options,
                     );
                     graphs.push(graph);
                     visited_modules = VisitedModules::concatenate(visited_modules, graph);
@@ -958,8 +992,7 @@ impl AppProject {
                                 ResolvedVc::upcast(*module),
                             )]),
                             visited_modules,
-                            should_trace,
-                            should_read_binding_usage,
+                            graph_options,
                         );
                         graphs.push(graph);
                         let is_layout = module.server_path().await?.file_stem() == Some("layout");
@@ -981,8 +1014,7 @@ impl AppProject {
                 let graph = SingleModuleGraph::new_with_entries_visited_intern(
                     GraphEntries::from_chunk_groups(vec![rsc_entry_chunk_group]),
                     visited_modules,
-                    should_trace,
-                    should_read_binding_usage,
+                    graph_options,
                 );
                 graphs.push(graph);
                 visited_modules = VisitedModules::concatenate(visited_modules, graph);
@@ -992,8 +1024,7 @@ impl AppProject {
                 let additional_module_graph = SingleModuleGraph::new_with_entries_visited_intern(
                     additional_entries.owned().await?,
                     visited_modules,
-                    should_trace,
-                    should_read_binding_usage,
+                    graph_options,
                 );
                 graphs.push(additional_module_graph);
 
@@ -1005,18 +1036,15 @@ impl AppProject {
                     span.record("modules", module_count);
                 }
 
-                let remove_unused_imports = *self
-                    .project
-                    .next_config()
-                    .turbopack_remove_unused_imports(next_mode)
-                    .await?;
-
                 let (full, binding_usage_info) = if remove_unused_imports {
                     let full_with_unused_references =
                         ModuleGraph::from_graphs(graphs.clone(), None);
+                    // This is a per-route graph: a module that is unused here might still be code
+                    // generated via another graph, so dropping its data would only cause re-parses.
                     let binding_usage_info = compute_binding_usage_info(
                         full_with_unused_references,
                         should_read_binding_usage,
+                        /* drop_unused_module_data */ false,
                     );
                     (
                         ModuleGraph::from_graphs(graphs, Some(binding_usage_info)),
@@ -1042,11 +1070,11 @@ impl AppProject {
 }
 
 #[turbo_tasks::function]
-pub fn app_entry_point_to_route(
+pub async fn app_entry_point_to_route(
     app_project: ResolvedVc<AppProject>,
     entrypoint: AppEntrypoint,
-) -> Vc<Route> {
-    match entrypoint {
+) -> Result<Vc<Route>> {
+    Ok(match entrypoint {
         AppEntrypoint::AppPage {
             pages, loader_tree, ..
         } => Route::AppPage(
@@ -1079,16 +1107,32 @@ pub fn app_entry_point_to_route(
                 })
                 .collect(),
         ),
-        AppEntrypoint::AppRoute {
-            page,
-            path,
-            root_layouts,
-            ..
-        } => Route::AppRoute {
+        AppEntrypoint::AppGoRoute { page, path, .. } => {
+            if !*app_project.project().next_config().go_routes().await? {
+                GoRouteIssue {
+                    path: path.clone(),
+                    message: rcstr!("route.go requires experimental.goRoutes: true"),
+                }
+                .resolved_cell()
+                .emit();
+            }
+            Route::AppGoRoute {
+                original_name: page.to_string().into(),
+                endpoint: ResolvedVc::upcast(
+                    GoEndpoint {
+                        project: app_project.project().to_resolved().await?,
+                        path,
+                        kind: GoEndpointKind::Route { page },
+                    }
+                    .resolved_cell(),
+                ),
+            }
+        }
+        AppEntrypoint::AppRoute { page, path, .. } => Route::AppRoute {
             original_name: page.to_string().into(),
             endpoint: ResolvedVc::upcast(
                 AppEndpoint {
-                    ty: AppEndpointType::Route { path, root_layouts },
+                    ty: AppEndpointType::Route { path },
                     app_project,
                     page,
                 }
@@ -1112,7 +1156,1755 @@ pub fn app_entry_point_to_route(
             }
         }
     }
-    .cell()
+    .cell())
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, NonLocalValue, Encode, Decode)]
+enum GoEndpointKind {
+    Route { page: AppPage },
+    Proxy,
+}
+
+#[turbo_tasks::value(shared)]
+struct GoEndpoint {
+    project: ResolvedVc<Project>,
+    path: FileSystemPath,
+    kind: GoEndpointKind,
+}
+
+pub(crate) fn go_proxy_endpoint(
+    project: ResolvedVc<Project>,
+    path: FileSystemPath,
+) -> Vc<Box<dyn Endpoint>> {
+    Vc::upcast(
+        GoEndpoint {
+            project,
+            path,
+            kind: GoEndpointKind::Proxy,
+        }
+        .cell(),
+    )
+}
+
+/// Renders the Go proxy handler with the configuration that proxy.ts URL
+/// normalization depends on.
+fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> Result<String> {
+    let source = include_str!("templates/go_proxy_handler.go");
+    let placeholder = "const nextGoSkipProxyURLNormalize = false";
+    ensure!(
+        source.contains(placeholder),
+        "Go proxy template is missing the skipProxyUrlNormalize placeholder"
+    );
+    let source = source.replacen(
+        placeholder,
+        &format!("const nextGoSkipProxyURLNormalize = {skip_proxy_url_normalize}"),
+        1,
+    );
+    let placeholder = "const nextGoProxyBasePath = \"\"";
+    ensure!(
+        source.contains(placeholder),
+        "Go proxy template is missing the basePath placeholder"
+    );
+    Ok(source.replacen(
+        placeholder,
+        &format!(
+            "const nextGoProxyBasePath = {}",
+            serde_json::to_string(base_path)?
+        ),
+        1,
+    ))
+}
+
+/// Adapter routing may skip the proxy entirely. Every native entrypoint must therefore validate
+/// the header fields its proxy conditions depend on, before Go can interpret a different value.
+/// Keep this separate from code generation so a proxy body edit does not rebuild every route.
+#[turbo_tasks::function]
+async fn go_proxy_condition_keys(
+    project: Vc<Project>,
+    session: Vc<GoBuildSession>,
+    cookies: bool,
+) -> Result<Vc<RcStr>> {
+    let middleware = project.find_middleware().await?;
+    let mut names = BTreeSet::new();
+    if let FindContextFileResult::Found(path, _) = &*middleware
+        && path.file_name() == "proxy.go"
+    {
+        let sources = go_source_set(
+            project.project_root_path().owned().await?,
+            path.parent(),
+            GoSourceSelection::Directory,
+            session,
+        );
+        let source_set = sources.await?;
+        let name = source_set
+            .root
+            .get_path_to(path)
+            .context("Go proxy outside module")?;
+        let entry = go_declarations(sources, vec![RcStr::from(name)], session).await?;
+        let config =
+            go_entry_config(&entry.functions, &entry.values, true).map_err(anyhow::Error::msg)?;
+        for matcher in config["matcher"].as_array().into_iter().flatten() {
+            for kind in ["has", "missing"] {
+                for condition in matcher[kind].as_array().into_iter().flatten() {
+                    match (condition["type"].as_str(), cookies) {
+                        (Some("header"), false) => {
+                            if let Some(key) = condition["key"].as_str() {
+                                names.insert(key.to_ascii_lowercase());
+                            }
+                        }
+                        (Some("cookie"), false) => {
+                            names.insert("cookie".to_owned());
+                        }
+                        (Some("cookie"), true) => {
+                            if let Some(key) = condition["key"].as_str() {
+                                names.insert(key.to_owned());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(Vc::cell(
+        names
+            .iter()
+            .map(|name| serde_json::to_string(name).map(|name| format!("{name},")))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(" ")
+            .into(),
+    ))
+}
+
+/// proxy.go only supports App Router applications. Pages Router routing (data
+/// requests and locales) would need its own URL normalization in Go to match
+/// proxy.ts.
+async fn go_proxy_unsupported_reason(project: Vc<Project>) -> Result<Option<RcStr>> {
+    let pages = project.pages_project().pages_structure().await?;
+    let mut has_pages_routes = false;
+    for directory in pages.pages.iter().chain(pages.api.iter()) {
+        if pages_directory_has_routes(**directory).await? {
+            has_pages_routes = true;
+            break;
+        }
+    }
+    if has_pages_routes {
+        return Ok(Some(rcstr!(
+            "proxy.go is only supported in App Router applications. Move the routes in the pages \
+             directory to the app directory, or use proxy.ts."
+        )));
+    }
+    if project.next_config().i18n().await?.is_some() {
+        return Ok(Some(rcstr!(
+            "proxy.go does not support the i18n configuration, which only applies to the Pages \
+             Router. Remove i18n from your Next.js config, or use proxy.ts."
+        )));
+    }
+    Ok(None)
+}
+
+/// Whether a pages directory contains a route. `_app`, `_document` and `_error`
+/// are not routes.
+async fn pages_directory_has_routes(directory: Vc<PagesDirectoryStructure>) -> Result<bool> {
+    let directory = directory.await?;
+    if !directory.items.is_empty() {
+        return Ok(true);
+    }
+    for child in &directory.children {
+        if Box::pin(pages_directory_has_routes(**child)).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn is_adapter_build(project: ResolvedVc<Project>) -> Result<bool> {
+    Ok(project.next_mode().await?.is_production()
+        && *project.next_config().is_using_adapter().await?)
+}
+
+// The owner probes lazily and retains restored cancellation handles. Framework inputs
+// are translated here; compiler lifecycle and target invariants belong to turbopack-go.
+#[turbo_tasks::function(session_dependent)]
+async fn managed_session(
+    scope: RcStr,
+    owner: ResolvedVc<GoSessionPool>,
+    options: GoToolchainOptions,
+    watch: bool,
+) -> Result<Vc<GoBuildSession>> {
+    Ok(*owner.await?.session(scope, options, None, watch).await?)
+}
+
+/// Module path for route directories that have no go.mod.
+const GO_STANDALONE_MODULE: &str = "next-go-route";
+
+/// Language version for the generated go.mod of route directories without one, taken from the
+/// toolchain's `GOVERSION` (such as `go1.26.1`, `go1.26rc1`, or `devel go1.27-abcdef ...` for a
+/// development toolchain), so they can use every language feature the installed toolchain
+/// supports. Falls back to the minimum supported version.
+fn go_language_version(toolchain_version: &str) -> String {
+    toolchain_version
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("go1."))
+        .map(|rest| {
+            rest.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+        })
+        .filter(|minor| !minor.is_empty())
+        .map_or_else(|| "1.24".to_owned(), |minor| format!("1.{minor}"))
+}
+
+/// Virtual, module-relative directories for a route or proxy package and its generated `main`
+/// package.
+struct GoPackageAlias {
+    package: String,
+    entrypoint: String,
+}
+
+/// Whether Go accepts `element` in an import path, following
+/// `golang.org/x/mod/module.CheckImportPath`.
+fn is_go_import_path_element(element: &str) -> bool {
+    let short = element.split('.').next().unwrap_or_default();
+    let reserved = short.to_ascii_uppercase();
+    !element.is_empty()
+        && !element.ends_with('.')
+        && element
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~' | '+'))
+        && !matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !(reserved.len() == 4
+            && (reserved.starts_with("COM") || reserved.starts_with("LPT"))
+            && reserved.ends_with(|ch: char| matches!(ch, '1'..='9')))
+        && !short.rsplit_once('~').is_some_and(|(_, suffix)| {
+            !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit())
+        })
+}
+
+/// Choose virtual package directories with valid import paths for a source directory.
+///
+/// The package lives in the deepest ancestor-or-self of the source directory whose path is a
+/// valid, importable import path. Go only lets a package import `x/internal/...` when the
+/// importer's path starts with `x`, and any such `x` the source directory could reach is a
+/// valid prefix of it, so this keeps `internal` imports working. The prefix stops before a
+/// `vendor` element: in module mode Go refuses to import any path containing one, and nothing
+/// below it is importable, so this does not change `internal` visibility. The entrypoint is
+/// placed beside the package so it can import it even when that prefix contains an `internal`
+/// element. The final name is readable in stack traces and unique per source directory.
+fn go_package_alias(source_directory: &str, is_proxy: bool) -> GoPackageAlias {
+    let elements: Vec<_> = source_directory
+        .split('/')
+        .filter(|element| !element.is_empty())
+        .collect();
+    let valid = elements
+        .iter()
+        .take_while(|element| **element != "vendor" && is_go_import_path_element(element))
+        .count();
+    let parent = elements[..valid].join("/");
+    let mut name = String::new();
+    for ch in elements[valid..].join("/").chars() {
+        if ch.is_ascii_alphanumeric() {
+            name.push(ch);
+        } else if !name.is_empty() && !name.ends_with('_') {
+            name.push('_');
+        }
+    }
+    let name = name.trim_end_matches('_');
+    let kind = if is_proxy { "proxy" } else { "route" };
+    let hash = turbo_tasks_hash::hash_xxh3_hash64(source_directory) as u32;
+    let package = if name.is_empty() {
+        format!("_next_go_{kind}_{hash:08x}")
+    } else {
+        format!("_next_go_{kind}_{name}_{hash:08x}")
+    };
+    let entrypoint = format!("_next_go_main_{hash:08x}");
+    let join = |name: String| {
+        if parent.is_empty() {
+            name
+        } else {
+            format!("{parent}/{name}")
+        }
+    };
+    GoPackageAlias {
+        package: join(package),
+        entrypoint: join(entrypoint),
+    }
+}
+
+#[cfg(test)]
+mod go_package_alias_tests {
+    use super::*;
+
+    #[test]
+    fn aliases_keep_the_longest_valid_import_path_prefix() {
+        let hash = |path: &str| turbo_tasks_hash::hash_xxh3_hash64(path) as u32;
+        let alias = go_package_alias("app/(group)/native/[id]", false);
+        let h = hash("app/(group)/native/[id]");
+        assert_eq!(
+            alias.package,
+            format!("app/_next_go_route_group_native_id_{h:08x}")
+        );
+        assert_eq!(alias.entrypoint, format!("app/_next_go_main_{h:08x}"));
+        let alias = go_package_alias("app/api/hello", false);
+        let h = hash("app/api/hello");
+        assert_eq!(
+            alias.package,
+            format!("app/api/hello/_next_go_route_{h:08x}")
+        );
+        let alias = go_package_alias("", true);
+        let h = hash("");
+        assert_eq!(alias.package, format!("_next_go_proxy_{h:08x}"));
+        assert_eq!(alias.entrypoint, format!("_next_go_main_{h:08x}"));
+        let alias = go_package_alias("app/café a 100%/x", false);
+        assert!(alias.package.starts_with("app/_next_go_route_caf_a_100_x_"));
+        for element in [
+            "@slot", "[id]", "(group)", ".", "..", "a.", "CON", "com1.txt", "a~1", "a~12.txt", "",
+        ] {
+            assert!(!is_go_import_path_element(element), "{element}");
+        }
+        for element in [
+            "api",
+            "rss.xml",
+            "v1-beta",
+            "_private",
+            "console",
+            "c++",
+            "a~b",
+            ".hidden",
+            ".well-known",
+            "a~",
+            "com0",
+            "lpt0",
+        ] {
+            assert!(is_go_import_path_element(element), "{element}");
+            let directory = format!("app/{element}/[id]");
+            let alias = go_package_alias(&directory, false);
+            let h = hash(&directory);
+            assert_eq!(
+                alias.package,
+                format!("app/{element}/_next_go_route_id_{h:08x}")
+            );
+            assert_eq!(
+                alias.entrypoint,
+                format!("app/{element}/_next_go_main_{h:08x}")
+            );
+        }
+    }
+
+    #[test]
+    fn aliases_stop_before_vendor_elements() {
+        let hash = |path: &str| turbo_tasks_hash::hash_xxh3_hash64(path) as u32;
+        let h = hash("app/vendor/[id]");
+        let alias = go_package_alias("app/vendor/[id]", false);
+        assert_eq!(
+            alias.package,
+            format!("app/_next_go_route_vendor_id_{h:08x}")
+        );
+        assert_eq!(alias.entrypoint, format!("app/_next_go_main_{h:08x}"));
+        let h = hash("app/vendor/list");
+        let alias = go_package_alias("app/vendor/list", false);
+        assert_eq!(
+            alias.package,
+            format!("app/_next_go_route_vendor_list_{h:08x}")
+        );
+        let h = hash("vendor");
+        assert_eq!(
+            go_package_alias("vendor", true).package,
+            format!("_next_go_proxy_vendor_{h:08x}")
+        );
+        // Only the exact element is special to Go.
+        let h = hash("app/vendors/list");
+        assert_eq!(
+            go_package_alias("app/vendors/list", false).package,
+            format!("app/vendors/list/_next_go_route_{h:08x}")
+        );
+    }
+
+    #[test]
+    fn standalone_module_uses_the_toolchain_language_version() {
+        assert_eq!(go_language_version("go1.26.11"), "1.26");
+        assert_eq!(go_language_version("go1.25rc2"), "1.25");
+        assert_eq!(go_language_version("go1.24"), "1.24");
+        assert_eq!(go_language_version("devel go1.27-abcdef"), "1.27");
+        assert_eq!(
+            go_language_version("devel go1.27-abcdef Tue Nov 3 12:00:00 2026 +0000"),
+            "1.27"
+        );
+        assert_eq!(go_language_version("devel +abcdef"), "1.24");
+    }
+}
+
+#[turbo_tasks::value]
+struct GoRouteIssue {
+    path: FileSystemPath,
+    message: RcStr,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for GoRouteIssue {
+    fn stage(&self) -> IssueStage {
+        IssueStage::CodeGen
+    }
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!("Unable to compile {}", self.path.file_name()).into(),
+        ))
+    }
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(self.message.clone())))
+    }
+}
+
+/// A production route validation error, or its warning in development.
+#[turbo_tasks::value]
+struct GoRouteValidationIssue {
+    path: FileSystemPath,
+    severity: IssueSeverity,
+    title: RcStr,
+    message: StyledString,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for GoRouteValidationIssue {
+    fn stage(&self) -> IssueStage {
+        IssueStage::CodeGen
+    }
+    fn severity(&self) -> IssueSeverity {
+        self.severity
+    }
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(self.title.clone()))
+    }
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(self.message.clone()))
+    }
+}
+
+/// The route ID that an adapter executable selects for an `x-matched-path` value, as
+/// `nextGoMatchedPathID` in `templates/go_routes_select.go` computes it. It mirrors steps the
+/// Next.js server applies to the header (`denormalizePagePath`): backslashes become slashes,
+/// `/index` becomes `/`, and a static `/index/...` loses its `/index` prefix.
+fn go_matched_path_id(value: &str) -> String {
+    let value = value.replace('\\', "/");
+    if value == "/index" {
+        return "/".to_owned();
+    }
+    let dynamic = value
+        .split('/')
+        .skip(1)
+        .any(|segment| segment.len() >= 3 && segment.starts_with('[') && segment.ends_with(']'));
+    match value.strip_prefix("/index") {
+        Some(rest) if rest.starts_with('/') && !dynamic => rest.to_owned(),
+        _ => value,
+    }
+}
+
+/// Why no `x-matched-path` value can carry a Go route ID, if so. Every production executable
+/// receives the selected route's ID in that header, but HTTP drops control characters and trims a
+/// trailing space or tab from header values, so `/docs ` would arrive as `/docs`.
+fn go_route_id_header_issue(id: &str) -> Option<StyledString> {
+    (id.chars().any(|c| c.is_ascii_control()) || id.ends_with(' ')).then(|| {
+        StyledString::Stack(vec![
+            StyledString::Line(vec![
+                StyledString::Text(rcstr!("The Go route ")),
+                StyledString::Code(format!("{id:?}").into()),
+                StyledString::Text(rcstr!(
+                    " cannot be selected in production: an HTTP header cannot carry a control \
+                     character or trailing space."
+                )),
+            ]),
+            StyledString::Text(rcstr!("Rename the folder.")),
+        ])
+    })
+}
+
+/// Decodes `%XX` escapes once, as `nextGoMatchedPathID` in `templates/go_routes_select.go` does for
+/// an `x-matched-path` value that contains `%`. Returns `None` where Go selects no decoded form: an
+/// invalid escape, an escaped `/` or `\`, or a result that is not UTF-8.
+fn go_matched_path_unescape(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = bytes.get(index + 1..index + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let byte = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+            if byte == b'/' || byte == b'\\' {
+                return None;
+            }
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Why an adapter executable cannot select a Go route ID, if so. It normalizes `x-matched-path`
+/// as the Next.js server does (`go_matched_path_id`), so the ID must normalize to itself.
+/// Otherwise the ID would select another route, such as `/index/docs` selecting `/docs`, or
+/// nothing. The Next.js server cuts the header at `?` and `#`, so IDs containing them cannot be
+/// sent either. The executable also accepts a percent-encoded value, so an ID whose decoded form
+/// is another route's ID would make its own raw value ambiguous, and the executable would select
+/// neither. `known` lists every Go route ID of the build; without it the message names no other
+/// route.
+fn go_matched_path_issue(id: &str, known: &[&str]) -> Option<StyledString> {
+    let issue = |detail: Vec<StyledString>| {
+        let mut line = vec![
+            StyledString::Text(rcstr!("The Go route ")),
+            StyledString::Code(id.into()),
+            StyledString::Text(rcstr!(" cannot be selected in adapter deployments: ")),
+        ];
+        line.extend(detail);
+        StyledString::Stack(vec![
+            StyledString::Line(line),
+            StyledString::Text(rcstr!("Rename the folder.")),
+        ])
+    };
+    if id.contains(['?', '#']) {
+        return Some(issue(vec![
+            StyledString::Text(rcstr!("its path contains ")),
+            StyledString::Code(rcstr!("?")),
+            StyledString::Text(rcstr!(" or ")),
+            StyledString::Code(rcstr!("#")),
+            StyledString::Text(rcstr!(", where Next.js stops reading ")),
+            StyledString::Code(rcstr!("x-matched-path")),
+            StyledString::Text(rcstr!(".")),
+        ]));
+    }
+    let selected = go_matched_path_id(id);
+    if selected != id {
+        let mut detail = vec![
+            StyledString::Code(rcstr!("x-matched-path")),
+            StyledString::Text(rcstr!(" reads ")),
+            StyledString::Code(id.into()),
+            StyledString::Text(rcstr!(" as ")),
+        ];
+        let target_is_route = known.contains(&selected.as_str());
+        if target_is_route {
+            detail.push(StyledString::Text(rcstr!("the Go route ")));
+        }
+        detail.push(StyledString::Code(selected.into()));
+        detail.push(StyledString::Text(if target_is_route {
+            rcstr!(", a different route.")
+        } else if known.is_empty() {
+            rcstr!(".")
+        } else {
+            rcstr!(", which is not a Go route.")
+        }));
+        return Some(issue(detail));
+    }
+    if id.contains('%')
+        && let Some(decoded) = go_matched_path_unescape(id)
+    {
+        let decoded = go_matched_path_id(&decoded);
+        if decoded != id && known.contains(&decoded.as_str()) {
+            return Some(issue(vec![
+                StyledString::Text(rcstr!(
+                    "its path is the percent-encoded spelling of the Go route "
+                )),
+                StyledString::Code(decoded.into()),
+                StyledString::Text(rcstr!(", and ")),
+                StyledString::Code(rcstr!("x-matched-path")),
+                StyledString::Text(rcstr!(" accepts both spellings.")),
+            ]));
+        }
+    }
+    None
+}
+
+/// Go route IDs that a production executable cannot select, each with the reason. Every build
+/// checks that the ID fits in a header. Adapter builds also check that `x-matched-path`
+/// normalization leaves it unchanged; `next start` looks up the exact ID. Every remaining ID is
+/// selected by exactly one value, so distinct IDs never select the same route.
+fn go_matched_path_issues<'a>(ids: &[&'a str], adapter: bool) -> Vec<(&'a str, StyledString)> {
+    ids.iter()
+        .filter_map(|&id| {
+            go_route_id_header_issue(id)
+                .or_else(|| adapter.then(|| go_matched_path_issue(id, ids)).flatten())
+                .map(|message| (id, message))
+        })
+        .collect()
+}
+
+/// Virtual directory of the adapter entrypoint that serves every route, relative to the Go
+/// module root. It lies outside every `internal` tree.
+const GO_ROUTES_ENTRYPOINT_DIRECTORY: &str = "_next_go_main_routes";
+
+/// Make the route package at module-relative `alias` importable from
+/// [`GO_ROUTES_ENTRYPOINT_DIRECTORY`].
+///
+/// Go lets only packages below `x` import a path containing `x/internal`, and every `internal`
+/// element of a path applies. For each `internal` element of `alias`, from the deepest to the
+/// shallowest, a generated package beside that element re-exports the package below it. Returns
+/// the module-relative package to import, which is `alias` when it has no `internal` element,
+/// and the generated files.
+fn go_internal_shims(module_path: &str, alias: &str) -> Result<(String, Vec<(String, String)>)> {
+    let elements: Vec<&str> = alias.split('/').collect();
+    let mut import = alias.to_owned();
+    let mut shims = vec![];
+    for (index, _) in elements
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, element)| **element == "internal")
+    {
+        let hash = turbo_tasks_hash::hash_xxh3_hash64(&import) as u32;
+        let name = format!("_next_go_shim_{hash:08x}");
+        let shim = if index == 0 {
+            name
+        } else {
+            format!("{}/{name}", elements[..index].join("/"))
+        };
+        shims.push((
+            format!("{shim}/zz_next_route_shim.go"),
+            include_str!("templates/go_route_shim.go").replace(
+                "\"__NEXT_GO_ROUTE_IMPORT__\"",
+                &serde_json::to_string(&format!("{module_path}/{import}"))?,
+            ),
+        ));
+        import = shim;
+    }
+    Ok((import, shims))
+}
+
+/// Two routes may share a shim file only if it re-exports the same package.
+fn insert_go_shim<'a>(
+    files: &mut BTreeMap<String, (&'a str, String)>,
+    path: String,
+    source: String,
+    route: &'a str,
+) -> Result<()> {
+    use std::collections::btree_map::Entry;
+
+    match files.entry(path) {
+        Entry::Vacant(entry) => {
+            entry.insert((route, source));
+        }
+        Entry::Occupied(entry) => {
+            let (owner, previous) = entry.get();
+            ensure!(
+                previous == &source,
+                "Go routes {owner} and {route} generate different shims at {}. Rename one of the \
+                 route directories.",
+                entry.key()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Session for Go compilation in this project. Framework inputs are translated here.
+async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
+    let owner = project
+        .await?
+        .go_sessions
+        .context("native Go compilation is not enabled")?;
+    let scope = to_sys_path(project.project_root_path().owned().await?)
+        .await?
+        .context("native Go compilation requires a disk filesystem")?;
+    let scope: RcStr = scope.to_str().context("non-UTF8 Go project")?.into();
+    let options = GoToolchainOptions {
+        go: std::env::var("TURBOPACK_GO")
+            .unwrap_or_else(|_| "go".into())
+            .into(),
+        tags: rcstr!(""),
+        poll_interval_ms: *project.watch_poll_interval_ms().await?,
+    };
+    let watch = *project.is_watch_enabled().await?;
+    Ok(managed_session(scope, *owner, options, watch))
+}
+
+/// Generate the same condition checks for the proxy and the shared adapter route server.
+async fn go_adapter_conditions(project: Vc<Project>, session: Vc<GoBuildSession>) -> Result<RcStr> {
+    Ok(include_str!("templates/go_adapter_conditions.go")
+        .replace(
+            "// __NEXT_GO_PROXY_CONDITION_HEADERS__",
+            go_proxy_condition_keys(project, session, false)
+                .await?
+                .as_str(),
+        )
+        .replace(
+            "// __NEXT_GO_PROXY_CONDITION_COOKIES__",
+            go_proxy_condition_keys(project, session, true)
+                .await?
+                .as_str(),
+        )
+        .into())
+}
+
+/// A route or proxy directory analyzed as an importable package, with the generated files that
+/// join it.
+struct GoPackage {
+    sources: ResolvedVc<GoSourceSet>,
+    directory: FileSystemPath,
+    /// The route ID, without `basePath`: the adapter output ID and the key that selects the
+    /// route in a production executable. Written to the route's `.native.json` descriptor.
+    /// Empty for proxies.
+    route_id: String,
+    config: OrderedJsonValue,
+    handler: String,
+    dispatch: String,
+}
+
+enum GoPackageAnalysis {
+    Ready(GoPackage),
+    Failed(Option<turbopack_go::GoBundleResult>),
+}
+
+/// Analyze the directory of `path`, retaining input validation for reported failures.
+async fn analyze_go_package(
+    project: ResolvedVc<Project>,
+    session: Vc<GoBuildSession>,
+    path: &FileSystemPath,
+    kind: &GoEndpointKind,
+) -> Result<GoPackageAnalysis> {
+    let is_proxy = matches!(kind, GoEndpointKind::Proxy);
+    let directory = path.parent();
+    let sources = go_source_set(
+        project.project_root_path().owned().await?,
+        directory.clone(),
+        GoSourceSelection::Directory,
+        session,
+    )
+    .to_resolved()
+    .await?;
+    let source_set = sources.await?;
+    // A removed or replaced handler must publish nothing, including when helper files still
+    // form a valid package. Otherwise it can overwrite the replacement endpoint's manifests.
+    // The source set tracks directory membership, so recreating the handler invalidates this.
+    let handler_name = source_set
+        .root
+        .get_path_to(path)
+        .context("Go handler outside module")?;
+    if !source_set.files.contains_key(handler_name) {
+        if matches!(*path.get_type().await?, FileSystemEntryType::Error) {
+            bail!("Unable to read the Go handler {path}");
+        }
+        return Ok(GoPackageAnalysis::Failed(None));
+    }
+    // Helpers compile with the entrypoint, but do not declare its handlers or configuration.
+    let analysis = go_declarations(*sources, vec![RcStr::from(handler_name)], session).await?;
+    // Next.js owns the program entrypoint. It imports the route directory as an ordinary
+    // package, so that directory cannot be a program itself. Only files Go selects count:
+    // `//go:build ignore` generators commonly use `package main`.
+    if analysis.selected_packages.iter().any(|name| name == "main") {
+        let (file, suggestion) = if is_proxy {
+            ("proxy.go", "proxy")
+        } else {
+            ("route.go", "route")
+        };
+        let message = format!(
+            "{file} must not use `package main`. Next.js generates the program entrypoint and \
+             imports this directory as a package. Rename the package in every .go file in this \
+             directory, for example to `package {suggestion}`."
+        );
+        return go_package_failure(*project, path, *sources, session, message.into()).await;
+    }
+    let config = if is_proxy
+        && !analysis
+            .selected_functions
+            .iter()
+            .any(|name| name == "Proxy")
+    {
+        Err("proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)".to_owned())
+    } else {
+        go_entry_config(&analysis.functions, &analysis.values, is_proxy)
+    };
+    let config = match config {
+        Ok(config) => config.into(),
+        Err(message) => {
+            return go_package_failure(*project, path, *sources, session, message.into()).await;
+        }
+    };
+
+    let (route_id, handler, dispatch) =
+        generate_go_package_sources(project.next_config(), kind, &analysis).await?;
+    Ok(GoPackageAnalysis::Ready(GoPackage {
+        sources,
+        directory,
+        route_id,
+        config,
+        handler,
+        dispatch,
+    }))
+}
+
+async fn go_package_failure(
+    project: Vc<Project>,
+    path: &FileSystemPath,
+    sources: Vc<GoSourceSet>,
+    session: Vc<GoBuildSession>,
+    message: RcStr,
+) -> Result<GoPackageAnalysis> {
+    // Keep the source inputs with the failure so validation can retry after an edit.
+    let result = go_source_failure(sources, session, message).await?;
+    if matches!(result.outcome, GoBuildOutcome::Retry) {
+        // Production builds do not retry at the request boundary. An empty output here
+        // would silently omit every route from the shared bundle.
+        ensure!(
+            *project.is_watch_enabled().await?,
+            "Go route inputs changed during analysis of {path}; run the build again"
+        );
+    } else if let GoBuildOutcome::Failed(message) = &result.outcome {
+        GoRouteIssue {
+            path: path.clone(),
+            message: message.clone(),
+        }
+        .resolved_cell()
+        .emit();
+    }
+    Ok(GoPackageAnalysis::Failed(Some((*result).clone())))
+}
+
+async fn generate_go_package_sources(
+    next_config: Vc<NextConfig>,
+    kind: &GoEndpointKind,
+    analysis: &GoDeclarations,
+) -> Result<(String, String, String)> {
+    // Files that disagree on the package name are reported by the compiler.
+    let package = analysis
+        .selected_packages
+        .first()
+        .map_or("route", |name| name.as_str());
+    let methods = analysis.selected_functions.iter().filter(|name| {
+        matches!(
+            name.as_str(),
+            "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS"
+        )
+    });
+    let declarations = methods
+        .map(|method| format!("\t\"{method}\": {method},"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dispatch = include_str!("templates/go_route_dispatch.go")
+        .replace("__NEXT_GO_PACKAGE__", package)
+        .replace("\t// __NEXT_GO_ROUTE_METHODS__", &declarations);
+    let base_path = next_config.base_path().await?;
+    let base_path = base_path.as_deref().unwrap_or("");
+    let (route_id, handler) = match kind {
+        GoEndpointKind::Route { page } => {
+            let id = AppPath::from(page.clone()).to_string();
+            let pattern = format!("{base_path}{id}");
+            let handler = include_str!("templates/go_route_handler.go").replace(
+                "\"__NEXT_GO_ROUTE_PATTERN__\"",
+                &serde_json::to_string(&pattern)?,
+            );
+            (id, handler)
+        }
+        GoEndpointKind::Proxy => (
+            String::new(),
+            go_proxy_handler_source(*next_config.skip_proxy_url_normalize().await?, base_path)?,
+        ),
+    };
+    Ok((
+        route_id,
+        handler.replace("__NEXT_GO_PACKAGE__", package),
+        dispatch,
+    ))
+}
+
+/// Whether a Go diagnostic names a file directly inside `directory`, given as an absolute path
+/// or relative to the directory Go ran in.
+fn go_diagnostic_mentions_directory(message: &str, directories: &[String]) -> bool {
+    message.lines().any(|line| {
+        directories.iter().any(|directory| {
+            ['/', std::path::MAIN_SEPARATOR]
+                .into_iter()
+                .any(|separator| {
+                    let prefix = format!("{directory}{separator}");
+                    line.match_indices(&prefix).any(|(index, _)| {
+                        // A relative directory must not match the tail of a longer path.
+                        let boundary = line[..index]
+                            .chars()
+                            .next_back()
+                            .is_none_or(|ch| ch.is_whitespace() || matches!(ch, '"' | '(' | ':'));
+                        let rest = &line[index + prefix.len()..];
+                        boundary
+                            && rest.find(".go:").is_some_and(|end| {
+                                rest.find(['/', std::path::MAIN_SEPARATOR])
+                                    .is_none_or(|slash| slash > end)
+                            })
+                    })
+                })
+        })
+    })
+}
+
+/// The executable that serves every App Router `route.go` in a production build.
+#[turbo_tasks::value(shared)]
+struct GoRoutesBundle {
+    /// Current source handlers, with either their route ID or their own analysis failure.
+    routes: ResolvedVc<GoRouteBundleEntries>,
+    /// File name below `server/`, when compilation succeeded.
+    executable_name: Option<RcStr>,
+    executable: Option<ResolvedVc<Box<dyn OutputAsset>>>,
+    build: Option<turbopack_go::GoBundleResult>,
+}
+
+#[turbo_tasks::value(transparent, cell = "keyed")]
+struct GoRouteBundleEntries(FxHashMap<FileSystemPath, GoRouteBundleEntry>);
+
+#[derive(Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+enum GoRouteBundleEntry {
+    Ready {
+        id: String,
+        config: OrderedJsonValue,
+    },
+    Failed(turbopack_go::GoBundleResult),
+}
+
+struct GoRouteModule<'a> {
+    route: &'a FileSystemPath,
+    manifest: Option<FileSystemPath>,
+}
+
+impl<'a> GoRouteModule<'a> {
+    fn new(route: &'a FileSystemPath, sources: &GoSourceSet) -> Result<Self> {
+        let manifest = sources
+            .has_go_mod
+            .then(|| sources.root.join("go.mod"))
+            .transpose()?;
+        Ok(Self { route, manifest })
+    }
+}
+
+fn go_route_module_issue(
+    project_root: &FileSystemPath,
+    own: &GoRouteModule<'_>,
+    modules: &[GoRouteModule<'_>],
+    severity: IssueSeverity,
+) -> Option<GoRouteValidationIssue> {
+    let mut others = modules
+        .iter()
+        .filter(|module| module.manifest != own.manifest)
+        .collect::<Vec<_>>();
+    if others.is_empty() {
+        return None;
+    }
+    others.sort_unstable_by(|a, b| a.route.path.cmp(&b.route.path));
+
+    let styled_path = |path: &FileSystemPath| {
+        StyledString::Code(
+            project_root
+                .get_relative_request_to(path)
+                .unwrap_or_else(|| path.path.clone()),
+        )
+    };
+    let describe_route = |module: &GoRouteModule<'_>| {
+        let mut line = vec![styled_path(module.route)];
+        if let Some(manifest) = &module.manifest {
+            line.extend([
+                StyledString::Text(rcstr!(" uses the Go module at ")),
+                styled_path(manifest),
+                StyledString::Text(rcstr!(".")),
+            ]);
+        } else {
+            line.extend([
+                StyledString::Text(rcstr!(" has no ")),
+                StyledString::Code(rcstr!("go.mod")),
+                StyledString::Text(rcstr!(".")),
+            ]);
+        }
+        StyledString::Line(line)
+    };
+
+    let mut lines = vec![
+        StyledString::Text(rcstr!(
+            "Production builds compile every Go route into one executable, so all routes must \
+             belong to one Go module."
+        )),
+        describe_route(own),
+        StyledString::Text(rcstr!("Other routes use different modules:")),
+    ];
+    lines.extend(others.into_iter().map(describe_route));
+    lines.push(StyledString::Line(vec![
+        StyledString::Text(rcstr!(
+            "Move these routes into one module, for example by using a single "
+        )),
+        StyledString::Code(rcstr!("go.mod")),
+        StyledString::Text(rcstr!(" at the project root.")),
+    ]));
+
+    Some(GoRouteValidationIssue {
+        path: own.route.clone(),
+        severity,
+        title: if severity == IssueSeverity::Warning {
+            rcstr!("route.go fails production builds")
+        } else {
+            rcstr!("Unable to compile route.go")
+        },
+        message: StyledString::Stack(lines),
+    })
+}
+
+/// Warn about checks that only production builds run. Development compiles each route
+/// on its own and serves it without `x-matched-path`, so these routes still work there.
+async fn go_dev_route_warnings(
+    project: ResolvedVc<Project>,
+    session: Vc<GoBuildSession>,
+    path: &FileSystemPath,
+    route_id: &str,
+) -> Result<Vec<GoRouteValidationIssue>> {
+    let mut warnings = vec![];
+    let Some(app_project) = *project.app_project().await? else {
+        return Ok(warnings);
+    };
+    let mut routes = vec![];
+    for entrypoint in app_project.app_entrypoints().await?.values() {
+        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+            routes.push((AppPath::from(page.clone()).to_string(), path.clone()));
+        }
+    }
+    let ids = routes.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let id_issue = go_route_id_header_issue(route_id)
+        .map(|message| (rcstr!("route.go fails production builds"), message))
+        .or_else(|| {
+            go_matched_path_issue(route_id, &ids).map(|message| {
+                (
+                    rcstr!("route.go cannot be selected in adapter deployments"),
+                    message,
+                )
+            })
+        });
+    if let Some((title, message)) = id_issue {
+        warnings.push(GoRouteValidationIssue {
+            path: path.clone(),
+            severity: IssueSeverity::Warning,
+            title,
+            message,
+        });
+    }
+    // Production builds require one Go module for every route.go.
+    let source_root = project.project_root_path().owned().await?;
+    let mut modules = Vec::with_capacity(routes.len());
+    for (_, route) in &routes {
+        let sources = go_source_set(
+            source_root.clone(),
+            route.parent(),
+            GoSourceSelection::Directory,
+            session,
+        )
+        .await?;
+        modules.push(GoRouteModule::new(route, &sources)?);
+    }
+    if let Some(own) = modules.iter().find(|module| module.route == path) {
+        let project_path = project.project_path().owned().await?;
+        warnings.extend(go_route_module_issue(
+            &project_path,
+            own,
+            &modules,
+            IssueSeverity::Warning,
+        ));
+    }
+    Ok(warnings)
+}
+
+/// Compile every App Router `route.go` of a production build into one executable. Each route
+/// endpoint reads this task, so Go compiles once, and every route output references the same
+/// executable. Issues are attributed to the route files.
+///
+/// The executable never selects a route by path. With an adapter, each request selects its output
+/// from the platform's `x-matched-path` header, normalized as the Next.js server reads it
+/// (`go_routes_select.go`). With `next start`, Next.js routes the request, replaces
+/// any client-sent `x-matched-path` with the selected route's exact ID, and authenticates it with
+/// the worker's token (`go_routes_main.go`).
+#[turbo_tasks::function]
+async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBundle>> {
+    let failed = |routes: FxHashMap<FileSystemPath, GoRouteBundleEntry>,
+                  build: Option<turbopack_go::GoBundleResult>| {
+        GoRoutesBundle {
+            routes: GoRouteBundleEntries(routes).resolved_cell(),
+            executable_name: None,
+            executable: None,
+            build,
+        }
+        .cell()
+    };
+    let Some(app_project) = *project.app_project().await? else {
+        return Ok(failed(FxHashMap::default(), None));
+    };
+    let mut routes = vec![];
+    for entrypoint in app_project.app_entrypoints().await?.values() {
+        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+            routes.push((page.clone(), path.clone()));
+        }
+    }
+    // An endpoint can outlive the app directory or the last Go route entrypoint.
+    if routes.is_empty() {
+        return Ok(failed(FxHashMap::default(), None));
+    }
+    let session = go_session(project).await?;
+    let go_session = session.await?;
+    let mut packages = vec![];
+    let mut route_entries = FxHashMap::default();
+    let mut blocked = false;
+    let mut failed_build = None;
+    for (page, path) in &routes {
+        match analyze_go_package(
+            project,
+            session,
+            path,
+            &GoEndpointKind::Route { page: page.clone() },
+        )
+        .await?
+        {
+            GoPackageAnalysis::Ready(package) => {
+                route_entries.insert(
+                    path.clone(),
+                    GoRouteBundleEntry::Ready {
+                        id: package.route_id.clone(),
+                        config: package.config.clone(),
+                    },
+                );
+                packages.push((path.clone(), package));
+            }
+            GoPackageAnalysis::Failed(build) => {
+                blocked = true;
+                // Missing handlers have no entry. Rejected packages retain their own inputs,
+                // so request-side validation can retry the route whose source was fixed.
+                if let Some(build) = build {
+                    route_entries.insert(path.clone(), GoRouteBundleEntry::Failed(build.clone()));
+                    if failed_build.is_none() {
+                        failed_build = Some(build);
+                    }
+                }
+            }
+        }
+    }
+    if blocked {
+        return Ok(failed(route_entries, failed_build));
+    }
+    let ids = packages
+        .iter()
+        .map(|(_, package)| package.route_id.as_str())
+        .collect::<Vec<_>>();
+    // Every production executable selects a route from x-matched-path. Only adapter
+    // executables normalize it.
+    let adapter = is_adapter_build(project).await?;
+    let issues = go_matched_path_issues(&ids, adapter);
+    if !issues.is_empty() {
+        for (id, message) in issues {
+            for (path, package) in &packages {
+                if package.route_id == id {
+                    GoRouteValidationIssue {
+                        path: path.clone(),
+                        severity: IssueSeverity::Error,
+                        title: rcstr!("Unable to compile route.go"),
+                        message: message.clone(),
+                    }
+                    .resolved_cell()
+                    .emit();
+                }
+            }
+        }
+        return Ok(failed(route_entries, None));
+    }
+    let source_root = project.project_root_path().owned().await?;
+    let display = |path: &FileSystemPath| -> String {
+        if *path == source_root {
+            ".".to_owned()
+        } else {
+            source_root
+                .get_path_to(path)
+                .map_or_else(|| path.path.to_string(), str::to_owned)
+        }
+    };
+    // Go builds one main module. Routes in different modules would need a workspace, which
+    // turbopack-go does not support, so require that every route shares one module.
+    let mut sets = vec![];
+    for (_, package) in &packages {
+        sets.push(package.sources.await?);
+    }
+    let modules = packages
+        .iter()
+        .zip(&sets)
+        .map(|((path, _), sources)| GoRouteModule::new(path, sources))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(first) = modules.first()
+        && modules
+            .iter()
+            .any(|module| module.manifest != first.manifest)
+    {
+        let project_path = project.project_path().owned().await?;
+        for module in &modules {
+            if let Some(issue) =
+                go_route_module_issue(&project_path, module, &modules, IssueSeverity::Error)
+            {
+                issue.resolved_cell().emit();
+            }
+        }
+        return Ok(failed(route_entries, None));
+    }
+    let mut generated = BTreeMap::new();
+    let module_path = match (&sets[0].module_path, sets[0].has_go_mod) {
+        (Some(module_path), _) => module_path.clone(),
+        // A go.mod without a module directive is reported by Go.
+        (None, true) => RcStr::from(GO_STANDALONE_MODULE),
+        (None, false) => {
+            // Directories without go.mod share a generated module at their common ancestor.
+            generated.insert(
+                rcstr!("go.mod"),
+                RcStr::from(format!(
+                    "module {GO_STANDALONE_MODULE}\n\ngo {}\n",
+                    go_language_version(&go_session.go_context.version)
+                )),
+            );
+            RcStr::from(GO_STANDALONE_MODULE)
+        }
+    };
+    // Go runs from the module root, or from the common ancestor of directories without a
+    // go.mod. Aliases and generated paths are relative to it.
+    let root = go_packages_root(&sets.iter().map(|sources| &**sources).collect::<Vec<_>>())?;
+    let mut aliased = vec![];
+    let mut aliases = BTreeMap::new();
+    let mut alias_owners: BTreeMap<String, &FileSystemPath> = BTreeMap::new();
+    let mut shim_files = BTreeMap::new();
+    let mut duplicate_alias = false;
+    for (path, package) in &packages {
+        let directory = if package.directory == root {
+            ""
+        } else {
+            root.get_path_to(&package.directory)
+                .context("Go route outside module")?
+        };
+        // The same package path as a single-route build, so `internal` imports behave the same.
+        let alias = go_package_alias(directory, false).package;
+        // Two routes overlaid at one package path would replace each other's sources and
+        // generated files, and one route would silently serve the other's handler.
+        if let Some(other) = alias_owners.insert(alias.clone(), path) {
+            duplicate_alias = true;
+            for owner in [other, path] {
+                GoRouteIssue {
+                    path: owner.clone(),
+                    message: format!(
+                        "Production builds compile every route.go into one executable, but {} and \
+                         {} map to the same Go package path ({alias}). Rename one of the route \
+                         directories.",
+                        display(&other.parent()),
+                        display(&path.parent())
+                    )
+                    .into(),
+                }
+                .resolved_cell()
+                .emit();
+            }
+            continue;
+        }
+        generated.insert(
+            RcStr::from(format!("{alias}/zz_next_route_handler.go")),
+            RcStr::from(package.handler.as_str()),
+        );
+        generated.insert(
+            RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
+            RcStr::from(package.dispatch.as_str()),
+        );
+        // The entrypoint lives outside every `internal` tree. Route packages inside one are
+        // imported through generated re-exporting packages.
+        let (import, shims) = go_internal_shims(&module_path, &alias)?;
+        for (file, source) in shims {
+            if let Err(error) = insert_go_shim(&mut shim_files, file, source, &package.route_id) {
+                GoRouteIssue {
+                    path: path.clone(),
+                    message: error.to_string().into(),
+                }
+                .resolved_cell()
+                .emit();
+                return Ok(failed(route_entries, None));
+            }
+        }
+        if aliases
+            .insert(RcStr::from(alias.as_str()), package.sources)
+            .is_some()
+        {
+            bail!("Go route package path {alias} was assigned twice");
+        }
+        aliased.push((import, package));
+    }
+    if duplicate_alias {
+        return Ok(failed(route_entries, None));
+    }
+    generated.extend(
+        shim_files
+            .into_iter()
+            .map(|(path, (_, source))| (RcStr::from(path), RcStr::from(source))),
+    );
+    aliased.sort_by(|(_, a), (_, b)| a.route_id.cmp(&b.route_id));
+    // Next.js authenticates requests to a `next start` worker and replaces client-supplied
+    // x-matched-path and x-next-internal-* headers. Adapter servers receive requests from the
+    // platform instead.
+    let trust_internal_headers = !adapter;
+    let mut imports = vec![];
+    let mut table = vec![];
+    for (index, (import, package)) in aliased.iter().enumerate() {
+        imports.push(format!(
+            "\tnextroute{index} {}",
+            serde_json::to_string(&format!("{module_path}/{import}"))?
+        ));
+        table.push(format!(
+            "\t\t{}: nextroute{index}.NextInternalGoHandler({trust_internal_headers}),",
+            serde_json::to_string(&package.route_id)?
+        ));
+    }
+    if adapter {
+        generated.insert(
+            RcStr::from(format!(
+                "{GO_ROUTES_ENTRYPOINT_DIRECTORY}/zz_next_conditions.go"
+            )),
+            go_adapter_conditions(*project, session).await?,
+        );
+        generated.insert(
+            RcStr::from(format!(
+                "{GO_ROUTES_ENTRYPOINT_DIRECTORY}/zz_next_select.go"
+            )),
+            RcStr::from(include_str!("templates/go_routes_select.go")),
+        );
+    }
+    generated.insert(
+        RcStr::from(format!("{GO_ROUTES_ENTRYPOINT_DIRECTORY}/main.go")),
+        RcStr::from(
+            if adapter {
+                include_str!("templates/go_routes_adapter_main.go")
+            } else {
+                include_str!("templates/go_routes_main.go")
+            }
+            .replace("\t// __NEXT_GO_ROUTE_IMPORTS__", &imports.join("\n"))
+            .replace("\t\t// __NEXT_GO_ROUTES__", &table.join("\n")),
+        ),
+    );
+    let result = go_packages_bundle_from_sources(
+        aliases,
+        session,
+        RcStr::from(GO_ROUTES_ENTRYPOINT_DIRECTORY),
+        generated,
+    )
+    .await?;
+    ensure!(
+        result.is_current().await?,
+        "Go route inputs changed during compilation; retry the request"
+    );
+    let content = match &result.outcome {
+        GoBuildOutcome::Success(content) => *content,
+        GoBuildOutcome::Failed(message) => {
+            // Attribute the diagnostic to the routes whose files it names. A failure elsewhere,
+            // such as in a shared package, affects every route.
+            // Relative diagnostic paths are relative to the directory Go ran in.
+            let mut directories = vec![];
+            for (_, package) in &packages {
+                directories.push(to_sys_path(package.directory.clone()).await?);
+            }
+            let module_root = to_sys_path(root.clone()).await?;
+            let mut attributed = vec![];
+            for ((path, _), directory) in packages.iter().zip(&directories) {
+                let mut names = vec![];
+                if let Some(directory) = directory {
+                    names.push(directory.to_string_lossy().into_owned());
+                    if let Some(relative) = module_root
+                        .as_ref()
+                        .and_then(|root| directory.strip_prefix(root).ok())
+                        .filter(|relative| !relative.as_os_str().is_empty())
+                    {
+                        names.push(relative.to_string_lossy().into_owned());
+                    }
+                }
+                if go_diagnostic_mentions_directory(message, &names) {
+                    attributed.push(path.clone());
+                }
+            }
+            if attributed.is_empty() {
+                attributed = packages.iter().map(|(path, _)| path.clone()).collect();
+            }
+            for path in attributed {
+                GoRouteIssue {
+                    path,
+                    message: message.clone(),
+                }
+                .resolved_cell()
+                .emit();
+            }
+            return Ok(failed(route_entries, Some((*result).clone())));
+        }
+        GoBuildOutcome::Retry => {
+            bail!("Go inputs changed during compilation; retry the request")
+        }
+        GoBuildOutcome::Cancelled => bail!("Go compilation cancelled"),
+    };
+    let hash = AssetContent::file(*content)
+        .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
+        .await?;
+    let executable_name: RcStr =
+        format!("go-routes-{hash}{}", go_session.go_context.exe_suffix).into();
+    let node_root = project.node_root().owned().await?;
+    let output_root = to_sys_path(node_root.clone())
+        .await?
+        .context("native Go output requires a disk filesystem")?;
+    ensure!(
+        !result.is_input(&output_root.join(format!("server/{executable_name}")))?,
+        "native output would overwrite a Go input"
+    );
+    let executable: ResolvedVc<Box<dyn OutputAsset>> = ResolvedVc::upcast(
+        VirtualOutputAsset::new(
+            node_root.join(&format!("server/{executable_name}"))?,
+            AssetContent::file(*content),
+        )
+        .to_resolved()
+        .await?,
+    );
+    Ok(GoRoutesBundle {
+        routes: GoRouteBundleEntries(route_entries).resolved_cell(),
+        executable_name: Some(executable_name),
+        executable: Some(executable),
+        build: Some((*result).clone()),
+    }
+    .cell())
+}
+
+#[turbo_tasks::value_impl]
+impl GoEndpoint {
+    #[turbo_tasks::function]
+    fn output_paths(&self) -> Vc<EndpointOutputPaths> {
+        let output_name = match &self.kind {
+            GoEndpointKind::Route { page } => format!("app{page}"),
+            GoEndpointKind::Proxy => "middleware".to_owned(),
+        };
+        EndpointOutputPaths::Native {
+            entry_path: format!("{output_name}.native.json").into(),
+        }
+        .cell()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Endpoint for GoEndpoint {
+    #[turbo_tasks::function]
+    async fn output(self: Vc<Self>) -> Result<Vc<EndpointOutput>> {
+        let this = self.await?;
+        let project = this.project;
+        let is_proxy = matches!(this.kind, GoEndpointKind::Proxy);
+        let native_failed = |build: Option<turbopack_go::GoBundleResult>| async move {
+            Ok::<_, anyhow::Error>(
+                EndpointOutput {
+                    project,
+                    output_assets: OutputAssets::empty().to_resolved().await?,
+                    output_paths: self.output_paths().to_resolved().await?,
+                    native_build: build,
+                    first_load_chunks: None,
+                }
+                .cell(),
+            )
+        };
+        if !*project.next_config().go_routes().await? {
+            GoRouteIssue {
+                path: this.path.clone(),
+                message: if is_proxy {
+                    rcstr!("proxy.go requires experimental.goRoutes: true")
+                } else {
+                    rcstr!("route.go requires experimental.goRoutes: true")
+                },
+            }
+            .resolved_cell()
+            .emit();
+            return native_failed(None).await;
+        }
+        if is_proxy && let Some(message) = go_proxy_unsupported_reason(*project).await? {
+            GoRouteIssue {
+                path: this.path.clone(),
+                message,
+            }
+            .resolved_cell()
+            .emit();
+            return native_failed(None).await;
+        }
+        let session = go_session(project).await?;
+        let go_session = session.await?;
+        let node_root = project.node_root().owned().await?;
+        let (route_id, config, executable, executable_asset, result) = if !is_proxy
+            && project.next_mode().await?.is_production()
+        {
+            // Production builds serve every route.go from one executable. The adapter or the
+            // `next start` server selects the route; the executable never selects it by path.
+            // Development compiles each route on its own, so an edit rebuilds only that route.
+            let bundle = go_routes_bundle(*project).await?;
+            // The endpoint can outlive its entry in the shared build's route list.
+            let (route_id, config) = match bundle.routes.get(&this.path).await?.as_deref() {
+                Some(GoRouteBundleEntry::Ready { id, config }) => (id.clone(), config.clone()),
+                Some(GoRouteBundleEntry::Failed(build)) => {
+                    return native_failed(Some(build.clone())).await;
+                }
+                None => return native_failed(None).await,
+            };
+            match (&bundle.executable_name, bundle.executable, &bundle.build) {
+                (Some(name), Some(asset), Some(build)) => {
+                    (route_id, config, name.clone(), asset, build.clone())
+                }
+                _ => return native_failed(bundle.build.clone()).await,
+            }
+        } else {
+            let package = match analyze_go_package(project, session, &this.path, &this.kind).await?
+            {
+                GoPackageAnalysis::Ready(package) => package,
+                GoPackageAnalysis::Failed(build) => return native_failed(build).await,
+            };
+            let route_id = package.route_id.clone();
+            // Development serves each route from its own executable, without x-matched-path.
+            // Warn about routes that a production build will reject, before deployment.
+            if !is_proxy {
+                for warning in
+                    go_dev_route_warnings(project, session, &this.path, &route_id).await?
+                {
+                    warning.resolved_cell().emit();
+                }
+            }
+            let source_set = package.sources.await?;
+            let module_root = source_set.root.clone();
+            let directory = package.directory.clone();
+            // The route directory is overlaid at a virtual directory with a valid import path,
+            // since segments such as `[id]` or `(group)` are not. Nothing is written to the
+            // project.
+            let source_directory = if module_root == directory {
+                ""
+            } else {
+                module_root
+                    .get_path_to(&directory)
+                    .context("Go route outside module")?
+            };
+            // See `go_package_alias` for how `internal` imports keep working.
+            let GoPackageAlias {
+                package: alias,
+                entrypoint,
+            } = go_package_alias(source_directory, is_proxy);
+            let mut generated = BTreeMap::new();
+            let import_path = match &source_set.module_path {
+                Some(module_path) => format!("{module_path}/{alias}"),
+                None => {
+                    // A directory without go.mod gets a module so the entrypoint can import it.
+                    generated.insert(
+                        rcstr!("go.mod"),
+                        RcStr::from(format!(
+                            "module {GO_STANDALONE_MODULE}\n\ngo {}\n",
+                            go_language_version(&go_session.go_context.version)
+                        )),
+                    );
+                    format!("{GO_STANDALONE_MODULE}/{alias}")
+                }
+            };
+            // All executables extract parameters from the selected destination URL.
+            // Only the entrypoint's listener, authentication and process lifetime differ.
+            let wrapper = if is_adapter_build(project).await? {
+                generated.insert(
+                    RcStr::from(format!("{entrypoint}/zz_next_conditions.go")),
+                    go_adapter_conditions(*project, session).await?,
+                );
+                include_str!("templates/go_route_adapter_main.go")
+            } else {
+                include_str!("templates/go_route_main.go")
+            }
+            .replace(
+                "\"__NEXT_GO_ROUTE_IMPORT__\"",
+                &serde_json::to_string(&import_path)?,
+            );
+            generated.extend([
+                (
+                    RcStr::from(format!("{alias}/zz_next_route_handler.go")),
+                    RcStr::from(package.handler),
+                ),
+                (
+                    RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
+                    RcStr::from(package.dispatch),
+                ),
+                (
+                    RcStr::from(format!("{entrypoint}/main.go")),
+                    RcStr::from(wrapper),
+                ),
+            ]);
+            let result =
+                go_package_bundle_from_sources(*package.sources, session, alias.into(), generated)
+                    .await?;
+            // A stale compile invalidates this task. Leave the retry to request-side
+            // validation instead of failing the development change subscription.
+            if matches!(result.outcome, GoBuildOutcome::Retry) || !result.is_current().await? {
+                ensure!(
+                    *project.is_watch_enabled().await?,
+                    "Go route inputs changed during compilation; run the build again"
+                );
+                return native_failed(Some((*result).clone())).await;
+            }
+            let content = match &result.outcome {
+                GoBuildOutcome::Success(content) => *content,
+                GoBuildOutcome::Failed(message) => {
+                    GoRouteIssue {
+                        path: this.path.clone(),
+                        message: message.clone(),
+                    }
+                    .resolved_cell()
+                    .emit();
+                    return native_failed(Some((*result).clone())).await;
+                }
+                GoBuildOutcome::Retry => {
+                    bail!("Go inputs changed during compilation; retry the request")
+                }
+                GoBuildOutcome::Cancelled => bail!("Go compilation cancelled"),
+            };
+            let hash = AssetContent::file(*content)
+                .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
+                .await?;
+            let output_name = match &this.kind {
+                GoEndpointKind::Route { page } => format!("app{page}"),
+                GoEndpointKind::Proxy => "middleware".to_owned(),
+            };
+            let executable: RcStr =
+                format!("{output_name}-{hash}{}", go_session.go_context.exe_suffix).into();
+            let asset: ResolvedVc<Box<dyn OutputAsset>> = ResolvedVc::upcast(
+                VirtualOutputAsset::new(
+                    node_root.join(&format!("server/{executable}"))?,
+                    AssetContent::file(*content),
+                )
+                .to_resolved()
+                .await?,
+            );
+            (
+                route_id,
+                package.config,
+                executable,
+                asset,
+                (*result).clone(),
+            )
+        };
+        let original_name = match &this.kind {
+            GoEndpointKind::Route { page } => page.to_string(),
+            GoEndpointKind::Proxy => String::new(),
+        };
+        let output_name = if is_proxy {
+            "middleware".to_owned()
+        } else {
+            format!("app{original_name}")
+        };
+        let entry = format!("{output_name}.native.json");
+        let mut descriptor = serde_json::json!({ "executable": executable, "goos": go_session.go_context.goos, "goarch": go_session.go_context.goarch, "config": config });
+        if is_proxy {
+            descriptor["source"] =
+                serde_json::to_value(project.project_path().await?.get_path_to(&this.path))?;
+        } else {
+            descriptor["route"] = serde_json::Value::String(route_id);
+        }
+        let output_root = to_sys_path(node_root.clone())
+            .await?
+            .context("native Go output requires a disk filesystem")?;
+        for path in [
+            format!("server/{executable}"),
+            format!("server/{entry}"),
+            format!("server/{entry}.nft.json"),
+            format!("server/app{original_name}/app-paths-manifest.json"),
+        ] {
+            ensure!(
+                !result.is_input(&output_root.join(path))?,
+                "native output would overwrite a Go input"
+            );
+        }
+        let descriptor_path = node_root.join(&format!("server/{entry}"))?;
+        let executable_path = node_root.join(&format!("server/{executable}"))?;
+        let trace = serde_json::json!({ "version": 1, "files": [descriptor_path.parent().get_relative_path_to(&executable_path).context("native executable outside descriptor filesystem")?] });
+        let mut assets = vec![
+            ResolvedVc::upcast(
+                VirtualOutputAsset::new(
+                    node_root.join(&format!("server/{entry}.nft.json"))?,
+                    AssetContent::file(
+                        FileContent::Content(File::from(serde_json::to_string(&trace)?)).cell(),
+                    ),
+                )
+                .to_resolved()
+                .await?,
+            ),
+            executable_asset,
+            ResolvedVc::upcast(
+                VirtualOutputAsset::new(
+                    descriptor_path,
+                    AssetContent::file(
+                        FileContent::Content(File::from(serde_json::to_string(&descriptor)?))
+                            .cell(),
+                    ),
+                )
+                .to_resolved()
+                .await?,
+            ),
+        ];
+        if is_proxy {
+            // This partial manifest lists Edge functions only. Like Node.js proxies,
+            // Go proxies emit an empty manifest so the manifest loader clears any
+            // previous Edge entry when the proxy changes runtime in development.
+            let middleware_manifest = MiddlewaresManifestV2::default();
+            assets.push(ResolvedVc::upcast(
+                VirtualOutputAsset::new(
+                    node_root.join("server/middleware/middleware-manifest.json")?,
+                    AssetContent::file(
+                        FileContent::Content(File::from(serde_json::to_string_pretty(
+                            &middleware_manifest,
+                        )?))
+                        .cell(),
+                    ),
+                )
+                .to_resolved()
+                .await?,
+            ));
+        } else {
+            assets.push(create_app_paths_manifest(node_root, &original_name, entry.into()).await?);
+        }
+        // Validate again before these assets are offered to the output writer.
+        ensure!(
+            result.is_current().await?,
+            "Go route inputs changed before publication"
+        );
+        Ok(EndpointOutput {
+            project,
+            output_assets: Vc::<OutputAssets>::cell(assets).to_resolved().await?,
+            output_paths: self.output_paths().to_resolved().await?,
+            native_build: Some(result),
+            first_load_chunks: None,
+        }
+        .cell())
+    }
+    #[turbo_tasks::function]
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+        Ok(self
+            .project()
+            .server_changed(*self.output().await?.output_assets))
+    }
+    #[turbo_tasks::function]
+    fn client_changed(self: Vc<Self>) -> Vc<Completion> {
+        Completion::immutable()
+    }
+    #[turbo_tasks::function]
+    fn entries(self: Vc<Self>) -> Vc<GraphEntries> {
+        GraphEntries::empty()
+    }
+    #[turbo_tasks::function]
+    fn module_graphs(self: Vc<Self>) -> Vc<ModuleGraphs> {
+        Vc::cell(vec![])
+    }
+    #[turbo_tasks::function]
+    fn project(&self) -> Vc<Project> {
+        *self.project
+    }
+    #[turbo_tasks::function]
+    fn traced_files(self: Vc<Self>) -> Vc<FileSystemPathVec> {
+        Vc::cell(vec![])
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, NonLocalValue, Encode, Decode)]
@@ -1129,7 +2921,6 @@ enum AppEndpointType {
     },
     Route {
         path: FileSystemPath,
-        root_layouts: ResolvedVc<FileSystemPathVec>,
     },
     Metadata {
         metadata: MetadataItem,
@@ -1161,31 +2952,16 @@ impl AppEndpoint {
     async fn app_route_entry(
         &self,
         path: FileSystemPath,
-        root_layouts: Vc<FileSystemPathVec>,
         next_config: Vc<NextConfig>,
     ) -> Result<Vc<AppEntry>> {
-        let root_layouts = root_layouts.await?;
-        let config = if root_layouts.is_empty() {
-            None
-        } else {
-            let mut config = NextSegmentConfig::default();
-
-            for layout in root_layouts.iter().rev() {
-                let source = Vc::upcast(FileSource::new(layout.clone()));
-                let layout_config = parse_segment_config_from_source(source, ParseSegmentMode::App);
-                config.apply_parent_config(&*layout_config.await?);
-            }
-
-            Some(config.cell())
-        };
-
         Ok(get_app_route_entry(
             self.app_project.route_module_context(),
             self.app_project.edge_route_module_context(),
             Vc::upcast(FileSource::new(path)),
             self.page.clone(),
             self.app_project.project().project_path().owned().await?,
-            config,
+            // Route Handlers only use their own exports, not ancestor layout configuration.
+            None,
             next_config,
         ))
     }
@@ -1214,9 +2990,7 @@ impl AppEndpoint {
         let next_config = self.await?.app_project.project().next_config();
         let app_entry = match &this.ty {
             AppEndpointType::Page { loader_tree, .. } => self.app_page_entry(**loader_tree),
-            AppEndpointType::Route { path, root_layouts } => {
-                self.app_route_entry(path.clone(), **root_layouts, next_config)
-            }
+            AppEndpointType::Route { path } => self.app_route_entry(path.clone(), next_config),
             AppEndpointType::Metadata { metadata } => {
                 self.app_metadata_entry(metadata.clone(), next_config)
             }
@@ -1292,7 +3066,10 @@ impl AppEndpoint {
         let ssr_chunking_context = if process_ssr {
             Some(
                 match runtime {
-                    NextRuntime::NodeJs => Vc::upcast(project.server_chunking_context(true)),
+                    NextRuntime::NodeJs => Vc::upcast(project.server_chunking_context(
+                        true, // client_assets
+                        true, // supports_lazy_dynamic_imports
+                    )),
                     NextRuntime::Edge => this
                         .app_project
                         .project()
@@ -1317,37 +3094,42 @@ impl AppEndpoint {
                 .get_client_references_for_endpoint(
                     *rsc_entry,
                     matches!(this.ty, AppEndpointType::Page { .. }),
-                    /* include_traced */ *project.should_write_nft_manifests().await?,
+                    /* include_traced */ *project.should_trace().await?,
                     /* include_binding_usage */ project.next_mode().await?.is_production(),
                 )
                 .to_resolved()
                 .await?;
 
         // We only need the client runtime entries for pages not for Route Handlers
-        let (availability_info, client_shared_chunks, client_chunk_group_bootstrap_params) =
-            if is_app_page {
-                let client_shared_chunk_group = get_app_client_shared_chunk_group(
-                    AssetIdent::from_path(project.project_path().owned().await?)
-                        .with_modifier(rcstr!("client-shared-chunks"))
-                        .into_vc(),
-                    this.app_project.client_runtime_entries(),
-                    *module_graphs.full,
-                    *client_chunking_context,
-                );
+        let (
+            availability_info,
+            client_shared_chunks,
+            client_shared_chunks_vc,
+            client_chunk_group_bootstrap_params,
+        ) = if is_app_page {
+            let client_shared_chunk_group = get_app_client_shared_chunk_group(
+                AssetIdent::from_path(project.project_path().owned().await?)
+                    .with_modifier(rcstr!("client-shared-chunks"))
+                    .into_vc(),
+                this.app_project.client_runtime_entries(),
+                *module_graphs.full,
+                *client_chunking_context,
+            );
 
-                client_assets.extend(client_shared_chunk_group.all_assets().await?);
+            client_assets.extend(client_shared_chunk_group.all_assets().await?);
 
-                let client_shared_chunk_group = client_shared_chunk_group.await?;
-                (
-                    client_shared_chunk_group.availability_info,
-                    client_shared_chunk_group.assets.owned().await?,
-                    client_shared_chunk_group
-                        .chunk_group_bootstrap_params
-                        .clone(),
-                )
-            } else {
-                (AvailabilityInfo::root(), vec![], None)
-            };
+            let client_shared_chunk_group = client_shared_chunk_group.await?;
+            (
+                client_shared_chunk_group.availability_info,
+                client_shared_chunk_group.assets.owned().await?,
+                Some(client_shared_chunk_group.assets),
+                client_shared_chunk_group
+                    .chunk_group_bootstrap_params
+                    .clone(),
+            )
+        } else {
+            (AvailabilityInfo::root(), vec![], None, None)
+        };
 
         let client_references_chunks = get_app_client_references_chunks(
             *client_references,
@@ -1403,7 +3185,10 @@ impl AppEndpoint {
                 original_name = app_entry.original_name
             ))?;
             let ssr_hmr_chunks = project
-                .server_chunking_context(process_client_assets)
+                .server_chunking_context(
+                    process_client_assets,
+                    true, // supports_lazy_dynamic_imports
+                )
                 .server_hmr_chunk_list(
                     ssr_hmr_chunk_list_path,
                     Vc::cell(ssr_client_reference_chunks),
@@ -1423,11 +3208,16 @@ impl AppEndpoint {
         // root_main_files_per_page so it is serialized under rootMainFilesTree[page] in
         // the build manifest. The server renderer reads rootMainFilesTree[pagePath] first
         // (required-scripts.tsx), so only the correct page's register chunk is loaded.
+        //
+        // rootMainFilesTree is only used for the bootstrap scripts of a full page load. A
+        // client-side navigation loads the page's client reference chunks from the RSC
+        // payload instead, so the register chunk is also passed to the client reference
+        // manifest, which appends it to the chunks of each of the page's client components.
         let is_hot_module_replacement_enabled = project
             .client_compile_time_info()
             .await?
             .hot_module_replacement_enabled;
-        let page_hmr_chunks = if is_app_page && is_hot_module_replacement_enabled {
+        let page_hmr_chunk_list = if is_app_page && is_hot_module_replacement_enabled {
             let client_components_chunks_ident =
                 AssetIdent::from_path(project.project_path().owned().await?)
                     .with_modifier(rcstr!("client-components"))
@@ -1435,12 +3225,21 @@ impl AppEndpoint {
                     .into_vc();
             let client_reference_chunks =
                 get_client_references_chunks_for_hmr(*client_references_chunks);
-            client_chunking_context
-                .hmr_chunk_list(
-                    client_components_chunks_ident,
-                    client_reference_chunks,
-                    HmrChunkListSource::Entry,
-                )
+            Some(
+                client_chunking_context
+                    .hmr_chunk_list(
+                        client_components_chunks_ident,
+                        client_reference_chunks,
+                        HmrChunkListSource::Entry,
+                    )
+                    .to_resolved()
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let page_hmr_chunks = if let Some(page_hmr_chunk_list) = page_hmr_chunk_list {
+            page_hmr_chunk_list
                 .await?
                 .iter()
                 .copied()
@@ -1476,6 +3275,39 @@ impl AppEndpoint {
             None
         };
 
+        // Like the polyfill, this is a pre-compiled asset distributed as part of next and served
+        // as-is rather than bundled with the framework. Keeping it small and independent lets it
+        // reveal streamed Suspense boundaries before the framework loads or hydration begins.
+        // React only publishes it on the experimental channel, which
+        // `experimental.externalBrowserRuntime` opts into.
+        let external_browser_runtime_output_asset =
+            if matches!(this.ty, AppEndpointType::Page { .. })
+                && *project
+                    .next_config()
+                    .enable_external_browser_runtime()
+                    .await?
+            {
+                let next_package = get_next_package(project.project_path().owned().await?).await?;
+                let external_browser_runtime_source = FileSource::new(next_package.join(
+                    "dist/compiled/react-dom-experimental/unstable_server-external-runtime.js",
+                )?);
+
+                let external_browser_runtime_output_asset = ResolvedVc::upcast(
+                    SingleFileEcmascriptOutput::new(
+                        *client_chunking_context,
+                        Vc::upcast(external_browser_runtime_source),
+                    )
+                    .to_resolved()
+                    .await?,
+                );
+
+                client_assets.insert(external_browser_runtime_output_asset);
+
+                Some(external_browser_runtime_output_asset)
+            } else {
+                None
+            };
+
         // Compile any service workers registered via `navigator.serviceWorker.register(new
         // URL(...), { scope })` reachable from this endpoint.
         client_assets.extend(
@@ -1490,9 +3322,9 @@ impl AppEndpoint {
 
         if emit_manifests != EmitManifests::None {
             let root_main_files_per_page = if page_hmr_chunks.is_empty() {
-                FxIndexMap::default()
+                OrderedAutoMap::default()
             } else {
-                let mut m = FxIndexMap::default();
+                let mut m = OrderedAutoMap::default();
                 m.insert(app_entry.original_name.clone(), page_hmr_chunks);
                 m
             };
@@ -1510,10 +3342,11 @@ impl AppEndpoint {
                 pages: Default::default(),
                 root_main_files: client_shared_chunks,
                 polyfill_files: polyfill_output_asset.into_iter().collect(),
+                external_browser_runtime_file: external_browser_runtime_output_asset,
                 root_main_files_per_page,
                 pages_chunk_group_bootstrap_params: client_chunk_group_bootstrap_params
                     .map(|params| {
-                        let mut m = FxIndexMap::default();
+                        let mut m = OrderedAutoMap::default();
                         m.insert(app_entry.original_name.clone(), params);
                         m
                     })
@@ -1583,14 +3416,13 @@ impl AppEndpoint {
         let app_entry_chunks = app_entry_chunk_group_ref.assets;
         let app_entry_chunks_ref = app_entry_chunks.await?;
 
-        if is_app_page
-            && runtime == NextRuntime::NodeJs
+        if runtime == NextRuntime::NodeJs
             && *project
                 .next_config()
                 .turbopack_lazy_dynamic_imports_ssr(*project.next_mode().await?)
                 .await?
         {
-            let rsc_chunks = expanded_app_entry_chunks
+            let dynamic_import_chunks = expanded_app_entry_chunks
                 .await?
                 .iter()
                 .copied()
@@ -1608,22 +3440,39 @@ impl AppEndpoint {
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            let rsc_hmr_chunks = project
-                .server_chunking_context(true)
+            let dynamic_import_hmr_chunks = project
+                .server_chunking_context(
+                    process_client_assets,
+                    true, // supports_lazy_dynamic_imports
+                )
                 .server_hmr_chunk_list(
                     server_path.join(&format!(
-                        "app{}/rsc-dynamic-imports.js",
+                        "app{}/dynamic-imports.js",
                         app_entry.original_name
                     ))?,
-                    Vc::cell(rsc_chunks),
+                    Vc::cell(dynamic_import_chunks),
                 )
                 .to_resolved()
                 .await?;
-            server_assets.insert(rsc_hmr_chunks);
+            server_assets.insert(dynamic_import_hmr_chunks);
         }
 
         // these references are important for turbotrace
         let mut client_reference_manifest = None;
+
+        // Only needed for the route bundle stats of production builds.
+        let first_load_chunks = if let Some(client_shared_chunks) = client_shared_chunks_vc
+            && emit_rsc_manifests
+            && project.next_mode().await?.is_production()
+        {
+            Some(FirstLoadChunks::AppPage {
+                client_references,
+                client_references_chunks,
+                client_shared_chunks,
+            })
+        } else {
+            None
+        };
 
         if emit_rsc_manifests {
             let entry_manifest = ResolvedVc::upcast(
@@ -1633,6 +3482,7 @@ impl AppEndpoint {
                     entry_name: app_entry.original_name.clone(),
                     client_references,
                     client_references_chunks,
+                    hmr_chunk_list: page_hmr_chunk_list,
                     client_chunking_context,
                     ssr_chunking_context,
                     async_module_info: module_graphs.full.async_module_info().to_resolved().await?,
@@ -1727,7 +3577,7 @@ impl AppEndpoint {
                         *module_graphs.full,
                         *client_chunking_context,
                         next_dynamic_imports,
-                        NextDynamicChunkAvailability::ClientReferences(
+                        NextDynamicChunkAvailability::AppRouterClientReferences(
                             &*(client_references_chunks.await?),
                         ),
                     )
@@ -1779,7 +3629,7 @@ impl AppEndpoint {
                             .as_ref()
                             .map(|region| Regions::Multiple(region.to_vec())),
                         matchers: vec![matchers],
-                        env: project.edge_env().owned().await?,
+                        env: project.edge_env().owned().await?.into_iter().collect(),
                     };
                     let middleware_manifest_v2 = MiddlewaresManifestV2 {
                         sorted_middleware: vec![app_entry.original_name.clone()],
@@ -1823,6 +3673,7 @@ impl AppEndpoint {
                     files: app_entry_chunks,
                     server_assets,
                     client_assets,
+                    first_load_chunks,
                 }
             }
             NextRuntime::NodeJs => {
@@ -1851,7 +3702,7 @@ impl AppEndpoint {
                         *module_graphs.full,
                         *client_chunking_context,
                         next_dynamic_imports,
-                        NextDynamicChunkAvailability::ClientReferences(
+                        NextDynamicChunkAvailability::AppRouterClientReferences(
                             &*(client_references_chunks.await?),
                         ),
                     )
@@ -1881,17 +3732,25 @@ impl AppEndpoint {
                     .should_write_nft_manifests()
                     .await?
                 {
+                    let mut additional_assets = Vec::with_capacity(
+                        client_reference_manifest.iter().len()
+                            + loadable_manifest_output
+                                .iter()
+                                .map(|m| m.len())
+                                .sum::<usize>(),
+                    );
+                    additional_assets.extend(
+                        client_reference_manifest
+                            .iter()
+                            .chain(loadable_manifest_output.iter().flat_map(|m| &**m))
+                            .map(|m| **m),
+                    );
                     server_assets.insert(ResolvedVc::upcast(
                         NftJsonAsset::new(
                             project,
                             Some(app_function_name(&app_entry.original_name).into()),
                             *rsc_chunk,
-                            client_reference_manifest
-                                .iter()
-                                .copied()
-                                .chain(loadable_manifest_output.iter().flat_map(|m| &**m).copied())
-                                .map(|m| *m)
-                                .collect(),
+                            additional_assets,
                             self.trace_result(),
                         )
                         .to_resolved()
@@ -1905,6 +3764,7 @@ impl AppEndpoint {
                     rsc_chunk,
                     server_assets,
                     client_assets,
+                    first_load_chunks,
                 }
             }
         }
@@ -1933,7 +3793,7 @@ impl AppEndpoint {
             NextRuntime::Edge => {
                 let chunk_group1 = chunking_context.chunk_group(
                     server_action_manifest_loader.ident(),
-                    smallvec![ChunkGroup::Shared(ResolvedVc::upcast(
+                    smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
                         server_action_manifest_loader,
                     ))],
                     module_graph,
@@ -1942,7 +3802,7 @@ impl AppEndpoint {
 
                 let chunk_group2_assets = chunking_context.evaluated_chunk_group_assets(
                     app_entry.rsc_entry.ident(),
-                    ChunkGroup::Entry(vec![app_entry.rsc_entry]),
+                    ChunkGroupKey::Entry(vec![app_entry.rsc_entry]),
                     module_graph,
                     OutputAssets::empty(),
                     chunk_group1.await?.availability_info,
@@ -1956,7 +3816,7 @@ impl AppEndpoint {
                 async {
                     let mut current_chunk_group = ChunkGroupResult::empty_resolved();
 
-                    let entry_chunk_group = ChunkGroup::Entry(vec![app_entry.rsc_entry]);
+                    let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
 
                     let client_references = client_references.await?;
 
@@ -1967,46 +3827,65 @@ impl AppEndpoint {
                     // `per_page_module_graph`), so without this the layout segments would share
                     // very little across pages.
                     //
-                    // It must not be created in production. Its `parent` is *this* endpoint's
-                    // entry chunk group, and `parent` is part of a merged group's identity, so
-                    // the group -- and hence the availability info it seeds into the layout
-                    // segment chain below -- would differ for every endpoint. That makes each
-                    // shared layout segment re-chunk once per descendant endpoint. In production
-                    // a single whole-app module graph already shares these modules, so they are
-                    // chunked as part of the entry instead.
+                    // It must not be created in production. The group is the merged child of
+                    // *this* endpoint's entry chunk group, and that parent is part of a merged
+                    // group's identity, so the group -- and hence the availability info it seeds
+                    // into the layout segment chain below -- would differ for every endpoint.
+                    // That makes each shared layout segment re-chunk once per descendant
+                    // endpoint. In production a single whole-app module graph already shares
+                    // these modules, so they are chunked as part of the entry instead.
                     if *project.per_page_module_graph().await? {
                         let chunk_group_info = module_graph.chunk_group_info();
                         let span = tracing::trace_span!("server utils");
                         async {
-                            let parent_chunk_group = *chunk_group_info
-                                .get_index_of(entry_chunk_group.key())
-                                .await?;
+                            let has_server_utils = !client_references.server_utils.is_empty();
 
-                            let server_utils = client_references
-                                .server_utils
-                                .iter()
-                                .map(async |m| Ok(ResolvedVc::upcast(m.await?.module)))
-                                .try_join()
-                                .await?;
-                            let chunk_group = chunking_context
-                                .chunk_group(
-                                    AssetIdent::from_path(
-                                        this.app_project.project().project_path().owned().await?,
+                            // The server utilities of this entry are merged into a single group:
+                            // the one merged child of the entry chunk group carrying the server
+                            // utility merge tag.
+                            let derived_group = if !has_server_utils {
+                                None
+                            } else {
+                                let entry_index = chunk_group_info
+                                    .get_index_of(entry_chunk_group.clone())
+                                    .await?;
+                                let merged = chunk_group_info
+                                    .get_shared_merged_chunk_group(
+                                        entry_index,
+                                        NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
                                     )
-                                    .with_modifier(rcstr!("server-utils"))
-                                    .into_vc(),
-                                    smallvec![ChunkGroup::SharedMerged {
-                                        merge_tag: NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
-                                        entries: server_utils,
-                                        parent: parent_chunk_group,
-                                    }],
-                                    module_graph,
-                                    AvailabilityInfo::root(),
-                                )
-                                .to_resolved()
-                                .await?;
+                                    .await?;
+                                merged.as_ref().and_then(|group| group.kind.key())
+                            };
 
-                            current_chunk_group = chunk_group;
+                            ensure!(
+                                !has_server_utils || derived_group.is_some(),
+                                "could not find a graph-derived shared merged group for server \
+                                 utilities"
+                            );
+
+                            let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
+                            if let Some(group) = derived_group {
+                                combined_chunk_group = chunking_context
+                                    .chunk_group(
+                                        AssetIdent::from_path(
+                                            this.app_project
+                                                .project()
+                                                .project_path()
+                                                .owned()
+                                                .await?,
+                                        )
+                                        .with_modifier(rcstr!("server-utils"))
+                                        .into_vc(),
+                                        smallvec![group],
+                                        module_graph,
+                                        AvailabilityInfo::root(),
+                                    )
+                                    .to_resolved()
+                                    .await?;
+                            }
+
+                            current_chunk_group = combined_chunk_group;
 
                             anyhow::Ok(())
                         }
@@ -2031,7 +3910,9 @@ impl AppEndpoint {
                         async {
                             let chunk_group = chunking_context.chunk_group(
                                 server_component.ident(),
-                                smallvec![ChunkGroup::Shared(ResolvedVc::upcast(server_component))],
+                                smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                                    server_component
+                                ))],
                                 module_graph,
                                 current_chunk_group.await?.availability_info,
                             );
@@ -2050,7 +3931,7 @@ impl AppEndpoint {
                     {
                         let chunk_group = chunking_context.chunk_group(
                             server_action_manifest_loader.ident(),
-                            smallvec![ChunkGroup::Shared(ResolvedVc::upcast(
+                            smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
                                 server_action_manifest_loader,
                             ))],
                             module_graph,
@@ -2246,14 +4127,13 @@ impl Endpoint for AppEndpoint {
                         format!("{hmr_entry_path}.js").into(),
                         format!("{hmr_entry_path}/client-components-ssr.js").into(),
                     ];
-                    if matches!(this.ty, AppEndpointType::Page { .. })
-                        && *project
-                            .next_config()
-                            .turbopack_lazy_dynamic_imports_ssr(*project.next_mode().await?)
-                            .await?
+                    if *project
+                        .next_config()
+                        .turbopack_lazy_dynamic_imports_ssr(*project.next_mode().await?)
+                        .await?
                     {
                         server_hmr_entry_paths
-                            .push(format!("{hmr_entry_path}/rsc-dynamic-imports.js").into());
+                            .push(format!("{hmr_entry_path}/dynamic-imports.js").into());
                     }
                     EndpointOutputPaths::NodeJs {
                         server_hmr_entry_paths,
@@ -2268,11 +4148,22 @@ impl Endpoint for AppEndpoint {
                 },
             };
 
+            let first_load_chunks = match &*output.await? {
+                AppEndpointOutput::NodeJs {
+                    first_load_chunks, ..
+                }
+                | AppEndpointOutput::Edge {
+                    first_load_chunks, ..
+                } => first_load_chunks.clone(),
+            };
+
             anyhow::Ok(
                 EndpointOutput {
                     output_assets: output_assets.to_resolved().await?,
                     output_paths: written_endpoint.resolved_cell(),
                     project: project.to_resolved().await?,
+                    native_build: None,
+                    first_load_chunks,
                 }
                 .cell(),
             )
@@ -2317,7 +4208,7 @@ impl Endpoint for AppEndpoint {
             .get_client_references_for_endpoint(
                 *app_entry.rsc_entry,
                 true,
-                *project.should_write_nft_manifests().await?,
+                *project.should_trace().await?,
                 project.next_mode().await?.is_production(),
             )
             .await?;
@@ -2387,7 +4278,7 @@ impl Endpoint for AppEndpoint {
             .get_client_references_for_endpoint(
                 *app_entry.rsc_entry,
                 true,
-                *project.should_write_nft_manifests().await?,
+                *project.should_trace().await?,
                 project.next_mode().await?.is_production(),
             )
             .to_resolved()
@@ -2546,11 +4437,15 @@ enum AppEndpointOutput {
         rsc_chunk: ResolvedVc<Box<dyn OutputAsset>>,
         server_assets: ResolvedVc<OutputAssets>,
         client_assets: ResolvedVc<OutputAssets>,
+        /// Only set for pages in production builds.
+        first_load_chunks: Option<FirstLoadChunks>,
     },
     Edge {
         files: ResolvedVc<OutputAssets>,
         server_assets: ResolvedVc<OutputAssets>,
         client_assets: ResolvedVc<OutputAssets>,
+        /// Only set for pages in production builds.
+        first_load_chunks: Option<FirstLoadChunks>,
     },
 }
 
@@ -2583,5 +4478,208 @@ impl AppEndpointOutput {
             AppEndpointOutput::NodeJs { client_assets, .. }
             | AppEndpointOutput::Edge { client_assets, .. } => *client_assets,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_internal_route_packages_are_imported_through_shims() {
+        let hash = |path: &str| turbo_tasks_hash::hash_xxh3_hash64(path) as u32;
+        let alias = "app/_next_go_route_group_native_id_00000000";
+        assert_eq!(
+            go_internal_shims("example.com/m", alias).unwrap(),
+            (alias.to_owned(), vec![])
+        );
+        // Every `internal` element applies, from the deepest to the shallowest.
+        let alias = "app/internal/deep/internal/leaf/_next_go_route_00000000";
+        let inner = format!("app/internal/deep/_next_go_shim_{:08x}", hash(alias));
+        let outer = format!("app/_next_go_shim_{:08x}", hash(&inner));
+        let (import, shims) = go_internal_shims("example.com/m", alias).unwrap();
+        assert_eq!(import, outer);
+        assert_eq!(
+            shims
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                format!("{inner}/zz_next_route_shim.go"),
+                format!("{outer}/zz_next_route_shim.go"),
+            ]
+        );
+        assert!(
+            shims[0]
+                .1
+                .contains(&format!("next \"example.com/m/{alias}\""))
+        );
+        assert!(
+            shims[1]
+                .1
+                .contains(&format!("next \"example.com/m/{inner}\""))
+        );
+        // A top-level `internal` element puts the shim at the module root.
+        let alias = "internal/health/_next_go_route_00000000";
+        let (import, shims) = go_internal_shims("example.com/m", alias).unwrap();
+        assert_eq!(import, format!("_next_go_shim_{:08x}", hash(alias)));
+        assert_eq!(shims.len(), 1);
+    }
+
+    #[test]
+    fn go_shim_collision_reports_both_routes_and_preserves_the_original() {
+        let path = "app/_next_go_shim/zz_next_route_shim.go";
+        let mut files = BTreeMap::new();
+        insert_go_shim(&mut files, path.into(), "first".into(), "/one").unwrap();
+        insert_go_shim(&mut files, path.into(), "first".into(), "/two").unwrap();
+        let error =
+            insert_go_shim(&mut files, path.into(), "different".into(), "/three").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Go routes /one and /three generate different shims at {path}. Rename one of the \
+                 route directories."
+            )
+        );
+        assert_eq!(files[path].1, "first");
+    }
+
+    #[test]
+    fn go_matched_path_ids_follow_the_next_server() {
+        for (value, expected) in [
+            ("/", "/"),
+            ("/index", "/"),
+            ("/index/docs", "/docs"),
+            ("/index/index", "/index"),
+            ("/index/[id]", "/index/[id]"),
+            ("/index/docs/[...slug]", "/index/docs/[...slug]"),
+            ("/indexes", "/indexes"),
+            ("/docs/index", "/docs/index"),
+            ("\\index\\docs", "/docs"),
+            ("/a\\b", "/a/b"),
+            ("/catch/[id]", "/catch/[id]"),
+            ("/café a 100%", "/café a 100%"),
+            ("/x/%5Bid%5D", "/x/%5Bid%5D"),
+        ] {
+            assert_eq!(go_matched_path_id(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn go_matched_path_rejects_ids_that_cannot_select_themselves() {
+        let rejected = |ids: &[&str], adapter: bool| {
+            go_matched_path_issues(ids, adapter)
+                .into_iter()
+                .map(|(id, _)| id.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let normalized = [
+            "/docs",
+            "/index/docs",
+            "/a/b",
+            "/a\\b",
+            "/[id]",
+            "/",
+            "/index",
+        ];
+        assert_eq!(
+            rejected(&normalized, true),
+            ["/index/docs", "/a\\b", "/index"]
+        );
+        // `next start` looks up the exact ID, so only header-unsafe IDs fail there.
+        assert!(rejected(&normalized, false).is_empty());
+        // An ID that would select nothing is rejected too.
+        assert_eq!(rejected(&["/index/only"], true), ["/index/only"]);
+        // The Next.js server ends the header at ? and #.
+        assert_eq!(rejected(&["/a?b", "/a#b", "/ab"], true), ["/a?b", "/a#b"]);
+        assert!(rejected(&["/a?b", "/a#b"], false).is_empty());
+        // The executable accepts the percent-encoded spelling of an ID, so an ID that spells
+        // another ID's encoding would be ambiguous. Escaped slashes, invalid escapes and
+        // escapes of IDs that don't exist decode to nothing that matters.
+        assert_eq!(
+            rejected(&["/x/[id]", "/x/%5Bid%5D", "/caf%C3%A9", "/café"], true),
+            ["/x/%5Bid%5D", "/caf%C3%A9"]
+        );
+        assert!(
+            rejected(
+                &["/a/b", "/a%2Fb", "/a%5Cb", "/100%", "/y/%5Bid%5D", "/%zz"],
+                true
+            )
+            .is_empty()
+        );
+        for adapter in [true, false] {
+            assert_eq!(
+                rejected(
+                    &["/tab\tname", "/new\nline", "/trailing ", "/inner space"],
+                    adapter
+                ),
+                ["/tab\tname", "/new\nline", "/trailing "]
+            );
+            // A literal percent spelling without the route it spells is fine, and dynamic
+            // /index paths keep their prefix.
+            assert!(
+                rejected(
+                    &[
+                        "/",
+                        "/x/[id]",
+                        "/y/%5Bid%5D",
+                        "/index/[id]",
+                        "/[id]",
+                        "/café a 100%",
+                        "/日本語",
+                    ],
+                    adapter
+                )
+                .is_empty()
+            );
+        }
+        assert_eq!(
+            go_matched_path_unescape("/caf%C3%A9%20a%20100%25").as_deref(),
+            Some("/café a 100%")
+        );
+        for invalid in ["/a%2Fb", "/a%2fb", "/a%5Cb", "/100%", "/%zz", "/%FF"] {
+            assert_eq!(go_matched_path_unescape(invalid), None, "{invalid}");
+        }
+        let messages = go_matched_path_issues(&["/docs", "/index/docs", "/index/only"], true);
+        assert!(
+            messages[0]
+                .1
+                .to_unstyled_string()
+                .contains("as the Go route /docs, a different route")
+        );
+        assert!(
+            messages[1]
+                .1
+                .to_unstyled_string()
+                .contains("as /only, which is not a Go route")
+        );
+    }
+
+    #[test]
+    fn go_diagnostics_attribute_files_directly_inside_a_route_directory() {
+        let directories = ["/p/app/api".to_owned(), "app/api".to_owned()];
+        for (message, expected) in [
+            ("/p/app/api/route.go:3:2: undefined: x", true),
+            ("app/api/route.go:3:2: undefined: x", true),
+            ("/p/app/api/users/route.go:3:2: undefined: x", false),
+            ("/p/other/app/api/route.go:3:2: undefined: x", false),
+            ("# example.com/m/app/api", false),
+        ] {
+            assert_eq!(
+                go_diagnostic_mentions_directory(message, &directories),
+                expected,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_go_proxy_handler_configuration() {
+        let source = go_proxy_handler_source(false, "").unwrap();
+        assert!(source.contains("const nextGoSkipProxyURLNormalize = false\n"));
+        assert!(source.contains("const nextGoProxyBasePath = \"\"\n"));
+        let source = go_proxy_handler_source(true, "/docs").unwrap();
+        assert!(source.contains("const nextGoSkipProxyURLNormalize = true\n"));
+        assert!(source.contains("const nextGoProxyBasePath = \"/docs\"\n"));
     }
 }

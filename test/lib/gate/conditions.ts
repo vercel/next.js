@@ -45,6 +45,10 @@
 
 import type { ResolvedNextConfig } from './resolved-config'
 import { getGateTestContext } from './test-context'
+import {
+  SWITCHYARD_BINARY_ENV,
+  SWITCHYARD_ENV,
+} from 'next/dist/server/lib/switchyard-env'
 
 export type ConditionValue = unknown
 
@@ -119,6 +123,10 @@ export const conditions: Record<string, Condition> = {
     'links prefetch — disabled in dev, the usual reason a suite skips it',
     () => getGateTestContext().mode !== 'dev'
   ),
+  prerelease: staticCondition(
+    'the installed Next.js version is a prerelease',
+    () => require('next/package.json').version.includes('-')
+  ),
 
   bundler: staticCondition(
     "the bundler under test: 'turbopack' | 'rspack' | 'webpack'",
@@ -179,6 +187,14 @@ export const conditions: Record<string, Condition> = {
     'the test run uses the Turbopack production build (`TURBOPACK_BUILD`)',
     () => Boolean(process.env.TURBOPACK_BUILD)
   ),
+  switchyardBinary: staticCondition(
+    'a switchyard build is available through `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` (the test-switchyard-prod CI job builds one)',
+    () => Boolean(process.env[SWITCHYARD_BINARY_ENV])
+  ),
+  switchyard: staticCondition(
+    '`next start` runs behind the experimental Switchyard (`__NEXT_EXPERIMENTAL_SWITCHYARD=1`)',
+    () => process.env[SWITCHYARD_ENV] === '1'
+  ),
 
   // Always false, so `// @gate FIXME` marks a test as a known failure without
   // inventing a condition for it. Mirrors the same convention in React's
@@ -193,9 +209,17 @@ export const conditions: Record<string, Condition> = {
     'Cache Components are enabled for the fixture',
     (config) => config.cacheComponents
   ),
+  strictRouteTypes: lazyCondition(
+    'strict route type validation is enabled for the fixture',
+    (config) => config.experimental?.strictRouteTypes
+  ),
   partialPrefetchingGlobal: lazyCondition(
     'Partial Prefetching is enabled globally for the fixture (does not check `export const prefetch = "partial"`)',
     (config) => config.partialPrefetching
+  ),
+  sequentialTaskScheduling: lazyCondition(
+    'the sequential task scheduler selected for the fixture',
+    (config) => config.experimental?.sequentialTaskScheduling
   ),
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',
@@ -216,6 +240,10 @@ export const conditions: Record<string, Condition> = {
   dynamicOnHover: lazyCondition(
     'dynamic prefetches are triggered on hover',
     (config) => config.experimental?.dynamicOnHover
+  ),
+  prepareNavigation: lazyCondition(
+    '`router.experimental_prepare()` is enabled for the fixture',
+    (config) => config.experimental?.prepareNavigation
   ),
   useOffline: lazyCondition(
     'the `useOffline()` hook is enabled for the fixture',

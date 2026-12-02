@@ -74,7 +74,6 @@ export async function createIncrementalCache({
       routes: {},
       dynamicRoutes: {},
       notFoundRoutes: [],
-      preview: previewProps,
     },
     fs: nodeFs,
     serverDistDir: path.join(distDir, 'server'),
@@ -82,6 +81,8 @@ export async function createIncrementalCache({
     minimalMode: hasNextSupport,
   })
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(globalThis as any).__incrementalCache = incrementalCache
 
   return incrementalCache

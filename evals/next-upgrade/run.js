@@ -170,11 +170,21 @@ function buildStableCandidate(runRoot, destination) {
     stdio: 'ignore',
   })
   try {
-    fs.symlinkSync(
-      path.join(root, 'node_modules'),
-      path.join(checkout, 'node_modules'),
-      'dir'
-    )
+    // pnpm stores task state here and requires a real directory at this path.
+    // Reuse installed dependencies, but let this checkout own its task state.
+    const modules = path.join(checkout, 'node_modules')
+    fs.mkdirSync(modules)
+    for (const name of fs.readdirSync(path.join(root, 'node_modules'))) {
+      if (name === '.pnpm-task-run-state-v1') {
+        continue
+      }
+      const source = path.join(root, 'node_modules', name)
+      fs.symlinkSync(
+        source,
+        path.join(modules, name),
+        fs.statSync(source).isDirectory() ? 'dir' : 'file'
+      )
+    }
     for (const name of fs.readdirSync(path.join(root, 'packages'))) {
       const modules = path.join(root, 'packages', name, 'node_modules')
       const directory = path.join(checkout, 'packages', name)
@@ -400,6 +410,10 @@ async function runCase(name, context) {
             ? inputs.stable.nextSha256
             : inputs['next.tgz'],
         codemodSha256: inputs['codemod.tgz'],
+        envSha256: inputs['env.tgz'],
+        ...(scenario.kind === 'nudge' && {
+          nativeBinding: inputs.nativeBindingSha256 ?? inputs.originalVersion,
+        }),
       },
       null,
       2
@@ -426,6 +440,7 @@ async function runCase(name, context) {
           NEXT_UPGRADE_EVAL_RESULTS: retained,
           NEXT_UPGRADE_EVAL_TRUSTED_ROOT: path.join(output, 'trusted'),
           NEXT_UPGRADE_EVAL_NEXT_TARBALL: nextTarball,
+          NEXT_UPGRADE_EVAL_ENV_TARBALL: packages.env,
           NEXT_UPGRADE_EVAL_CODEMOD_TARBALL: packages.codemod,
           NEXT_UPGRADE_EVAL_NATIVE_BINDING_VERSION: inputs.originalVersion,
           AGENT_EVAL_PREPARE_FIXTURE_ONCE: '1',
@@ -589,10 +604,12 @@ async function main() {
     // inputs directly, eliminating the second runner and its env handoff.
     const packages = {
       next: path.join(work, 'packages/next.tgz'),
+      env: path.join(work, 'packages/env.tgz'),
       codemod: path.join(work, 'packages/codemod.tgz'),
       stable: path.join(work, 'packages/stable-next.tgz'),
     }
     packPackage(path.join(root, 'packages/next'), packages.next)
+    packPackage(path.join(root, 'packages/next-env'), packages.env)
     packPackage(path.join(root, 'packages/next-codemod'), packages.codemod)
     const inputs = {
       sourceRevision: execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -603,6 +620,10 @@ async function main() {
         fs.readFileSync(path.join(root, 'packages/next/package.json'))
       ).version,
       'next.tgz': hash(packages.next),
+      'env.tgz': hash(packages.env),
+      nativeBindingSha256: process.env.NEXT_UPGRADE_EVAL_SWC_TARBALL
+        ? hash(process.env.NEXT_UPGRADE_EVAL_SWC_TARBALL)
+        : null,
       'codemod.tgz': hash(packages.codemod),
       stable: cases.some((name) => loadCase(name).kind === 'nudge')
         ? buildStableCandidate(work, packages.stable)

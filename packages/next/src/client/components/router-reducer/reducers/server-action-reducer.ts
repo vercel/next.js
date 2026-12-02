@@ -21,6 +21,7 @@ import { fetch } from '../../segment-cache/fetch'
 // eslint-disable-next-line import/no-extraneous-dependencies
 import {
   createFromFetch as createFromFetchBrowser,
+  createFromReadableStream as createFromReadableStreamBrowser,
   createTemporaryReferenceSet,
   encodeReply,
 } from 'react-server-dom-webpack/client'
@@ -48,6 +49,7 @@ import {
   invalidateEntirePrefetchCache,
   segmentCacheMap,
 } from '../../segment-cache/cache'
+import { stripIsPartialByte } from '../fetch-server-response'
 import { startRevalidationCooldown } from '../../segment-cache/scheduler'
 import { getDeploymentId } from '../../../../shared/lib/deployment-id'
 import { getNavigationBuildId } from '../../../navigation-build-id'
@@ -68,7 +70,7 @@ import {
 } from '../../../../shared/lib/action-revalidation-kind'
 import { isExternalURL } from '../../app-router-utils'
 import { FreshnessPolicy, getCurrentNavigationLock } from '../../render-tree'
-import { processFetch } from '../fetch-server-response'
+import { InvariantError } from '../../../../shared/lib/invariant-error'
 import {
   invalidateBfCache,
   UnknownDynamicStaleTime,
@@ -76,6 +78,8 @@ import {
 
 const createFromFetch =
   createFromFetchBrowser as (typeof import('react-server-dom-webpack/client.browser'))['createFromFetch']
+const createFromReadableStream =
+  createFromReadableStreamBrowser as (typeof import('react-server-dom-webpack/client.browser'))['createFromReadableStream']
 
 let createDebugChannel:
   | typeof import('../../../dev/debug-channel').createDebugChannel
@@ -244,22 +248,33 @@ async function fetchServerAction(
   let couldBeIntercepted: boolean = false
 
   if (isRscResponse) {
-    // Server action redirect responses carry the Flight data of the redirect
-    // target, which may be prerendered with a completeness marker byte
-    // prepended. Strip it before passing to Flight.
-    const responsePromise = redirectLocation
-      ? processFetch(res).then(({ response: r }) => r)
-      : Promise.resolve(res)
-
-    const response: ActionFlightResponse = await createFromFetch(
-      responsePromise,
-      {
-        callServer,
-        findSourceMapURL,
-        temporaryReferences,
-        debugChannel: createDebugChannel && createDebugChannel(headers),
+    const flightOptions = {
+      callServer,
+      findSourceMapURL,
+      temporaryReferences,
+      debugChannel: createDebugChannel && createDebugChannel(headers),
+    }
+    let response: ActionFlightResponse
+    if (process.env.__NEXT_CACHE_COMPONENTS && redirectLocation) {
+      // Server action redirect responses carry the Flight data of the redirect
+      // target, which may be prerendered with a completeness marker byte
+      // prepended. Strip it before passing to Flight.
+      if (!res.body) {
+        throw new InvariantError(
+          'Expected RSC navigation response to have a body'
+        )
       }
-    )
+      const { stream } = await stripIsPartialByte(res.body)
+      response = await createFromReadableStream<ActionFlightResponse>(
+        stream,
+        flightOptions
+      )
+    } else {
+      response = await createFromFetch<ActionFlightResponse>(
+        Promise.resolve(res),
+        flightOptions
+      )
+    }
 
     // An internal redirect can send an RSC response, but does not have a useful `actionResult`.
     actionResult = redirectLocation ? undefined : response.a
@@ -376,12 +391,15 @@ export function serverActionReducer(
       const navigateType = redirectType || 'push'
 
       if (redirectLocation !== undefined) {
-        // If the action triggered a redirect, the action promise will be rejected with
-        // a redirect so that it's handled by RedirectBoundary as we won't have a valid
-        // action result to resolve the promise with. This will effectively reset the state of
-        // the component that called the action as the error boundary will remount the tree.
-        // The status code doesn't matter here as the action handler will have already sent
-        // a response with the correct status code.
+        // If the action triggered a redirect, the reducer navigates here, and the
+        // action's promise rejects with a redirect error. There's no result to
+        // resolve it with, and rejecting stops code that awaited the action.
+        // The rejection is stored in the caller's state (e.g. `useActionState`)
+        // and thrown again on every render, so the nearest RedirectBoundary has
+        // to remount that subtree to clear it, which also resets a form that
+        // submitted the action. The status code doesn't matter here as the
+        // action handler will have already sent a response with the correct
+        // status code.
 
         if (isExternalURL(redirectLocation)) {
           // External redirect. Triggers an MPA navigation.
@@ -537,7 +555,9 @@ export function serverActionReducer(
           // known route tree to mark the entry as having a dynamic rewrite.
           null,
           // Not an HMR refresh, so there's no request generation to cancel.
-          undefined
+          undefined,
+          // Not part of a prepared navigation.
+          null
         )
       }
 
@@ -553,7 +573,9 @@ export function serverActionReducer(
         nextUrl,
         freshnessPolicy,
         scrollBehavior,
-        navigateType
+        navigateType,
+        // Not part of a prepared navigation.
+        null
       )
     },
     (e: any) => {
@@ -570,11 +592,11 @@ function createRedirectErrorForAction(
   resolvedRedirectType: RedirectType
 ) {
   const redirectError = getRedirectError(redirectHref, resolvedRedirectType)
-  // We mark the error as handled because we don't want the redirect to be tried later by
-  // the RedirectBoundary, in case the user goes back and `Activity` triggers the redirect
-  // again, as it's run within an effect.
-  // We don't actually need the RedirectBoundary to do a router.push because we already
-  // have all the necessary RSC data to render the new page within a single roundtrip.
+  // Marked as handled because the reducer has already navigated. A
+  // RedirectBoundary that catches it never navigates; it only clears it by
+  // remounting the subtree.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(redirectError as any).handled = true
   return redirectError
 }

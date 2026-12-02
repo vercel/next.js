@@ -255,7 +255,11 @@ The `stale` property controls the [Client Cache](/docs/app/glossary#client-cache
 
 This 30-second minimum prevents prefetched data from expiring before users can click on links. It only applies to time-based expiration.
 
-When you call revalidation functions from a Server Action ([`revalidateTag`](/docs/app/api-reference/functions/revalidateTag), [`revalidatePath`](/docs/app/api-reference/functions/revalidatePath), [`updateTag`](/docs/app/api-reference/functions/updateTag), or [`refresh`](/docs/app/api-reference/functions/refresh)), the entire client cache is immediately cleared, bypassing the stale time.
+Calling a revalidation function from a Server Action can clear client cache entries before the `stale` time is reached:
+
+- [`revalidatePath`](/docs/app/api-reference/functions/revalidatePath), [`updateTag`](/docs/app/api-reference/functions/updateTag), and [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) with a cache profile that resolves to `expire: 0`, including inline `{ expire: 0 }`, clear prefetched routes and the pages kept for back/forward navigation.
+- [`refresh`](/docs/app/api-reference/functions/refresh) clears the pages kept for back/forward navigation, and keeps other prefetched routes.
+- `revalidateTag` with a cache profile that resolves to a nonzero `expire` value, such as `'max'`, leaves the client cache unchanged.
 
 > **Good to know**: The `stale` property in `cacheLife` differs from [`staleTimes`](/docs/app/api-reference/config/next-config-js/staleTimes). While `staleTimes` is a global setting affecting all routes, `cacheLife` allows per-function or per-route configuration. Updating `staleTimes.static` also updates the `stale` value of the `default` cache profile.
 
@@ -424,16 +428,16 @@ export default async function Dashboard() {
 
 #### Without explicit outer cacheLife
 
-If you don't call `cacheLife` in the outer cache, it uses the `default` profile (15 min revalidate). Inner caches with shorter lifetimes can reduce the outer cache's `default` lifetime. Inner caches with longer lifetimes cannot extend it beyond the default.
+If you don't call `cacheLife` in the outer cache, it uses the `default` profile (15 min revalidate). Inner caches with shorter lifetimes can reduce the outer cache's `default` lifetime. Inner caches with longer lifetimes cannot extend it beyond the default. Next.js compares `stale`, `revalidate`, and `expire` separately, so an inner cache can shorten `expire` while `revalidate` stays at the default.
 
 ```tsx filename="app/dashboard/page.tsx"
 import { Widget } from './widget'
 
 export default async function Dashboard() {
   'use cache'
-  // No cacheLife call - uses default (15 min)
-  // If Widget has 5 min → Dashboard becomes 5 min
-  // If Widget has 1 hour → Dashboard stays 15 min
+  // No cacheLife call - uses default (15 min revalidate, never expires)
+  // If Widget uses 'minutes' → revalidate becomes 1 min, expire becomes 1 hour
+  // If Widget uses 'hours' → revalidate stays 15 min, expire becomes 1 day
 
   return (
     <div>
@@ -567,6 +571,8 @@ async function getPostContent(slug: string) {
 ```
 
 This pattern is useful when different outcomes need different cache durations, for example, when an item is missing but is likely to be available later.
+
+Only one `cacheLife` call runs per invocation in this example. If more than one call runs, Next.js uses the shortest `stale`, `revalidate`, and `expire` values across those calls, regardless of their order.
 
 #### Using dynamic cache lifetimes from data
 
