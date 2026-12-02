@@ -520,10 +520,6 @@ impl ModuleOptions {
                         effects.push(
                             ConfiguredModuleType::parse(type_str)?
                                 .into_effect(
-                                    ecma_preprocess,
-                                    main,
-                                    postprocess,
-                                    ecmascript_options_vc,
                                     environment,
                                     css_source_map_generation_options,
                                     lightningcss_features,
@@ -778,7 +774,10 @@ impl ModuleOptions {
 
             rules.extend([
                 ModuleRule::new_all(
-                    RuleCondition::ResourcePathEndsWith(".ts".to_string()),
+                    RuleCondition::any(vec![
+                        RuleCondition::ResourcePathEndsWith(".ts".to_string()),
+                        RuleCondition::ContentTypeStartsWith("application/typescript".to_string()),
+                    ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Typescript {
                         preprocess: ts_preprocess,
                         main,

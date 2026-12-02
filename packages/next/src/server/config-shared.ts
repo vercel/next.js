@@ -963,15 +963,6 @@ export interface ExperimentalConfig {
   turbopackScopeHoisting?: boolean
 
   /**
-   * Minify each module separately instead of each finished chunk, so minification runs in
-   * parallel and is cached per module. The trade-off is slightly worse compression.
-   * Chunking then sizes modules by their minified code, see `turbopackChunking`.
-   * Defaults to true starting in Next.js 16.5; set it to false to opt out. Only applies to
-   * production builds.
-   */
-  turbopackMinifyBeforeChunking?: boolean
-
-  /**
    * Share the browser runtime across routes in a single `runtime.js` asset and inline the
    * per-route chunk-group bootstrap into the HTML, dropping the per-route runtime. Defaults to
    * true. Only applies to production builds; has no effect in development mode.
@@ -982,9 +973,9 @@ export interface ExperimentalConfig {
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
    * making chunk merging decisions and the raw size thresholds it uses.
    *
-   * Sizes are measured on unminified code, or on minified code when
-   * `turbopackMinifyBeforeChunking` applies. In that case the default sizes and request cost
-   * below are scaled down to match; values set here are used as-is.
+   * Sizes are measured on minified code when the build is minified (each module is minified on
+   * its own), and on unminified code otherwise. The default sizes and request cost below are
+   * tuned for minified code; values set here are used as-is.
    */
   turbopackChunking?: {
     /**
@@ -1020,15 +1011,13 @@ export interface ExperimentalConfig {
      */
     priorityBoost?: number
     /**
-     * Estimated cost of an additional request, in bytes (uncompressed
-     * and unminfified bytes of code, default is 200 KB), used by the chunker to
-     * trade off request count against preventing double-fetching. Uncompressed and unminfified code
-     * is approximately 5x the size of compressed and minified code.
+     * Estimated cost of an additional request, in bytes (uncompressed minified code, default is
+     * 80 KB), used by the chunker to trade off request count against preventing double-fetching.
      */
     requestCost?: number
     /**
      * Avoid creating more than one client-side chunk smaller than this size, in bytes. Smaller
-     * chunks are merged into bigger ones to avoid that. Defaults to `50000` (50 KB).
+     * chunks are merged into bigger ones to avoid that. Defaults to `20000` (20 KB).
      */
     minChunkSize?: number
     /**
@@ -1038,28 +1027,27 @@ export interface ExperimentalConfig {
     maxChunkCountPerGroup?: number
     /**
      * Never merge client-side chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `200000`
-     * (200 KB).
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `80000`
+     * (80 KB).
      */
     maxMergeChunkSize?: number
     /**
      * Best-effort maximum estimated size of a client JavaScript chunk, in uncompressed bytes
-     * (minified when `turbopackMinifyBeforeChunking` applies). Chunks are never merged into bigger
+     * (minified when the build is minified). Chunks are never merged into bigger
      * chunks, and chunks that are bigger on their own are split deterministically (by module
      * identifier) into smaller chunks. This can create chunks smaller than `minChunkSize` or
      * exceed `maxChunkCountPerGroup`. Must be at
      * least 3 times `minChunkSize`, and not smaller than `maxMergeChunkSize`; otherwise the values
-     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `1000000` (1 MB),
-     * or `400000` (400 KB) when minifying before chunking. Explicit values are not scaled.
+     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `400000`
+     * (400 KB), tuned for minified code.
      */
     maxChunkSize?: number
     /**
      * Like `maxChunkSize`, but for server (Node.js and edge) JavaScript chunks. For Node.js,
      * must be at least 3 times `minServerChunkSize`, and not smaller than `maxMergeServerChunkSize`;
-     * otherwise the values are adjusted with a warning. Edge uses a minimum of 20 KB (8 KB when
-     * minifying before chunking) and the effective maximum as its merge limit.
-     * Set to `0` to disable the maximum size limit. Defaults to `10000000` (10 MB), or `4000000`
-     * (4 MB) when minifying before chunking. Explicit values are not scaled.
+     * otherwise the values are adjusted with a warning. Edge uses a minimum of 8 KB and the
+     * effective maximum as its merge limit. Set to `0` to disable the maximum size limit.
+     * Defaults to `4000000` (4 MB), tuned for minified code.
      */
     maxServerChunkSize?: number
     /**
@@ -1070,19 +1058,19 @@ export interface ExperimentalConfig {
     /**
      * Minimum size, in bytes, for a component chunk to be emitted on its own when
      * `generateComponentChunks` is enabled. Component chunks smaller than this are folded into a
-     * single remainder chunk. Defaults to `20000` (20 KB).
+     * single remainder chunk. Defaults to `8000` (8 KB).
      */
     minComponentChunkSize?: number
     /**
      * Avoid creating more than one Node.js server chunk smaller than this size, in bytes.
      * Smaller chunks are merged into bigger ones to avoid that, unless `maxServerChunkSize` takes
-     * precedence. Defaults to `4000` (4 KB). Doesn't apply to Edge runtime chunks.
+     * precedence. Defaults to `1600` (1.6 KB). Doesn't apply to Edge runtime chunks.
      */
     minServerChunkSize?: number
     /**
      * Never merge Node.js server chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `100000`
-     * (100 KB). Doesn't apply to Edge runtime chunks.
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `40000`
+     * (40 KB). Doesn't apply to Edge runtime chunks.
      */
     maxMergeServerChunkSize?: number
   }

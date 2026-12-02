@@ -22,6 +22,7 @@ import {
   queryReleaseMetadata,
   readReleaseAgePolicy,
 } from 'next/dist/lib/upgrade/release-age'
+import { resolveCanaryVersion } from 'next/dist/lib/upgrade/resolve-canary-version'
 import loadConfig from 'next/dist/server/config'
 import { normalizeConfig } from 'next/dist/server/config-shared'
 import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants'
@@ -85,6 +86,9 @@ jest.mock('next/dist/lib/upgrade/release-age', () => ({
   readReleaseAgePolicy: jest.fn(),
   queryReleaseMetadata: jest.fn(),
 }))
+jest.mock('next/dist/lib/upgrade/resolve-canary-version', () => ({
+  resolveCanaryVersion: jest.fn(),
+}))
 jest.mock('next/dist/server/config', () => ({
   __esModule: true,
   default: jest.fn(),
@@ -146,6 +150,20 @@ function normalizedCopiedSources(): string[] {
     .mock.calls.map(([source]) => String(source).replace(/\\+/g, '/'))
 }
 
+function expectBundledDocsSnapshot() {
+  const copies = jest
+    .mocked(cp)
+    .mock.calls.filter(([source]) =>
+      String(source).replace(/\\/g, '/').endsWith('/docs')
+    )
+  expect(copies).toHaveLength(1)
+  const [[, destination, options]] = copies
+  expect(String(destination).replace(/\\/g, '/')).toBe(
+    '/tmp/next-upgrade-test/docs'
+  )
+  expect(options).toEqual({ recursive: true })
+}
+
 function normalizedWriteFileCalls() {
   return normalizedFileWriteCalls().filter(([path]) =>
     String(path).includes('/skills/')
@@ -182,6 +200,13 @@ describe('agentic upgrade prompts', () => {
   beforeEach(() => {
     jest.resetAllMocks()
     jest.mocked(readReleaseAgePolicy).mockResolvedValue(null)
+    // Use the real lookup and validation unless a test overrides it.
+    jest
+      .mocked(resolveCanaryVersion)
+      .mockImplementation(
+        jest.requireActual('next/dist/lib/upgrade/resolve-canary-version')
+          .resolveCanaryVersion
+      )
     jest.mocked(Telemetry).mockImplementation(
       () =>
         ({
@@ -571,7 +596,7 @@ describe('agentic upgrade prompts', () => {
   })
 
   it.each([undefined, '1'])(
-    'reuses the current canary after checking npm with legacy guard %s',
+    'reuses the current CLI when it is the resolved canary with legacy guard %s',
     async (legacyGuard) => {
       delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
       if (legacyGuard === undefined) {
@@ -579,11 +604,10 @@ describe('agentic upgrade prompts', () => {
       } else {
         process.env.__NEXT_UPGRADE_USE_CURRENT_CLI = legacyGuard
       }
-      jest
-        .mocked(global.fetch)
-        .mockResolvedValue(
-          new Response(JSON.stringify({ version: cliVersion }))
-        )
+      // The CLI version is inlined at build time and is not a canary on
+      // release builds, so resolve the canary to it directly instead of
+      // through the registry check.
+      jest.mocked(resolveCanaryVersion).mockResolvedValue(cliVersion)
       jest.mocked(prepareUpgrade).mockResolvedValue({
         status: 'unaffected',
         reason: 'Already current.',
@@ -599,13 +623,9 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(global.fetch).toHaveBeenCalledTimes(1)
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://registry.npmjs.org/next/canary',
-        expect.objectContaining({
-          signal: expect.any(AbortSignal),
-          cache: 'no-store',
-        })
+      expect(resolveCanaryVersion).toHaveBeenCalledTimes(1)
+      expect(resolveCanaryVersion).toHaveBeenCalledWith(
+        expect.objectContaining({ directory: '/workspace/app' })
       )
       expect(crossSpawn).toHaveBeenCalledTimes(0)
       expect(prepareUpgrade).toHaveBeenCalledTimes(1)
@@ -637,6 +657,13 @@ describe('agentic upgrade prompts', () => {
       )
 
       expect(global.fetch).toHaveBeenCalledTimes(1)
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://registry.npmjs.org/next/canary',
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          cache: 'no-store',
+        })
+      )
       expect(crossSpawn).toHaveBeenCalledTimes(1)
       expect(crossSpawn).toHaveBeenCalledWith(
         'npx',
@@ -1737,14 +1764,12 @@ describe('agentic upgrade prompts', () => {
     expect(String(guide)).toMatch(
       /^Run npx @next\/codemod@\S+ upgrade 16\.3\.5 --yes --skip-adoption$/
     )
+    expectBundledDocsSnapshot()
     const copiedSources = normalizedCopiedSources()
     expect(copiedSources).toEqual(
       expect.arrayContaining([
         expect.stringContaining('/lib/upgrade/shared.md'),
         expect.stringContaining('/lib/upgrade/different-major.md'),
-        expect.stringContaining('/codemods.md'),
-        expect.stringContaining('/version-15.md'),
-        expect.stringContaining('/version-16.md'),
       ])
     )
     expect(
@@ -1865,7 +1890,9 @@ describe('agentic upgrade prompts', () => {
       )
     ).toBe(false)
     expect(
-      normalizedCopiedSources().some((source) => source.includes('/02-pages/'))
+      normalizedCopiedSources().some((source) =>
+        source.includes('/docs/pages/')
+      )
     ).toBe(false)
     expect(normalizedBootstrapCalls()).toMatchInlineSnapshot(`
      [
@@ -2052,7 +2079,7 @@ describe('agentic upgrade prompts', () => {
           availableSince: '16.3.0',
           isAdopted: jest.fn(() => false),
           adoptionDoc: [
-            'docs/01-app/02-guides/migrating-to-cache-components.md',
+            'docs/app/guides/migrating-to-cache-components.md',
             'skills/next-cache-components-adoption/SKILL.md',
           ],
           optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],
@@ -2089,6 +2116,7 @@ describe('agentic upgrade prompts', () => {
       null
     )
 
+    expectBundledDocsSnapshot()
     expect(crossSpawn).toHaveBeenCalledTimes(1)
     expect(readFile).toHaveBeenCalledTimes(0)
     expect(normalizedFileWriteCalls()).toEqual(normalizedWriteFileCalls())
@@ -2116,7 +2144,7 @@ describe('agentic upgrade prompts', () => {
      After completing and verifying the version update, read and follow "/tmp/next-upgrade-test/upgrade/future-defaults.md".
      Adopt these Future Defaults in order:
      - Cache Components
-       - Read and follow "/tmp/next-upgrade-test/docs/01-app/02-guides/migrating-to-cache-components.md".
+       - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".
        - Read and follow "/tmp/next-upgrade-test/skills/next-cache-components-adoption/PROMPT.md".
      Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.
 
@@ -2149,7 +2177,7 @@ describe('agentic upgrade prompts', () => {
           availableSince: '16.3.0',
           isAdopted: jest.fn(() => false),
           adoptionDoc: [
-            'docs/01-app/02-guides/migrating-to-cache-components.md',
+            'docs/app/guides/migrating-to-cache-components.md',
             'skills/next-cache-components-adoption/SKILL.md',
           ],
           optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],
@@ -2220,7 +2248,7 @@ describe('agentic upgrade prompts', () => {
 
      Adopt these Future Defaults in order:
      - Cache Components
-       - Read and follow "/tmp/next-upgrade-test/docs/01-app/02-guides/migrating-to-cache-components.md".
+       - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".
        - Read and follow "/tmp/next-upgrade-test/skills/next-cache-components-adoption/PROMPT.md".
      Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.
 
