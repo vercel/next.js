@@ -325,31 +325,13 @@ impl Module for EcmascriptModulePartAsset {
     }
 
     #[turbo_tasks::function]
-    async fn side_effects(&self) -> Result<Vc<ModuleSideEffects>> {
-        Ok(match self.part {
+    fn side_effects(&self) -> Vc<ModuleSideEffects> {
+        match self.part {
             ModulePart::Exports | ModulePart::Export(_) | ModulePart::PartialExport { .. } => {
                 ModuleSideEffects::SideEffectFree.cell()
             }
-            // Internal fragments are only imported by other fragments of the same module, so they
-            // run whenever the module is used. A side-effect-free declaration only allows skipping
-            // the whole module, so it doesn't apply to them. Export fragments are also stored as
-            // internal parts, and keep the declaration so importers stay side-effect-free.
-            ModulePart::Internal(part_id) => {
-                let side_effects = self.full_module.side_effects();
-                if *side_effects.await? == ModuleSideEffects::SideEffectFree
-                    && let SplitResult::Ok { entrypoints, .. } =
-                        &*split_module(*self.full_module).await?
-                    && !entrypoints
-                        .iter()
-                        .any(|(key, &id)| id == part_id && *key != Key::ModuleEvaluation)
-                {
-                    ModuleSideEffects::SideEffectful.cell()
-                } else {
-                    side_effects
-                }
-            }
             _ => self.full_module.side_effects(),
-        })
+        }
     }
 }
 
