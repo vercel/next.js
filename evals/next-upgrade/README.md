@@ -8,8 +8,8 @@ judge matcher with Claude Haiku. Results stay in repository evaluation artifacts
 
 | Case                 | Starting Next.js                   | Frozen target   | Task               |
 | -------------------- | ---------------------------------- | --------------- | ------------------ |
-| security-same-major  | 15.5.23                            | 15.5.24         | Security upgrade   |
-| security-cross-major | 13.5.11                            | 15.5.24         | Security migration |
+| security-same-major  | 15.5.23                            | 15.5.29         | Security upgrade   |
+| security-cross-major | 13.5.11                            | 15.5.29         | Security migration |
 | latest-same-major    | 16.3.8                             | 16.4.0          | Latest upgrade     |
 | latest-cross-major   | 13.5.11                            | 16.4.0          | Latest migration   |
 | security-nudge       | Candidate stable test build 16.5.0 | Metadata 16.5.1 | Build/dev work     |
@@ -53,9 +53,11 @@ and result storage reuse existing eval infrastructure.
 
 Starting app lockfiles are generated during setup, committed to the baseline and
 retained in shared Sandbox snapshots. Direct apps keep their starting Next.js
-version. Candidate CLI/codemod packages are installed separately. For nudges,
+version. Candidate CLI/codemod packages are installed separately, with
+`@next/env` packed from the same checkout as the CLI. For nudges,
 the same candidate source is normally compiled as stable test version 16.5.0 in
-an isolated checkout; its Linux SWC binding keeps the original candidate version.
+an isolated checkout. CI uses the Linux SWC binding for the original version,
+or the binary built for that exact commit when the version is unpublished.
 
 Each delivered direct app is verified in a clean credential-free Sandbox using
 its actual lockfile, trusted type/build checks and the dashboard HTTP/browser
