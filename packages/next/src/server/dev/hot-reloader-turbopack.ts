@@ -984,7 +984,9 @@ export async function createHotReloaderTurbopack(
   function flushServerComponentChanges() {
     clearTimeout(pendingServerComponentChangesTimeout)
     pendingServerComponentChangesTimeout = undefined
-    if (pendingServerComponentChanges) {
+    // While errors block announcing them, the changes stay pending until a
+    // flush without compilation errors announces them.
+    if (pendingServerComponentChanges && !hasCompilationErrors()) {
       pendingServerComponentChanges = false
       notifyServerComponentChanges()
     }
