@@ -246,6 +246,12 @@ function setupServerHmr(
   // requested route against it.
   let needsReEvaluation = false
 
+  // Test-only: makes the first partial update pulled for a route whose entry
+  // paths include this value take the re-evaluation fallback below instead of
+  // being applied, so tests can exercise the fallback deterministically.
+  let forceReEvaluationForEntryPath: string | undefined =
+    process.env.NEXT_TEST_SERVER_HMR_FORCE_REEVALUATION || undefined
+
   async function recover(entryPaths: string[]) {
     try {
       await reEvaluateAllModulesExpensive()
@@ -273,6 +279,15 @@ function setupServerHmr(
           case 'none':
             return
           case 'partial': {
+            if (
+              forceReEvaluationForEntryPath !== undefined &&
+              entryPaths.includes(forceReEvaluationForEntryPath)
+            ) {
+              forceReEvaluationForEntryPath = undefined
+              console.log('[Server HMR] Test hook: forcing full re-evaluation')
+              break
+            }
+
             const handlers = globalThis.__turbopack_server_hmr_handlers__
             if (!handlers || handlers.size === 0) return
 
@@ -2711,13 +2726,17 @@ export async function createHotReloaderTurbopack(
   if (serverFastRefresh) {
     serverHmr = setupServerHmr(project, {
       reEvaluateAllModulesExpensive: async () => {
-        // Evict every server-HMR-managed chunk from `require.cache`.
-        // Trailing `sep` so e.g. `server/chunks-other/...` doesn't match.
-        const serverChunksDir = join(distDir, SERVER_HMR_CHUNKS_DIR) + sep
-        const chunkPaths = Object.keys(require.cache).filter((p) =>
-          p.startsWith(serverChunksDir)
+        // Evict every cached server output file from `require.cache`: the
+        // server-HMR-managed chunks, and also the route entries (e.g.
+        // `server/app/<page>.js`) that reference them. An entry left cached
+        // would keep serving the module graph from before the re-evaluation,
+        // which later server HMR updates no longer reach.
+        // Trailing `sep` so e.g. `server-other/...` doesn't match.
+        const serverDir = join(distDir, 'server') + sep
+        const serverPaths = Object.keys(require.cache).filter((p) =>
+          p.startsWith(serverDir)
         )
-        deleteCache(chunkPaths)
+        deleteCache(serverPaths)
 
         // Clear Turbopack's runtime caches
         if (typeof __next__clear_chunk_cache__ === 'function') {

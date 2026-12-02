@@ -111,6 +111,9 @@ describe('native route worker events', () => {
   const announced = (page: string, token: string) => ({
     event: 'worker',
     page,
+    // The route ID from the page's descriptor (readFile above), which
+    // Switchyard sends the worker as x-matched-path.
+    route: page,
     address: address(),
     tokenHeader: 'x-next-internal-go-token',
     token,

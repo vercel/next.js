@@ -88,6 +88,8 @@ export type NativeRouteWorkerEvent =
   | Readonly<{
       event: 'worker'
       page: string
+      /** The route ID Node sends the worker as x-matched-path. */
+      route?: string
       address: string
       tokenHeader: string
       token: string
@@ -355,6 +357,7 @@ export class NativeRouteManager {
       workerObserver({
         event: 'worker',
         page,
+        ...(route !== undefined && { route }),
         address: `127.0.0.1:${worker.port}`,
         tokenHeader: 'x-next-internal-go-token',
         token: worker.token,
