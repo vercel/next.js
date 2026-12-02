@@ -45,6 +45,8 @@ The offline state is entered through one of two paths:
 - **Browser event.** Next.js registers a `window.addEventListener('offline', ...)` listener. When the OS reports the network interface as down, the offline state flips on immediately.
 - **Failed fetch.** Any navigation, prefetch, or Server Action request whose `fetch()` rejects with a non-abort, non-timeout error calls into the offline module. This catches the case where the browser still reports `navigator.onLine === true` but the actual request cannot reach the origin (captive portal, broken DNS, dead upstream).
 
+> **Good to know**: A rejected `fetch()` does not say why it failed, so a request that the browser blocks also enters the offline state. An example is a `<Link>` navigation or prefetch that follows a redirect to another origin and fails CORS. The connectivity check then succeeds, because your origin is reachable, and the request is retried. For a link that redirects to another origin, use an `<a>` tag so that the browser handles the navigation.
+
 Once in the offline state, a polling loop tries to confirm that connectivity has returned.
 
 ### The connectivity check
