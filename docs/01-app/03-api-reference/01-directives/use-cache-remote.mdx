@@ -95,7 +95,25 @@ Remote cache entries can persist across deploys. In production builds with Turbo
 
 A deploy that changes one of those inputs produces new keys, and the previous entries are no longer reachable. Refactoring a cached function, upgrading a CMS client, or changing a dependency could produce a value that doesn't match what the new code expects, so those entries are recomputed.
 
-When the key includes the build ID instead, as it does with webpack, entries do not persist across deploys. In that case, use [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) for non-`fetch` functions, or rely on the [`fetch`](/docs/app/api-reference/functions/fetch) cache.
+#### When entries are not reused
+
+Next.js reuses an entry across deploys only when it knows every environment variable the cached code reads. Otherwise the cache key includes the build ID, and the function's entries are recomputed after each deploy. This happens in two cases:
+
+- **Dynamic `process.env` access**: The cached function's module, or a module it imports, reads `process.env` in a way that can't be analyzed statically. Any variable could affect the result, so Next.js cannot tell whether an entry from a previous deploy is still valid.
+- **webpack builds**: The cache key always includes the build ID.
+
+To keep entries reusable across deploys, read environment variables by name in cached code:
+
+```ts filename="lib/config.ts"
+// Reusable across deploys, the variable name is known at build time
+const apiUrl = process.env.API_URL
+
+// Not reusable across deploys, any variable could be read
+const region = process.env[regionKey]
+const settings = loadSettings(process.env)
+```
+
+For data that must persist across deploys in those cases, use [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) for non-`fetch` functions, or rely on the [`fetch`](/docs/app/api-reference/functions/fetch) cache.
 
 ### Caching with runtime data
 
