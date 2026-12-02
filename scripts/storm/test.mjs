@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveTestTargets } from './run-tests.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
@@ -73,6 +74,7 @@ function main() {
 
   const stormArgs = ['exec']
   const testArgs = []
+  const positionalTests = []
   let hasSandboxes = false
 
   for (let i = 0; i < argv.length; i++) {
@@ -97,13 +99,25 @@ function main() {
     } else if (TEST_BOOL_FLAGS.has(arg)) {
       testArgs.push(arg)
     } else if (arg === '--') {
-      testArgs.push('--', ...argv.slice(i + 1))
+      const rest = argv.slice(i + 1)
+      positionalTests.push(...rest)
+      testArgs.push('--', ...rest)
       break
     } else if (arg.startsWith('-')) {
       console.error(`Unknown option: ${arg}`)
       process.exit(2)
     } else {
+      positionalTests.push(arg)
       testArgs.push(arg)
+    }
+  }
+
+  if (positionalTests.length > 0) {
+    try {
+      resolveTestTargets(positionalTests, REPO_ROOT)
+    } catch (err) {
+      console.error(err.message)
+      process.exit(2)
     }
   }
 

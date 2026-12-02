@@ -184,6 +184,17 @@ let argv = require('yargs/yargs')(process.argv.slice(2))
     'require-timings',
     'Require test-timings.json from disk; fail if missing instead of falling back to KV or round-robin'
   )
+  .boolean('sort-longest-first')
+  .describe(
+    'sort-longest-first',
+    'Sort selected tests longest-first by timing data after group assignment'
+  )
+  .boolean('update-timings')
+  .default('update-timings', true)
+  .describe(
+    'update-timings',
+    'Update shared KV timing data after a grouped --timings run (pass --no-update-timings for read-only local timings)'
+  )
   .boolean('local')
   .alias('c', 'concurrency').argv
 
@@ -552,6 +563,8 @@ async function main() {
     retries: argv.retries ?? DEFAULT_NUM_RETRIES,
     runCount: argv.runs ?? 1,
     requireTimings: argv.requireTimings ?? false,
+    sortLongestFirst: argv.sortLongestFirst ?? false,
+    updateTimings: argv.updateTimings ?? true,
     dry: argv.dry ?? false,
     local: argv.local ?? false,
     printTests: argv.printTests ?? false,
@@ -802,6 +815,10 @@ async function main() {
     tests = []
   }
 
+  if (options.sortLongestFirst && prevTimings && tests.length > 1) {
+    tests.sort((a, b) => (prevTimings[b.file] || 1) - (prevTimings[a.file] || 1))
+  }
+
   if (tests.length === 0) {
     console.log('No tests found for', options.type, 'exiting..')
   }
@@ -811,7 +828,7 @@ ${tests.map((t) => t.file).join('\n')}
 ${ENDGROUP}`)
   console.log(`total: ${tests.length}`)
 
-  if (options.printTests) {
+  if (options.printTests || tests.length === 0) {
     await cleanUpAndExit(0)
   }
 
@@ -1371,7 +1388,7 @@ ${ENDGROUP}`)
     // junitData += `</testsuites>`
     // console.log('output timing data to junit.xml')
 
-    if (shouldUseSharedTimings) {
+    if (shouldUseSharedTimings && options.updateTimings) {
       if (kvClient) {
         try {
           // Fetch existing timings and merge with new ones
