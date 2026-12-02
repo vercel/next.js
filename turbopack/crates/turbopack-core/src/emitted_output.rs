@@ -77,6 +77,11 @@ impl EmittedOutputAsset {
 }
 
 impl EmittedOutputAsset {
+    /// The emitted content, without the appended source map comment.
+    pub fn emitted_content(&self) -> ResolvedVc<FileContent> {
+        self.content
+    }
+
     fn emits_map(&self) -> bool {
         self.source_map.is_some()
             && matches!(self.path.extension(), Some("js" | "mjs" | "cjs" | "css"))

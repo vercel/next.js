@@ -2,12 +2,19 @@ const path = require('path')
 
 module.exports = function () {
   const { outputPath } = this.getOptions()
-  this.emitFile(`${outputPath}/same-map.js`, 'console.log("same");\n', {
-    version: 3,
-    sources: [path.basename(this.resourcePath)],
-    sourcesContent: ['console.log("same");\n'],
-    names: [],
-    mappings: 'AAAA',
-  })
+  const name = path.basename(this.resourcePath)
+  this.emitFile(
+    `${outputPath}/same-map.js`,
+    'console.log("same");\n',
+    name.startsWith('unmapped')
+      ? undefined
+      : {
+          version: 3,
+          sources: [name],
+          sourcesContent: ['console.log("same");\n'],
+          names: [],
+          mappings: 'AAAA',
+        }
+  )
   return 'export default "map"'
 }
