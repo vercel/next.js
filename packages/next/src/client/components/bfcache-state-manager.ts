@@ -4,10 +4,7 @@ import type {
   FlightRouterState,
 } from '../../shared/lib/app-router-types'
 import type { Params } from '../../server/request/params'
-import type {
-  InstrumentedPromise,
-  NavigationPromises,
-} from '../../shared/lib/hooks-client-context.shared-runtime'
+import type { NavigationPromises } from '../../shared/lib/hooks-client-context.shared-runtime'
 import { useState } from 'react'
 
 // When the flag is disabled, only track the currently active tree
@@ -22,12 +19,12 @@ const MAX_BF_CACHE_ENTRIES = process.env.__NEXT_CACHE_COMPONENTS ? 3 : 1
  * navigation state of their own route, not the active one, and don't re-render
  * when the active route changes.
  *
- * An entry that becomes active again gets the router's current values. They
- * can differ from the ones it was hidden with, because an entry is identified
- * by its own segment only, not by the search params or the segments below it:
- * after `/a`, `/b`, `/a?x=1`, the entry for `a` is shown again with new search
- * params. Its tree then re-renders, with its state preserved. If the values
- * are equal, the entry keeps the same objects and its tree doesn't re-render.
+ * An entry that becomes active again gets the router's current values, and the
+ * components in its tree that read them re-render, with their state preserved.
+ * The values can differ from the ones the entry was hidden with, because an
+ * entry is identified by its own segment only, not by the search params or the
+ * segments below it: after `/a`, `/b`, `/a?x=1`, the entry for `a` is shown
+ * again with new search params.
  */
 export type RouterNavigationState = {
   params: Params | null
@@ -137,13 +134,6 @@ export function useRouterBFCache(
       // haven't increased the size of the cache, and we assume the max size
       // is constant across renders. If we were to change it to a dynamic limit,
       // then the implementation would need to account for that.
-      if (
-        isNavigationStateEqual(oldEntry.navigationState, activeNavigationState)
-      ) {
-        // Navigating back to this entry with the values it was hidden with.
-        // Keep the same objects so its subtree doesn't re-render.
-        newActiveEntry.navigationState = oldEntry.navigationState
-      }
       clonedEntry.next = oldEntry.next
       break
     } else {
@@ -166,6 +156,8 @@ export function useRouterBFCache(
   return newActiveEntry
 }
 
+// Compares the values by identity. The router keeps them stable for as long as
+// the URL and the route tree don't change.
 function isNavigationStateEqual(
   a: RouterNavigationState | null,
   b: RouterNavigationState | null
@@ -176,104 +168,10 @@ function isNavigationStateEqual(
   if (a === null || b === null) {
     return false
   }
-  if (
-    a.pathname !== b.pathname ||
-    !areParamsEqual(a.params, b.params) ||
-    !areSearchParamsEqual(a.searchParams, b.searchParams)
-  ) {
-    return false
-  }
-  if (process.env.NODE_ENV !== 'production') {
-    return areNavigationPromisesEqual(
-      a.navigationPromises,
-      b.navigationPromises
-    )
-  }
-  return true
-}
-
-function areParamsEqual(a: Params | null, b: Params | null): boolean {
-  if (a === b) {
-    return true
-  }
-  if (a === null || b === null) {
-    return false
-  }
-  const aKeys = Object.keys(a)
-  if (aKeys.length !== Object.keys(b).length) {
-    return false
-  }
-  for (const key of aKeys) {
-    if (!(key in b) || !areValuesEqual(a[key], b[key])) {
-      return false
-    }
-  }
-  return true
-}
-
-function areSearchParamsEqual(
-  a: URLSearchParams | null,
-  b: URLSearchParams | null
-): boolean {
-  if (a === b) {
-    return true
-  }
-  if (a === null || b === null) {
-    return false
-  }
-  return a.toString() === b.toString()
-}
-
-function areValuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) {
-    return true
-  }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, i) => value === b[i])
-  }
-  return false
-}
-
-function areNavigationPromisesEqual(
-  a: NavigationPromises | null,
-  b: NavigationPromises | null
-): boolean {
-  if (a === b) {
-    return true
-  }
-  if (a === null || b === null) {
-    return false
-  }
   return (
-    a.pathname.value === b.pathname.value &&
-    areParamsEqual(a.params.value, b.params.value) &&
-    a.searchParams.value.toString() === b.searchParams.value.toString() &&
-    arePromiseMapsEqual(
-      a.selectedLayoutSegmentPromises,
-      b.selectedLayoutSegmentPromises
-    ) &&
-    arePromiseMapsEqual(
-      a.selectedLayoutSegmentsPromises,
-      b.selectedLayoutSegmentsPromises
-    )
+    a.params === b.params &&
+    a.pathname === b.pathname &&
+    a.searchParams === b.searchParams &&
+    a.navigationPromises === b.navigationPromises
   )
-}
-
-function arePromiseMapsEqual(
-  a: Map<string, InstrumentedPromise<unknown>> | undefined,
-  b: Map<string, InstrumentedPromise<unknown>> | undefined
-): boolean {
-  if (a === b) {
-    return true
-  }
-  if (a === undefined || b === undefined || a.size !== b.size) {
-    return false
-  }
-  for (const [key, promise] of a) {
-    const other = b.get(key)
-    if (other === undefined || !areValuesEqual(promise.value, other.value)) {
-      return false
-    }
-  }
-  return true
 }
