@@ -40,7 +40,7 @@ Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline,
 The trace places each server operation on the request timeline, nested under the parent span that started it. In this example, we see:
 
 - Compiling the route (`compile-path`) and loading its modules complete in milliseconds at the start of the request, so cold compilation did not cause the delay.
-- Rendering the page and fetching `GET /reports` finish in milliseconds once metadata resolves.
+- Fetching `GET /reports` for the page starts alongside metadata generation and finishes in `120ms`.
 - `ResolveMetadata.generateMetadata` spans `3.54s` of the `3.65s` request, and almost the entire bar is filled by a `3.53s` `GET /metadata` fetch (`cache: skip` in the **Fetches** table).
 
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
