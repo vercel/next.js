@@ -5,7 +5,7 @@
 
 mod util;
 
-use std::{env, fs::canonicalize, path::PathBuf};
+use std::{env, fs::canonicalize, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
@@ -62,7 +62,7 @@ use turbopack_css::{chunk::CssChunkType, emit_options::CssEmitOptions};
 use turbopack_ecmascript::{chunk::EcmascriptChunkType, emit_options::EcmascriptEmitOptions};
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_node::{
-    child_process_backend,
+    NodePoolOptions, child_process_backend,
     debug::should_debug,
     evaluate::{evaluate, get_evaluate_entries},
 };
@@ -297,10 +297,6 @@ struct TestOptions {
     cjs_scope_hoisting: bool,
     #[serde(default)]
     minify: bool,
-    /// Minify each module factory on its own instead of the assembled chunk. Only has an effect
-    /// together with `minify`.
-    #[serde(default)]
-    minify_before_chunking: bool,
     #[serde(default)]
     production_chunking: bool,
     /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` is enabled.
@@ -355,7 +351,6 @@ impl Default for TestOptions {
             cross_module_constants: true,
             infer_module_side_effects: default_true(),
             minify: false,
-            minify_before_chunking: false,
             production_chunking: false,
             max_chunk_size: 0,
             min_chunk_size: None,
@@ -612,7 +607,11 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         )
         .module();
 
-    let node_backend = child_process_backend();
+    // Keep a process per pool, like in dev, so that the tests don't wait for processes to boot.
+    let node_backend = child_process_backend(NodePoolOptions {
+        idle_timeout: Duration::from_secs(1),
+        min_idle: 1,
+    });
 
     let entries = get_evaluate_entries(jest_entry_asset, asset_context, node_backend, None);
 
@@ -662,7 +661,6 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     )
     .source_map_source_type(turbopack_core::chunk::SourceMapSourceType::RelativeUri)
     .module_merging(options.scope_hoisting)
-    .minify_before_chunking(options.minify_before_chunking)
     .export_usage(if options.remove_unused_exports {
         Some(binding_usage.unwrap().connect().to_resolved().await?)
     } else {

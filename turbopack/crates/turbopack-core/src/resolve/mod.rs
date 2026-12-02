@@ -145,6 +145,15 @@ impl ModuleResolveResultItem {
 pub struct BindingUsage {
     pub import: ImportUsage,
     pub export: ExportUsage,
+    /// The referencing module needs the target to be evaluated, so this edge must be kept even
+    /// when the target's side-effect metadata says it could be removed.
+    ///
+    /// For example, with module fragments a module in a `"sideEffects": false` package that runs
+    /// `state.push('ready')` at the top level is split into fragments. The fragment exporting
+    /// `readState` imports the `state.push` fragment only to run it first, through an
+    /// [`ExportUsage::Evaluation`] edge. Dropping that edge would let `readState()` observe
+    /// uninitialized state.
+    pub required: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -181,7 +190,8 @@ pub enum ExportUsage {
     /// This means the whole content of the module is used.
     #[default]
     All,
-    /// Only side effects are used.
+    /// Only side effects are used. The reference can be removed if the target is side-effect-free,
+    /// unless it is [`BindingUsage::required`].
     Evaluation,
     /// Use the same exports that are used from the referencing module. This is used by transparent
     /// module proxies and re-exports that forward their export surface to another module.
@@ -2870,6 +2880,27 @@ async fn resolve_module_request(
         return Ok(result.into_cell());
     }
 
+    // Try the local candidate even when no package with this name exists. Besides
+    // giving it precedence, this subscribes failed loader resolutions (e.g. Sass
+    // partials) to creation of the missing file.
+    if options_value.prefer_relative {
+        let relative = Request::relative(
+            Pattern::concat([rcstr!("./").into(), module.clone(), path.clone()]),
+            query.clone(),
+            fragment.clone(),
+            true,
+        );
+        let relative_result = Box::pin(resolve_internal_inline(
+            lookup_path.clone(),
+            relative,
+            options,
+        ))
+        .await?;
+        if !relative_result.await?.is_unresolvable() {
+            return Ok(relative_result.with_stripped_request_key_prefix(rcstr!("./")));
+        }
+    }
+
     let mut results = vec![];
 
     // Self references, if the nearest package.json has the name of the requested
@@ -2949,25 +2980,7 @@ async fn resolve_module_request(
     let module_result =
         merge_results_with_affecting_sources(results, result.affecting_sources.clone());
 
-    if options_value.prefer_relative {
-        let mut module_prefixed = module.clone();
-        module_prefixed.push_front(rcstr!("./").into());
-        let pattern = Pattern::concat([module_prefixed.clone(), rcstr!("/").into(), path.clone()]);
-        let relative = Request::relative(pattern, query, fragment, true)
-            .to_resolved()
-            .await?;
-        let relative_result = Box::pin(resolve_internal_inline(
-            lookup_path.clone(),
-            *relative,
-            options,
-        ))
-        .await?;
-        let relative_result = relative_result.with_stripped_request_key_prefix(rcstr!("./"));
-
-        Ok(merge_results(vec![relative_result, module_result]))
-    } else {
-        Ok(module_result)
-    }
+    Ok(module_result)
 }
 
 #[turbo_tasks::function]

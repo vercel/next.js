@@ -547,7 +547,7 @@ export function createAppPageEntrypoint({
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = prerenderedRoute?.prefetchDataRoute
+    const staticPrefetchDataRoute = Boolean(prerenderedRoute?.prefetchDataRoute)
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =

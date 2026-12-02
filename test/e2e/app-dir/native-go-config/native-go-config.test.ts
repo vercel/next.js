@@ -405,6 +405,7 @@ describe('static Go config', () => {
           }))
         )
         const origins = new Map<string, string>()
+        const goRouteIds = new Map<string, string>()
         const paths = ['/_middleware', '/headers/has', '/headers/missing']
         for (const [index, pathname] of paths.entries()) {
           const entry =
@@ -428,6 +429,7 @@ describe('static Go config', () => {
           )
           const origin = `http://127.0.0.1:${port}`
           origins.set(pathname, origin)
+          if (entry.type === 'APP_ROUTE') goRouteIds.set(pathname, entry.id)
           await retry(async () => {
             await fetchViaRawHttp(origin, '/unmatched-readiness')
           })
@@ -468,11 +470,14 @@ describe('static Go config', () => {
               res.end('skipped')
               return
             }
+            const headers = distinctHeaders(req)
+            const routeId = !matched && goRouteIds.get(pathname)
+            if (routeId) headers['x-matched-path'] = [routeId]
             const upstream = request(
               new URL(req.url!, target),
               {
                 method: req.method,
-                headers: { ...distinctHeaders(req), host: req.headers.host },
+                headers: { ...headers, host: req.headers.host },
               },
               (response) => {
                 res.writeHead(response.statusCode!, response.headers)
