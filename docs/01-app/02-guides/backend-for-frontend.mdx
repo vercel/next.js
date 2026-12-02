@@ -384,7 +384,7 @@ Next.js doesn't store uploaded files for you. On serverless and multi-instance h
 
 To handle file uploads and serve dynamically generated files, use a dedicated storage service.
 
-Uploading and serving files usually requires checking that the user is allowed to access the resource, see [Authentication](/docs/app/guides/authentication) and [Access to protected resources](#access-to-protected-resources). The examples below use an `auth()` helper that returns the current session.
+Uploading and serving files usually requires checking that the user is allowed to access the resource, see [Authentication](/docs/app/guides/authentication) and [Access to protected resources](#access-to-protected-resources). The examples below use an `auth()` helper that returns the current session, and a `storage` helper that stands in for your storage provider's SDK.
 
 ### Upload directly to storage
 
@@ -395,18 +395,15 @@ Uploading from the browser straight to your storage provider is the recommended 
 3. The client sends the file directly to that URL with `fetch`.
 4. Optionally, the client tells your app the upload finished, so you can record it.
 
-Because the browser sends the file to a different origin, the storage service must allow the request with [CORS](https://developer.mozilla.org/docs/Web/HTTP/CORS): configure it to accept uploads from your app's origin, or the browser blocks them. Check your storage provider's documentation for how to create upload URLs and configure CORS.
+Because the browser sends the file to a different origin, the storage service must allow uploads from your app's origin with [CORS](https://developer.mozilla.org/docs/Web/HTTP/CORS), or the browser blocks them. Check your storage provider's documentation for how to create upload URLs and configure CORS.
 
 ### Receive uploads in a Route Handler
 
 When a file must go through your server, stream [`request.body`](https://developer.mozilla.org/docs/Web/API/Request/body) to its destination as it arrives, instead of reading the whole body into memory with `request.formData()`. On the client, send the `File` as the request body, not `FormData`.
 
-```ts filename="app/api/upload/route.ts" switcher
-import { createWriteStream } from 'node:fs'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import type { ReadableStream } from 'node:stream/web'
+```ts filename="app/api/upload/route.ts"
 import { auth } from '@/lib/auth'
+import { storage } from '@/lib/storage'
 
 export async function POST(request: Request) {
   const session = await auth()
@@ -415,51 +412,25 @@ export async function POST(request: Request) {
   }
 
   const id = crypto.randomUUID()
-  await pipeline(
-    Readable.fromWeb(request.body as ReadableStream),
-    createWriteStream(`uploads/${id}`)
-  )
+  await storage.upload(id, request.body)
 
   return Response.json({ id })
 }
 ```
 
-```js filename="app/api/upload/route.js" switcher
-import { createWriteStream } from 'node:fs'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import { auth } from '@/lib/auth'
+The file name is generated on the server instead of trusting the client. Record who owns the file so that it can be checked before serving it, and reject bodies above your size limit, see [Verify payloads](#verify-payloads).
 
-export async function POST(request) {
-  const session = await auth()
-  if (!session?.user) {
-    return new Response('Unauthorized', { status: 401 })
-  }
-
-  const id = crypto.randomUUID()
-  await pipeline(
-    Readable.fromWeb(request.body),
-    createWriteStream(`uploads/${id}`)
-  )
-
-  return Response.json({ id })
-}
-```
-
-The file name is generated on the server instead of trusting the client. In your app, also record who owns the file, so it can be checked before serving it, and remove the partial file if the upload is interrupted.
-
-This example writes to an existing `uploads` directory on the local file system, so it needs the Node.js runtime and a persistent disk. To keep files in a storage service, pipe the stream to its upload API instead. It also doesn't cap the upload size: reject requests above your limit, for example by counting the bytes as they arrive, so a client can't fill your disk.
-
-[Proxy](#proxy) buffers request bodies so that both Proxy and the route can read them, and cuts off bodies above its limit. If Proxy runs for this route, you might want to exclude the route from its `matcher`, keeping in mind that any checks Proxy performs, such as authentication, then need to happen in the Route Handler.
+[Proxy](#proxy) buffers request bodies and truncates them above its limit. If it runs for this route, see the note in that section.
 
 ### Server Actions for small files
 
 When a Server Action is used as a form `action`, it receives the form's [`FormData`](https://developer.mozilla.org/docs/Web/API/FormData), and a file input appears in it as a [`File`](https://developer.mozilla.org/docs/Web/API/File). See [Forms](/docs/app/guides/forms) for how Server Actions handle forms. Parsing `FormData` holds the whole file in memory, and the request body is limited to 1MB by default, see [`serverActions.bodySizeLimit`](/docs/app/api-reference/config/next-config-js/serverActions#bodysizelimit) for how to raise and estimate it. For larger files, upload directly to storage or use a Route Handler.
 
-```ts filename="app/actions.ts" switcher
+```ts filename="app/actions.ts"
 'use server'
 
 import { auth } from '@/lib/auth'
+import { storage } from '@/lib/storage'
 
 export async function uploadAvatar(formData: FormData) {
   const session = await auth()
@@ -469,35 +440,18 @@ export async function uploadAvatar(formData: FormData) {
 
   const file = formData.get('avatar')
   if (!(file instanceof File)) return
-  // Save `file` with your storage provider's SDK
-}
-```
 
-```js filename="app/actions.js" switcher
-'use server'
-
-import { auth } from '@/lib/auth'
-
-export async function uploadAvatar(formData) {
-  const session = await auth()
-  if (!session?.user) {
-    throw new Error('Unauthorized')
-  }
-
-  const file = formData.get('avatar')
-  if (!(file instanceof File)) return
-  // Save `file` with your storage provider's SDK
+  await storage.upload(crypto.randomUUID(), file)
 }
 ```
 
 ### Serve files
 
-Files in the `public` folder are served for you. Use a Route Handler for files that need an access check or are created after the build, such as user uploads. Verify that the user is allowed to access the file before sending it: the ownership check is what protects the file, not a hard-to-guess name. In this example, `getAuthorizedUpload` returns the upload only if the current user owns it, and returns nothing otherwise, so a `404` doesn't reveal whether the file exists. The file is streamed instead of read into memory with `fs.readFile()`:
+Files in the `public` folder are served for you. Use a Route Handler for files that need an access check or are created after the build, such as user uploads. The ownership check is what protects the file, not a hard-to-guess name: `getAuthorizedUpload` returns the upload only if the current user owns it, so a `404` doesn't reveal whether the file exists. The file is streamed from storage into the response:
 
-```ts filename="app/api/files/[id]/route.ts" switcher
-import { createReadStream } from 'node:fs'
-import { Readable } from 'node:stream'
+```ts filename="app/api/files/[id]/route.ts"
 import { getAuthorizedUpload } from '@/lib/uploads'
+import { storage } from '@/lib/storage'
 
 export async function GET(_: Request, ctx: RouteContext<'/api/files/[id]'>) {
   const { id } = await ctx.params
@@ -506,29 +460,7 @@ export async function GET(_: Request, ctx: RouteContext<'/api/files/[id]'>) {
     return new Response('Not found', { status: 404 })
   }
 
-  const file = Readable.toWeb(createReadStream(upload.path)) as ReadableStream
-  return new Response(file, {
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Disposition': 'attachment',
-    },
-  })
-}
-```
-
-```js filename="app/api/files/[id]/route.js" switcher
-import { createReadStream } from 'node:fs'
-import { Readable } from 'node:stream'
-import { getAuthorizedUpload } from '@/lib/uploads'
-
-export async function GET(_, ctx) {
-  const { id } = await ctx.params
-  const upload = await getAuthorizedUpload(id)
-  if (!upload) {
-    return new Response('Not found', { status: 404 })
-  }
-
-  const file = Readable.toWeb(createReadStream(upload.path))
+  const file = await storage.download(upload.id)
   return new Response(file, {
     headers: {
       'Content-Type': 'application/octet-stream',
