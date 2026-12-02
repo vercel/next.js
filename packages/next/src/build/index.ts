@@ -1343,7 +1343,7 @@ export default async function build(
 
       // Initialize telemetry before installBindings so that SWC load failure
       // events are captured if native bindings fail to load.
-      const telemetry = new Telemetry({ distDir })
+      const telemetry = new Telemetry({ projectDir: dir, distDir })
       setGlobal('telemetry', telemetry)
 
       // Reuse the loaded config; ordinary builds do not load upgrade tooling.

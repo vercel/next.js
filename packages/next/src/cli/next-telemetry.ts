@@ -8,7 +8,8 @@ export type NextTelemetryOptions = {
   disable?: boolean
 }
 
-const telemetry = new Telemetry({ distDir: process.cwd() })
+const projectDir = process.cwd()
+const telemetry = new Telemetry({ projectDir, distDir: projectDir })
 let isEnabled = telemetry.isEnabled
 
 const nextTelemetry = (options: NextTelemetryOptions, arg: string) => {

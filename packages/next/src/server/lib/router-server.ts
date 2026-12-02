@@ -209,6 +209,7 @@ export async function initialize(opts: {
       require('../../telemetry/storage') as typeof import('../../telemetry/storage')
 
     const telemetry = new Telemetry({
+      projectDir: opts.dir,
       distDir: path.join(opts.dir, config.distDir),
     })
     traceGlobals.set('telemetry', telemetry)

@@ -61,7 +61,7 @@ export default async function analyze({
     process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
 
     const distDir = path.join(dir, config.distDir)
-    const telemetry = new Telemetry({ distDir })
+    const telemetry = new Telemetry({ projectDir: dir, distDir })
     setGlobal('phase', PHASE_ANALYZE)
     setGlobal('distDir', distDir)
     setGlobal('telemetry', telemetry)
