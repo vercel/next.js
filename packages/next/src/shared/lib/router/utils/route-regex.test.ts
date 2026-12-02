@@ -1,4 +1,4 @@
-import { getNamedRouteRegex } from './route-regex'
+import { getNamedRouteRegex, getRouteRegex } from './route-regex'
 import { parseParameter } from './get-dynamic-param'
 import { pathToRegexp } from 'next/dist/compiled/path-to-regexp'
 
@@ -19,6 +19,30 @@ function compilePattern(
 
   return { regex, compiled }
 }
+
+describe('getRouteRegex', () => {
+  it('should match every segment of a catch-all param after an interception marker', () => {
+    const { re } = getRouteRegex('/catchall/(.)[...catchall]')
+
+    expect(re.exec('/catchall/(.)single')?.[1]).toBe('single')
+    expect(re.exec('/catchall/(.)double/double')?.[1]).toBe('double/double')
+    // The intercepting route must not match the non-intercepted route.
+    expect(re.test('/catchall/double/double')).toBe(false)
+  })
+
+  it('should require the interception marker for an optional catch-all param', () => {
+    const { re } = getRouteRegex('/optional/(.)[[...slug]]')
+
+    expect(re.exec('/optional/(.)double/double')?.[1]).toBe('double/double')
+    // An empty optional catch-all is rewritten to just the marker.
+    const empty = re.exec('/optional/(.)')
+    expect(empty).not.toBeNull()
+    expect(empty?.[1]).toBeUndefined()
+    // The intercepting route must not match its parent route.
+    expect(re.test('/optional')).toBe(false)
+    expect(re.test('/optional/double')).toBe(false)
+  })
+})
 
 describe('getNamedRouteRegex', () => {
   it('should handle interception markers adjacent to dynamic path segments', () => {

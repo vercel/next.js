@@ -108,7 +108,16 @@ function getParametrizedRoute(
     if (markerMatch && paramMatches && paramMatches[2]) {
       const { key, optional, repeat } = parseMatchedParameter(paramMatches[2])
       groups[key] = { pos: groupIndex++, repeat, optional }
-      segments.push(`/${escapeStringRegexp(markerMatch)}([^/]+?)`)
+      // The marker is part of the first segment, e.g. `(.)a`, or `(.)a/b` for
+      // a catch-all. The marker is always required, also for an optional
+      // catch-all, so that the intercepting route never matches the
+      // non-intercepted parent route (e.g. `/a/(.)[[...b]]` must not match
+      // `/a`). An empty optional catch-all is rewritten to just the marker
+      // (`/a/(.)`), which matches with the param left undefined.
+      const marker = escapeStringRegexp(markerMatch)
+      segments.push(
+        repeat ? `/${marker}(.+?)${optional ? '?' : ''}` : `/${marker}([^/]+?)`
+      )
     } else if (paramMatches && paramMatches[2]) {
       const { key, repeat, optional } = parseMatchedParameter(paramMatches[2])
       groups[key] = { pos: groupIndex++, repeat, optional }
