@@ -1,8 +1,8 @@
 // Keep typing off the screen for as long as `task` runs, and hand it a
-// function that reads one hidden line. The line resolves to null when the user
-// presses Esc or Ctrl+C. Anything typed or pasted while `task` is busy, for
-// example a second paste during a slow request, is thrown away instead of
-// being shown or left for the shell.
+// function that reads one line, shown as one * per character. The line
+// resolves to null when the user presses Esc or Ctrl+C. Anything typed or
+// pasted while `task` is busy, for example a second paste during a slow
+// request, is thrown away instead of being shown or left for the shell.
 export async function withHiddenInput<T>({
   task,
   input,
@@ -43,7 +43,8 @@ export async function withHiddenInput<T>({
           return
         }
 
-        for (const character of text) {
+        const characters = [...text]
+        for (const [index, character] of characters.entries()) {
           if (sequence === 'escape') {
             // `ESC [` starts a longer sequence, `ESC O` takes one more
             // character, and anything else is Alt with that key.
@@ -62,12 +63,21 @@ export async function withHiddenInput<T>({
           } else if (character === '\x1b') {
             sequence = 'escape'
           } else if (character === '\r' || character === '\n') {
+            // A line break inside one paste comes from a wrapped token.
+            if (index < characters.length - 1) {
+              continue
+            }
+
             finish(value)
             return
           } else if (character === '\x7f' || character === '\b') {
-            value = value.slice(0, -1)
+            if (value) {
+              value = [...value].slice(0, -1).join('')
+              output.write('\b \b')
+            }
           } else if (character >= ' ') {
             value += character
+            output.write('*')
           }
         }
       }

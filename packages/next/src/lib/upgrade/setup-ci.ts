@@ -18,6 +18,7 @@ import spawn from 'next/dist/compiled/cross-spawn'
 
 import * as Log from '../../build/output/log'
 import { bold, cyan, dim } from '../picocolors'
+import { getAgentName } from '../../telemetry/agent-name'
 import { Telemetry } from '../../telemetry/storage'
 import { chooseOption } from './choose-option'
 import { getHarnessDisplayName } from './harness'
@@ -42,9 +43,39 @@ const SECRET = 'NEXT_UPGRADE_AGENT_CREDENTIAL'
 const PUBLISH_SECRET = 'NEXT_UPGRADE_PUBLISH_TOKEN'
 const TITLE = 'Set up scheduled Next.js upgrades'
 
-const AUTH_OPTIONS: Record<AgentAuth, string> = {
-  'codex-openai-api-key': 'Codex with an OpenAI API key',
-  'claude-anthropic-api-key': 'Claude Code with an Anthropic API key',
+const AUTH_OPTIONS: Record<
+  AgentAuth,
+  {
+    label: string
+    agent: 'codex' | 'claude'
+    credential: 'api-key' | 'ai-gateway' | 'subscription'
+  }
+> = {
+  'codex-openai-api-key': {
+    label: 'Codex with an OpenAI API key',
+    agent: 'codex',
+    credential: 'api-key',
+  },
+  'claude-anthropic-api-key': {
+    label: 'Claude Code with an Anthropic API key',
+    agent: 'claude',
+    credential: 'api-key',
+  },
+  'codex-ai-gateway-api-key': {
+    label: 'Codex with a Vercel AI Gateway API key',
+    agent: 'codex',
+    credential: 'ai-gateway',
+  },
+  'claude-ai-gateway-api-key': {
+    label: 'Claude Code with a Vercel AI Gateway API key',
+    agent: 'claude',
+    credential: 'ai-gateway',
+  },
+  'claude-subscription': {
+    label: 'Claude Code with a Claude subscription',
+    agent: 'claude',
+    credential: 'subscription',
+  },
 }
 
 type Policy = 'security' | 'latest'
@@ -297,7 +328,11 @@ export async function setupUpgradeCI({
     CLICOLOR_FORCE: '0',
     GH_FORCE_TTY: '',
   }
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  // A coding agent can run setup in a terminal but cannot answer its menus,
+  // so it gets the defaults, like a run without a terminal.
+  const agentName = await getAgentName()
+  const interactive =
+    Boolean(process.stdin.isTTY && process.stdout.isTTY) && !agentName
 
   try {
     if (policy !== true && policy !== 'security' && policy !== 'latest') {
@@ -777,17 +812,12 @@ export async function setupUpgradeCI({
       staleBranch = leftoverSha
     }
 
-    // Choosing the hosted agent needs a terminal, so setup stops without one
-    // instead of reporting success with nothing set up.
-    if (!interactive) {
-      throw new SetupError(
-        `Run next upgrade --ci in an interactive terminal to choose the hosted agent. The workflow needs an OpenAI API key or an Anthropic API key in the ${SECRET} secret and a fine-grained personal access token in the ${PUBLISH_SECRET} secret.`,
-        'blocked'
-      )
-    }
-
     let selectedPolicy: Policy | undefined =
       policy === true ? undefined : policy
+    if (selectedPolicy === undefined && !interactive) {
+      selectedPolicy = 'security'
+    }
+
     if (selectedPolicy === undefined) {
       const id = await chooseOption({
         question: 'Choose the upgrade policy:',
@@ -807,7 +837,10 @@ export async function setupUpgradeCI({
 
     // Never run an agent CLI from the checkout, because package runners put
     // the project's node_modules/.bin on PATH.
-    const installed = (['codex', 'claude'] as const).flatMap((name) => {
+    // Without menus there is no model to choose, so no catalog is read.
+    const installed = (
+      interactive ? (['codex', 'claude'] as const) : []
+    ).flatMap((name) => {
       const path = findCommand({ name, cwd: root, env: process.env })
       return path ? [{ name, path }] : []
     })
@@ -865,16 +898,29 @@ export async function setupUpgradeCI({
     )
     // Esc goes back one question and Ctrl+C cancels, like `next upgrade --agent`.
     let stage: 'agent' | 'model' | 'effort' = 'agent'
-    let auth: AgentAuth | undefined
+    // Without menus, the hosted agent matches the coding agent running setup,
+    // or is the first choice, and the model and effort are the CLI defaults.
+    // AI_AGENT can name the agent with a suffix, as in claude-code_2-1-0_agent,
+    // and Claude Code running as Cowork is named cowork.
+    let auth: AgentAuth | undefined = interactive
+      ? undefined
+      : agentName?.startsWith('claude') || agentName === 'cowork'
+        ? 'claude-anthropic-api-key'
+        : 'codex-openai-api-key'
     let chosenModel: UpgradeModel | undefined
     let effort = 'default'
     try {
-      while (true) {
-        if (stage === 'agent') {
+      while (interactive) {
+        if (stage === 'agent' || !auth) {
           const id = await chooseOption({
             question:
               'Choose the hosted agent for the scheduled GitHub workflow:',
-            values: AUTH_OPTIONS,
+            values: Object.fromEntries(
+              Object.entries(AUTH_OPTIONS).map(([value, { label }]) => [
+                value,
+                label,
+              ])
+            ),
             defaultValue: Math.max(
               0,
               Object.keys(AUTH_OPTIONS).indexOf(auth ?? '')
@@ -890,7 +936,10 @@ export async function setupUpgradeCI({
           continue
         }
 
-        const harnessName = auth === 'codex-openai-api-key' ? 'codex' : 'claude'
+        const harnessName = AUTH_OPTIONS[auth].agent
+        // A subscription is not billed by the token prices the model
+        // descriptions show.
+        const showsPrices = AUTH_OPTIONS[auth].credential !== 'subscription'
         const displayName = getHarnessDisplayName(harnessName)
         if (stage === 'model') {
           const models = catalogs.get(harnessName) ?? []
@@ -914,7 +963,9 @@ export async function setupUpgradeCI({
             values: Object.fromEntries(
               models.map(({ id, label, description }) => [
                 id,
-                description ? `${label} — ${description}` : label,
+                description && showsPrices
+                  ? `${label} — ${description}`
+                  : label,
               ])
             ),
             defaultValue: Math.max(
@@ -990,18 +1041,16 @@ export async function setupUpgradeCI({
       return { status: 'cancelled' }
     }
 
+    const { agent, credential } = AUTH_OPTIONS[auth]
     let model = ''
     // Codex lists its default as a concrete model, which the workflow's pinned
     // Codex may not default to, so only Claude's default alias stays implicit.
-    if (
-      chosenModel &&
-      !(chosenModel.isDefault && auth === 'claude-anthropic-api-key')
-    ) {
+    if (chosenModel && !(chosenModel.isDefault && agent === 'claude')) {
       if (/^[\w.:/[\]-]+$/.test(chosenModel.id)) {
         model = chosenModel.id
       } else {
         Log.warn(
-          `The workflow cannot pass the model ${JSON.stringify(chosenModel.id)}, so it uses the default model of its ${getHarnessDisplayName(auth === 'codex-openai-api-key' ? 'codex' : 'claude')} CLI.`
+          `The workflow cannot pass the model ${JSON.stringify(chosenModel.id)}, so it uses the default model of its ${getHarnessDisplayName(agent)} CLI.`
         )
       }
     }
@@ -1095,11 +1144,8 @@ export async function setupUpgradeCI({
         '      policy: __NEXT_UPGRADE_POLICY__',
         `      policy: ${selectedPolicy}`,
       ],
-      [
-        '      agent: __NEXT_UPGRADE_AGENT__',
-        `      agent: ${auth === 'codex-openai-api-key' ? 'codex' : 'claude'}`,
-      ],
-      ['      auth: __NEXT_UPGRADE_AUTH__', '      auth: api-key'],
+      ['      agent: __NEXT_UPGRADE_AGENT__', `      agent: ${agent}`],
+      ['      auth: __NEXT_UPGRADE_AUTH__', `      auth: ${credential}`],
       ['      model: __NEXT_UPGRADE_MODEL__', `      model: ${scalar(model)}`],
       [
         '      effort: __NEXT_UPGRADE_EFFORT__',
@@ -1138,17 +1184,20 @@ export async function setupUpgradeCI({
     }
 
     // The pull request shows the workflow, so setup does not print it.
-    const confirmation = await chooseOption({
-      question: `Open a setup pull request against ${repo} (${base})?`,
-      values: {
-        publish: 'Open pull request',
-        cancel: 'Cancel',
-      },
-      defaultValue: 0,
-      firstPrompt: true,
-    })
-    if (confirmation !== 'publish') {
-      return { status: 'cancelled' }
+    // Running setup without menus is the request to open it.
+    if (interactive) {
+      const confirmation = await chooseOption({
+        question: `Open a setup pull request against ${repo} (${base})?`,
+        values: {
+          publish: 'Open pull request',
+          cancel: 'Cancel',
+        },
+        defaultValue: 0,
+        firstPrompt: true,
+      })
+      if (confirmation !== 'publish') {
+        return { status: 'cancelled' }
+      }
     }
 
     // A branch that appeared or moved since the question may hold other
@@ -1245,7 +1294,7 @@ export async function setupUpgradeCI({
           head: SETUP_BRANCH,
           base,
           body: [
-            `\`next upgrade --ci\` opened this pull request. It adds a workflow that keeps this app's Next.js up to date: every day it checks for ${selectedPolicy === 'security' ? 'a Next.js release that fixes a security advisory' : 'a new stable Next.js release'}, runs ${getHarnessDisplayName(auth === 'codex-openai-api-key' ? 'codex' : 'claude')} to upgrade the app, and opens a pull request with the result.`,
+            `\`next upgrade --ci\` opened this pull request. It adds a workflow that keeps this app's Next.js up to date: every day it checks for ${selectedPolicy === 'security' ? 'a Next.js release that fixes a security advisory' : 'a new stable Next.js release'}, runs ${getHarnessDisplayName(agent)} to upgrade the app, and opens a pull request with the result.`,
             '',
             `Before you merge, add these secrets in [Settings > Secrets and variables > Actions](https://github.com/${repo}/settings/secrets/actions/new):`,
             '',
@@ -1293,6 +1342,36 @@ export async function setupUpgradeCI({
         '\n'
       )
     )
+    if (!interactive) {
+      // Without menus setup chose the defaults, so name the other choices the
+      // pull request can switch to before its secrets are added.
+      // Credentials are read only from hidden terminal input, so a coding agent
+      // never sees them and the user adds them.
+      Log.bootstrap(
+        [
+          '',
+          `  Setup chose ${AUTH_OPTIONS[auth].label}, with the CLI default model and effort. Ask the user whether to keep it. The workflow can also use:`,
+          ...Object.entries(AUTH_OPTIONS)
+            .filter(([value]) => value !== auth)
+            .map(
+              ([, option]) =>
+                `    - ${option.label} (agent: ${option.agent}, auth: ${option.credential})`
+            ),
+          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential, so also update the secret described in the setup pull request description.`,
+          '',
+          '  Add these secrets yourself on GitHub or in your own terminal.',
+          '  Never paste their values into a coding agent.',
+          remainingSteps({
+            results: secrets.map((secret) => ({ secret, registered: false })),
+            repo,
+            url,
+          }),
+        ].join('\n')
+      )
+
+      return { status: 'pull_request_opened' }
+    }
+
     let results: Awaited<ReturnType<typeof registerSecrets>>
     try {
       results = await registerSecrets({
