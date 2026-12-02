@@ -10,7 +10,7 @@ import type { Processor } from 'postcss'
 import postcss from '@vercel/turbopack/postcss'
 // @ts-ignore
 import importedConfig from 'CONFIG'
-import { getReadEnvVariables, toPath, type TransformIpc } from './transforms'
+import { getReadEnvVariables, type TransformIpc } from './transforms'
 
 let processor: Processor | undefined
 
@@ -65,7 +65,8 @@ export default async function transform(
   ipc: TransformIpc,
   cssContent: string,
   name: string,
-  sourceMap: boolean
+  sourceMap: boolean,
+  inputSourceMap: Record<string, unknown> | null
 ) {
   const { css, map, messages } = await processor!.process(cssContent, {
     from: name,
@@ -74,6 +75,7 @@ export default async function transform(
       ? {
           inline: false,
           annotation: false,
+          prev: inputSourceMap ?? undefined,
         }
       : undefined,
   })
@@ -99,16 +101,16 @@ export default async function transform(
         break
       case 'dependency':
       case 'missing-dependency':
-        filePaths.push(toPath(msg.file))
+        filePaths.push(msg.file)
         break
       case 'build-dependency':
-        buildFilePaths.push(toPath(msg.file))
+        buildFilePaths.push(msg.file)
         break
       case 'dir-dependency':
-        directories.push([toPath(msg.dir), msg.glob])
+        directories.push([msg.dir, msg.glob])
         break
       case 'context-dependency':
-        directories.push([toPath(msg.dir), '**'])
+        directories.push([msg.dir, '**'])
         break
       default:
         // TODO: do we need to do anything here?

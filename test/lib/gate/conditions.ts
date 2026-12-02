@@ -13,8 +13,9 @@
  * ## The two tiers
  *
  * **`staticCondition`** — the value is known before any test runs (run mode,
- * bundler, React version). These are the only conditions `@force-gate` accepts,
- * because a real Jest skip has to be decided while tests are being collected.
+ * bundler, operating system, React version). These are the only conditions
+ * `@force-gate` accepts, because a real Jest skip has to be decided while tests
+ * are being collected.
  *
  * **`lazyCondition`** — a predicate over the *resolved* `next.config` of the
  * fixture the suite booted (`NextInstance.getResolvedConfig()`). The value is
@@ -44,6 +45,10 @@
 
 import type { ResolvedNextConfig } from './resolved-config'
 import { getGateTestContext } from './test-context'
+import {
+  SWITCHYARD_BINARY_ENV,
+  SWITCHYARD_ENV,
+} from 'next/dist/server/lib/switchyard-env'
 
 export type ConditionValue = unknown
 
@@ -94,6 +99,19 @@ export const conditions: Record<string, Condition> = {
     'running against a real deployment',
     () => getGateTestContext().mode === 'deploy'
   ),
+  // Other hosts run the deploy suites through custom scripts to validate their
+  // adapters, so gate on `vercel` rather than `deploy` when the reason is
+  // specific to Vercel: `@force-gate vercel` for a Vercel-only suite,
+  // `@force-gate !deploy || vercel` to skip only other hosts, `!vercel` to
+  // skip only Vercel. The host is declared, not inferred: our CI sets
+  // `NEXT_TEST_DEPLOY_TARGET_VERCEL=1` on every job that deploys to Vercel.
+  vercel: staticCondition(
+    'running against a Vercel deployment (`NEXT_TEST_DEPLOY_TARGET_VERCEL=1`); ' +
+      'false outside deploy mode',
+    () =>
+      getGateTestContext().mode === 'deploy' &&
+      process.env.NEXT_TEST_DEPLOY_TARGET_VERCEL === '1'
+  ),
 
   // Semantic aliases for `!dev`. A gate is a claim about *why* a suite cannot
   // run, so prefer the name that states the reason over the bare mode check.
@@ -104,6 +122,10 @@ export const conditions: Record<string, Condition> = {
   prefetching: staticCondition(
     'links prefetch — disabled in dev, the usual reason a suite skips it',
     () => getGateTestContext().mode !== 'dev'
+  ),
+  prerelease: staticCondition(
+    'the installed Next.js version is a prerelease',
+    () => require('next/package.json').version.includes('-')
   ),
 
   bundler: staticCondition(
@@ -131,11 +153,27 @@ export const conditions: Record<string, Condition> = {
     'using the wasm SWC binary (`NEXT_TEST_WASM`)',
     () => getGateTestContext().wasm
   ),
+  linux: staticCondition(
+    'running on Linux',
+    () => process.platform === 'linux'
+  ),
+  macos: staticCondition(
+    'running on macOS',
+    () => process.platform === 'darwin'
+  ),
+  windows: staticCondition(
+    'running on Windows',
+    () => process.platform === 'win32'
+  ),
   ci: staticCondition('running in CI (`NEXT_TEST_CI`)', () =>
     Boolean(process.env.NEXT_TEST_CI)
   ),
   adapter: staticCondition('running the adapter test variant', () =>
     Boolean(process.env.NEXT_ENABLE_ADAPTER === '1')
+  ),
+  nodeMiddleware: staticCondition(
+    'running the Node.js middleware test variant (`TEST_NODE_MIDDLEWARE`)',
+    () => Boolean(process.env.TEST_NODE_MIDDLEWARE)
   ),
   standaloneOutput: staticCondition(
     'running the standalone-output test variant (`TEST_OUTPUT_STANDALONE`)',
@@ -148,6 +186,14 @@ export const conditions: Record<string, Condition> = {
   turbopackBuild: staticCondition(
     'the test run uses the Turbopack production build (`TURBOPACK_BUILD`)',
     () => Boolean(process.env.TURBOPACK_BUILD)
+  ),
+  switchyardBinary: staticCondition(
+    'a switchyard build is available through `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` (the test-switchyard-prod CI job builds one)',
+    () => Boolean(process.env[SWITCHYARD_BINARY_ENV])
+  ),
+  switchyard: staticCondition(
+    '`next start` runs behind the experimental Switchyard (`__NEXT_EXPERIMENTAL_SWITCHYARD=1`)',
+    () => process.env[SWITCHYARD_ENV] === '1'
   ),
 
   // Always false, so `// @gate FIXME` marks a test as a known failure without
@@ -162,6 +208,18 @@ export const conditions: Record<string, Condition> = {
   cacheComponents: lazyCondition(
     'Cache Components are enabled for the fixture',
     (config) => config.cacheComponents
+  ),
+  strictRouteTypes: lazyCondition(
+    'strict route type validation is enabled for the fixture',
+    (config) => config.experimental?.strictRouteTypes
+  ),
+  partialPrefetchingGlobal: lazyCondition(
+    'Partial Prefetching is enabled globally for the fixture (does not check `export const prefetch = "partial"`)',
+    (config) => config.partialPrefetching
+  ),
+  sequentialTaskScheduling: lazyCondition(
+    'the sequential task scheduler selected for the fixture',
+    (config) => config.experimental?.sequentialTaskScheduling
   ),
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',
@@ -182,6 +240,10 @@ export const conditions: Record<string, Condition> = {
   dynamicOnHover: lazyCondition(
     'dynamic prefetches are triggered on hover',
     (config) => config.experimental?.dynamicOnHover
+  ),
+  prepareNavigation: lazyCondition(
+    '`router.experimental_prepare()` is enabled for the fixture',
+    (config) => config.experimental?.prepareNavigation
   ),
   useOffline: lazyCondition(
     'the `useOffline()` hook is enabled for the fixture',

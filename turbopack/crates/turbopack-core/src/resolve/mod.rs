@@ -18,9 +18,9 @@ use turbo_frozenmap::{FrozenMap, FrozenSet};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     FxIndexMap, JoinIterExt, NonLocalValue, ReadRef, ResolvedVc, TryFlatJoinIterExt,
-    TryJoinIterExt, ValueToString, ValueToStringRef, Vc, trace::TraceRawVcs,
+    TryJoinIterExt, ValueToString, ValueToStringRef, Vc,
 };
-use turbo_tasks_fs::{FileSystemEntryType, FileSystemPath, RealPathErrorType};
+use turbo_tasks_fs::{FileSystemEntryType, FileSystemPath};
 use turbo_unix_path::normalize_request;
 
 use crate::{
@@ -36,7 +36,6 @@ use crate::{
     raw_module::RawModule,
     reference_type::ReferenceType,
     resolve::{
-        alias_map::AliasKey,
         error::{handle_resolve_error, resolve_error_severity},
         node::{node_cjs_resolve_options, node_esm_resolve_options},
         options::{
@@ -47,7 +46,7 @@ use crate::{
         parse::{Request, stringify_data_uri},
         pattern::{Pattern, PatternMatch, read_matches},
         plugin::{AfterResolvePlugin, AfterResolvePluginCondition, BeforeResolvePlugin},
-        remap::{ExportImport, ExportsField, ImportsField, ReplacedSubpathValueResult},
+        remap::{ExportImport, ExportsField, ImportsField},
     },
     source::Source,
 };
@@ -63,9 +62,13 @@ pub mod plugin;
 pub(crate) mod remap;
 
 pub use alias_map::{
-    AliasMap, AliasMapIntoIter, AliasMapLookupIterator, AliasMatch, AliasPattern, AliasTemplate,
+    AliasKey, AliasMap, AliasMapIntoIter, AliasMapLookupIterator, AliasMatch, AliasPattern,
+    AliasTemplate,
 };
-pub use remap::{ResolveAliasMap, SubpathValue};
+pub use remap::{
+    ReplacedSubpathValue, ReplacedSubpathValueResult, ReplacedSubpathValueResultType,
+    ResolveAliasMap, SubpathValue, TerminalState,
+};
 
 /// Controls how resolve errors are handled.
 #[turbo_tasks::value(shared, task_input)]
@@ -96,7 +99,11 @@ pub enum ModuleResolveResultItem {
         ty: ExternalType,
     },
     /// A module could not be created (according to the rules, e.g. no module type as assigned)
-    Unknown(ResolvedVc<Box<dyn Source>>),
+    Unknown {
+        source: ResolvedVc<Box<dyn Source>>,
+        /// The import that pulled the file in, so that the file can be reported there.
+        import: Option<IssueSource>,
+    },
     /// Completely ignore this reference.
     Ignore,
     /// Emit the given issue, and generate a module which throws that issue's title at runtime.
@@ -120,8 +127,8 @@ impl ModuleResolveResultItem {
     async fn as_module(&self) -> Result<Option<ResolvedVc<Box<dyn Module>>>> {
         Ok(match *self {
             ModuleResolveResultItem::Module(module) => Some(module),
-            ModuleResolveResultItem::Unknown(source) => {
-                emit_unknown_module_type_error(*source).await?;
+            ModuleResolveResultItem::Unknown { source, import } => {
+                emit_unknown_module_type_error(*source, import).await?;
                 None
             }
             ModuleResolveResultItem::Error(_err) => {
@@ -138,6 +145,15 @@ impl ModuleResolveResultItem {
 pub struct BindingUsage {
     pub import: ImportUsage,
     pub export: ExportUsage,
+    /// The referencing module needs the target to be evaluated, so this edge must be kept even
+    /// when the target's side-effect metadata says it could be removed.
+    ///
+    /// For example, with module fragments a module in a `"sideEffects": false` package that runs
+    /// `state.push('ready')` at the top level is split into fragments. The fragment exporting
+    /// `readState` imports the `state.push` fragment only to run it first, through an
+    /// [`ExportUsage::Evaluation`] edge. Dropping that edge would let `readState()` observe
+    /// uninitialized state.
+    pub required: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -159,7 +175,7 @@ pub enum ImportUsage {
     /// This import is used only by these specific exports, if all exports are unused, the import
     /// can also be removed.
     ///
-    /// (This is only ever set on `ModulePart::Export` references. Side effects are handled via
+    /// (This is only ever set on named export module-part references. Side effects are handled via
     /// `ModulePart::Evaluation` references, which always have `ImportUsage::TopLevel`.)
     Exports(FrozenSet<RcStr>),
 }
@@ -174,7 +190,8 @@ pub enum ExportUsage {
     /// This means the whole content of the module is used.
     #[default]
     All,
-    /// Only side effects are used.
+    /// Only side effects are used. The reference can be removed if the target is side-effect-free,
+    /// unless it is [`BindingUsage::required`].
     Evaluation,
     /// Use the same exports that are used from the referencing module. This is used by transparent
     /// module proxies and re-exports that forward their export surface to another module.
@@ -235,6 +252,11 @@ impl ExportUsage {
     #[turbo_tasks::function]
     pub fn named(name: RcStr) -> Vc<Self> {
         Self::Named(name).cell()
+    }
+
+    #[turbo_tasks::function]
+    pub fn partial_namespace_object(names: Vec<RcStr>) -> Vc<Self> {
+        Self::PartialNamespaceObject(names.into_iter().collect()).cell()
     }
 
     #[turbo_tasks::function]
@@ -477,12 +499,39 @@ impl ModuleResolveResult {
             Ok(*ModuleResolveResult::unresolvable())
         }
     }
+
+    /// Combines results from distinct lookup directories. Unlike `alternatives`, entries with
+    /// identical request keys can point at different modules and must both be kept.
+    #[turbo_tasks::function]
+    pub async fn concat(results: Vec<Vc<ModuleResolveResult>>) -> Result<Vc<Self>> {
+        if results.len() == 1 {
+            return Ok(results.into_iter().next().unwrap());
+        }
+        let mut primary = Vec::new();
+        let mut affecting_sources = Vec::new();
+        let mut seen_sources = FxHashSet::default();
+        for result in results.into_iter().try_join().await? {
+            primary.extend(
+                result.primary.iter().map(|(key, item)| {
+                    (key.clone(), expand_duplicate(&result.primary, item).clone())
+                }),
+            );
+            for source in result.affecting_sources.iter().copied() {
+                if seen_sources.insert(source) {
+                    affecting_sources.push(source);
+                }
+            }
+        }
+        Self::mark_duplicates(&mut primary);
+        Ok(Self::cell(Self {
+            primary: primary.into_boxed_slice(),
+            affecting_sources: affecting_sources.into_boxed_slice(),
+        }))
+    }
 }
 
 #[turbo_tasks::task_input]
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, Hash, TraceRawVcs, Serialize, Deserialize, Encode, Decode,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 pub enum ExternalTraced {
     Untraced,
     Traced,
@@ -498,9 +547,7 @@ impl Display for ExternalTraced {
 }
 
 #[turbo_tasks::task_input]
-#[derive(
-    Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, TraceRawVcs, Encode, Decode,
-)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, Encode, Decode)]
 pub enum ExternalType {
     Url,
     CommonJs,
@@ -1184,14 +1231,95 @@ async fn realpath_if_exists(
     }
     match &result.path_result {
         Ok(path) => Ok(Some(path.clone())),
-        Err(error) if matches!(error.kind(), RealPathErrorType::NotFound) => Ok(None),
-        Err(error) => bail!(error.clone()),
+        // Treat paths whose symlinks cannot be resolved as missing candidates, matching Node.js
+        // module resolution so lookup can continue in ancestor directories.
+        Err(_) => Ok(None),
     }
+}
+
+/// Reads the field `field` of a `package.json` and projects it with `project`. `None` if the
+/// `package.json` can't be read or `project` returns `None`.
+///
+/// This reads the whole `package.json`, so it is intentionally not a task: call it from a task that
+/// returns only the projected value. That task then shields its readers from edits to unrelated
+/// fields.
+async fn project_package_json_field<T>(
+    package_json_path: FileSystemPath,
+    field: &str,
+    project: impl FnOnce(&serde_json::Value) -> Option<T>,
+) -> Result<Option<T>> {
+    let read = read_package_json(Vc::upcast(FileSource::new(package_json_path))).await?;
+    Ok(read
+        .as_ref()
+        .and_then(|package_json| project(&package_json[field])))
+}
+
+/// A string field of a `package.json`, such as a main field (`main`, `module`, ...).
+///
+/// Reading a single field instead of the whole `package.json` keeps edits to unrelated fields from
+/// invalidating resolution.
+#[turbo_tasks::function]
+async fn package_json_string_field(
+    package_json_path: FileSystemPath,
+    field: RcStr,
+) -> Result<Vc<Option<RcStr>>> {
+    Ok(Vc::cell(
+        project_package_json_field(package_json_path, &field, |value| {
+            value.as_str().map(RcStr::from)
+        })
+        .await?,
+    ))
+}
+
+/// The value an alias field (such as `browser`) maps a request to.
+#[derive(PartialEq, Eq, Clone, Debug, NonLocalValue, Encode, Decode)]
+enum AliasFieldValue {
+    /// `false`: the request is ignored.
+    Ignore,
+    /// A request to resolve instead.
+    Request(RcStr),
+    /// Any other value, as JSON text for the error message.
+    Invalid(RcStr),
+}
+
+/// The entries of an alias field object in a `package.json`, keyed by the request they replace.
+/// `None` if the field is missing or not an object.
+#[turbo_tasks::value(transparent)]
+struct OptionAliasField(Option<FxHashMap<RcStr, AliasFieldValue>>);
+
+/// Reads the alias field `field` (such as `browser`) of a `package.json`. Like
+/// [`package_json_string_field`], this keeps edits to other fields from invalidating resolution.
+#[turbo_tasks::function]
+async fn package_json_alias_field(
+    package_json_path: FileSystemPath,
+    field: RcStr,
+) -> Result<Vc<OptionAliasField>> {
+    Ok(Vc::cell(
+        project_package_json_field(package_json_path, &field, |value| {
+            Some(
+                value
+                    .as_object()?
+                    .iter()
+                    .map(|(request, value)| {
+                        let value = if value.as_bool() == Some(false) {
+                            AliasFieldValue::Ignore
+                        } else if let Some(value) = value.as_str() {
+                            AliasFieldValue::Request(value.into())
+                        } else {
+                            AliasFieldValue::Invalid(value.to_string().into())
+                        };
+                        (request.as_str().into(), value)
+                    })
+                    .collect(),
+            )
+        })
+        .await?,
+    ))
 }
 
 #[turbo_tasks::value(shared)]
 enum ExportsFieldResult {
-    Some(#[turbo_tasks(debug_ignore, trace_ignore)] ExportsField),
+    Some(#[turbo_tasks(debug_ignore, unsafe_ignore)] ExportsField),
     None,
 }
 
@@ -1228,7 +1356,7 @@ async fn exports_field(
 #[turbo_tasks::value(shared)]
 enum ImportsFieldResult {
     Some(
-        #[turbo_tasks(debug_ignore, trace_ignore)] ImportsField,
+        #[turbo_tasks(debug_ignore, unsafe_ignore)] ImportsField,
         FileSystemPath,
     ),
     None,
@@ -1361,7 +1489,7 @@ pub async fn find_context_file_or_package_key(
     Ok(find_context_file(lookup_path.parent(), names, false))
 }
 
-#[derive(Clone, PartialEq, Eq, TraceRawVcs, Debug, NonLocalValue, Encode, Decode)]
+#[derive(Clone, PartialEq, Eq, Debug, NonLocalValue, Encode, Decode)]
 enum FindPackageItem {
     PackageDirectory { name: RcStr, dir: FileSystemPath },
     PackageFile { name: RcStr, file: FileSystemPath },
@@ -1555,15 +1683,17 @@ pub async fn resolve_raw(
         request: RcStr,
         path: &FileSystemPath,
         collect_affecting_sources: bool,
-    ) -> Result<ResolveResult> {
+    ) -> Result<Option<ResolveResult>> {
         let result = &*path.realpath_with_links().await?;
         let path = match &result.path_result {
             Ok(path) => path,
-            Err(error) => bail!(error.clone()),
+            // Treat matches whose symlinks cannot be resolved (e.g. a dangling symlink) as
+            // missing files instead of failing.
+            Err(_) => return Ok(None),
         };
         let request_key = RequestKey::new(request);
         let source = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?);
-        Ok(if collect_affecting_sources {
+        Ok(Some(if collect_affecting_sources {
             ResolveResult::source_with_affecting_sources(
                 request_key,
                 source,
@@ -1579,7 +1709,7 @@ pub async fn resolve_raw(
             )
         } else {
             ResolveResult::source_with_key(request_key, source)
-        })
+        }))
     }
 
     async fn collect_matches(
@@ -1590,7 +1720,7 @@ pub async fn resolve_raw(
             .iter()
             .map(async |m| {
                 Ok(if let PatternMatch::File(request, path) = m {
-                    Some(to_result(request.clone(), path, collect_affecting_sources).await?)
+                    to_result(request.clone(), path, collect_affecting_sources).await?
                 } else {
                     None
                 })
@@ -2095,6 +2225,7 @@ async fn resolve_internal_inline(
                                     .to_string(),
                             ),
                             source: None,
+                            hint: None,
                         }
                         .resolved_cell()
                         .emit();
@@ -2117,6 +2248,7 @@ async fn resolve_internal_inline(
                         resolve_options: options.to_resolved().await?,
                         error_message: Some("windows imports are not implemented yet".to_string()),
                         source: None,
+                        hint: None,
                     }
                     .resolved_cell()
                     .emit();
@@ -2212,6 +2344,7 @@ async fn resolve_internal_inline(
                         resolve_options: options.to_resolved().await?,
                         error_message: None,
                         source: None,
+                        hint: None,
                     }
                     .resolved_cell()
                     .emit();
@@ -2276,10 +2409,8 @@ async fn resolve_into_folder(
         for resolve_into_package in options_value.into_package.iter() {
             match resolve_into_package {
                 ResolveIntoPackage::MainField { field: name } => {
-                    if let Some(package_json) =
-                        &*read_package_json(Vc::upcast(FileSource::new(package_json_path.clone())))
-                            .await?
-                        && let Some(field_value) = package_json[name.as_str()].as_str()
+                    if let Some(field_value) =
+                        &*package_json_string_field(package_json_path.clone(), name.clone()).await?
                     {
                         let normalized_request = RcStr::from(normalize_request(field_value));
                         if normalized_request.is_empty()
@@ -2685,13 +2816,9 @@ async fn apply_in_package(
             continue;
         };
 
-        let read =
-            read_package_json(Vc::upcast(FileSource::new(package_json_path.clone()))).await?;
-        let Some(package_json) = &*read else {
-            continue;
-        };
-
-        let Some(field_value) = package_json[field.as_str()].as_object() else {
+        let alias_field =
+            package_json_alias_field(package_json_path.clone(), field.clone()).await?;
+        let Some(field_value) = &*alias_field else {
             continue;
         };
 
@@ -2714,52 +2841,56 @@ async fn apply_in_package(
 
         let refs = refs.clone();
 
-        if value.as_bool() == Some(false) {
-            return Ok(Some(ResolveResultOrCell::Value(
-                ResolveResult::primary_with_affecting_sources(
-                    RequestKey::new(request.clone()),
-                    ResolveResultItem::Ignore,
-                    refs,
-                ),
-            )));
-        }
-
-        if let Some(value) = value.as_str() {
-            if value == &*request {
-                // This would be a cycle, so we ignore it
-                return Ok(None);
+        match value {
+            AliasFieldValue::Ignore => {
+                return Ok(Some(ResolveResultOrCell::Value(
+                    ResolveResult::primary_with_affecting_sources(
+                        RequestKey::new(request.clone()),
+                        ResolveResultItem::Ignore,
+                        refs,
+                    ),
+                )));
             }
-            let mut result = resolve_internal(
-                package_path,
-                Request::parse(Pattern::Constant(value.into()))
-                    .with_query(query.clone())
-                    .with_fragment(fragment.clone()),
-                options,
-            )
-            .with_replaced_request_key(value.into(), request.clone());
-            if options_value.collect_affecting_sources && !refs.is_empty() {
-                result = result.with_affecting_sources(refs.into_iter().map(|src| *src).collect());
+            AliasFieldValue::Request(value) => {
+                if *value == request {
+                    // This would be a cycle, so we ignore it
+                    return Ok(None);
+                }
+                let mut result = resolve_internal(
+                    package_path,
+                    Request::parse(Pattern::Constant(value.clone()))
+                        .with_query(query.clone())
+                        .with_fragment(fragment.clone()),
+                    options,
+                )
+                .with_replaced_request_key(value.clone(), request.clone());
+                if options_value.collect_affecting_sources && !refs.is_empty() {
+                    result =
+                        result.with_affecting_sources(refs.into_iter().map(|src| *src).collect());
+                }
+                return Ok(Some(ResolveResultOrCell::Cell(result)));
             }
-            return Ok(Some(ResolveResultOrCell::Cell(result)));
-        }
+            AliasFieldValue::Invalid(value) => {
+                ResolvingIssue {
+                    severity: resolve_error_severity(options).await?,
+                    file_path: package_json_path.clone(),
+                    request_type: format!("alias field ({field})"),
+                    request: Request::parse(Pattern::Constant(request))
+                        .to_resolved()
+                        .await?,
+                    resolve_options: options.to_resolved().await?,
+                    error_message: Some(format!("invalid alias field value: {value}")),
+                    source: None,
+                    hint: None,
+                }
+                .resolved_cell()
+                .emit();
 
-        ResolvingIssue {
-            severity: resolve_error_severity(options).await?,
-            file_path: package_json_path.clone(),
-            request_type: format!("alias field ({field})"),
-            request: Request::parse(Pattern::Constant(request))
-                .to_resolved()
-                .await?,
-            resolve_options: options.to_resolved().await?,
-            error_message: Some(format!("invalid alias field value: {value}")),
-            source: None,
+                return Ok(Some(ResolveResultOrCell::Value(
+                    ResolveResult::unresolvable_with_affecting_sources(refs),
+                )));
+            }
         }
-        .resolved_cell()
-        .emit();
-
-        return Ok(Some(ResolveResultOrCell::Value(
-            ResolveResult::unresolvable_with_affecting_sources(refs),
-        )));
     }
     Ok(None)
 }
@@ -2824,6 +2955,27 @@ async fn resolve_module_request(
     .await?
     {
         return Ok(result.into_cell());
+    }
+
+    // Try the local candidate even when no package with this name exists. Besides
+    // giving it precedence, this subscribes failed loader resolutions (e.g. Sass
+    // partials) to creation of the missing file.
+    if options_value.prefer_relative {
+        let relative = Request::relative(
+            Pattern::concat([rcstr!("./").into(), module.clone(), path.clone()]),
+            query.clone(),
+            fragment.clone(),
+            true,
+        );
+        let relative_result = Box::pin(resolve_internal_inline(
+            lookup_path.clone(),
+            relative,
+            options,
+        ))
+        .await?;
+        if !relative_result.await?.is_unresolvable() {
+            return Ok(relative_result.with_stripped_request_key_prefix(rcstr!("./")));
+        }
     }
 
     let mut results = vec![];
@@ -2905,25 +3057,7 @@ async fn resolve_module_request(
     let module_result =
         merge_results_with_affecting_sources(results, result.affecting_sources.clone());
 
-    if options_value.prefer_relative {
-        let mut module_prefixed = module.clone();
-        module_prefixed.push_front(rcstr!("./").into());
-        let pattern = Pattern::concat([module_prefixed.clone(), rcstr!("/").into(), path.clone()]);
-        let relative = Request::relative(pattern, query, fragment, true)
-            .to_resolved()
-            .await?;
-        let relative_result = Box::pin(resolve_internal_inline(
-            lookup_path.clone(),
-            *relative,
-            options,
-        ))
-        .await?;
-        let relative_result = relative_result.with_stripped_request_key_prefix(rcstr!("./"));
-
-        Ok(merge_results(vec![relative_result, module_result]))
-    } else {
-        Ok(module_result)
-    }
+    Ok(module_result)
 }
 
 #[turbo_tasks::function]
@@ -2936,9 +3070,6 @@ async fn resolve_into_package(
 ) -> Result<Vc<ResolveResult>> {
     let options_value = options.await?;
     let mut results = Vec::new();
-
-    let is_root_match = path.is_match("") || path.is_match("/");
-    let could_match_others = path.could_match_others("");
 
     let mut export_path_request = path.clone();
     export_path_request.push_front(rcstr!(".").into());
@@ -2979,15 +3110,24 @@ async fn resolve_into_package(
         }
     }
 
-    // apply main field(s) or fallback to index.js if there's no subpath
-    if is_root_match {
-        results.push(resolve_into_folder(
-            package_path.clone(),
-            options.with_fully_specified(false),
-        ));
+    // Apply main field(s) or fall back to index.js for each matching package root.
+    // Keep the trailing slash in the request key: `package` and `package/` may
+    // resolve to the same source, but they are different requests.
+    let matches_root = path.is_match("");
+    let matches_root_with_slash = path.is_match("/");
+    if matches_root || matches_root_with_slash {
+        let root_result =
+            resolve_into_folder(package_path.clone(), options.with_fully_specified(false));
+        if matches_root {
+            results.push(root_result);
+        }
+        if matches_root_with_slash {
+            results.push(root_result.with_request(rcstr!("./")));
+        }
     }
 
-    if could_match_others {
+    // The slash-only root is already handled above; only resolve deeper subpaths here.
+    if path.could_match_others("/") {
         let mut new_pat = path.clone();
         new_pat.push_front(rcstr!(".").into());
 
@@ -3229,6 +3369,21 @@ async fn resolved(
     ))
 }
 
+/// Attaches `conditions` to a resolve result.
+///
+/// When `conditions` is empty the original `Vc` is returned as-is to avoid an
+/// unnecessary await. Otherwise the result is awaited, annotated, and re-wrapped.
+async fn apply_conditions(
+    resolve_result: Vc<ResolveResult>,
+    conditions: &[(RcStr, bool)],
+) -> Result<Vc<ResolveResult>> {
+    if conditions.is_empty() {
+        Ok(resolve_result)
+    } else {
+        Ok(resolve_result.await?.with_conditions(conditions).cell())
+    }
+}
+
 async fn handle_exports_imports_field(
     package_path: FileSystemPath,
     package_json_path: FileSystemPath,
@@ -3258,73 +3413,83 @@ async fn handle_exports_imports_field(
             unspecified_conditions,
             &mut conditions_state,
             &mut results,
-        ) {
-            // Match found, stop (leveraging the lazy `lookup` iterator).
+        ) != TerminalState::Unset
+        {
+            // A definitive match was found (results added or import blocked);
+            // stop iterating over further alias entries.
             break;
         }
     }
 
     let mut resolved_results = Vec::new();
     for ReplacedSubpathValueResult {
-        result_path,
+        ty: result_ty,
         conditions,
         map_prefix,
         map_key,
     } in results
     {
-        let request = match ty {
-            ExportImport::Export => {
-                // Only relative paths are allowed in exports fields
-                Pattern::Concatenation(vec![Pattern::Constant(rcstr!("./")), result_path.clone()])
-            }
-            ExportImport::Import => result_path.clone(),
-        };
-        let request = *Request::parse(request).to_resolved().await?;
-
-        let resolve_result = Box::pin(resolve_internal_inline(
-            package_path.clone(),
-            request,
-            options,
-        ))
-        .await?;
-
-        let resolve_result = if let Some(req) = req.as_constant_string() {
-            resolve_result.with_request(req.clone())
-        } else {
-            match map_key {
-                AliasKey::Exact => resolve_result.with_request(map_prefix.clone().into()),
-                AliasKey::Wildcard { .. } => {
-                    // - `req` is the user's request (key of the export map)
-                    // - `result_path` is the final request (value of the export map), so
-                    //   effectively `'{foo}*{bar}'`
-
-                    // Because of the assertion in AliasMapLookupIterator, `req` is of the
-                    // form:
-                    // - "prefix...<dynamic>" or
-                    // - "prefix...<dynamic>...suffix"
-
-                    let mut old_request_key = result_path;
-                    if matches!(ty, ExportImport::Export) {
-                        // Remove the Pattern::Constant(rcstr!("./")) from above again
-                        old_request_key.push_front(rcstr!("./").into());
+        match result_ty {
+            ReplacedSubpathValueResultType::Path(result_path) => {
+                let request = match ty {
+                    ExportImport::Export => {
+                        // Only relative paths are allowed in exports fields
+                        Pattern::Concatenation(vec![
+                            Pattern::Constant(rcstr!("./")),
+                            result_path.clone(),
+                        ])
                     }
-                    let new_request_key = req.clone();
+                    ExportImport::Import => result_path.clone(),
+                };
+                let request = *Request::parse(request).to_resolved().await?;
 
-                    resolve_result.with_replaced_request_key_pattern(
-                        Pattern::new(old_request_key),
-                        Pattern::new(new_request_key),
-                    )
-                }
+                let resolve_result = Box::pin(resolve_internal_inline(
+                    package_path.clone(),
+                    request,
+                    options,
+                ))
+                .await?;
+
+                let resolve_result = if let Some(req) = req.as_constant_string() {
+                    resolve_result.with_request(req.clone())
+                } else {
+                    match map_key {
+                        AliasKey::Exact => resolve_result.with_request(map_prefix.clone().into()),
+                        AliasKey::Wildcard { .. } => {
+                            // - `req` is the user's request (key of the export map)
+                            // - `result_path` is the final request (value of the export map), so
+                            //   effectively `'{foo}*{bar}'`
+
+                            // Because of the assertion in AliasMapLookupIterator, `req` is of the
+                            // form:
+                            // - "prefix...<dynamic>" or
+                            // - "prefix...<dynamic>...suffix"
+
+                            let mut old_request_key = result_path;
+                            if matches!(ty, ExportImport::Export) {
+                                // Remove the Pattern::Constant(rcstr!("./")) from above again
+                                old_request_key.push_front(rcstr!("./").into());
+                            }
+                            let new_request_key = req.clone();
+
+                            resolve_result.with_replaced_request_key_pattern(
+                                Pattern::new(old_request_key),
+                                Pattern::new(new_request_key),
+                            )
+                        }
+                    }
+                };
+
+                let resolve_result = apply_conditions(resolve_result, &conditions).await?;
+                resolved_results.push(resolve_result);
             }
-        };
-
-        let resolve_result = if !conditions.is_empty() {
-            let resolve_result = resolve_result.await?.with_conditions(&conditions);
-            resolve_result.cell()
-        } else {
-            resolve_result
-        };
-        resolved_results.push(resolve_result);
+            ReplacedSubpathValueResultType::Empty => {
+                // `false` in the exports/imports field: resolve to an empty module.
+                let resolve_result = ResolveResult::primary(ResolveResultItem::Empty).cell();
+                let resolve_result = apply_conditions(resolve_result, &conditions).await?;
+                resolved_results.push(resolve_result);
+            }
+        }
     }
 
     // other options do not apply anymore when an exports field exist
@@ -3360,6 +3525,7 @@ async fn resolve_package_internal_with_imports_field(
             resolve_options: resolve_options.to_resolved().await?,
             error_message: None,
             source: None,
+            hint: None,
         }
         .resolved_cell()
         .emit();
@@ -3390,30 +3556,44 @@ async fn resolve_package_internal_with_imports_field(
 ///
 /// Currently this is used only for ESMs.
 #[turbo_tasks::task_input]
-#[derive(
-    Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, TraceRawVcs, Encode, Decode,
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum ModulePart {
-    /// Represents the side effects of a module. This part is evaluated even if
-    /// all exports are unused.
+    /// Represents the side effects of a module, such as `import "./module"`.
+    /// This part is evaluated even if all exports are unused.
     Evaluation,
-    /// Represents an export of a module.
+    /// Represents a named export, such as `foo` in `export const foo = "bar";`.
     Export(RcStr),
-    /// Represents a renamed export of a module.
+    /// Represents an export for which one member is used.
+    ///
+    /// For example, `import { value } from "./module"; value.member` is represented as
+    /// `{ export: "value", member: "member" }`. At this point, `value` has not yet been
+    /// resolved and might be either an ordinary value or a namespace object. If it is not a
+    /// namespace object, this behaves like [`ModulePart::Export`].
+    PartialExport { export: RcStr, member: RcStr },
+    /// Represents an export renamed while following re-exports, such as `foo` exported as `bar`
+    /// by `export { foo as bar } from "./module"`.
     RenamedExport {
         original_export: RcStr,
         export: RcStr,
     },
-    /// Represents a namespace object of a module exported as named export.
+    /// Represents a namespace object exported as a named export, such as `ns` in
+    /// `export * as ns from "./module"`.
     RenamedNamespace { export: RcStr },
-    /// A pointer to a specific part.
+    /// Represents a namespace object exported as a named export when only one member is used.
+    ///
+    /// For example, `import { ns } from "./lib"; ns.member`, where `lib` contains
+    /// `export * as ns from "./module"`, is represented as
+    /// `{ export: "ns", member: "member" }` after resolving `ns` to the namespace object.
+    RenamedPartialNamespace { export: RcStr, member: RcStr },
+    /// Points to a generated module-fragment part by its numeric index, such as the part that
+    /// contains one local declaration.
     Internal(u32),
-    /// The local declarations of a module.
+    /// Represents the local declarations of a module, such as `const value = 1`.
     Locals,
-    /// The whole exports of a module.
+    /// Represents the module's export declarations, such as `export { foo, bar }`.
     Exports,
-    /// A facade of the module behaving like the original, but referencing
-    /// internal parts.
+    /// Represents a facade that behaves like the original module while referencing its internal
+    /// parts, such as the facade emitted for a split module.
     Facade,
 }
 
@@ -3426,6 +3606,10 @@ impl ModulePart {
         ModulePart::Export(export)
     }
 
+    pub fn partial_export(export: RcStr, member: RcStr) -> Self {
+        ModulePart::PartialExport { export, member }
+    }
+
     pub fn renamed_export(original_export: RcStr, export: RcStr) -> Self {
         ModulePart::RenamedExport {
             original_export,
@@ -3435,6 +3619,22 @@ impl ModulePart {
 
     pub fn renamed_namespace(export: RcStr) -> Self {
         ModulePart::RenamedNamespace { export }
+    }
+
+    pub fn renamed_partial_namespace(export: RcStr, member: RcStr) -> Self {
+        ModulePart::RenamedPartialNamespace { export, member }
+    }
+
+    /// Returns the named export exposed by this part, if it has one.
+    pub fn get_export(&self) -> Option<&RcStr> {
+        match self {
+            ModulePart::Export(export)
+            | ModulePart::PartialExport { export, .. }
+            | ModulePart::RenamedExport { export, .. }
+            | ModulePart::RenamedNamespace { export }
+            | ModulePart::RenamedPartialNamespace { export, .. } => Some(export),
+            _ => None,
+        }
     }
 
     pub fn internal(id: u32) -> Self {
@@ -3459,12 +3659,16 @@ impl Display for ModulePart {
         match self {
             ModulePart::Evaluation => f.write_str("module evaluation"),
             ModulePart::Export(export) => write!(f, "export {export}"),
+            ModulePart::PartialExport { export, member } => {
+                write!(f, "export {export} .{member}")
+            }
             ModulePart::RenamedExport {
                 original_export,
                 export,
             } => write!(f, "export {original_export} as {export}"),
-            ModulePart::RenamedNamespace { export } => {
-                write!(f, "export * as {export}")
+            ModulePart::RenamedNamespace { export } => write!(f, "export * as {export}"),
+            ModulePart::RenamedPartialNamespace { export, member } => {
+                write!(f, "export * as {export} .{member}")
             }
             ModulePart::Internal(id) => write!(f, "internal part {id}"),
             ModulePart::Locals => f.write_str("locals"),
@@ -3480,7 +3684,7 @@ mod tests {
         io::Write,
     };
 
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{TryJoinIterExt, Vc};
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
@@ -3492,21 +3696,61 @@ mod tests {
         virtual_source::VirtualSource,
     };
 
+    #[test]
+    fn module_part_export_names_and_display() {
+        let export = rcstr!("value");
+        let member = rcstr!("member");
+        let original = rcstr!("original");
+
+        let with_exports = [
+            ModulePart::export(export.clone()),
+            ModulePart::partial_export(export.clone(), member.clone()),
+            ModulePart::renamed_export(original, export.clone()),
+            ModulePart::renamed_namespace(export.clone()),
+            ModulePart::renamed_partial_namespace(export.clone(), member.clone()),
+        ];
+        for part in with_exports {
+            assert_eq!(part.get_export(), Some(&export));
+        }
+
+        let without_exports = [
+            ModulePart::evaluation(),
+            ModulePart::internal(0),
+            ModulePart::locals(),
+            ModulePart::exports(),
+            ModulePart::facade(),
+        ];
+        for part in without_exports {
+            assert_eq!(part.get_export(), None);
+        }
+
+        assert_eq!(
+            ModulePart::partial_export(export.clone(), member.clone()).to_string(),
+            "export value .member"
+        );
+        assert_eq!(
+            ModulePart::renamed_partial_namespace(export, member).to_string(),
+            "export * as value .member"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_missing_paths_through_symlinks_do_not_error() {
+    async fn test_symlink_resolution_failures_are_missing_candidates() {
         use std::os::unix::fs::symlink;
 
         #[turbo_tasks::value]
         struct MissingPathsResult {
             missing_file: bool,
-            dangling_package: bool,
+            dangling: bool,
+            self_cycle: bool,
         }
 
         let scratch = tempfile::tempdir().unwrap();
         create_dir_all(scratch.path().join("package")).unwrap();
         symlink("package", scratch.path().join("linked-package")).unwrap();
-        symlink("missing-package", scratch.path().join("dangling-package")).unwrap();
+        symlink("missing", scratch.path().join("dangling")).unwrap();
+        symlink("self-cycle", scratch.path().join("self-cycle")).unwrap();
 
         let path = RcStr::from(scratch.path().to_str().unwrap());
         let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -3520,12 +3764,16 @@ mod tests {
         ) -> Result<Vc<MissingPathsResult>> {
             let fs = DiskFileSystem::new(rcstr!("temp"), Vc::cell(path));
             let root = fs.root().owned().await?;
-            let missing_file = root.join("linked-package/package.json")?;
-            let dangling_package = root.join("dangling-package")?;
-
             Ok(MissingPathsResult {
-                missing_file: realpath_if_exists(&missing_file, None).await?.is_none(),
-                dangling_package: realpath_if_exists(&dangling_package, None).await?.is_none(),
+                missing_file: realpath_if_exists(&root.join("linked-package/package.json")?, None)
+                    .await?
+                    .is_none(),
+                dangling: realpath_if_exists(&root.join("dangling")?, None)
+                    .await?
+                    .is_none(),
+                self_cycle: realpath_if_exists(&root.join("self-cycle")?, None)
+                    .await?
+                    .is_none(),
             }
             .cell())
         }
@@ -3535,9 +3783,252 @@ mod tests {
                 .read_strongly_consistent()
                 .await?;
             assert!(missing.missing_file);
-            assert!(missing.dangling_package);
+            assert!(missing.dangling);
+            assert!(missing.self_cycle);
 
             anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Editing an unrelated `package.json` field must not invalidate a reader of a main field, and
+    /// changing the main field must.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_package_json_string_field_invalidation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static MAIN_FIELD_READS: AtomicUsize = AtomicUsize::new(0);
+
+        let scratch = tempfile::tempdir().unwrap();
+        // The disk filesystem rejects paths behind a symlink, like the macOS temp dir.
+        let root = scratch.path().canonicalize().unwrap();
+        let package_json = root.join("package.json");
+        std::fs::write(
+            &package_json,
+            r#"{ "main": "./a.js", "scripts": { "build": "a" } }"#,
+        )
+        .unwrap();
+        let root: RcStr = root.to_str().unwrap().into();
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            #[turbo_tasks::function(operation, root)]
+            fn disk_fs_operation(root: RcStr) -> Vc<DiskFileSystem> {
+                DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+            }
+
+            #[turbo_tasks::function(operation, root)]
+            async fn main_field_operation(
+                fs: ResolvedVc<DiskFileSystem>,
+            ) -> Result<Vc<Option<RcStr>>> {
+                MAIN_FIELD_READS.fetch_add(1, Ordering::SeqCst);
+                let package_json = fs.root().await?.join("package.json")?;
+                let main = package_json_string_field(package_json, rcstr!("main"))
+                    .owned()
+                    .await?;
+                Ok(Vc::cell(main))
+            }
+
+            let fs_operation = disk_fs_operation(root);
+            let fs = fs_operation.resolve().strongly_consistent().await?;
+            let read_main = async || {
+                anyhow::Ok(
+                    main_field_operation(fs)
+                        .read_strongly_consistent()
+                        .await?
+                        .clone(),
+                )
+            };
+            let rewrite = async |content: &str| {
+                std::fs::write(&package_json, content).unwrap();
+                fs_operation.read_strongly_consistent().await?.invalidate();
+                anyhow::Ok(())
+            };
+
+            assert_eq!(*read_main().await?, Some(rcstr!("./a.js")));
+            assert_eq!(MAIN_FIELD_READS.load(Ordering::SeqCst), 1);
+
+            rewrite(r#"{ "main": "./a.js", "scripts": { "build": "b" } }"#).await?;
+            assert_eq!(*read_main().await?, Some(rcstr!("./a.js")));
+            assert_eq!(MAIN_FIELD_READS.load(Ordering::SeqCst), 1);
+
+            rewrite(r#"{ "main": "./b.js", "scripts": { "build": "b" } }"#).await?;
+            assert_eq!(*read_main().await?, Some(rcstr!("./b.js")));
+            assert_eq!(MAIN_FIELD_READS.load(Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Editing an unrelated `package.json` field must not invalidate a reader of an alias field,
+    /// and changing the alias field must.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_package_json_alias_field_invalidation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static ALIAS_FIELD_READS: AtomicUsize = AtomicUsize::new(0);
+
+        let scratch = tempfile::tempdir().unwrap();
+        // The disk filesystem rejects paths behind a symlink, like the macOS temp dir.
+        let root = scratch.path().canonicalize().unwrap();
+        let package_json = root.join("package.json");
+        std::fs::write(
+            &package_json,
+            r#"{ "browser": { "./a.js": "./b.js" }, "scripts": { "build": "a" } }"#,
+        )
+        .unwrap();
+        let root: RcStr = root.to_str().unwrap().into();
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            #[turbo_tasks::function(operation, root)]
+            fn disk_fs_operation(root: RcStr) -> Vc<DiskFileSystem> {
+                DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+            }
+
+            #[turbo_tasks::function(operation, root)]
+            async fn alias_field_operation(
+                fs: ResolvedVc<DiskFileSystem>,
+            ) -> Result<Vc<OptionAliasField>> {
+                ALIAS_FIELD_READS.fetch_add(1, Ordering::SeqCst);
+                let package_json = fs.root().await?.join("package.json")?;
+                let browser = package_json_alias_field(package_json, rcstr!("browser"))
+                    .owned()
+                    .await?;
+                Ok(Vc::cell(browser))
+            }
+
+            let fs_operation = disk_fs_operation(root);
+            let fs = fs_operation.resolve().strongly_consistent().await?;
+            let read_browser = async || {
+                anyhow::Ok(
+                    alias_field_operation(fs)
+                        .read_strongly_consistent()
+                        .await?
+                        .clone(),
+                )
+            };
+            let rewrite = async |content: &str| {
+                std::fs::write(&package_json, content).unwrap();
+                fs_operation.read_strongly_consistent().await?.invalidate();
+                anyhow::Ok(())
+            };
+            let alias = |request: &str, value: AliasFieldValue| {
+                Some(FxHashMap::from_iter([(RcStr::from(request), value)]))
+            };
+
+            assert_eq!(
+                *read_browser().await?,
+                alias("./a.js", AliasFieldValue::Request(rcstr!("./b.js")))
+            );
+            assert_eq!(ALIAS_FIELD_READS.load(Ordering::SeqCst), 1);
+
+            rewrite(r#"{ "browser": { "./a.js": "./b.js" }, "scripts": { "build": "b" } }"#)
+                .await?;
+            assert_eq!(
+                *read_browser().await?,
+                alias("./a.js", AliasFieldValue::Request(rcstr!("./b.js")))
+            );
+            assert_eq!(ALIAS_FIELD_READS.load(Ordering::SeqCst), 1);
+
+            rewrite(r#"{ "browser": { "./a.js": false }, "scripts": { "build": "b" } }"#).await?;
+            assert_eq!(
+                *read_browser().await?,
+                alias("./a.js", AliasFieldValue::Ignore)
+            );
+            assert_eq!(ALIAS_FIELD_READS.load(Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Reordering the conditions of a `package.json` `exports` entry changes which condition
+    /// matches first. The re-read `package.json` must not compare equal to the old one: if it did,
+    /// the cell would keep the old content and resolution would keep the old priority.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_exports_conditions_reorder() {
+        let scratch = tempfile::tempdir().unwrap();
+        // The disk filesystem rejects paths behind a symlink, like the macOS temp dir.
+        let root = scratch.path().canonicalize().unwrap();
+        let package_json = root.join("package.json");
+        std::fs::write(
+            &package_json,
+            r#"{ "exports": { ".": { "import": "./a.mjs", "default": "./b.js" } } }"#,
+        )
+        .unwrap();
+        let root: RcStr = root.to_str().unwrap().into();
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            #[turbo_tasks::value(transparent)]
+            struct ExportsConditions(Vec<RcStr>);
+
+            /// The conditions of the `"."` entry of `package.json` `exports`, in order.
+            #[turbo_tasks::function(operation, root)]
+            async fn exports_conditions_operation(
+                fs: ResolvedVc<DiskFileSystem>,
+            ) -> Result<Vc<ExportsConditions>> {
+                let package_json = fs.root().await?.join("package.json")?;
+                let source = Vc::upcast::<Box<dyn Source>>(FileSource::new(package_json))
+                    .to_resolved()
+                    .await?;
+                let exports = exports_field(*source).await?;
+                let ExportsFieldResult::Some(exports) = &*exports else {
+                    bail!("expected an exports field");
+                };
+                let request = Pattern::Constant(rcstr!("."));
+                let entry = exports
+                    .lookup(&request)
+                    .next()
+                    .context("expected an exports entry for \".\"")??;
+                let ReplacedSubpathValue::Conditional(conditions) = entry.output else {
+                    bail!("expected conditions for \".\"");
+                };
+                Ok(Vc::cell(
+                    conditions
+                        .into_iter()
+                        .map(|(condition, _)| condition)
+                        .collect(),
+                ))
+            }
+
+            #[turbo_tasks::function(operation, root)]
+            fn disk_fs_operation(root: RcStr) -> Vc<DiskFileSystem> {
+                DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+            }
+
+            let fs_operation = disk_fs_operation(root);
+            let fs = fs_operation.resolve().strongly_consistent().await?;
+
+            let conditions = exports_conditions_operation(fs)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(*conditions, [rcstr!("import"), rcstr!("default")]);
+
+            std::fs::write(
+                &package_json,
+                r#"{ "exports": { ".": { "default": "./b.js", "import": "./a.mjs" } } }"#,
+            )
+            .unwrap();
+            fs_operation.read_strongly_consistent().await?.invalidate();
+
+            let conditions = exports_conditions_operation(fs)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(*conditions, [rcstr!("default"), rcstr!("import")]);
+            Ok(())
         })
         .await
         .unwrap();
@@ -3766,6 +4257,108 @@ mod tests {
         .await;
     }
 
+    #[rstest::rstest]
+    #[case::main(rcstr!("package").into(), r#"{"main":"./main.js"}"#, vec![("package", "main.js")])]
+    #[case::main_trailing_slash(rcstr!("package/").into(), r#"{"main":"./main.js"}"#, vec![("package/", "main.js")])]
+    #[case::index(rcstr!("package").into(), "{}", vec![("package", "index.js")])]
+    #[case::index_trailing_slash(rcstr!("package/").into(), "{}", vec![("package/", "index.js")])]
+    #[case::exports(rcstr!("package").into(), r#"{"exports":"./main.js"}"#, vec![("package", "main.js")])]
+    #[case::exports_trailing_slash(rcstr!("package/").into(), r#"{"exports":"./main.js"}"#, vec![])]
+    #[case::exports_subpath(rcstr!("package/subpath.js").into(), r#"{"exports":{"./subpath.js":"./main.js"}}"#, vec![("package/subpath.js", "main.js")])]
+    #[case::dynamic_subpath(
+        Pattern::concat([rcstr!("package/").into(), Pattern::Dynamic, rcstr!(".js").into()]),
+        r#"{"main":"./main.js"}"#,
+        vec![("package/index.js", "index.js"), ("package/main.js", "main.js"), ("package/subpath.js", "subpath.js")]
+    )]
+    #[case::dynamic_trailing_slash(
+        Pattern::concat([rcstr!("package/").into(), Pattern::Dynamic]),
+        r#"{"main":"./main.js"}"#,
+        vec![
+            ("package/", "main.js"),
+            ("package/index", "index.js"), ("package/index.js", "index.js"),
+            ("package/main", "main.js"), ("package/main.js", "main.js"),
+            ("package/package", "package.json"), ("package/package.json", "package.json"),
+            ("package/subpath", "subpath.js"), ("package/subpath.js", "subpath.js")
+        ]
+    )]
+    #[case::dynamic_roots(
+        Pattern::Alternatives(vec![
+            rcstr!("package").into(),
+            Pattern::concat([rcstr!("package/").into(), Pattern::Dynamic]),
+        ]),
+        r#"{"main":"./main.js"}"#,
+        vec![
+            ("package", "main.js"), ("package/", "main.js"),
+            ("package/index", "index.js"), ("package/index.js", "index.js"),
+            ("package/main", "main.js"), ("package/main.js", "main.js"),
+            ("package/package", "package.json"), ("package/package.json", "package.json"),
+            ("package/subpath", "subpath.js"), ("package/subpath.js", "subpath.js")
+        ]
+    )]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_package_root_request_keys(
+        #[case] pattern: Pattern,
+        #[case] package_json: &str,
+        #[case] expected: Vec<(&str, &str)>,
+    ) {
+        let scratch = tempfile::tempdir().unwrap();
+        let package_path = scratch.path().join("node_modules/package");
+        create_dir_all(&package_path).unwrap();
+        std::fs::write(package_path.join("package.json"), package_json).unwrap();
+        for name in ["main.js", "index.js", "subpath.js"] {
+            std::fs::write(package_path.join(name), "").unwrap();
+        }
+
+        let path = RcStr::from(scratch.path().to_str().unwrap());
+        let mut expected: Vec<(String, String)> = expected
+            .into_iter()
+            .map(|(key, file)| (key.to_string(), format!("node_modules/package/{file}")))
+            .collect();
+        expected.sort();
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct PackageRequestOutput(Vec<(String, String)>);
+
+        #[turbo_tasks::function(operation, root)]
+        async fn resolve_package_request_operation(
+            path: RcStr,
+            pattern: Pattern,
+        ) -> Result<Vc<PackageRequestOutput>> {
+            let fs = DiskFileSystem::new(rcstr!("temp"), Vc::cell(path));
+            let lookup_path = fs.root().owned().await?;
+            let result = resolve(
+                lookup_path,
+                ReferenceType::CommonJs(Default::default()),
+                Request::parse(pattern),
+                node_cjs_resolve_options(),
+            )
+            .await?;
+            let mut entries = Vec::new();
+            for (key, item) in &result.primary {
+                let ResolveResultItem::Source(source) = item else {
+                    panic!("expected a source, got {item:?}");
+                };
+                entries.push((key.to_string(), source.ident().await?.path.path.to_string()));
+            }
+            entries.sort();
+            Ok(Vc::cell(entries))
+        }
+
+        tt.run_once(async move {
+            let result = resolve_package_request_operation(path, pattern)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(&*result, &expected);
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     /// Parameters for resolve_relative_request_test
     struct TestParams<'a> {
         files: Vec<&'a str>,
@@ -3947,7 +4540,10 @@ mod tests {
 
     #[turbo_tasks::function]
     fn fs() -> Vc<Box<dyn FileSystem>> {
-        Vc::upcast(DiskFileSystem::new(rcstr!("temp"), Vc::cell(fs_path())))
+        Vc::upcast(DiskFileSystem::new(
+            rcstr!("temp"),
+            Vc::cell(rcstr!("/tmp/_mdt")),
+        ))
     }
 
     #[turbo_tasks::function]
@@ -3959,10 +4555,6 @@ mod tests {
         let source = VirtualSource::new(path, *content);
         let module = RawModule::new(Vc::upcast(source)).to_resolved().await?;
         Ok(Vc::upcast(*module))
-    }
-
-    fn fs_path() -> RcStr {
-        rcstr!("/tmp/_mdt")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4131,6 +4723,38 @@ mod tests {
             assert_eq!(
                 snap.iter().map(String::as_str).collect::<Vec<_>>(),
                 vec!["module:a.js", "dup:0", "module:b.js"]
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concat_preserves_distinct_modules_with_same_request_key() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        #[turbo_tasks::function(operation, root)]
+        async fn run_test() -> Result<Vc<DupCheckResult>> {
+            let app = make_module(rcstr!("app.js")).to_resolved().await?;
+            let package = make_module(rcstr!("package.js")).to_resolved().await?;
+            let key = RequestKey::new(rcstr!("./config.js"));
+            let app_result = *ModuleResolveResult::module_with_key(key.clone(), app);
+            let package_result = *ModuleResolveResult::modules([
+                (key, package),
+                (RequestKey::new(rcstr!("also-app")), app),
+            ]);
+            let combined = ModuleResolveResult::concat(vec![app_result, package_result]).await?;
+            assert_eq!(combined.primary_modules().await?.as_slice(), [app, package]);
+            Ok(Vc::cell(snapshot_primary(&combined).await?))
+        }
+        tt.run_once(async move {
+            let snap = run_test().read_strongly_consistent().await?;
+            assert_eq!(
+                snap.iter().map(String::as_str).collect::<Vec<_>>(),
+                vec!["module:app.js", "module:package.js", "dup:0"]
             );
             Ok(())
         })

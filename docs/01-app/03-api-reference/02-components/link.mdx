@@ -70,14 +70,14 @@ The following props can be passed to the `<Link>` component:
 
 <AppOnly>
 
-| Prop                                  | Example                          | Type                       | Required |
-| ------------------------------------- | -------------------------------- | -------------------------- | -------- |
-| [`href`](#href-required)              | `href="/dashboard"`              | String or Object           | Yes      |
-| [`replace`](#replace)                 | `replace={false}`                | Boolean                    | -        |
-| [`scroll`](#scroll)                   | `scroll={false}`                 | Boolean                    | -        |
-| [`prefetch`](#prefetch)               | `prefetch={false}`               | Boolean, `"auto"`, or null | -        |
-| [`onNavigate`](#onnavigate)           | `onNavigate={(e) => {}}`         | Function                   | -        |
-| [`transitionTypes`](#transitiontypes) | `transitionTypes={['slide-in']}` | `string[]`                 | -        |
+| Prop                                  | Example                          | Type                                                                | Required |
+| ------------------------------------- | -------------------------------- | ------------------------------------------------------------------- | -------- |
+| [`href`](#href-required)              | `href="/dashboard"`              | String or Object                                                    | Yes      |
+| [`replace`](#replace)                 | `replace={false}`                | Boolean                                                             | -        |
+| [`scroll`](#scroll)                   | `scroll={false}`                 | Boolean                                                             | -        |
+| [`prefetch`](#prefetch)               | `prefetch={false}`               | Boolean, `"auto"`, `"shell"`, `"prefetch"`, `"navigation"`, or null | -        |
+| [`onNavigate`](#onnavigate)           | `onNavigate={(e) => {}}`         | Function                                                            | -        |
+| [`transitionTypes`](#transitiontypes) | `transitionTypes={['slide-in']}` | `string[]`                                                          | -        |
 
 </AppOnly>
 
@@ -299,9 +299,12 @@ Prefetching happens when a `<Link />` component enters the user's viewport (init
 
 The following values can be passed to the `prefetch` prop:
 
-- **`"auto"` or `null` (default)**: Prefetch behavior depends on whether the route is static or dynamic. For static routes, the full route will be prefetched (including all its data). For dynamic routes, the partial route down to the nearest segment with a [`loading.js`](/docs/app/api-reference/file-conventions/loading#instant-loading-states) boundary will be prefetched.
-- **`true`**: The full route is prefetched for both static and dynamic routes. With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, the prefetch includes the [App Shell](/docs/app/glossary#app-shell) and cached content that depends on the link's URL data. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
+- **`"auto"`, `"shell"`, or `null` (default)**: Prefetch behavior depends on whether the route is static or dynamic. For static routes, the full route will be prefetched (including all its data). For dynamic routes, the partial route down to the nearest segment with a [`loading.js`](/docs/app/api-reference/file-conventions/loading#instant-loading-states) boundary will be prefetched.
+- **`true` or `"prefetch"`**: The full route is prefetched for both static and dynamic routes. With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, the prefetch includes the [App Shell](/docs/app/glossary#app-shell) and cached content that depends on the link's URL data. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
+- **`"navigation"`**: With Partial Prefetching enabled, the prefetch also renders content deferred with [`navigation()`](/docs/app/api-reference/functions/navigation), so that content appears as soon as the user navigates. When that content reads request data, such as cookies, each of these prefetches is a server render for one user and one link. Without Partial Prefetching, it behaves like `true`. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
 - `false`: Prefetching will never happen both on entering the viewport and on hover.
+
+The `"shell"` and `"prefetch"` values are aliases for the default and `true`. Each name matches the [navigation stage](/docs/app/glossary#navigation-stages) the prefetch loads, like the [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) functions. Only `"navigation"` adds new behavior.
 
 > **With Partial Prefetching enabled** ([`partialPrefetching: true`](/docs/app/api-reference/config/next-config-js/partialPrefetching)): the default changes. `auto` prefetches the per-route [App Shell](/docs/app/glossary#app-shell) (the route's static and cached content) instead of the full page. See [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) for the full behavior change.
 
@@ -508,6 +511,8 @@ export default function Page() {
 
 A list of transition types to apply to the navigation. These types are passed to [`React.addTransitionType`](https://react.dev/reference/react/addTransitionType) inside the navigation transition, enabling [`<ViewTransition>`](https://react.dev/reference/react/ViewTransition) components to apply different animations based on the type of navigation.
 
+These types apply when following the link. Returning through browser Back or Forward does not trigger view transition animations. See [view transitions during browser history navigation](/docs/app/guides/view-transitions#browser-history-navigation).
+
 ```tsx filename="app/page.tsx" switcher
 import Link from 'next/link'
 
@@ -662,6 +667,8 @@ function Posts({ posts }) {
     </ul>
   )
 }
+
+export default Posts
 ```
 
 ```jsx filename="pages/blog/index.js" switcher
@@ -709,7 +716,7 @@ If you'd like to scroll to a specific `id` on navigation, you can append your UR
 
 `Link` can also receive a URL object and it will automatically format it to create the URL string:
 
-```tsx filename="pages/index.ts" switcher
+```tsx filename="pages/index.tsx" switcher
 import Link from 'next/link'
 
 function Home() {
@@ -790,7 +797,7 @@ The default behavior of the `Link` component is to `push` a new URL into the `hi
 
 <AppOnly>
 
-```tsx filename="app/page.js" switcher
+```tsx filename="app/page.tsx" switcher
 import Link from 'next/link'
 
 export default function Page() {
@@ -818,7 +825,7 @@ export default function Page() {
 
 <PagesOnly>
 
-```tsx filename="pages/index.js" switcher
+```tsx filename="pages/index.tsx" switcher
 import Link from 'next/link'
 
 export default function Home() {
@@ -852,7 +859,7 @@ The default scrolling behavior of `<Link>` in Next.js **is to maintain scroll po
 
 However, if the Page is not visible in the viewport, Next.js will scroll to the top of the first Page element. If you'd like to disable this behavior, you can pass `scroll={false}` to the `<Link>` component, or `scroll: false` to `router.push()` or `router.replace()`.
 
-```jsx filename="app/page.js" switcher
+```tsx filename="app/page.tsx" switcher
 import Link from 'next/link'
 
 export default function Page() {
@@ -864,7 +871,7 @@ export default function Page() {
 }
 ```
 
-```tsx filename="app/page.tsx" switcher
+```jsx filename="app/page.js" switcher
 import Link from 'next/link'
 
 export default function Page() {
@@ -893,7 +900,7 @@ router.push('/dashboard', { scroll: false })
 
 The default behavior of `Link` is to scroll to the top of the page. When there is a hash defined it will scroll to the specific id, like a normal `<a>` tag. To prevent scrolling to the top / hash `scroll={false}` can be added to `Link`:
 
-```jsx filename="pages/index.js" switcher
+```tsx filename="pages/index.tsx" switcher
 import Link from 'next/link'
 
 export default function Home() {
@@ -905,7 +912,7 @@ export default function Home() {
 }
 ```
 
-```tsx filename="pages/index.tsx" switcher
+```jsx filename="pages/index.js" switcher
 import Link from 'next/link'
 
 export default function Home() {
@@ -979,11 +986,12 @@ For example, if you want to serve a `/dashboard` route that has authenticated an
 
 ```ts filename="proxy.ts" switcher
 import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
 
-export function proxy(request: Request) {
+export function proxy(request: NextRequest) {
   const nextUrl = request.nextUrl
   if (nextUrl.pathname === '/dashboard') {
-    if (request.cookies.authToken) {
+    if (request.cookies.has('authToken')) {
       return NextResponse.rewrite(new URL('/auth/dashboard', request.url))
     } else {
       return NextResponse.rewrite(new URL('/public/dashboard', request.url))
@@ -998,7 +1006,7 @@ import { NextResponse } from 'next/server'
 export function proxy(request) {
   const nextUrl = request.nextUrl
   if (nextUrl.pathname === '/dashboard') {
-    if (request.cookies.authToken) {
+    if (request.cookies.has('authToken')) {
       return NextResponse.rewrite(new URL('/auth/dashboard', request.url))
     } else {
       return NextResponse.rewrite(new URL('/public/dashboard', request.url))
@@ -1028,7 +1036,7 @@ export default function Page() {
 }
 ```
 
-```js filename="app/page.js" switcher
+```jsx filename="app/page.js" switcher
 'use client'
 
 import Link from 'next/link'
@@ -1066,7 +1074,7 @@ export default function Home() {
 }
 ```
 
-```js filename="pages/index.js" switcher
+```jsx filename="pages/index.js" switcher
 'use client'
 
 import Link from 'next/link'
@@ -1371,6 +1379,7 @@ When a user tries to navigate away using `CustomLink` while the form has unsaved
 
 | Version   | Changes                                                                                                                                                                      |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v16.5.0` | Add `"shell"`, `"prefetch"`, and `"navigation"` values to `prefetch` in the App Router.                                                                                      |
 | `v16.2.0` | Add `transitionTypes` prop.                                                                                                                                                  |
 | `v15.4.0` | Add `auto` as an alias to the default `prefetch` behavior.                                                                                                                   |
 | `v15.3.0` | Add `onNavigate` API                                                                                                                                                         |

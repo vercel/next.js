@@ -221,7 +221,7 @@ export function fetchViaRawHttp(
   rawPath: string,
   opts?: {
     method?: string
-    headers?: Record<string, string>
+    headers?: Record<string, string | string[]>
     /** Accepted for drop-in compatibility; raw requests never follow redirects. */
     redirect?: 'manual'
     /** Passed to the TLS connection for https URLs (e.g. self-signed servers). */
@@ -534,6 +534,8 @@ export function runNextCommandDev(
         start: /✓ ready/i,
       }
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const strippedMessage = stripAnsi(message) as any
 
       if (
@@ -956,10 +958,13 @@ export async function retry<T>(
   }
 }
 
-export async function waitForRedbox(browser: Playwright) {
+export async function waitForRedbox(
+  browser: Playwright,
+  { waitInMs = 5000 } = {}
+) {
   const redbox = browser.locateRedbox()
   try {
-    await redbox.waitFor({ timeout: 5000 })
+    await redbox.waitFor({ timeout: waitInMs })
   } catch (errorCause) {
     const error = new Error('Expected Redbox but found no visible one.')
     Error.captureStackTrace(error, waitForRedbox)
@@ -1229,8 +1234,15 @@ export async function getRedboxTotalErrorCount(
   return parseInt(text || '-1')
 }
 
-export function getRedboxSource(browser: Playwright): Promise<string | null> {
-  return browser.eval(() => {
+// Editor controls are not part of the source code captured by error snapshots.
+function normalizeRedboxSource(source: string | null): string | null {
+  return source?.replace(/\nOpen in Editor(?=\n|$)/g, '') ?? null
+}
+
+export async function getRedboxSource(
+  browser: Playwright
+): Promise<string | null> {
+  const source = await browser.eval(() => {
     const portal = [].slice
       .call(document.querySelectorAll('nextjs-portal'))
       .find((p) =>
@@ -1244,6 +1256,7 @@ export function getRedboxSource(browser: Playwright): Promise<string | null> {
         ?.innerText ?? null
     )
   })
+  return normalizeRedboxSource(source)
 }
 
 export function getRedboxTitle(browser: Playwright): Promise<string | null> {
@@ -1674,7 +1687,7 @@ export interface RedboxCauseEntry {
 export async function getRedboxCause(
   browser: Playwright
 ): Promise<RedboxCauseEntry[] | null> {
-  return browser.eval(() => {
+  const entries = await browser.eval(() => {
     const portal = [].slice
       .call(document.querySelectorAll('nextjs-portal'))
       .find((p) => p.shadowRoot.querySelector('[data-nextjs-dialog-header]'))
@@ -1708,12 +1721,18 @@ export async function getRedboxCause(
     }
     return causes
   })
+  return (
+    entries?.map((entry) => ({
+      ...entry,
+      source: normalizeRedboxSource(entry.source),
+    })) ?? null
+  )
 }
 
 export async function getRedboxAggregateErrors(
   browser: Playwright
 ): Promise<RedboxCauseEntry[] | null> {
-  return browser.eval(() => {
+  const entries = await browser.eval(() => {
     const portal = [].slice
       .call(document.querySelectorAll('nextjs-portal'))
       .find((p) => p.shadowRoot.querySelector('[data-nextjs-dialog-header]'))
@@ -1751,6 +1770,12 @@ export async function getRedboxAggregateErrors(
     }
     return entries
   })
+  return (
+    entries?.map((entry) => ({
+      ...entry,
+      source: normalizeRedboxSource(entry.source),
+    })) ?? null
+  )
 }
 
 export async function getRedboxCallStack(
@@ -2131,6 +2156,8 @@ export function normalizeManifest<T>(
 export function getDistDir(): '.next' | '.next/dev' {
   // global.isNextDev is set in e2e/development/production tests.
   // NEXT_TEST_MODE is set in CI or local test-* commands.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return (global as any).isNextDev || process.env.NEXT_TEST_MODE === 'dev'
     ? '.next/dev'
     : '.next'
@@ -2151,6 +2178,8 @@ export function getClientReferenceManifest(
   const modulePath = require.resolve(manifestPath)
 
   // Clear global
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   delete (globalThis as any).__RSC_MANIFEST
 
   // Need to use jest.isolateModules because Jest messes with require.cache and `delete
@@ -2160,6 +2189,8 @@ export function getClientReferenceManifest(
     require(modulePath)
   })
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const manifest = (globalThis as any).__RSC_MANIFEST[
     route
   ] as ClientReferenceManifest
@@ -2177,6 +2208,30 @@ export function getClientReferenceManifest(
 export const getCacheHeader = (curRes: Response) =>
   // favor generic header
   curRes.headers.get('x-nextjs-cache') || curRes.headers.get('x-vercel-cache')
+
+/**
+ * Asserts that the cache-control header consists of exactly these directives,
+ * in any order.
+ *
+ * @param header The cache-control header to check.
+ * @param directives The directives to expect.
+ */
+export const expectDirectives = (
+  header: string | null,
+  directives: Array<string | RegExp>
+) => {
+  const split = (header ?? '').split(',').map((directive) => directive.trim())
+  expect(split).toEqual(
+    expect.arrayContaining(
+      directives.map((directive) =>
+        directive instanceof RegExp
+          ? expect.stringMatching(directive)
+          : directive
+      )
+    )
+  )
+  expect(split).toHaveLength(directives.length)
+}
 
 export function getDeploymentId(appDir: string, isDev: boolean) {
   let requiredServerFiles: RequiredServerFilesManifest | undefined

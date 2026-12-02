@@ -395,13 +395,13 @@ Here are the steps to implement a sign-up and/or login form:
 Consider a login form where users can input their credentials:
 
 ```tsx filename="pages/login.tsx" switcher
-import { FormEvent } from 'react'
+import type { SubmitEvent } from 'react'
 import { useRouter } from 'next/router'
 
 export default function LoginPage() {
   const router = useRouter()
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
 
     const formData = new FormData(event.currentTarget)
@@ -432,7 +432,6 @@ export default function LoginPage() {
 ```
 
 ```jsx filename="pages/login.jsx" switcher
-import { FormEvent } from 'react'
 import { useRouter } from 'next/router'
 
 export default function LoginPage() {
@@ -1020,7 +1019,7 @@ There are two main types of authorization checks:
 For both cases, we recommend:
 
 - Creating a [Data Access Layer](#creating-a-data-access-layer-dal) to centralize your authorization logic
-- Using [Data Transfer Objects (DTO)](#using-data-transfer-objects-dto) to only return the necessary data
+- Using [Data Transfer Objects (DTO)](/docs/app/guides/authentication#using-data-transfer-objects-dto) to only return the necessary data
 - Optionally use [Proxy](#optimistic-checks-with-proxy-optional) to perform optimistic checks.
 
 ### Optimistic checks with Proxy (Optional)
