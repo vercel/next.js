@@ -75,6 +75,36 @@ function runProcess(
 }
 
 describe('telemetry detached-flush', () => {
+  it('lets the parent exit before a slow telemetry request completes', async () => {
+    await useTempDir(async (dir) => {
+      const { distDir } = createProject(dir)
+      writeFileSync(
+        path.join(dir, 'slow-fetch.cjs'),
+        'global.fetch = () => new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 5000))'
+      )
+
+      const { code } = await runProcess(
+        dir,
+        [path.join(dir, 'record.cjs'), storage, distDir],
+        {
+          NEXT_TELEMETRY_DEBUG: '',
+          NODE_OPTIONS: '--require ./slow-fetch.cjs',
+        }
+      ).completed
+
+      expect(code).toBe(0)
+      const cacheDir = path.join(distDir, 'cache')
+      expect(readdirSync(cacheDir)).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^_events_/)])
+      )
+      await retry(async () => {
+        expect(readdirSync(cacheDir)).not.toEqual(
+          expect.arrayContaining([expect.stringMatching(/^_events_/)])
+        )
+      }, 8000)
+    })
+  })
+
   it('passes the batch directory without evaluating config', async () => {
     await useTempDir(async (dir) => {
       const { distDir } = createProject(dir)
