@@ -1,4 +1,6 @@
 import path from 'path'
+import { Telemetry } from '../telemetry/storage'
+import { eventRequestInsightsUsed } from '../telemetry/events/request-insights'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import { formatDuration } from '../shared/lib/format-duration'
@@ -46,7 +48,7 @@ export async function listRequestInsights(
   directory?: string,
   rawJson = false
 ) {
-  const snapshot = await loadSnapshot(options, directory)
+  const snapshot = await loadSnapshot(options, directory, 'cli-list')
   if (rawJson && options.json) {
     console.log(JSON.stringify(snapshot, null, 2))
     return
@@ -104,7 +106,7 @@ export async function getRequestInsight(
   options: GetRequestInsightOptions,
   directory?: string
 ) {
-  const snapshot = await loadSnapshot(options, directory)
+  const snapshot = await loadSnapshot(options, directory, 'cli-get')
   const request = findRequest(snapshot.requests, requestId, options.kind)
 
   if (options.json) {
@@ -116,12 +118,13 @@ export async function getRequestInsight(
 
 async function loadSnapshot(
   options: DevServerOptions,
-  directory: string | undefined
+  directory: string | undefined,
+  source: 'cli-list' | 'cli-get'
 ): Promise<RequestInsightsSnapshot> {
-  const devServerUrl = options.url
-    ? parseDevServerUrl(options.url)
-    : await discoverDevServerUrl(directory)
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
+  const target = options.url
+    ? { url: parseDevServerUrl(options.url), telemetryProject: undefined }
+    : await discoverDevServer(directory)
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, target.url)
 
   const response = await fetch(endpoint).catch((error) =>
     printAndExit(
@@ -145,6 +148,21 @@ async function loadSnapshot(
     return printAndExit(
       `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`
     )
+  }
+
+  // An explicit URL gives us no way to verify the server's telemetry settings.
+  if (target.telemetryProject) {
+    const { projectDir, distDir } = target.telemetryProject
+    try {
+      new Telemetry({ projectDir, distDir, skipNotify: true }).flushDetached({
+        mode: 'dev',
+        events: [
+          eventRequestInsightsUsed(source, process.env.NEXT_TELEMETRY_SKILL),
+        ],
+      })
+    } catch {
+      // Telemetry failures must not prevent Request Insights output.
+    }
   }
 
   return data
@@ -352,15 +370,24 @@ function resolveRequestId(requestIds: string[], id: string): string {
   return [...matches][0]
 }
 
-async function discoverDevServerUrl(directory?: string): Promise<URL> {
+async function discoverDevServer(directory?: string) {
   const projectDir = getProjectDir(directory)
   const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
-  const lockfilePath = path.join(projectDir, config.distDir, 'lock')
+  const distDir = path.join(projectDir, config.distDir)
+  const lockfilePath = path.join(distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {
-    const serverUrl = readDevServerUrl(lockfilePath)
-    if (serverUrl) return serverUrl
+    const server = readLiveDevServerInfo(lockfilePath)
+    if (server) {
+      return {
+        url: parseDevServerUrl(server.appUrl),
+        telemetryProject:
+          server.telemetryDisabled === false
+            ? { projectDir, distDir }
+            : undefined,
+      }
+    }
 
     await new Promise((resolve) =>
       setTimeout(resolve, DEV_SERVER_DISCOVERY_RETRY_MS)
@@ -372,7 +399,7 @@ async function discoverDevServerUrl(directory?: string): Promise<URL> {
   )
 }
 
-function readDevServerUrl(lockfilePath: string): URL | undefined {
+function readLiveDevServerInfo(lockfilePath: string) {
   const lockfileContent = readLockfileContent(lockfilePath)
   const serverInfo = lockfileContent
     ? parseDevServerInfo(lockfileContent)
@@ -381,7 +408,7 @@ function readDevServerUrl(lockfilePath: string): URL | undefined {
   return serverInfo &&
     typeof serverInfo.appUrl === 'string' &&
     isProcessAlive(serverInfo.pid)
-    ? parseDevServerUrl(serverInfo.appUrl)
+    ? serverInfo
     : undefined
 }
 

@@ -260,6 +260,7 @@ async function startWatcher(
     hostname: new URL(appUrl).hostname,
     appUrl,
     startedAt: Date.now(),
+    telemetryDisabled: Boolean(process.env.NEXT_TELEMETRY_DISABLED),
   }
 
   const lockfile = await Lockfile.acquireWithRetriesOrExit(
