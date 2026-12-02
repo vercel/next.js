@@ -163,6 +163,7 @@ import isError from '../lib/is-error'
 import type { NextError } from '../lib/is-error'
 import { isEdgeRuntime } from '../lib/is-edge-runtime'
 import { recursiveCopy } from '../lib/recursive-copy'
+import { recursiveReadDir } from '../lib/recursive-readdir'
 import { lockfilePatchPromise, teardownTraceSubscriber } from './swc'
 import { installBindings } from './swc/install-bindings'
 import {
@@ -1591,6 +1592,37 @@ export default async function build(
             `  To migrate automatically, run:\n` +
             `  npx @next/codemod@canary middleware-to-proxy .\n\n` +
             `  Learn more: https://nextjs.org/docs/messages/middleware-to-proxy`
+        )
+      }
+
+      // A Middleware or Proxy file placed inside the routing directories
+      // (for example `app/middleware.ts`) is silently ignored: only files
+      // at the project root or in `src` are picked up. Warn so the
+      // misplacement is visible instead of failing silently.
+      const misplacedMiddlewareFiles: string[] = []
+      for (const routesDir of [appDir, pagesDir]) {
+        if (!routesDir) continue
+        const misplaced = await recursiveReadDir(routesDir, {
+          relativePathnames: false,
+          pathnameFilter: (absolutePath) => {
+            const base = path.basename(absolutePath)
+            return (
+              middlewareDetectionRegExp.test(base) ||
+              proxyDetectionRegExp.test(base)
+            )
+          },
+        })
+        misplacedMiddlewareFiles.push(...misplaced)
+      }
+      if (misplacedMiddlewareFiles.length > 0) {
+        Log.warn(
+          `The following Middleware/Proxy files are not in an allowed location and will be ignored:\n` +
+            misplacedMiddlewareFiles
+              .map(
+                (file) => `  "./${normalizePathSep(path.relative(dir, file))}"`
+              )
+              .join('\n') +
+            `\nMove each file to the project root or "src", at the same level as "app" or "pages". Learn more: https://nextjs.org/docs/app/api-reference/file-conventions/proxy`
         )
       }
 

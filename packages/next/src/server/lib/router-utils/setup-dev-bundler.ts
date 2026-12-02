@@ -573,6 +573,7 @@ async function startWatcher(
 
       let proxyFilePath: string | undefined
       let middlewareFilePath: string | undefined
+      const misplacedMiddlewareFiles: string[] = []
 
       for (const fileName of sortedKnownFiles) {
         if (
@@ -602,6 +603,19 @@ async function startWatcher(
               `Multiple Proxy files detected: "./${normalizePathSep(path.relative(dir, proxyFilePath))}" and "./${normalizePathSep(path.relative(dir, fileName))}". Remove one of these files; Next.js supports a single Proxy file.`
             )
           proxyFilePath = fileName
+        }
+
+        // A Middleware or Proxy file inside the routing directories (for
+        // example `app/middleware.ts`) is silently ignored: only files at
+        // the project root or in `src` are picked up. Collect it so the
+        // misplacement can be warned about below.
+        if (
+          !isAtConventionLevel &&
+          (fileBaseName === MIDDLEWARE_FILENAME ||
+            fileBaseName === PROXY_FILENAME) &&
+          directories.some((d) => fileName.startsWith(d + path.sep))
+        ) {
+          misplacedMiddlewareFiles.push(fileName)
         }
 
         if (middlewareFilePath) {
@@ -1160,6 +1174,18 @@ async function startWatcher(
           ).message
         )
         nestedMiddleware = []
+      }
+
+      if (misplacedMiddlewareFiles.length > 0) {
+        Log.warnOnce(
+          `The following Middleware/Proxy files are not in an allowed location and will be ignored:\n` +
+            misplacedMiddlewareFiles
+              .map(
+                (file) => `  "./${normalizePathSep(path.relative(dir, file))}"`
+              )
+              .join('\n') +
+            `\nMove each file to the project root or "src", at the same level as "app" or "pages". Learn more: https://nextjs.org/docs/app/api-reference/file-conventions/proxy`
+        )
       }
 
       // appPaths intentionally contains both pages and route handlers. The
