@@ -158,4 +158,4 @@ exports.preloadModule = function (href, options) {
       });
     } else Internals.d.m(href);
 };
-exports.version = "19.3.0-experimental-a1612768-20261130";
+exports.version = "19.3.0-experimental-7d301100-20261202";

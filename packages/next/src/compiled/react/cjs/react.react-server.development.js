@@ -874,5 +874,5 @@
     exports.useMemo = function (create, deps) {
       return resolveDispatcher().useMemo(create, deps);
     };
-    exports.version = "19.3.0-canary-a1612768-20261130";
+    exports.version = "19.3.0-canary-7d301100-20261202";
   })();

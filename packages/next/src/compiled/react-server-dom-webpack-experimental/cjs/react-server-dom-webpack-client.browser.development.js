@@ -5877,10 +5877,10 @@
       return hook.checkDCE ? !0 : !1;
     })({
       bundleType: 1,
-      version: "19.3.0-experimental-a1612768-20261130",
+      version: "19.3.0-experimental-7d301100-20261202",
       rendererPackageName: "react-server-dom-webpack",
       currentDispatcherRef: ReactSharedInternals,
-      reconcilerVersion: "19.3.0-experimental-a1612768-20261130",
+      reconcilerVersion: "19.3.0-experimental-7d301100-20261202",
       getCurrentComponentInfo: function () {
         return currentOwnerInDEV;
       }
