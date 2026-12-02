@@ -7,6 +7,7 @@ import url from 'url'
 import { stringifyQuery } from '../../server-route-utils'
 import { Duplex } from 'stream'
 import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
+import { distinctHeaders } from '../native-headers'
 
 export async function proxyRequest(
   req: IncomingMessage,
@@ -36,12 +37,28 @@ export async function proxyRequest(
     'x-forwarded-host': req.headers.host || '',
   }
   const replayBodySize = getRequestMeta(req, 'replayBodySize')
-  if (replayBodySize !== undefined) {
+  if (
+    replayBodySize !== undefined &&
+    req.headers['transfer-encoding'] === undefined
+  ) {
     // Request-header overrides do not remove the buffered body. Frame its
     // actual length even when the override removed Content-Length, otherwise
     // DELETE/OPTIONS are sent with length 0 and body bytes corrupt keep-alive.
+    // Preserve existing chunked framing when its header was retained.
     headers['content-length'] = String(replayBodySize)
-    delete req.headers['transfer-encoding']
+  } else if (reqBody && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Fetch excludes GET/HEAD bodies from middleware replay accounting, but
+    // external rewrites still forward their bounded clone. Its final length
+    // is unknown here. Frame those bytes even if overrides removed or changed
+    // the client's framing, so they cannot become a second upstream request.
+    const originalHeaders = distinctHeaders(req)
+    if (
+      originalHeaders['transfer-encoding'] ||
+      originalHeaders['content-length']?.some((value) => Number(value) > 0)
+    ) {
+      headers['transfer-encoding'] = 'chunked'
+      delete req.headers['content-length']
+    }
   }
 
   const proxy = new ProxyServer({

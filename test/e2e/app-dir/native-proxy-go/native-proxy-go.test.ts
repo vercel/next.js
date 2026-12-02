@@ -655,6 +655,9 @@ describe('native-proxy-go', () => {
   it('ignores proxy.go unless experimental.goRoutes is enabled', async () => {
     // An unrelated Go file at the root must not affect JavaScript proxies.
     await next.stop()
+    // This case disables Go handlers as well as Proxy. Move the handler used
+    // by the header-override cases out of the app while the flag is disabled.
+    await next.renameFolder('app/native-proxy/native', 'disabled-native-route')
     const config = await next.readFile('next.config.ts')
     await next.patchFile(
       'next.config.ts',
@@ -680,6 +683,10 @@ describe('native-proxy-go', () => {
       await next.stop()
       await next.deleteFile('proxy.ts')
       await next.patchFile('next.config.ts', config)
+      await next.renameFolder(
+        'disabled-native-route',
+        'app/native-proxy/native'
+      )
     }
   })
 })

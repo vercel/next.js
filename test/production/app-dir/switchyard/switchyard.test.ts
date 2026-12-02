@@ -89,6 +89,42 @@ describe('switchyard', () => {
     )
   })
 
+  it.each(['empty', 'replace', 'zero'])(
+    'frames raw GET bodies through an external rewrite with %s headers',
+    async (mode) => {
+      // GET bodies cannot be sent by fetch(). Include a request-shaped payload
+      // to ensure every byte reaches the selected handler as body data.
+      const body = Buffer.from(
+        'GET /private-body-replay HTTP/1.1\r\nHost: backend.test\r\n\r\n'
+      )
+      for (const chunked of [false, true]) {
+        const response = await rawRequest(
+          Number(next.appPort),
+          [
+            `GET /proxy-body/get?${mode} HTTP/1.1`,
+            `Host: localhost:${next.appPort}`,
+            chunked
+              ? 'Transfer-Encoding: chunked'
+              : `Content-Length: ${body.length}`,
+          ].join('\r\n'),
+          chunked
+            ? Buffer.concat([
+                Buffer.from(`${body.length.toString(16)}\r\n`),
+                body,
+                Buffer.from('\r\n0\r\n\r\n'),
+              ])
+            : body
+        )
+        expect(response.status).toBe(200)
+        expect(JSON.parse(response.body.toString())).toEqual({
+          body: body.toString(),
+          probe: mode === 'replace' ? 'replacement' : null,
+          original: null,
+        })
+      }
+    }
+  )
+
   async function echo(
     head: string,
     body?: Buffer
