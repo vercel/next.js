@@ -54,6 +54,7 @@ import {
 } from '../request-meta'
 import { patchSetHeaderWithCookieSupport } from '../lib/patch-set-header'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
+import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { isStaticMetadataRoute } from '../../lib/metadata/is-metadata-route'
 import { IncrementalCache } from '../lib/incremental-cache'
 import {
@@ -339,6 +340,15 @@ export abstract class RouteModule<
       const { loadManifestFromRelativePath, evalManifestFromRelativePath } =
         require('../load-manifest.external') as typeof import('../load-manifest.external')
       const normalizedPagePath = normalizePagePath(srcPage)
+      // The directory of a Pages Router route's prerender manifest is
+      // `normalizePagePath(route)` (see `build/index.ts`). With Turbopack
+      // `srcPage` is the route. With webpack it is already
+      // `normalizePagePath(route)` (except for `/`), and `normalizePagePath`
+      // isn't idempotent (`/index/index` -> `/index/index/index`), so
+      // denormalize it first. See `pages-handler.ts`.
+      const pagesPrerenderManifestDir = process.env.TURBOPACK
+        ? normalizedPagePath
+        : normalizePagePath(denormalizePagePath(srcPage))
 
       const router =
         this.definition.kind === RouteKind.PAGES ||
@@ -377,7 +387,7 @@ export abstract class RouteModule<
             ? PRERENDER_MANIFEST
             : router === 'app'
               ? `server/app${normalizeAppPath(srcPage).replace(/%5F/g, '_')}/${PRERENDER_MANIFEST}`
-              : `server/pages${normalizedPagePath}/${PRERENDER_MANIFEST}`,
+              : `server/pages${pagesPrerenderManifestDir}/${PRERENDER_MANIFEST}`,
           shouldCache: !this.isDev,
         }),
         loadManifestFromRelativePath<PreviewPropsManifest>({

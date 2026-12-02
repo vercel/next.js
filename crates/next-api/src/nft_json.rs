@@ -197,13 +197,13 @@ impl Asset for NftJsonAsset {
             // build has finished tracing, so there is no content to hash yet.
             //
             // This has to match where `packages/next/src/build/index.ts` writes them.
-            if let Some(prerender_manifest) = this
-                .page_name
-                .as_deref()
-                .and_then(|page_name| prerender_manifest_path(page_name, &nft_path))
-                .transpose()?
+            if let Some(page_name) = this.page_name.as_deref()
+                && let Some(route_dir) = prerender_manifest_route_dir(page_name)
             {
-                nft_json.add_unhashed(prerender_manifest)?;
+                let server_dir = this.project.node_root().await?.join("server")?;
+                nft_json.add_unhashed(
+                    server_dir.join(&format!("{route_dir}/prerender-manifest.json"))?,
+                )?;
             }
             // We can't just add this into "files" because Next.js sometimes decides to delete
             // output files such as `.next/server/pages/index.js` if that page was prerendered and
@@ -269,29 +269,27 @@ fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
     }
 }
 
-/// The path of the per-route `prerender-manifest.json` that the route module for `page_name`
-/// (e.g. `pages/index` or `app/(group)/foo/@slot/page`) loads at runtime, given the path of the
-/// route's `.nft.json` file. Returns `None` for entries that don't load one.
+/// The directory, relative to the server output directory (`.next/server`), of the per-route
+/// `prerender-manifest.json` that the route module for `page_name` loads at runtime. `page_name`
+/// is the entry's function name: `app/` or `pages/` followed by the route's source path, e.g.
+/// `app/(group)/foo/@slot/page` or `pages/blog/index`. Returns `None` for entries that don't load
+/// one.
 ///
-/// This must match `getPrerenderRoutesEntry` in `packages/next/src/build/index.ts`.
-fn prerender_manifest_path(
-    page_name: &str,
-    nft_path: &FileSystemPath,
-) -> Option<Result<FileSystemPath>> {
-    const PRERENDER_MANIFEST: &str = "prerender-manifest.json";
+/// The directory is derived from the route rather than from the location of the entry file,
+/// because the two can differ (e.g. the entry of `pages/index/[slug]` is
+/// `pages/index/index/[slug].js`).
+///
+/// This must match `getPrerenderRoutesEntry` in `packages/next/src/build/index.ts` and the
+/// manifest path in `RouteModule` (`packages/next/src/server/route-modules/route-module.ts`).
+fn prerender_manifest_route_dir(page_name: &str) -> Option<String> {
     if let Some(app_page) = page_name.strip_prefix("app/") {
         // Several app paths can serve the same route (a page and its parallel slots). They share
-        // one manifest at the normalized route path (`normalizeAppPath`), relative to the
-        // `server/app` directory, so walk up from the directory containing this `.nft.json` file.
+        // one manifest at the normalized route path (`normalizeAppPath`).
         let segments = app_page
             .split('/')
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>();
-        let mut app_dir = nft_path.parent();
-        for _ in 1..segments.len() {
-            app_dir = app_dir.parent();
-        }
-        let mut route = segments
+        let route = segments
             .iter()
             .enumerate()
             .filter(|&(index, segment)| {
@@ -301,31 +299,50 @@ fn prerender_manifest_path(
                     index == segments.len() - 1 && (*segment == "page" || *segment == "route");
                 !is_group && !is_parallel && !is_leaf
             })
-            .map(|(_, segment)| segment.replace("%5F", "_"))
-            .collect::<Vec<_>>();
-        route.push(PRERENDER_MANIFEST.to_string());
-        Some(app_dir.join(&route.join("/")))
+            .map(|(_, segment)| format!("/{}", segment.replace("%5F", "_")))
+            .collect::<String>();
+        Some(format!("app{route}"))
     } else if matches!(page_name, "pages/_app" | "pages/_document") {
         // Not route modules, they never load one.
         None
-    } else if page_name.starts_with("pages/") {
-        // Pages routes get one each, in a directory named after the page's output file (e.g.
-        // `pages/foo.js` -> `pages/foo/`), which is `normalizePagePath(page)`. Derive it from the
-        // `.nft.json` file name rather than `page_name`, which can have a trailing `/index`.
-        let file_name = nft_path.file_name();
-        let Some(output_name) = file_name.strip_suffix(".js.nft.json") else {
-            return Some(Err(anyhow::anyhow!(
-                "Unexpected NFT file name for page {page_name}: {file_name}"
-            )));
-        };
-        Some(
-            nft_path
-                .parent()
-                .join(&format!("{output_name}/{PRERENDER_MANIFEST}")),
-        )
     } else {
-        None
+        // Pages routes get one each, at `normalizePagePath(route)`.
+        page_name.strip_prefix("pages/").map(|source| {
+            format!(
+                "pages{}",
+                normalize_page_path(pages_route(&format!("/{source}")))
+            )
+        })
     }
+}
+
+/// The route of a Pages Router source path, e.g. `/blog/index` -> `/blog`, `/index` -> `/`.
+fn pages_route(source: &str) -> &str {
+    if source == "/index" {
+        "/"
+    } else {
+        source.strip_suffix("/index").unwrap_or(source)
+    }
+}
+
+/// Port of `normalizePagePath` (`packages/next/src/shared/lib/page-path/normalize-page-path.ts`).
+fn normalize_page_path(route: &str) -> String {
+    if route == "/" {
+        "/index".to_string()
+    } else if (route == "/index" || route.starts_with("/index/")) && !is_dynamic_route(route) {
+        format!("/index{route}")
+    } else {
+        route.to_string()
+    }
+}
+
+/// Whether any segment of `route` has a dynamic part (`[param]`), like `isDynamicRoute`.
+fn is_dynamic_route(route: &str) -> bool {
+    route.split('/').any(|segment| {
+        segment
+            .find('[')
+            .is_some_and(|start| segment[start + 1..].contains(']'))
+    })
 }
 
 /// Walks the asset graph from multiple assets and collect all referenced

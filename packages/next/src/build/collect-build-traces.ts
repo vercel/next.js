@@ -20,6 +20,7 @@ import picomatch from 'next/dist/compiled/picomatch'
 import { defaultOverrides } from '../server/require-hook'
 import { nodeFileTrace } from 'next/dist/compiled/@vercel/nft'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
+import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-path'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import isError from '../lib/is-error'
 import type { NodeFileTraceReasons } from '@vercel/nft'
@@ -474,19 +475,88 @@ export async function collectBuildTraces({
               route = normalizePagePath(route.substring('pages'.length))
             }
 
-            // we don't need to trace for automatically statically optimized
-            // pages as they don't have server bundles, note there is
-            // the caveat with flying shuttle mode as it needs this for
-            // detecting changed entries
-            if (staticPages.includes(route)) {
-              return
-            }
             const entryOutputPath = path.join(
               distDir,
               'server',
               `${entryName}.js`
             )
             const traceOutputPath = `${entryOutputPath}.nft.json`
+            const traceOutputDir = path.dirname(traceOutputPath)
+
+            // Every route loads its own prerender manifest at runtime via a
+            // computed path, so the tracer can't discover it. It's written
+            // after tracing completes, so add it here.
+            //
+            // Only app and pages routes load one, and `/_app` and `/_document`
+            // are not real routes.
+            //
+            // `entryName` is the page run through `normalizePagePath` (e.g.
+            // `app/index/handler/route` -> `app/index/index/handler/route`).
+            // For app routes the manifest lives at the normalized route path of
+            // the page, which is shared by all the app paths serving it (a page
+            // and its parallel slots). Pages routes get one each, at
+            // `entryName`. This must match the writer in `build/index.ts` and
+            // `RouteModule`, which also decode `%5F` (routable `_`-prefixed
+            // folders).
+            const routePrerenderManifest =
+              (isApp || isPages) &&
+              entryName !== 'pages/_app' &&
+              entryName !== 'pages/_document'
+                ? path
+                    .relative(
+                      traceOutputDir,
+                      path.join(
+                        distDir,
+                        'server',
+                        isApp
+                          ? path.join(
+                              'app',
+                              normalizeAppPath(
+                                denormalizePagePath(
+                                  entryName.substring('app'.length)
+                                )
+                              ).replace(/%5F/g, '_')
+                            )
+                          : entryName,
+                        PRERENDER_MANIFEST
+                      )
+                    )
+                    .replace(/\\/g, '/')
+                : undefined
+
+            // we don't need to trace for automatically statically optimized
+            // pages as they don't have server bundles, note there is
+            // the caveat with flying shuttle mode as it needs this for
+            // detecting changed entries
+            if (staticPages.includes(route)) {
+              // Adapters still use their trace: e.g. the `/404` output is added
+              // to the function of every other Pages Router page, and renders
+              // with its own prerender manifest. So list it.
+              if (routePrerenderManifest) {
+                let staticTrace: { files?: string[] }
+                try {
+                  staticTrace = JSON.parse(
+                    await fs.readFile(traceOutputPath, 'utf8')
+                  )
+                } catch (err) {
+                  if (isError(err) && err.code === 'ENOENT') return
+                  throw err
+                }
+                await fs.writeFile(
+                  traceOutputPath,
+                  JSON.stringify({
+                    ...staticTrace,
+                    files: [
+                      ...new Set([
+                        ...(staticTrace.files || []),
+                        routePrerenderManifest,
+                      ]),
+                    ].sort(),
+                  })
+                )
+              }
+              return
+            }
             const existingTrace = JSON.parse(
               await fs.readFile(traceOutputPath, 'utf8')
             ) as {
@@ -494,7 +564,6 @@ export async function collectBuildTraces({
               files: string[]
               fileHashes: Record<string, string>
             }
-            const traceOutputDir = path.dirname(traceOutputPath)
             const curTracedFiles = new Set<string>()
 
             for (const file of [...entryNameFiles, entryOutputPath]) {
@@ -525,39 +594,8 @@ export async function collectBuildTraces({
               curTracedFiles.add(file)
             }
 
-            // Every route loads its own prerender manifest at runtime via a
-            // computed path, so the tracer can't discover it. It's written
-            // after tracing completes, so add it here.
-            //
-            // Only app and pages routes load one, and `/_app` and `/_document`
-            // are not real routes.
-            if (
-              (isApp || isPages) &&
-              entryName !== 'pages/_app' &&
-              entryName !== 'pages/_document'
-            ) {
-              // For app routes the manifest lives at the normalized route path,
-              // which is shared by all the app paths serving it (a page and its
-              // parallel slots). That isn't always this chunk's own directory,
-              // so resolve it relative to the trace file.
-              //
-              // Pages routes get one each, in their own directory. `entryName`
-              // is already the normalized page path, so it must not be run
-              // through `normalizePagePath` again -- that isn't idempotent and
-              // would turn `pages/index` into `pages/index/index`.
-              const manifestPath = path.join(
-                distDir,
-                'server',
-                // Like the writer in `build/index.ts` and `RouteModule`, decode
-                // `%5F` (routable `_`-prefixed folders).
-                isApp
-                  ? path.join('app', route.replace(/%5F/g, '_'))
-                  : entryName,
-                PRERENDER_MANIFEST
-              )
-              curTracedFiles.add(
-                path.relative(traceOutputDir, manifestPath).replace(/\\/g, '/')
-              )
+            if (routePrerenderManifest) {
+              curTracedFiles.add(routePrerenderManifest)
             }
 
             await fs.writeFile(
