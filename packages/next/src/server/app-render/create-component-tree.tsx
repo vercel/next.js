@@ -35,6 +35,7 @@ import { NextNodeServerSpan } from '../lib/trace/constants'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
 import type { Params } from '../request/params'
 import {
+  getRuntimeDataLedger,
   getStaleTimeLedger,
   workUnitAsyncStorage,
   type WorkUnitStore,
@@ -933,7 +934,10 @@ async function createComponentTreeInternal(
         wrappedPageElement,
         layerAssets,
         MetadataOutlet
-          ? excludeFromVaryParams(ctx, createElement(MetadataOutlet, { tree }))
+          ? excludeMetadataOutletFromSegment(
+              ctx,
+              createElement(MetadataOutlet, { tree })
+            )
           : null
       ),
       parallelRouteNodes,
@@ -1348,7 +1352,8 @@ function createTransportNode(
 
 /**
  * A segment's (or the head's) transport data, with the metadata its output
- * records: vary params, and with `experimental.ledgers`, its own stale time.
+ * records: vary params, and with `experimental.ledgers`, its own stale time
+ * and, in a static prerender, the runtime data it read.
  */
 export function createSegmentData(
   ctx: AppRenderContext,
@@ -1384,6 +1389,24 @@ export function createSegmentData(
         staleTime: pageStaleTime,
         children: rsc,
       })
+    }
+    // Only a static prerender tracks each segment's runtime data. It also
+    // tracks stale time, so it always takes this path.
+    const runtimeDataLedger =
+      workUnitStore !== undefined ? getRuntimeDataLedger(workUnitStore) : null
+    if (runtimeDataLedger !== null) {
+      const captured = ctx.componentMod.captureLedgers(rsc, [
+        VaryParamsLedger,
+        staleTimeLedger,
+        runtimeDataLedger,
+      ])
+      return {
+        r: captured.data,
+        p: isPartial,
+        v: varyParamsAccumulator !== null ? captured.ledgers[0] : null,
+        s: captured.ledgers[1],
+        u: captured.ledgers[2],
+      }
     }
     // The vary params total is only sent if the render tracks vary params.
     const captured = ctx.componentMod.captureLedgers(rsc, [
@@ -1427,16 +1450,25 @@ function SegmentWithStaleTime({
 
 /**
  * The metadata outlet resolves the same metadata as the head, which tracks its
- * own vary params. With built-in tracking, give the outlet a capture of its
- * own so its reads don't count toward the page segment that renders it. The
- * total is never sent.
+ * own vary params and, in a static prerender, its own runtime data. With
+ * built-in tracking, give the outlet a capture of its own so its reads don't
+ * count toward the page segment that renders it. The totals are never sent.
  */
-function excludeFromVaryParams(
+function excludeMetadataOutletFromSegment(
   ctx: AppRenderContext,
   node: React.ReactNode
 ): React.ReactNode {
   const VaryParamsLedger = ctx.componentMod.VaryParamsLedger
   if (process.env.__NEXT_LEDGERS && VaryParamsLedger !== null) {
+    const workUnitStore = workUnitAsyncStorage.getStore()
+    const runtimeDataLedger =
+      workUnitStore !== undefined ? getRuntimeDataLedger(workUnitStore) : null
+    if (runtimeDataLedger !== null) {
+      return ctx.componentMod.captureLedgers(node, [
+        VaryParamsLedger,
+        runtimeDataLedger,
+      ]).data
+    }
     return ctx.componentMod.captureLedgers(node, [VaryParamsLedger]).data
   }
   return node

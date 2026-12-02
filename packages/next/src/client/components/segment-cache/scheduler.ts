@@ -904,8 +904,8 @@ function pingRootRouteTree(
         // createMetadataRouteTree). We prefetch it like any segment the
         // current page doesn't have. If the head was inlined into a page's
         // bundle (HeadOutlined isn't set on the root), skip it here. It will
-        // arrive with that page's response, and that page's entries tell us
-        // whether it needs a runtime request.
+        // arrive with that page's response, and its entry is checked as part
+        // of that page's bundle (see doesBundleNodeDeoptBundle).
         const head = route.root.head
         if (
           !process.env.__NEXT_PREFETCH_INLINING ||
@@ -952,11 +952,11 @@ function pingRootRouteTree(
           // The traversal above filled in spawnedRuntimePrefetches with every
           // subtree in the new part of the tree that needs a runtime
           // prefetch. That includes the head, under its own request key, if
-          // its static request wasn't enough or never happened.
+          // its static request wasn't enough or never happened, whether it
+          // was checked on its own or as part of a page's bundle.
           //
           // If it's null, nothing in the new part of the tree needs a runtime
-          // prefetch, so we don't fetch the head either. We only runtime
-          // prefetch the head if something else needs it.
+          // prefetch, the head included.
           const spawnedRuntimePrefetches = task.spawnedRuntimePrefetches
           if (spawnedRuntimePrefetches !== null) {
             const spawnedEntries = new Map<
@@ -2102,6 +2102,28 @@ function pingRuntimePrefetches(
 }
 
 /**
+ * Called for an entry in a bundle that needs a runtime request. Returns
+ * whether that switches the bundle's segment to a runtime prefetch.
+ *
+ * The head is the exception. It can ride in a page's bundle
+ * (HeadInlinedIntoSelf), but it has no subtree, and a runtime response
+ * carries it beside the segments. So it registers for the batched runtime
+ * request under its own key, and the page keeps its own decision: it only
+ * switches to a runtime prefetch if its own entries need one.
+ */
+function doesBundleNodeDeoptBundle(
+  task: PrefetchTask,
+  route: FulfilledRouteCacheEntry,
+  tree: RouteTree<null>
+): boolean {
+  if (tree === route.root.head) {
+    addSpawnedRuntimePrefetch(task, tree.requestKey)
+    return false
+  }
+  return true
+}
+
+/**
  * Walk a SegmentBundle, apply status-based logic to each entry, and if any
  * entries need data, spawn a single fetch request for the whole bundle.
  *
@@ -2111,7 +2133,8 @@ function pingRuntimePrefetches(
  * back to a runtime prefetch. There's one exception: if a cache-complete
  * shell-stage entry's segment has the static-attempt hint, we try a static
  * request first, and return false for now (see the Pending and Fulfilled
- * case).
+ * case). A head entry in the bundle never makes this true; see
+ * doesBundleNodeDeoptBundle.
  */
 function pingSegmentBundle(
   now: number,
@@ -2180,7 +2203,9 @@ function pingSegmentBundle(
         ) {
           // Like a fulfilled entry that needs runtime data, this gets a
           // runtime request. Retrying the static request wouldn't help.
-          needsRuntimeRequest = true
+          if (doesBundleNodeDeoptBundle(task, route, nodeTree)) {
+            needsRuntimeRequest = true
+          }
           break
         }
         if (
@@ -2283,7 +2308,9 @@ function pingSegmentBundle(
             // request would at best duplicate it, and at worst replace runtime
             // content with static content. We don't wait for an in-flight
             // entry. The runtime request goes out in parallel.
-            needsRuntimeRequest = true
+            if (doesBundleNodeDeoptBundle(task, route, nodeTree)) {
+              needsRuntimeRequest = true
+            }
             break
           } else {
             // For this shell-stage entry, we try a static request (the

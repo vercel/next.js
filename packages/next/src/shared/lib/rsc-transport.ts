@@ -123,6 +123,32 @@ export type TransportSegmentData = {
    * means the segment recorded none, and it gets the static stale time.
    */
   s?: MinLedgerValue
+  /**
+   * The first stage a runtime request would render more of this segment's
+   * own output: a built-in Min total of the `RuntimeDataStage` of each
+   * runtime data access the output made, like cookies, headers, search
+   * params, or fallback params. Every later stage is affected too. An empty
+   * total means the output read none, so a static request is enough for
+   * this segment at every stage.
+   *
+   * Each value says which stage it affects, so the client reads the total
+   * from the full response even when it writes a stage prefix: a prefix can
+   * be missing writes made during the stages it covers.
+   *
+   * Only sent by static prerenders, with `experimental.ledgers`.
+   */
+  u?: MinLedgerValue
+}
+
+/**
+ * The stages of a static prerender that runtime data can affect, as written
+ * to `TransportSegmentData['u']`. Ordered, so the smallest value is the
+ * earliest stage. The values are the server's static `RenderStage`s.
+ */
+export const enum RuntimeDataStage {
+  Shell = 10,
+  Prefetch = 12,
+  Navigation = 13,
 }
 
 /**
