@@ -358,7 +358,6 @@ ${reference ? `Reference: ${reference}` : ''}`
       if (telemetry.isEnabled || process.env.NEXT_TELEMETRY_DEBUG) {
         telemetry.flushDetached({
           mode: 'dev',
-          dir: options.directory,
           events: [
             policyEvent,
             eventAgentUpgradeNudgeShown({

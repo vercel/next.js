@@ -63,6 +63,7 @@ function isAgentFeedbackLocallyEnabled(): boolean {
   // storage location (for example, through XDG_CONFIG_HOME).
   if (
     !new Telemetry({
+      projectDir: dir,
       distDir: path.join(dir, '.next'),
       skipNotify: true,
     }).isEnabled

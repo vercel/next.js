@@ -62,6 +62,7 @@ export class Telemetry {
   private conf: Conf<any> | null
   private preferencesConf: Conf<any> | null
   private distDir: string
+  private projectDir: string
   private loadProjectId: undefined | string | Promise<string>
   private NEXT_TELEMETRY_DISABLED: any
   private NEXT_TELEMETRY_DEBUG: any
@@ -70,9 +71,11 @@ export class Telemetry {
 
   constructor({
     distDir,
+    projectDir,
     skipNotify = false,
   }: {
     distDir: string
+    projectDir: string
     skipNotify?: boolean
   }) {
     // Read in the constructor so that .env can be loaded before reading
@@ -80,16 +83,17 @@ export class Telemetry {
     this.NEXT_TELEMETRY_DISABLED = NEXT_TELEMETRY_DISABLED
     this.NEXT_TELEMETRY_DEBUG = NEXT_TELEMETRY_DEBUG
     this.distDir = distDir
+    this.projectDir = path.resolve(projectDir)
     const storageDirectory = getStorageDirectory(distDir)
 
     this.conf = createConf(storageDirectory)
     // The CLI, dev server, and build can use different cache directories.
-    // Read the preference from the CLI's working-directory cache while keeping
+    // Read the preference from the project cache while keeping
     // ephemeral identifiers in their existing caches.
     const preferencesDirectory =
       storageDirectory === undefined
         ? undefined
-        : path.join(process.cwd(), 'cache')
+        : path.join(this.projectDir, 'cache')
     this.preferencesConf =
       storageDirectory === preferencesDirectory
         ? this.conf
@@ -191,7 +195,7 @@ export class Telemetry {
   }
 
   private async getProjectId(): Promise<string> {
-    this.loadProjectId = this.loadProjectId || getRawProjectId()
+    this.loadProjectId = this.loadProjectId || getRawProjectId(this.projectDir)
     return this.oneWayHash(await this.loadProjectId)
   }
 
@@ -253,11 +257,9 @@ export class Telemetry {
   // the main process from exiting
   flushDetached = ({
     mode,
-    dir,
     events,
   }: {
     mode: 'dev'
-    dir: string
     events: TelemetryEvent[] | null
   }) => {
     if (!this.isEnabled) {
@@ -309,7 +311,7 @@ export class Telemetry {
       [
         require.resolve('./detached-flush'),
         mode,
-        dir,
+        this.projectDir,
         eventsFile,
         // Use the same directory as the batch file, without reloading user config.
         this.distDir,
