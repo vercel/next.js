@@ -295,17 +295,21 @@ function selectFastBundleTasks(): string[] {
     process.env.STORM_NEXT_BUNDLER === 'turbo'
       ? '_turbo'
       : ''
-  const experimental =
-    process.env.STORM_NEXT_EXPERIMENTAL === '1' ? '_experimental' : ''
 
+  // Rebuild both standard and experimental React channels for the selected
+  // mode/bundler: fixtures opt into experimental React via their own
+  // `next.config` (`needsExperimentalReact`), independent of `--experimental`
+  // (`__NEXT_CACHE_COMPONENTS`).
   const tasks = [
-    `next_bundle_app_${mode}${turbo}${experimental}`,
+    `next_bundle_app_${mode}${turbo}`,
+    `next_bundle_app_${mode}${turbo}_experimental`,
     `next_bundle_pages_${mode}${turbo}`,
     'next_bundle_server',
   ]
   if (mode === 'dev') {
     tasks.push(
-      `next_bundle_app_worker_dev${turbo}${experimental}`,
+      `next_bundle_app_worker_dev${turbo}`,
+      `next_bundle_app_worker_dev${turbo}_experimental`,
       'next_bundle_devtools'
     )
   }

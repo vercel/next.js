@@ -64,7 +64,7 @@ Storm options (forwarded to \`storm exec\`):
   --runner <kind>       Override runner (launch-machine)
 
 Opt-in fast build options (apply to packages/next/src/ incremental builds):
-  --fast-bundle         Only rebuild the 3-5 Rspack runtime bundles matching --mode/--bundler/--experimental (instead of all 18)
+  --fast-bundle         Only rebuild the 4-7 Rspack runtime bundles matching --mode/--bundler (instead of all 18)
 
 Test options (forwarded to scripts/storm/run-tests.mjs):
   --mode <dev|start>              Test mode (default: dev)
@@ -94,7 +94,6 @@ function main() {
   let fastBundle = false
   let mode = 'dev'
   let bundler = 'turbo'
-  let experimental = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -120,7 +119,6 @@ function main() {
       if (arg === '--bundler') bundler = value
       testArgs.push(arg, value)
     } else if (TEST_BOOL_FLAGS.has(arg)) {
-      if (arg === '--experimental') experimental = true
       testArgs.push(arg)
     } else if (arg === '--') {
       const rest = argv.slice(i + 1)
@@ -154,7 +152,6 @@ function main() {
     env.STORM_NEXT_FAST_BUNDLE = '1'
     env.STORM_NEXT_MODE = mode
     env.STORM_NEXT_BUNDLER = bundler
-    if (experimental) env.STORM_NEXT_EXPERIMENTAL = '1'
   }
 
   const stormBin = path.join(REPO_ROOT, 'node_modules/.bin/storm')
