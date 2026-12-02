@@ -616,6 +616,29 @@ describe('bundled docs as Markdown', () => {
     expect(run(input, '')).toBe(caption)
   })
 
+  it('rejects an image with no source or description and a video with no source', () => {
+    const page = { relativePath: '01-app/media.mdx' }
+    expect(() => toMarkdown('<Image />', page)).toThrow(/<Image> without/)
+    expect(() => toMarkdown('<Video caption="Walkthrough" />', page)).toThrow(
+      /<Video> without a src/
+    )
+  })
+
+  it('links an uncaptioned video and retains source-only media without a store', () => {
+    const relativePath = '01-app/media.mdx'
+    const video = {
+      source: '<Video src="/videos/analyzer.mp4" />',
+      relativePath,
+    }
+    expect(run(video)).toBe(
+      '[Video](https://media.example.test/videos/analyzer.mp4)'
+    )
+    expect(run(video, '')).toBe('/videos/analyzer.mp4')
+    expect(
+      run({ source: '<Image src="/docs/analyzer.png" />', relativePath }, '')
+    ).toBe('/docs/analyzer.png')
+  })
+
   it('keeps media descriptions and external URLs without a configured store', () => {
     const source = [
       '<Image alt="Folder diagram" srcLight="/docs/light/app.png" />',

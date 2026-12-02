@@ -13,6 +13,7 @@
 //   text they carry.
 // - A page's related links, or a section's child links, below its body.
 //
+const { basename, dirname } = require('path').posix
 const { load, JSON_SCHEMA } = require('js-yaml')
 const { bundledDocPath } = require('./taskfile-doc-links')
 
@@ -140,13 +141,18 @@ const plainText = (nodes) =>
 /** Keep the image description and the visible caption separate. */
 function image(node, inline) {
   const alt = attribute(node, 'alt') ?? ''
-  const src = mediaUrl(attribute(node, 'srcLight') ?? attribute(node, 'src'))
+  const source = attribute(node, 'srcLight') || attribute(node, 'src')
+  const caption = attribute(node, 'caption')
+  if (!source && !alt && !caption) {
+    throw new Error('<Image> without a source, alt text, or caption')
+  }
+  const src = mediaUrl(source)
   const children = inline(alt)
   const media = []
   if (src) media.push({ type: 'image', alt: plainText(children), url: src })
   else if (alt) media.push({ type: 'emphasis', children })
+  else if (!caption) media.push(text(source))
 
-  const caption = attribute(node, 'caption')
   if (!caption) return media
   const label = inline(caption)
   if (node.type === 'mdxJsxFlowElement') {
@@ -155,11 +161,13 @@ function image(node, inline) {
   return media.length ? [...media, text(' '), ...label] : label
 }
 
-/** A `<Video>` as a link to it, labelled with its caption. */
+/** Link to the video even if the author did not supply a caption. */
 function video(node) {
-  const src = mediaUrl(attribute(node, 'src'))
+  const source = attribute(node, 'src')
+  if (!source) throw new Error('<Video> without a src')
+  const src = mediaUrl(source)
   const caption = attribute(node, 'caption')
-  return caption ? [src ? link(caption, src) : text(caption)] : []
+  return [src ? link(caption || 'Video', src) : text(caption || source)]
 }
 
 /** A note to docs authors, written as an MDX comment. */
@@ -170,6 +178,9 @@ const isComment = (node) =>
 const isPaired = (node) =>
   node?.type === 'code' && /(^|\s)switcher(\s|$)/.test(node.meta ?? '')
 
+const isIndex = (path) => /^index\.mdx?$/.test(basename(path))
+const order = (name) => Number(name.match(/^(\d+)-/)?.[1] ?? Infinity)
+
 /**
  * The pages directly under a section page (`…/index.mdx`), in the order they
  * sit on disk, as `{ title, description, href }`. `files` is every docs file's
@@ -177,30 +188,23 @@ const isPaired = (node) =>
  * file that is not a section page.
  */
 function childPages(relativePath, files, read) {
-  const parts = relativePath.split(/[/\\]/)
-  if (!/^index\.mdx?$/.test(parts.pop())) return []
-  const depth = parts.length
-  const inSection = (file) => {
-    const other = file.split(/[/\\]/)
-    if (!parts.every((part, i) => other[i] === part)) return false
-    const rest = other.slice(depth)
-    return rest.length === 1
-      ? !/^index\.mdx?$/.test(rest[0]) && /\.mdx?$/.test(rest[0])
-      : rest.length === 2 && /^index\.mdx?$/.test(rest[1])
-  }
+  const page = relativePath.replaceAll('\\', '/')
+  if (!isIndex(page)) return []
+  const section = dirname(page)
   return files
-    .filter(inSection)
-    .sort((a, b) => {
-      // Order numbered entries by their prefix; all other directory entries
-      // follow in filename order, like the site's navigation.
-      const left = a.split(/[/\\]/)[depth]
-      const right = b.split(/[/\\]/)[depth]
-      const order = (entry) => Number(entry.match(/^(\d+)-/)?.[1] ?? Infinity)
-      return (
-        order(left) - order(right) || (left < right ? -1 : left > right ? 1 : 0)
-      )
+    .flatMap((file) => {
+      const path = file.replaceAll('\\', '/')
+      // A nested index represents its folder in the parent section.
+      const entry = isIndex(path) ? dirname(path) : path
+      if (path === page || !/\.mdx?$/.test(path) || dirname(entry) !== section)
+        return []
+      return [{ file, name: basename(entry) }]
     })
-    .map((file) =>
+    .sort(
+      ({ name: a }, { name: b }) =>
+        order(a) - order(b) || (a < b ? -1 : a > b ? 1 : 0)
+    )
+    .map(({ file }) =>
       describe(
         read(file) ?? '',
         '/docs/' + docsPath(file).replace(/\/index$/, '')
