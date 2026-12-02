@@ -423,36 +423,39 @@ function releasePayloadSources(sources: InitialPayloadSources) {
  * `fallbackPayloadSources`.
  */
 function getInitialServerResponse(): Promise<InitialRSCPayload> {
-  const fallback = fallbackPayloadSources
-  fallbackPayloadSources = undefined
-  if (!process.env.__NEXT_DEV_SERVER || !fallback) {
+  if (process.env.__NEXT_DEV_SERVER) {
+    const fallback = fallbackPayloadSources
+    fallbackPayloadSources = undefined
+    if (fallback) {
+      const { waitForInitialHmrConnection } =
+        require('./dev/hot-reloader/app/web-socket') as typeof import('./dev/hot-reloader/app/web-socket')
+
+      let settled = false
+      initialServerResponse.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        }
+      )
+
+      return Promise.race([
+        initialServerResponse,
+        waitForInitialHmrConnection().then((connected) => {
+          if (connected || settled) {
+            releasePayloadSources(fallback)
+            // Keep waiting for the decode with debug info.
+            return new Promise<InitialRSCPayload>(() => {})
+          }
+          return decodeInitialServerResponse(fallback, undefined)
+        }),
+      ])
+    }
+    return initialServerResponse
+  } else {
     return initialServerResponse
   }
-
-  const { waitForInitialHmrConnection } =
-    require('./dev/hot-reloader/app/web-socket') as typeof import('./dev/hot-reloader/app/web-socket')
-
-  let settled = false
-  initialServerResponse.then(
-    () => {
-      settled = true
-    },
-    () => {
-      settled = true
-    }
-  )
-
-  return Promise.race([
-    initialServerResponse,
-    waitForInitialHmrConnection().then((connected) => {
-      if (connected || settled) {
-        releasePayloadSources(fallback)
-        // Keep waiting for the decode with debug info.
-        return new Promise<InitialRSCPayload>(() => {})
-      }
-      return decodeInitialServerResponse(fallback, undefined)
-    }),
-  ])
 }
 
 function ServerRoot({
