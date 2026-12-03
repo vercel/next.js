@@ -9,6 +9,7 @@ import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightFetch,
+  type RequestInsightRscPayload,
   type RequestInsightKind,
   type RequestInsightProxyStatus,
   type RequestInsightSource,
@@ -179,6 +180,22 @@ class InMemoryRequestInsightsStore {
       this.updateTiming(insight, fetchStartTime, fetch.durationMs, false)
     }
     this.recordFetchForInsight(insight, sanitizedFetch)
+    this.notify(insight)
+  }
+
+  recordRscPayload(
+    identity: RequestInsightIdentity,
+    rscPayload: RequestInsightRscPayload
+  ): void {
+    if (!identity.requestId) {
+      return
+    }
+
+    const insight = this.getOrCreateRequest(identity, getCurrentTimestamp())
+    if (!insight) {
+      return
+    }
+    insight.rscPayload = rscPayload
     this.notify(insight)
   }
 
@@ -475,6 +492,13 @@ export function recordRequestInsightFetch(
   fetch: RequestInsightFetch
 ): void {
   getRequestInsightsStore().recordFetch(identity, fetch)
+}
+
+export function recordRequestInsightRscPayload(
+  identity: RequestInsightIdentity,
+  rscPayload: RequestInsightRscPayload
+): void {
+  getRequestInsightsStore().recordRscPayload(identity, rscPayload)
 }
 
 export function recordRequestInsightSource(
