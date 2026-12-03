@@ -57,6 +57,44 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
     }))
 }
 
+/// Whether the file at `path` still matches an observation recorded as `recorded` with contents
+/// `digest`.
+///
+/// ctime guards against edits that restore the size and mtime, which Go may have read while it
+/// ran. But the ctime of a file with several hard links also changes when a link is created or
+/// removed elsewhere, as package managers do with files linked from a shared store. For such a
+/// file, a change of only its ctime is checked against the recorded contents instead, so other
+/// installs are not reported as source edits. Files with one link keep the strict check.
+fn file_unchanged(path: &Path, recorded: &Option<Stamp>, digest: &Option<Vec<u8>>) -> Result<bool> {
+    let live = stamp(path)?;
+    if &live == recorded {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Some(live), Some(recorded)) = (live, recorded) else {
+            return Ok(false);
+        };
+        let inode = |stamp: &Stamp| stamp.changed.map(|(_, _, inode)| inode);
+        if live.modified != recorded.modified
+            || live.len != recorded.len
+            || inode(&live) != inode(recorded)
+            || std::fs::metadata(path)?.nlink() < 2
+        {
+            return Ok(false);
+        }
+        // Reject a change during hashing as well.
+        Ok(&content_digest(path)? == digest && stamp(path)?.as_ref() == Some(&live))
+    }
+    #[cfg(not(unix))]
+    {
+        // Only ctime is special, and it is not recorded on other platforms.
+        let _ = digest;
+        Ok(false)
+    }
+}
+
 #[turbo_tasks::task_input]
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Encode, Decode)]
 pub(crate) struct FileInput {
@@ -161,9 +199,12 @@ pub(crate) struct CompilerInputs {
     directories: BTreeMap<RcStr, (FileSystemPath, Option<BTreeMap<String, u8>>)>,
 }
 
-/// Process-local race guards captured immediately before invoking the compiler.
+type SnapshotFile = (FileSystemPath, Option<Stamp>, Option<Vec<u8>>);
+
+/// Process-local race guards captured immediately before invoking the compiler, with the
+/// verified contents of each file.
 pub(crate) struct CompilationSnapshot {
-    files: BTreeMap<RcStr, (FileSystemPath, Option<Stamp>)>,
+    files: BTreeMap<RcStr, SnapshotFile>,
     directories: BTreeMap<RcStr, (FileSystemPath, DirectoryInput)>,
 }
 
@@ -206,7 +247,9 @@ impl CompilerInputs {
             if before != stamp(&path_ref)? || &actual != expected {
                 return Ok(None);
             }
-            snapshot.files.insert(key.clone(), (path.clone(), before));
+            snapshot
+                .files
+                .insert(key.clone(), (path.clone(), before, actual));
         }
         Ok(snapshot.is_current().await?.then_some(snapshot))
     }
@@ -214,9 +257,8 @@ impl CompilerInputs {
 
 impl CompilationSnapshot {
     pub(crate) async fn is_current(&self) -> Result<bool> {
-        for (path, expected) in self.files.values() {
-            let path = input_sys_path(path).await?;
-            if &stamp(&path)? != expected {
+        for (path, expected, digest) in self.files.values() {
+            if !file_unchanged(&input_sys_path(path).await?, expected, digest)? {
                 return Ok(false);
             }
         }
@@ -273,10 +315,11 @@ impl Inputs {
     }
 
     /// Validate directly against the OS, including before publication when watcher delivery may
-    /// lag. No file contents are polled: stamps guard the content hashes recorded through Tasks FS.
+    /// lag. Stamps guard the content hashes recorded through Tasks FS; contents are only read
+    /// again when nothing but a file's ctime changed.
     pub(crate) async fn is_current(&self) -> Result<bool> {
         for (path, input) in self.files.values() {
-            if stamp(&input_sys_path(path).await?)? != input.stamp {
+            if !file_unchanged(&input_sys_path(path).await?, &input.stamp, &input.digest)? {
                 return Ok(false);
             }
         }
