@@ -14,21 +14,26 @@ import { recordRequestInsightRscPayload } from '../lib/trace/request-insights'
 import { isRequestInsightsEnabled } from '../lib/trace/span-store'
 import { RscPayloadAnalyzer } from './rsc-payload-analysis'
 
-const MODULE_PATH_PREFIX_KEY = Symbol.for('next.dev.rscPayloadModulePathPrefix')
+const MODULE_PATH_PREFIX_KEY: unique symbol = Symbol.for(
+  'next.dev.rscPayloadModulePathPrefix'
+)
+const rscPayloadGlobal = globalThis as typeof globalThis & {
+  [MODULE_PATH_PREFIX_KEY]?: string
+}
 
 /**
  * Sets the project directory relative to the bundler root, so client module
  * paths can be shown relative to the project (e.g. in monorepos).
  */
 export function configureRscPayloadModulePathPrefix(prefix: string): void {
-  ;(globalThis as any)[MODULE_PATH_PREFIX_KEY] = prefix
+  rscPayloadGlobal[MODULE_PATH_PREFIX_KEY] = prefix
     .split(/[\\/]+/)
     .filter(Boolean)
     .join('/')
 }
 
 function normalizeModulePath(modulePath: string): string {
-  const prefix: string | undefined = (globalThis as any)[MODULE_PATH_PREFIX_KEY]
+  const prefix = rscPayloadGlobal[MODULE_PATH_PREFIX_KEY]
   return prefix && modulePath.startsWith(`${prefix}/`)
     ? modulePath.slice(prefix.length + 1)
     : modulePath
