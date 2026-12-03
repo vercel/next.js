@@ -5,7 +5,7 @@ import {
 } from '../../../shared/request-insights'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
-  getActiveRequestKey,
+  getActiveRequestId,
   getRequestInsightRowType,
   getRequestListEntries,
   isPageLoadRequest,
@@ -19,9 +19,10 @@ import {
 
 function createRequest(
   overrides: Partial<Omit<RequestInsight, keyof RequestInsightRelation>> &
-    RequestInsightRelation = {}
+    (RequestInsightRelation | { kind?: never; parentRequestId?: never }) = {}
 ): RequestInsight {
   return {
+    kind: 'request',
     requestId: 'request-1',
     source: 'unknown',
     htmlRequestId: 'html-1',
@@ -51,11 +52,11 @@ describe('request insights trace viewer', () => {
     const selectedRequest = createRequest({ requestId: 'selected' })
     const newerRequest = createRequest({ requestId: 'newer' })
 
-    expect(getActiveRequestKey([selectedRequest], null)).toBe('selected')
+    expect(getActiveRequestId([selectedRequest], null)).toBe('selected')
     expect(
-      getActiveRequestKey([newerRequest, selectedRequest], 'selected')
+      getActiveRequestId([newerRequest, selectedRequest], 'selected')
     ).toBe('selected')
-    expect(getActiveRequestKey([newerRequest], 'selected')).toBe('newer')
+    expect(getActiveRequestId([newerRequest], 'selected')).toBe('newer')
   })
 
   it('hides internal records from the request list by default', () => {

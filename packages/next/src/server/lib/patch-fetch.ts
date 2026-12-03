@@ -200,7 +200,6 @@ function trackFetchMetric(
         {
           requestId: requestInsightsRequestId,
           parentRequestId: requestInsightsIdentity?.parentRequestId,
-          kind: requestInsightsIdentity?.kind,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
         },

@@ -10,7 +10,7 @@ import {
 type RequestInsight = {
   requestId: string
   parentRequestId?: string
-  kind?: 'request' | 'instant-insights'
+  kind: 'request' | 'instant-insights'
   source:
     | 'page'
     | 'app-route'
@@ -66,6 +66,7 @@ describe('request insights', () => {
   function createRequest(index: number, fetchCount = 0): RequestInsight {
     return {
       requestId: `request-${index}`,
+      kind: 'request',
       source: 'page',
       htmlRequestId: `page-${index}`,
       route: `/route-${index}`,
@@ -508,7 +509,7 @@ describe('request insights', () => {
       )
       const request = routeInsights.find(
         (item) =>
-          (item.kind === undefined || item.kind === 'request') &&
+          item.kind === 'request' &&
           item.requestId === instantInsights?.parentRequestId
       )
 

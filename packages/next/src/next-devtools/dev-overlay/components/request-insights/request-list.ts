@@ -1,5 +1,4 @@
 import {
-  getRequestInsightKind,
   getRequestInsightSource,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
@@ -18,15 +17,15 @@ export {
   hasRequestInsightProxyActivity,
 }
 
-export function getActiveRequestKey(
+export function getActiveRequestId(
   requests: readonly RequestInsight[],
-  selectedRequestKey: string | null
+  selectedRequestId: string | null
 ): string | null {
   if (
-    selectedRequestKey !== null &&
-    requests.some((request) => request.requestId === selectedRequestKey)
+    selectedRequestId !== null &&
+    requests.some((request) => request.requestId === selectedRequestId)
   ) {
-    return selectedRequestKey
+    return selectedRequestId
   }
 
   const request = requests[0]
@@ -249,7 +248,7 @@ export function isPageLoadRequest(
   initialRequestId: string | undefined
 ): boolean {
   return (
-    getRequestInsightKind(request) === 'request' &&
+    request.kind === 'request' &&
     getRequestInsightSource(request) === 'page' &&
     getRequestInsightIsRsc(request) === false &&
     request.htmlRequestId === initialRequestId
