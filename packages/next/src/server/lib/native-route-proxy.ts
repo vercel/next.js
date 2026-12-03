@@ -14,13 +14,11 @@ import {
 import { pathToFileURL } from 'url'
 import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
-const NATIVE_ROUTE_ERROR_HEADER = 'x-next-internal-go-error'
-
-// These fields use list syntax (Set-Cookie instead preserves separate field lines).
+// These fields use list syntax (Set-Cookie preserves separate field lines).
+// A Go handler's Vary replaces the proxy's value, matching hosted routing.
 const MERGED_RESPONSE_HEADERS = new Set([
   'set-cookie',
   'link',
-  'vary',
   'warning',
   'www-authenticate',
   'proxy-authenticate',
@@ -49,6 +47,7 @@ export interface NativeGoModule {
   importPath: string
 }
 
+const NATIVE_ROUTE_ERROR_HEADER = 'x-next-internal-go-error'
 const GO_OVERLAY_PATH = /(?:^|\/)turbopack-go-overlay-[^/]+\//
 const GO_STACK_FRAME = /^(.+)\(.*\)\n\t(.+\.go):(\d+)(?: \+0x[\da-f]+)?$/gm
 
