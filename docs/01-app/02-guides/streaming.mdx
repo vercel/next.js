@@ -608,9 +608,7 @@ When a Suspense fallback is replaced by the resolved content, the browser reflow
 - Design skeleton fallbacks that **match the dimensions** of the content they represent. A skeleton with the same height and width as the final card grid prevents shifts.
 - Use fixed or min-height containers around Suspense boundaries so the space is reserved before content arrives.
 
-For example, four product cards may fit in one row on desktop but wrap to two rows on a phone. If the fallback always reserves one row, the footer moves down when the second row appears. A skeleton with four placeholders that use the same aspect ratios and responsive columns as the cards reserves space at both widths. The browser may report that the footer moved even though the grid above it changed size.
-
-A [Playwright test](/docs/app/guides/testing/playwright#measuring-layout-shifts) can capture which elements moved when the content replaced its fallback.
+You can [measure layout shifts with Playwright](/docs/app/guides/testing/playwright#measuring-layout-shifts) at different viewport sizes.
 
 ### INP (Interaction to Next Paint)
 
