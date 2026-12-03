@@ -10,17 +10,16 @@ related:
     - app/api-reference/file-conventions/route-segment-config/instant
 ---
 
-The `prefetch` route segment config controls how a segment is prefetched during client-side navigation. By default, the framework manages the strategy based on the app's [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) setting. To override per segment, set this export to one of the values below.
+The router prefetches the destination’s App Shell for a default link. Use a segment export on the destination when you want to limit that behavior for links pointing to it.
 
 > **Good to know**:
 >
-> - The `prefetch` export only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
 > - `prefetch` cannot be used when the segment is a Client Component.
-> - The meaningful values to set are `'partial'` and `'force-disabled'`. `'auto'` is the default and is equivalent to omitting the export; don't write `prefetch = 'auto'` explicitly.
+> - Omitting the export uses the app default. Set `'force-disabled'` if this segment should normally wait for a visit. See the [per-link exception](#partial) for nested segments.
 > - A `page` or `layout` that also calls the [`prefetch()`](/docs/app/api-reference/functions/prefetch) function needs to import it under another name, for example `import { prefetch as prefetchStage } from 'next/cache'`.
 
 ```tsx filename="layout.tsx | page.tsx" switcher
-export const prefetch = 'partial'
+export const prefetch = 'force-disabled'
 
 export default function Page() {
   return <div>...</div>
@@ -28,7 +27,7 @@ export default function Page() {
 ```
 
 ```jsx filename="layout.js | page.js" switcher
-export const prefetch = 'partial'
+export const prefetch = 'force-disabled'
 
 export default function Page() {
   return <div>...</div>
@@ -39,17 +38,11 @@ export default function Page() {
 
 ### `'partial'`
 
-Opts the segment into [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) without enabling the global [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) flag. A `<Link>` pointing at a segment with `prefetch = 'partial'` loads the per-route [App Shell](/docs/app/glossary#app-shell) instead of the legacy full prefetch. Set this on the destination, not the link.
+A default `<Link>` requests the [App Shell](/docs/app/glossary#app-shell). The app already uses Partial Prefetching, so you do not need a `prefetch = 'partial'` export to get this behavior.
 
 For links that opt into a wider prefetch with [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch), Next.js uses per-link prefetching. The server renders a fresh response that resolves URL data (`params`, `searchParams`, and the full URL). On pages where all the content is statically renderable, Next.js serves prefetches from the static cache. If a page accesses non-static data, it's prefetched at runtime.
 
-Use this for incremental adoption when you can't enable `partialPrefetching` for the entire app at once. Once every route in scope has `prefetch = 'partial'`, enable the global flag and remove the per-route exports. Upgrading [App Shells for unlisted params](/docs/app/guides/incremental-static-regeneration-cache-components) in the ISR cache requires the global flag, so expect background renders and cache writes once you enable it.
-
 > **Good to know**: When Next.js performs a per-link prefetch for a segment, all downstream segments are included in the same request. Segments deeper in the tree that are configured with `'force-disabled'` will still be prefetched as part of the response.
-
-```tsx filename="page.tsx"
-export const prefetch = 'partial'
-```
 
 ### `'force-disabled'`
 

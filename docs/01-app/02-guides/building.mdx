@@ -51,21 +51,9 @@ bun run build
 
 After a successful build, Next.js prints a route table with a symbol next to each route.
 
-The symbols differ depending on whether Cache Components is enabled.
-
-### Without Cache Components
-
-Without Cache Components, App Router pages and Pages Router routes use these rendering classifications:
-
-| Symbol | Name    | Behavior                                                                          |
-| ------ | ------- | --------------------------------------------------------------------------------- |
-| `○`    | Static  | Next.js prerenders the entire route as HTML.                                      |
-| `●`    | SSG     | Next.js prerenders paths from `generateStaticParams` or `getStaticProps` as HTML. |
-| `ƒ`    | Dynamic | Next.js renders the route on demand.                                              |
-
 ### With Cache Components
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), [Partial Prerendering](/docs/app/getting-started/caching#static-cached-and-streaming) is the only rendering model for App Router pages. For these pages, the symbols describe how much HTML the build produced:
+The symbol beside each App Router page tells you how much HTML the build produced:
 
 | Symbol | Name              | Behavior                                                                            |
 | ------ | ----------------- | ----------------------------------------------------------------------------------- |
@@ -102,8 +90,6 @@ Use [`--debug-build-paths`](/docs/app/api-reference/cli/next#building-specific-r
 Only matching routes appear in the route table. When you select an App Router route, Next.js also includes the built-in `/_not-found` route.
 
 ## Example
-
-> **Good to know**: The following example uses [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) with [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), enabled with `cacheComponents: true` and `partialPrefetching: true` in `next.config.ts`. The route symbols and prerender errors differ when Cache Components is disabled. See [Enabling Cache Components](/docs/app/getting-started/caching#enabling-cache-components) for setup.
 
 ### Find blocking work
 

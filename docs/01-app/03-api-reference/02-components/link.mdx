@@ -299,14 +299,14 @@ Prefetching happens when a `<Link />` component enters the user's viewport (init
 
 The following values can be passed to the `prefetch` prop:
 
-- **`"auto"`, `"shell"`, or `null` (default)**: Prefetch behavior depends on whether the route is static or dynamic. For static routes, the full route will be prefetched (including all its data). For dynamic routes, the partial route down to the nearest segment with a [`loading.js`](/docs/app/api-reference/file-conventions/loading#instant-loading-states) boundary will be prefetched.
-- **`true` or `"prefetch"`**: The full route is prefetched for both static and dynamic routes. With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, the prefetch includes the [App Shell](/docs/app/glossary#app-shell) and cached content that depends on the link's URL data. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
+- **`"auto"`, `"shell"`, or `null` (default)**: Prefetch the per-route [App Shell](/docs/app/glossary#app-shell), shared across links to the same route.
+- **`true` or `"prefetch"`**: Also prefetch cached content that depends on the link's URL. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
 - **`"navigation"`**: With Partial Prefetching enabled, the prefetch also renders content deferred with [`navigation()`](/docs/app/api-reference/functions/navigation), so that content appears as soon as the user navigates. When that content reads request data, such as cookies, each of these prefetches is a server render for one user and one link. Without Partial Prefetching, it behaves like `true`. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
-- `false`: Prefetching will never happen both on entering the viewport and on hover.
+- **`false`**: Disable prefetching on viewport entry and hover.
 
 The `"shell"` and `"prefetch"` values are aliases for the default and `true`. Each name matches the [navigation stage](/docs/app/glossary#navigation-stages) the prefetch loads, like the [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) functions. Only `"navigation"` adds new behavior.
 
-> **With Partial Prefetching enabled** ([`partialPrefetching: true`](/docs/app/api-reference/config/next-config-js/partialPrefetching)): the default changes. `auto` prefetches the per-route [App Shell](/docs/app/glossary#app-shell) (the route's static and cached content) instead of the full page. See [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) for the full behavior change.
+These defaults apply with [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled. A destination can [override prefetching per segment](/docs/app/api-reference/file-conventions/route-segment-config/prefetch).
 
 ```tsx filename="app/page.tsx" switcher
 import Link from 'next/link'

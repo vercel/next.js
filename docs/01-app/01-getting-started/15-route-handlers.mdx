@@ -48,47 +48,11 @@ In addition to supporting the native [Request](https://developer.mozilla.org/doc
 
 ### Caching
 
-Route Handlers are not cached by default. You can, however, opt into caching for `GET` methods. Other supported HTTP methods are **not** cached. To cache a `GET` method, use a [route config option](/docs/app/guides/caching-without-cache-components#dynamic) such as `export const dynamic = 'force-static'` in your Route Handler file.
-
-> **Good to know**: The `dynamic` export is not supported when [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled. See [caching GET handlers with Cache Components](#with-cache-components) for the supported approach.
-
-```ts filename="app/items/route.ts" switcher
-export const dynamic = 'force-static'
-
-export async function GET() {
-  const res = await fetch('https://data.mongodb-api.com/...', {
-    headers: {
-      'Content-Type': 'application/json',
-      'API-Key': process.env.DATA_API_KEY,
-    },
-  })
-  const data = await res.json()
-
-  return Response.json({ data })
-}
-```
-
-```js filename="app/items/route.js" switcher
-export const dynamic = 'force-static'
-
-export async function GET() {
-  const res = await fetch('https://data.mongodb-api.com/...', {
-    headers: {
-      'Content-Type': 'application/json',
-      'API-Key': process.env.DATA_API_KEY,
-    },
-  })
-  const data = await res.json()
-
-  return Response.json({ data })
-}
-```
-
-> **Good to know**: Other supported HTTP methods are **not** cached, even if they are placed alongside a `GET` method that is cached, in the same file.
+Only `GET` handlers can be prerendered. `POST` and other methods always run for the request, even if the same file also exports a prerendered `GET`.
 
 #### With Cache Components
 
-When [Cache Components](/docs/app/getting-started/caching) is enabled, `GET` Route Handlers follow the same model as normal UI routes in your application. They run at request time by default, can be prerendered when they don't access uncached or runtime data, and you can use `use cache` to include uncached data in the static response.
+A `GET` that returns fixed data can run at build time. Reading the incoming request defers the handler to request time. To reuse data from a database or service, extract the read into a helper with [`use cache`](/docs/app/api-reference/directives/use-cache) and set its [lifetime](/docs/app/api-reference/functions/cacheLife).
 
 **Static example** - doesn't access uncached or runtime data, so it will be prerendered at build time:
 
@@ -147,7 +111,7 @@ async function getProducts() {
 
 ### Special Route Handlers
 
-Special Route Handlers like [`sitemap.ts`](/docs/app/api-reference/file-conventions/metadata/sitemap), [`opengraph-image.tsx`](/docs/app/api-reference/file-conventions/metadata/opengraph-image), and [`icon.tsx`](/docs/app/api-reference/file-conventions/metadata/app-icons), and other [metadata files](/docs/app/api-reference/file-conventions/metadata) remain static by default unless they use Request-time APIs or dynamic config options.
+Special Route Handlers like [`sitemap.ts`](/docs/app/api-reference/file-conventions/metadata/sitemap), [`opengraph-image.tsx`](/docs/app/api-reference/file-conventions/metadata/opengraph-image), and [`icon.tsx`](/docs/app/api-reference/file-conventions/metadata/app-icons), and other [metadata files](/docs/app/api-reference/file-conventions/metadata) remain static by default unless they read request-time or uncached data.
 
 ### Route Resolution
 

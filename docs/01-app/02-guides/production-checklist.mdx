@@ -16,9 +16,9 @@ These Next.js optimizations are enabled by default and require no configuration:
 
 - **[Server Components](/docs/app/getting-started/server-and-client-components):** Next.js uses Server Components by default. Server Components run on the server, and don't require JavaScript to render on the client. As such, they have no impact on the size of your client-side JavaScript bundles. You can then use [Client Components](/docs/app/getting-started/server-and-client-components) as needed for interactivity.
 - **[Code-splitting](/docs/app/getting-started/linking-and-navigating#how-navigation-works):** Server Components enable automatic code-splitting by route segments. You may also consider [lazy loading](/docs/app/guides/lazy-loading) Client Components and third-party libraries, where appropriate.
-- **[Prefetching](/docs/app/getting-started/linking-and-navigating#prefetching):** When a link to a new route enters the user's viewport, Next.js prefetches the route in background. This makes navigation to new routes almost instant. You can opt out of prefetching, where appropriate.
-- **[Prerendering](/docs/app/glossary#prerendering):** Next.js prerenders Server and Client Components on the server at build time and caches the rendered result to improve your application's performance. You can opt into [Dynamic Rendering](/docs/app/glossary#dynamic-rendering) for specific routes, where appropriate. {/* TODO: Update when PPR is stable */}
-- **[Caching](/docs/app/getting-started/caching):** Next.js caches data requests, the rendered result of Server and Client Components, static assets, and more, to reduce the number of network requests to your server, database, and backend services. You may opt out of caching, where appropriate.
+- **[Prefetching](/docs/app/getting-started/linking-and-navigating#prefetching):** Check what a reader sees when they follow a default link. It warms the App Shell; an individual link can also prefetch content for its destination URL.
+- **[Prerendering](/docs/app/glossary#prerendering):** Check a direct visit as well. The initial HTML should contain the page’s static content and fallbacks for the parts that still need the request.
+- **[Caching](/docs/app/getting-started/caching):** Give reusable data an explicit cache scope and lifetime. Keep live, request-specific work outside a shared cache.
 
 </AppOnly>
 
@@ -44,7 +44,7 @@ While building your application, we recommend using the following features to en
 - **[`<Link>` component](/docs/app/api-reference/components/link):** Use the `<Link>` component for [client-side navigation and prefetching](/docs/app/getting-started/linking-and-navigating#how-navigation-works).
 - **[Error Handling](/docs/app/getting-started/error-handling):** Gracefully handle [catch-all errors](/docs/app/getting-started/error-handling) and [404 errors](/docs/app/api-reference/file-conventions/not-found) in production by creating custom error pages.
 - **[Client and Server Components](/docs/app/getting-started/server-and-client-components#examples):** Follow the recommended composition patterns for Server and Client Components, and check the placement of your [`"use client"` boundaries](/docs/app/getting-started/server-and-client-components#reducing-js-bundle-size) to avoid unnecessarily increasing your client-side JavaScript bundle. Pass Client Components only the [props they use](/docs/app/getting-started/server-and-client-components#passing-data-from-server-to-client-components), since props are sent to the browser in the RSC Payload.
-- **[Request-time APIs](/docs/app/getting-started/caching#working-with-runtime-apis):** Request-time APIs like [`cookies`](/docs/app/api-reference/functions/cookies) and the [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) prop read data that is only known when a user makes a request. Wrap the components that use them in `<Suspense>` so the rest of the route can still be prerendered. Without Cache Components, using them opts the entire route into [Dynamic Rendering](/docs/app/glossary#dynamic-rendering) (or your whole application if used in the [Root Layout](/docs/app/api-reference/file-conventions/layout#root-layout)).
+- **[Request-time APIs](/docs/app/getting-started/caching#working-with-runtime-apis):** Put reads of cookies, headers and URL data near the UI that uses them. Verify that waiting for personalized content does not hide the rest of the page.
 
 </AppOnly>
 
@@ -63,7 +63,7 @@ While building your application, we recommend using the following features to en
 - **[Route Handlers](/docs/app/api-reference/file-conventions/route):** Use Route Handlers to access your backend resources from Client Components. But do not call Route Handlers from Server Components to avoid an additional server request.
 - **[Streaming](/docs/app/api-reference/file-conventions/loading):** Use Loading UI and React Suspense to progressively send UI from the server to the client, and prevent the whole route from blocking while data is being fetched.
 - **[Parallel Data Fetching](/docs/app/getting-started/fetching-data#parallel-data-fetching):** Reduce network waterfalls by fetching data in parallel, where appropriate.
-- **[Data Caching](/docs/app/getting-started/caching):** Verify whether your data requests are being cached or not, and opt into caching, where appropriate. Ensure requests that don't use `fetch` are [cached](/docs/app/api-reference/functions/unstable_cache).
+- **[Data Caching](/docs/app/getting-started/caching):** Check repeat reads and the first read after a mutation. Database and ORM reads can use [`use cache`](/docs/app/api-reference/directives/use-cache) just like a function that calls `fetch`.
 - **[Static Images](/docs/app/api-reference/file-conventions/public-folder):** Use the `public` directory to automatically cache your application's static assets, e.g. images.
 
 </AppOnly>

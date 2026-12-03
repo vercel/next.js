@@ -12,7 +12,7 @@ This guide explains how prefetching works, what Next.js prefetches for you, and 
 - [Controlling prefetching](#controlling-prefetching)
 - [Troubleshooting](#troubleshooting)
 
-> **Using Partial Prefetching?** With [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) enabled, `<Link>` defaults to prefetching a per-route [App Shell](/docs/app/glossary#app-shell) rather than the full page. See [Partial Prefetching](#partial-prefetching) below and [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) for the adoption path.
+This guide describes App Router prefetching with Cache Components and Partial Prefetching enabled.
 
 ## How does prefetching work?
 
@@ -24,19 +24,11 @@ When navigating to the new page, there's no full page reload or browser loading 
 
 ## What Next.js prefetches automatically
 
-Next.js prefetches automatically in production. As each `<Link>` enters the viewport, Next.js prefetches the route behind it and schedules the work so a page full of links doesn't flood the network. How much of each route it prefetches depends on whether the route is static or dynamic, and changes when [Partial Prefetching](#partial-prefetching) is enabled.
+Next.js automatically prefetches in production when a link enters the viewport.
 
 ### Prefetching static vs. dynamic routes
 
-Without Cache Components, a static route is prefetched in full, while a dynamic route is skipped unless it has a [`loading.js`](/docs/app/api-reference/file-conventions/loading) boundary.
-
-|                                                         | **Static page** | **Dynamic page**                                                                |
-| ------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------- |
-| **Prefetched**                                          | Yes, full route | No, unless [`loading.js`](/docs/app/api-reference/file-conventions/loading)     |
-| [**Client Cache TTL**](/docs/app/glossary#client-cache) | 5 min (default) | Off, unless [enabled](/docs/app/api-reference/config/next-config-js/staleTimes) |
-| **Server roundtrip on click**                           | No              | Yes, streamed after [shell](/docs/app/getting-started/caching)                  |
-
-> **Good to know:** During the initial navigation, the browser fetches the HTML, JavaScript, and React Server Components (RSC) Payload. For subsequent navigations, the browser will fetch the RSC Payload for Server Components and JS bundle for Client Components.
+A default link requests the destination's [App Shell](#partial-prefetching). Uncached content can stream after the click. A [per-segment override](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) can change what gets prefetched.
 
 ### Automatic prefetch
 
@@ -56,12 +48,7 @@ export default function NavLink() {
 }
 ```
 
-| **Context**       | **Prefetched payload**           | **Client Cache TTL**                                                                              |
-| ----------------- | -------------------------------- | ------------------------------------------------------------------------------------------------- |
-| No `loading.js`   | Entire page                      | 5 min ([`staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes))           |
-| With `loading.js` | Layout to first loading boundary | Off by default ([`staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes)) |
-
-Automatic prefetching runs only in production. Disable with `prefetch={false}` or use the wrapper in [Disabled Prefetch](#disabled-prefetch).
+Disable automatic prefetching with `prefetch={false}` or use the wrapper in [Disabled Prefetch](#disabled-prefetch).
 
 ### Prefetch scheduling
 
@@ -82,7 +69,7 @@ Next.js stores prefetched React Server Component payloads in memory, keyed by ro
 
 ### Partial Prefetching
 
-With [Partial Prefetching](/docs/app/glossary#partial-prefetching) enabled via the [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) config (which requires [Cache Components](/docs/app/getting-started/caching)), prefetching switches from the all-or-nothing model above to a per-route [App Shell](/docs/app/glossary#app-shell):
+The router prefetches in stages:
 
 - **One shell per route, shared across links.** `<Link>` prefetches the route's App Shell, which holds its static and session output. Any number of links to the same route reuse that one shell, fetched once as the first link enters the viewport, so a page with many links makes fewer prefetch requests than prefetching each route in full.
 - **The rest streams in.** Uncached data streams in after navigation, behind the shell's `<Suspense>` boundaries. A link can also resolve its URL data (`searchParams`, `params`) at prefetch time with [`prefetch={true}`](/docs/app/guides/optimizing-prefetching).

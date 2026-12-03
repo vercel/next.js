@@ -3,20 +3,11 @@ title: Route Segment Config
 description: Learn about how to configure options for Next.js route segments.
 ---
 
-The Route Segment Config options allow you to configure the behavior of a [Page](/docs/app/api-reference/file-conventions/page), [Layout](/docs/app/api-reference/file-conventions/layout), or [Route Handler](/docs/app/api-reference/file-conventions/route) by directly exporting the following variables:
+For pages and layouts, use [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) to require static output at a particular stage. Use [`prefetch`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) to limit what links can fetch for a segment. [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) configures navigation validation for pages and layouts.
 
-| Option                                                                                             | Type                                                              | Default                    |
-| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------- |
-| [`dynamicParams`](/docs/app/api-reference/file-conventions/route-segment-config/dynamicParams)     | `boolean`                                                         | `true`                     |
-| [`runtime`](/docs/app/api-reference/file-conventions/route-segment-config/runtime)                 | `'nodejs' \| 'edge' (deprecated)`                                 | `'nodejs'`                 |
-| [`preferredRegion`](/docs/app/api-reference/file-conventions/route-segment-config/preferredRegion) | `'auto' \| 'global' \| 'home' \| string \| string[] (deprecated)` | `'auto'`                   |
-| [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration)         | `number`                                                          | Set by deployment platform |
+To set data freshness, put [`cacheLife`](/docs/app/api-reference/functions/cacheLife) in the cached function. This also applies to [`GET` Route Handlers](/docs/app/api-reference/file-conventions/route#revalidating-cached-data). Cache Components uses the Node.js runtime; remove any `runtime` export, including `runtime = 'nodejs'`.
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, pages and layouts also support the following option:
-
-| Option                                                                                       | Type                                                               | Default  |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------- |
-| [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) | `'auto'` \| `'shell'` \| `'prefetch'` \| `'navigation'` \| `false` | `'auto'` |
+Deployment platforms can use [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration) to set an execution limit. [`preferredRegion`](/docs/app/api-reference/file-conventions/route-segment-config/preferredRegion) is deprecated.
 
 ## Version History
 

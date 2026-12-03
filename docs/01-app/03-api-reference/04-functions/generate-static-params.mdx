@@ -53,9 +53,9 @@ export default async function Page({ params }) {
 
 > **Good to know**:
 >
-> - The [`dynamicParams`](/docs/app/api-reference/file-conventions/route-segment-config/dynamicParams) option controls whether paths not generated at build time can be rendered. It is only available without Cache Components.
+> - The returned paths are prerendered at build time. Other paths can be served on demand; check whether the requested resource exists in the page.
 > - A dynamic route that uses [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) must return at least one params object, and every object must include all dynamic parameters for the route. See the [`generateStaticParams` error guide](/docs/messages/generate-static-params#with-ensurestatic).
-> - You must return [an empty array from `generateStaticParams`](#all-paths-at-runtime) or utilize [`export const dynamic = 'force-static'`](/docs/app/guides/caching-without-cache-components#dynamic) in order to revalidate (ISR) [paths at runtime](#all-paths-at-runtime).
+> - If no paths are known at build time, [omit the export](#all-paths-at-runtime). Returning an empty array causes a [build error](/docs/messages/empty-generate-static-params).
 > - During `next dev`, `generateStaticParams` will be called when you navigate to a route.
 > - During `next build`, `generateStaticParams` runs before the corresponding Layouts or Pages are generated.
 > - During revalidation (ISR), `generateStaticParams` will not be called again.
@@ -258,61 +258,17 @@ export async function generateStaticParams() {
 }
 ```
 
-Then, by using the [`dynamicParams`](/docs/app/api-reference/file-conventions/route-segment-config/dynamicParams) segment config option, you can control what happens when a dynamic segment is visited that was not generated with `generateStaticParams`.
-
-```tsx filename="app/blog/[slug]/page.tsx" switcher
-// All posts besides the top 10 will be a 404
-export const dynamicParams = false
-
-export async function generateStaticParams() {
-  const posts = await fetch('https://.../posts').then((res) => res.json())
-  const topPosts = posts.slice(0, 10)
-
-  return topPosts.map((post) => ({
-    slug: post.slug,
-  }))
-}
-```
-
-```jsx filename="app/blog/[slug]/page.js" switcher
-// All posts besides the top 10 will be a 404
-export const dynamicParams = false
-
-export async function generateStaticParams() {
-  const posts = await fetch('https://.../posts').then((res) => res.json())
-  const topPosts = posts.slice(0, 10)
-
-  return topPosts.map((post) => ({
-    slug: post.slug,
-  }))
-}
-```
+The first ten posts are ready at build time. Next.js can render other slugs on demand. If the post does not exist, call [`notFound()`](/docs/app/api-reference/functions/not-found).
 
 #### All paths at runtime
 
-To statically render all paths the first time they're visited, return an empty array (no paths will be rendered at build time) or utilize [`export const dynamic = 'force-static'`](/docs/app/guides/caching-without-cache-components#dynamic):
-
-```jsx filename="app/blog/[slug]/page.js"
-export async function generateStaticParams() {
-  return []
-}
-```
-
-> **Good to know:**
->
-> - You must always return an array from `generateStaticParams`, even if it's empty. Otherwise, the route will be dynamically rendered.
-
-```jsx filename="app/changelog/[slug]/page.js"
-export const dynamic = 'force-static'
-```
+If your CMS has no published entries at build time, omit `generateStaticParams`. Read `params` inside a Suspense boundary and fetch the article by slug. The publication shell can render before the first article exists. Once you publish it, the article can be opened without rebuilding the app.
 
 #### With Cache Components
 
-When using [Cache Components](/docs/app/getting-started/caching) with dynamic routes, `generateStaticParams` must return **at least one param**. Empty arrays cause a [build error](/docs/messages/empty-generate-static-params). This allows Cache Components to validate your route doesn't incorrectly access `cookies()`, `headers()`, or `searchParams` at runtime.
+If you export `generateStaticParams`, return at least one real set of params. Next.js validates the paths your build actually renders. A placeholder that only exercises the not-found branch does not validate a real article. If the route declares [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation), supply the required complete sample params.
 
-> **Good to know**: If you don't know the actual param values at build time, you can return a placeholder param (e.g., `[{ slug: '__placeholder__' }]`) for validation, then handle it in your page with `notFound()`. However, this prevents build time validation from working effectively and may cause runtime errors.
-
-See the [dynamic routes section](/docs/app/api-reference/file-conventions/dynamic-routes#with-cache-components) for detailed walkthroughs, or [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components) for prerendering a subset of routes and serving App Shells for the rest.
+See [dynamic routes](/docs/app/api-reference/file-conventions/dynamic-routes#with-cache-components) for both patterns, and [ISR](/docs/app/guides/incremental-static-regeneration-cache-components) for what the first and subsequent visitors see.
 
 ### With Route Handlers
 
@@ -374,7 +330,7 @@ See the [Route Handlers documentation](/docs/app/api-reference/file-conventions/
 
 ### Disable rendering for unspecified paths
 
-To prevent unspecified paths from being prerendered at runtime, add the `export const dynamicParams = false` option in a route segment. When this config option is used, only paths provided by `generateStaticParams` will be served, and unspecified routes will 404 or match (in the case of [catch-all routes](/docs/app/api-reference/file-conventions/dynamic-routes#catch-all-segments)).
+To restrict a route to a set of published records, check the requested slug against that set and call [`notFound()`](/docs/app/api-reference/functions/not-found) if it is absent. Omitting a slug from `generateStaticParams` alone does not stop someone visiting it.
 
 ### Multiple Dynamic Segments in a Route
 

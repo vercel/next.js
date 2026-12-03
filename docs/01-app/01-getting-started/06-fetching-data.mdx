@@ -613,7 +613,7 @@ The data-fetching function must deduplicate matching calls so the component can 
 
 - For `fetch`, [identical requests are memoized automatically](/docs/app/api-reference/functions/fetch#memoization).
 - For an ORM or database, wrap the data-fetching function in [`React.cache`](#reusing-data-with-reactcache).
-- With Cache Components, add [`'use cache'`](/docs/app/api-reference/directives/use-cache) to the data-fetching function. If the function reads request APIs such as `cookies()` or `headers()`, use [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
+- To reuse results across requests, put [`use cache`](/docs/app/api-reference/directives/use-cache) in the data function and pass values that distinguish its results as arguments. A [private cache function](/docs/app/api-reference/directives/use-cache-private) can read request APIs directly; its rendered result is reusable in the reader’s browser, not in a shared server cache.
 
 In production, matching calls to a private Cache Function can reuse the same result within one request. This lets a component reuse a request started during preloading without storing the result in a server cache across requests.
 

@@ -81,30 +81,15 @@ export default function Layout({ children }) {
 }
 ```
 
-How much of the route is prefetched depends on whether it's static or dynamic:
+A default `<Link>` prefetches the [App Shell](/docs/app/glossary#app-shell) in production. For a blog post, the reader can see the shared layout as soon as they click, while the post content streams into its Suspense boundary.
 
-- **Static Route**: the full route is prefetched.
-- **Dynamic Route**: prefetching is skipped, or the route is partially prefetched if [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) is present.
-
-By skipping or partially prefetching dynamic routes, Next.js avoids unnecessary work on the server for routes the users may never visit. However, waiting for a server response before navigation can give the users the impression that the app is not responding.
-
-<Image
-  alt="Server Rendering without Streaming"
-  srcLight="/docs/light/server-rendering-without-streaming.png"
-  srcDark="/docs/dark/server-rendering-without-streaming.png"
-  width="1600"
-  height="748"
-/>
-
-> **Good to know:** See the [Prefetching guide](/docs/app/guides/prefetching) for the full behavior, including how to control prefetching per link and how it changes when you adopt [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching). To include URL-dependent content in a link's prefetch, see [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
-
-To improve the navigation experience to dynamic routes, you can use [streaming](#streaming).
+If the content depends on the link's particular URL, such as a filtered product list, use [`<Link prefetch={true}>`](/docs/app/guides/optimizing-prefetching) to include eligible content for that URL. This can cost a server request per link. A [segment override](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) can further limit prefetching.
 
 ### Streaming
 
 Streaming allows the server to send parts of a dynamic route to the client as soon as they're ready, rather than waiting for the entire route to be rendered. This means users see something sooner, even if parts of the page are still loading. See the [Streaming guide](/docs/app/guides/streaming) for a deep dive into how streaming works in Next.js.
 
-For dynamic routes, it means they can be **partially prefetched**. That is, shared layouts and loading skeletons can be requested ahead of time.
+Static and cached content can appear as soon as the user navigates. A Suspense boundary supplies the fallback while the server streams the remaining content.
 
 <Image
   alt="How Server Rendering with Streaming Works"
@@ -114,7 +99,7 @@ For dynamic routes, it means they can be **partially prefetched**. That is, shar
   height="785"
 />
 
-To use streaming, create a `loading.tsx` in your route folder:
+For a fallback around the entire page, create a `loading.tsx` in the route folder:
 
 <Image
   alt="loading.js special file"
@@ -169,9 +154,7 @@ These Next.js optimizations make navigation fast and responsive. However, under 
 
 ### Dynamic routes without `loading.tsx`
 
-When navigating to a dynamic route, the client must wait for the server response before showing the result. This can give the users the impression that the app is not responding.
-
-We recommend adding `loading.tsx` to dynamic routes to enable partial prefetching, trigger immediate navigation, and display a loading UI while the route renders.
+A dynamic route can have an App Shell without a `loading.tsx` file. If an article title and navigation are ready before the comments, keep them in the shell and wrap just the comments in `<Suspense>`. Use `loading.tsx` when one fallback for the whole page makes sense:
 
 ```tsx filename="app/blog/[slug]/loading.tsx" switcher
 export default function Loading() {
@@ -189,9 +172,9 @@ export default function Loading() {
 
 ### Dynamic segments without `generateStaticParams`
 
-If a [dynamic segment](/docs/app/api-reference/file-conventions/dynamic-routes) could be prerendered but isn't because it's missing [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params), the route will fallback to dynamic rendering at request time.
+Use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) for paths you want to prerender at build time. Other paths can still show the [App Shell on the first visit](/docs/app/guides/incremental-static-regeneration-cache-components).
 
-Ensure the route is statically generated at build time by adding `generateStaticParams`:
+For example, return slugs for articles you already have:
 
 ```tsx filename="app/blog/[slug]/page.tsx" switcher
 export async function generateStaticParams() {
@@ -275,10 +258,7 @@ You can opt out of prefetching by setting the `prefetch` prop to `false` on the 
 </Link>
 ```
 
-However, disabling prefetching comes with trade-offs:
-
-- **Static routes** will only be fetched when the user clicks the link.
-- **Dynamic routes** will need to be rendered on the server first before the client can navigate to it.
+If nothing else has warmed the destination, the first request for its shell now starts on click.
 
 To reduce resource usage without fully disabling prefetch, you can prefetch only on hover. This limits prefetching to routes the user is more _likely_ to visit, rather than all links in the viewport.
 
