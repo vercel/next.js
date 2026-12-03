@@ -45,7 +45,7 @@ The trace places each server operation on the request timeline, nested under the
 
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
 
-When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default.
+When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default. For example, this reveals `route to render`, the handoff between routing and rendering.
 
 ## Include database queries and other OpenTelemetry spans
 
