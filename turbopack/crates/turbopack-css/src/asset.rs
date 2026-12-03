@@ -5,6 +5,7 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     chunk::{ChunkItem, ChunkType, ChunkableModule, ChunkingContext},
     context::AssetContext,
+    emitted_output::source_output_assets,
     environment::Environment,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects, StyleModule, StyleType},
@@ -248,9 +249,10 @@ impl OutputAssetsReference for CssModuleChunkItem {
                 }
             }
         }
-        Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(
-            references,
-        )))
+        Ok(
+            OutputAssetsWithReferenced::from_assets(Vc::cell(references))
+                .concatenate(source_output_assets(*self.module.await?.source)),
+        )
     }
 }
 

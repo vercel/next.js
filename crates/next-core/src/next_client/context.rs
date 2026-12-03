@@ -18,6 +18,7 @@ use turbopack_core::{
         SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
     issue::IssueSeverity,
@@ -234,6 +235,7 @@ pub async fn get_client_module_options_context(
     next_config: Vc<NextConfig>,
     encryption_key: ResolvedVc<RcStr>,
     source_map_generation_options: Vc<SourceMapGenerationOptions>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
     let resolve_options_context = get_client_resolve_options_context(
@@ -277,12 +279,22 @@ pub async fn get_client_module_options_context(
     // implicitly does by default.
     let mut foreign_conditions = loader_conditions.clone();
     foreign_conditions.insert(WebpackLoaderBuiltinCondition::Foreign);
-    let foreign_enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, foreign_conditions).await?;
+    let foreign_enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        foreign_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     // Now creates a webpack rules that applies to all code.
-    let enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, loader_conditions).await?;
+    let enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        loader_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     let module_fragments_enabled_for_user_code = *next_config
         .module_fragments_enabled_for_user_code(next_mode.is_development())
@@ -328,6 +340,7 @@ pub async fn get_client_module_options_context(
                 .await?,
         ),
         config_location: postcss_config_location,
+        emitted_files_location: Some(emitted_files_location),
         ..Default::default()
     };
     let postcss_foreign_transform_options = PostCssTransformOptions {

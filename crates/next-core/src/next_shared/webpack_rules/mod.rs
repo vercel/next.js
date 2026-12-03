@@ -11,13 +11,16 @@ use turbopack::module_options::{
     WebpackLoaderBuiltinConditionSet, WebpackLoaderBuiltinConditionSetMatch, WebpackLoadersOptions,
 };
 use turbopack_core::{
+    emitted_output::EmittedFilesLocation,
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
     resolve::{ExternalTraced, ExternalType, options::ImportMapping},
 };
 
 use crate::{
+    mode::NextMode,
     next_config::NextConfig,
     next_shared::webpack_rules::{babel::get_babel_loader_rules, sass::get_sass_loader_rules},
+    util::NextRuntime,
 };
 
 pub(crate) mod babel;
@@ -140,6 +143,7 @@ pub async fn webpack_loader_options(
     project_path: FileSystemPath,
     next_config: Vc<NextConfig>,
     builtin_conditions: BTreeSet<WebpackLoaderBuiltinCondition>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<OptionWebpackLoadersOptions>> {
     let user_rules = next_config.webpack_rules(project_path.clone()).await?;
     let mut rules = (*user_rules).clone();
@@ -179,9 +183,42 @@ pub async fn webpack_loader_options(
                 .await?,
             target,
             mode,
+            emitted_files_location: Some(emitted_files_location),
         }
         .resolved_cell(),
     )))
+}
+
+/// Where the browser compiler writes files emitted by loaders, like webpack's `output.path`.
+#[turbo_tasks::function]
+pub fn client_emitted_files_location(client_root: FileSystemPath) -> Vc<EmittedFilesLocation> {
+    EmittedFilesLocation {
+        root: client_root.clone(),
+        boundary: client_root,
+        rebase: None,
+    }
+    .cell()
+}
+
+/// Where a server compiler writes files emitted by loaders, like webpack's `output.path`. Files
+/// emitted into `static/` are public, so they are written to the client output.
+#[turbo_tasks::function]
+pub async fn server_emitted_files_location(
+    node_root: FileSystemPath,
+    client_root: FileSystemPath,
+    next_runtime: NextRuntime,
+    mode: Vc<NextMode>,
+) -> Result<Vc<EmittedFilesLocation>> {
+    let output_path = match next_runtime {
+        NextRuntime::NodeJs if !mode.await?.is_development() => "server/chunks",
+        _ => "server",
+    };
+    Ok(EmittedFilesLocation {
+        root: node_root.join(output_path)?,
+        boundary: node_root.clone(),
+        rebase: Some((node_root.join("static")?, client_root.join("static")?)),
+    }
+    .cell())
 }
 
 #[turbo_tasks::function]

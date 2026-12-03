@@ -209,6 +209,7 @@ impl AppProject {
             project.next_config(),
             project.encryption_key(),
             project.client_source_map_generation_options(),
+            project.client_emitted_files_location(),
         ))
     }
 
@@ -244,6 +245,7 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -263,6 +265,7 @@ impl AppProject {
             // There is no NFT on edge
             false,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -281,6 +284,7 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -300,6 +304,7 @@ impl AppProject {
             // There is no NFT on edge
             false,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -629,6 +634,8 @@ impl AppProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -647,6 +654,8 @@ impl AppProject {
             // There is no NFT on edge
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
