@@ -3,12 +3,10 @@ title: unstable_cache
 description: API Reference for the unstable_cache function.
 ---
 
-{/* TODO: Remove the cross-deployment persistence guidance once `use cache: remote` entries persist across deployments. */}
-
 > **Note:**
 > For most use cases, [`use cache`](/docs/app/api-reference/directives/use-cache) replaces this API in Next.js 16. We recommend opting into [Cache Components](/docs/app/getting-started/caching) and migrating to the `use cache` directive.
 >
-> Continue using `unstable_cache` for non-`fetch` data that must persist across deployments. Cached entries from `use cache` and [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) do not carry over to a new deployment because their cache keys include the build ID or `deploymentId`.
+> Continue using `unstable_cache` for non-`fetch` data that must persist across deployments when `use cache` entries [are not reused](/docs/app/api-reference/directives/use-cache-remote#when-entries-are-not-reused), such as in webpack builds. In those cases, cached entries from `use cache` and [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) do not carry over to a new deployment because their [cache keys](/docs/app/api-reference/directives/use-cache#cache-keys) include the build ID or `deploymentId`.
 
 `unstable_cache` allows you to cache the results of expensive operations, like database queries, and reuse them across multiple requests.
 
