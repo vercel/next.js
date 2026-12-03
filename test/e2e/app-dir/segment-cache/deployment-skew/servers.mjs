@@ -28,6 +28,12 @@ function getEnv(id, mode) {
     NEXT_SERVER_ACTIONS_ENCRYPTION_KEY:
       'ZGVwbG95bWVudC1za2V3LXRlc3QtZW5jcnlwdGlvbi0=',
   }
+  if (mode === 'MIXED') {
+    // Deployment 1 uses a deployment ID, deployment 2 only a build ID. This
+    // simulates a zone without skew protection: its responses carry no
+    // x-nextjs-deployment-id header, only the build ID in the RSC payload.
+    mode = id === '1' ? 'DEPLOYMENT_ID' : 'BUILD_ID'
+  }
   if (mode === 'BUILD_ID') {
     return {
       ...base,
