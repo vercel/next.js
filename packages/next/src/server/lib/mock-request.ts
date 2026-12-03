@@ -27,6 +27,7 @@ export class MockedRequest extends Stream.Readable implements IncomingMessage {
   public readonly statusCode?: number | undefined
   public readonly statusMessage?: string | undefined
   public readonly headers: IncomingHttpHeaders
+  public readonly rawHeaders: string[] = []
   public readonly method: string
 
   // This is hardcoded for now, but can be updated to be configurable if needed.
@@ -64,6 +65,15 @@ export class MockedRequest extends Stream.Readable implements IncomingMessage {
     this.url = url
     this.headers = headers
     this.method = method
+
+    // Like IncomingMessage.rawHeaders, keep the original fields even if
+    // routing later changes the normalized headers.
+    for (const [name, value] of Object.entries(headers)) {
+      if (value === undefined) continue
+      for (const field of Array.isArray(value) ? value : [value]) {
+        this.rawHeaders.push(name, field)
+      }
+    }
 
     if (readable) {
       this.bodyReadable = readable
@@ -126,10 +136,6 @@ export class MockedRequest extends Stream.Readable implements IncomingMessage {
 
   public get rawTrailers(): string[] {
     throw new Error('Method not implemented')
-  }
-
-  public get rawHeaders(): string[] {
-    throw new Error('Method not implemented.')
   }
 
   public setTimeout(): this {
