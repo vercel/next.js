@@ -374,6 +374,13 @@ let sharedBrowserServer
 let testRunsDirectory
 
 /**
+ * Tracks whether this process created `NEXT_TEST_STARTER` (as opposed to
+ * reusing a pre-built starter baked into a runner snapshot) so cleanup does
+ * not delete an externally provisioned starter directory.
+ */
+let createdStarter = false
+
+/**
  * Jest children that are still running, with the output buffered so far.
  * Used to print that output when the run is cancelled.
  * @type {Map<import('child_process').ChildProcess, { label: string, start: number, outputChunks: { type: string, chunk: Buffer | string }[], closed: Promise<unknown> }>}
@@ -504,7 +511,7 @@ const cleanUpAndExit = async (code) => {
       console.error('Failed to close shared browser server:', err)
     })
   }
-  if (process.env.NEXT_TEST_STARTER) {
+  if (createdStarter && process.env.NEXT_TEST_STARTER) {
     await fsp.rm(process.env.NEXT_TEST_STARTER, {
       recursive: true,
       force: true,
@@ -816,7 +823,9 @@ async function main() {
   }
 
   if (options.sortLongestFirst && prevTimings && tests.length > 1) {
-    tests.sort((a, b) => (prevTimings[b.file] || 1) - (prevTimings[a.file] || 1))
+    tests.sort(
+      (a, b) => (prevTimings[b.file] || 1) - (prevTimings[a.file] || 1)
+    )
   }
 
   if (tests.length === 0) {
@@ -840,26 +849,39 @@ ${ENDGROUP}`)
   ) {
     // For isolated next tests (e2e, dev, prod) we create a starter Next.js
     // install to re-use to speed up tests to avoid having to run `pnpm install`
-    // each time.
-    console.log(`${GROUP}Creating shared Next.js install`)
-    const reactVersion =
-      process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
-    const { installDir, pkgPaths } = await createNextInstall({
-      parentSpan: mockTrace(),
-      dependencies: {
-        react: reactVersion,
-        'react-dom': reactVersion,
-      },
-    })
+    // each time. If the caller already provisioned a starter (e.g. baked into a
+    // runner snapshot), reuse it without recreating or deleting it on exit.
+    if (
+      process.env.NEXT_TEST_STARTER &&
+      process.env.NEXT_TEST_PKG_PATHS &&
+      fs.existsSync(process.env.NEXT_TEST_STARTER)
+    ) {
+      console.log(
+        `${GROUP}Reusing pre-built shared Next.js install at ${process.env.NEXT_TEST_STARTER}`
+      )
+      console.log(`${ENDGROUP}`)
+    } else {
+      console.log(`${GROUP}Creating shared Next.js install`)
+      const reactVersion =
+        process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
+      const { installDir, pkgPaths } = await createNextInstall({
+        parentSpan: mockTrace(),
+        dependencies: {
+          react: reactVersion,
+          'react-dom': reactVersion,
+        },
+      })
 
-    const serializedPkgPaths = []
+      const serializedPkgPaths = []
 
-    for (const key of pkgPaths.keys()) {
-      serializedPkgPaths.push([key, pkgPaths.get(key)])
+      for (const key of pkgPaths.keys()) {
+        serializedPkgPaths.push([key, pkgPaths.get(key)])
+      }
+      process.env.NEXT_TEST_PKG_PATHS = JSON.stringify(serializedPkgPaths)
+      process.env.NEXT_TEST_STARTER = installDir
+      createdStarter = true
+      console.log(`${ENDGROUP}`)
     }
-    process.env.NEXT_TEST_PKG_PATHS = JSON.stringify(serializedPkgPaths)
-    process.env.NEXT_TEST_STARTER = installDir
-    console.log(`${ENDGROUP}`)
   }
 
   // best-effort, don't spawn a browser for unit tests, if we don't spawn a

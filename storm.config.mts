@@ -128,6 +128,10 @@ const NATIVE: RunnerStep = {
   ),
 }
 
+// Persistent temp/cache paths baked into the snapshot under `$HOME/.cache/storm-next/`.
+const STORM_TEST_TMP_DIR = '/home/vercel-sandbox/.cache/storm-next/test-tmp'
+const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
+
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
 // Turbo's local cache is preserved in the snapshot.
 const NEXT_BUILD = [
@@ -137,6 +141,22 @@ const NEXT_BUILD = [
 const BUILD: RunnerStep = {
   label: 'Building Next.js (pnpm build)',
   script: script(...NEXT_BUILD),
+}
+
+// Pre-pack isolated test tarballs, pre-build the shared `NEXT_TEST_STARTER` install, and warm
+// pnpm's content-addressable store + `NEXT_TEST_DIR` metadata cache for common fixture deps.
+const PREWARM_E2E: RunnerStep = {
+  label: 'Pre-warming isolated e2e tarballs, starter install, and pnpm cache',
+  script: script(
+    'export NEXT_TELEMETRY_DISABLED=1',
+    `export NEXT_TEST_DIR="${STORM_TEST_TMP_DIR}"`,
+    'mkdir -p "$NEXT_TEST_DIR"',
+    "TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'",
+    'time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream',
+    "TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
+    'time node scripts/storm/prewarm-e2e.mjs',
+    `du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`
+  ),
 }
 
 // Paths that affect `next-napi-bindings` (workspace Rust crates, cargo/toolchain config, and
@@ -162,6 +182,10 @@ const RUN_BUILD: RunnerStep = {
     ...NATIVE_BUILD.map((line) => `  ${line}`),
     'else',
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
+    'fi',
+    // Invalidate the pre-built starter manifest if anything outside known test/Rust-only paths changed.
+    `if [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!storm-test-timings.json' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/')" ]; then`,
+    `  rm -f "${STORM_STARTER_MANIFEST}"`,
     'fi',
     ...NEXT_BUILD
   ),
@@ -196,11 +220,11 @@ export default defineConfig({
       // The native build from scratch dominates snapshot creation, and cargo scales across all vCPUs.
       vcpus: 32,
       summary:
-        'VCR toolchains check, frozen install, native bindings, Next.js build, and Chromium check',
+        'VCR toolchains check, frozen install, native bindings, Next.js build, pre-warmed e2e starter/cache, and Chromium check',
       // Use the default local git archive upload (~53 MB) rather than `git-fetch` so developers
       // can build local branch snapshots (`storm snapshots build --base HEAD`) on unpushed commits.
       toolchains: [VERIFY_TOOLCHAINS],
-      prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, VERIFY_CHROMIUM],
+      prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, PREWARM_E2E, VERIFY_CHROMIUM],
     },
     run: { install: RUN_INSTALL, build: RUN_BUILD },
     // Use 32-vCPU sandboxes (64 GiB RAM) so incremental core Turbopack Rust rebuilds scale across parallel crate waves.
@@ -215,6 +239,7 @@ export default defineConfig({
       __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',
       RUST_BACKTRACE: '1',
       NEXT_TELEMETRY_DISABLED: '1',
+      NEXT_TEST_DIR: STORM_TEST_TMP_DIR,
       NEXT_TEST_PREFER_OFFLINE: '1',
       BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1',
       TEST_CONCURRENCY: '8',
