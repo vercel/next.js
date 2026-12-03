@@ -111,7 +111,11 @@ impl ArgMeta {
                 T::encode(any_as_encode::<T>(this), &mut encoder)
                     .expect("encoding to hasher should not fail");
             },
-            resolve: resolve_functor_impl::<T>,
+            resolve: if T::MAY_NEED_RESOLVE {
+                resolve_functor_impl::<T>
+            } else {
+                clone_resolve_functor_impl::<T>
+            },
             filter_owned,
             filter_and_resolve,
         }
@@ -141,6 +145,25 @@ fn resolve_functor_impl<T: DynTaskInputs + TaskInput>(
         let resolved = value.resolve_input().await?;
         Ok(Box::new(resolved) as Box<dyn DynTaskInputs>)
     })
+}
+
+/// Resolve functor for argument types that can never contain unresolved [`Vc`][crate::Vc]s
+/// ([`TaskInput::MAY_NEED_RESOLVE`] is `false`), whose `resolve_input` is therefore a plain clone.
+/// It is still reached when only the `this` receiver of a method call needs resolution, so it has
+/// to clone the arguments.
+fn clone_resolve_functor_impl<T: DynTaskInputs + TaskInput>(
+    value: &dyn DynTaskInputs,
+) -> ResolveFuture<'_> {
+    let value = downcast_args_ref::<T>(value);
+    debug_assert!(
+        value.is_resolved(),
+        "{} sets `TaskInput::MAY_NEED_RESOLVE = false` but is not resolved",
+        std::any::type_name::<T>(),
+    );
+    let value = value.clone();
+    Box::pin(std::future::ready(Ok(
+        Box::new(value) as Box<dyn DynTaskInputs>
+    )))
 }
 
 #[cfg(debug_assertions)]
