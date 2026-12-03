@@ -959,7 +959,8 @@
               ("assert" === methodName && arguments[0]) ||
               (null !== request && request === requestEmittingConsoleToTee) ||
               null === request
-            )
+            ) &&
+            0 < request.abortableTasks.size
           ) {
             a: {
               var error = Error("react-stack-top-frame");
@@ -1604,8 +1605,8 @@
             settled = !1;
           thenable.then(
             function (value) {
-              settled ||
-                request.status > OPEN ||
+              !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size &&
                 ((settled = !0),
                 (value = createTaskWithID(
                   request,
@@ -1624,7 +1625,10 @@
                 pingTask(request, value));
             },
             function (reason) {
-              if (!(settled || request.status > OPEN)) {
+              if (
+                !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size
+              ) {
                 settled = !0;
                 var newTask = createTaskWithID(
                   request,
@@ -1885,12 +1889,13 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      code = ":H" + code + model + "\n";
-      request.completedHintChunks.push(textEncoder.encode(code));
-      teeWireRow(request, code);
-      completeWork(request);
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        (code = ":H" + code + model + "\n"),
+        request.completedHintChunks.push(textEncoder.encode(code)),
+        teeWireRow(request, code),
+        completeWork(request),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;
@@ -6999,6 +7004,7 @@
         addToLedger: function (type, entry) {
           var unit = resolveRunningUnit();
           null !== unit &&
+            0 < unit.request.abortableTasks.size &&
             (("string" !== typeof entry && "bigint" !== typeof entry) ||
               throwIfTaintedValue(entry),
             writeLedgerEntry(unit, type, entry));

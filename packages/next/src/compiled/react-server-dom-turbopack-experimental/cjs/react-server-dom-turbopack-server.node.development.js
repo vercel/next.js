@@ -1122,7 +1122,8 @@
               ("assert" === methodName && arguments[0]) ||
               (null !== request && request === requestEmittingConsoleToTee) ||
               null === request
-            )
+            ) &&
+            0 < request.abortableTasks.size
           ) {
             var stack = filterStackTrace(
               request,
@@ -1377,7 +1378,7 @@
       pingedTasks.push(model);
     }
     function attachTee(request, tee) {
-      if ("19.3.0-experimental-a1612768-20261130" !== tee._version)
+      if ("19.3.0-experimental-f732f2ad-20261201" !== tee._version)
         throw Error(
           "The tee was created by a different version of React than the one rendering. The Flight Client and Server must be the same version."
         );
@@ -1777,8 +1778,8 @@
           var settled = !1;
           thenable.then(
             function (value) {
-              settled ||
-                request.status > OPEN ||
+              !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size &&
                 ((settled = !0),
                 (value = createTaskWithID(
                   request,
@@ -1798,7 +1799,10 @@
                 pingTask(request, value));
             },
             function (reason) {
-              if (!(settled || request.status > OPEN)) {
+              if (
+                !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size
+              ) {
                 settled = !0;
                 var newTask = createTaskWithID(
                   request,
@@ -2060,12 +2064,13 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      code = ":H" + code + model + "\n";
-      request.completedHintChunks.push(code);
-      teeWireRow(request, code);
-      completeWork(request);
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        (code = ":H" + code + model + "\n"),
+        request.completedHintChunks.push(code),
+        teeWireRow(request, code),
+        completeWork(request),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;
@@ -7695,6 +7700,7 @@
         addToLedger: function (type, entry) {
           var unit = resolveRunningUnit();
           null !== unit &&
+            0 < unit.request.abortableTasks.size &&
             (("string" !== typeof entry && "bigint" !== typeof entry) ||
               throwIfTaintedValue(entry),
             writeLedgerEntry(unit, type, entry));

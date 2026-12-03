@@ -20864,14 +20864,14 @@ ReactDOMHydrationRoot.prototype.unstable_scheduleHydration = function (target) {
 };
 var isomorphicReactPackageVersion$jscomp$inline_2257 = React.version;
 if (
-  "19.3.0-experimental-a1612768-20261130" !==
+  "19.3.0-experimental-f732f2ad-20261201" !==
   isomorphicReactPackageVersion$jscomp$inline_2257
 )
   throw Error(
     formatProdErrorMessage(
       527,
       isomorphicReactPackageVersion$jscomp$inline_2257,
-      "19.3.0-experimental-a1612768-20261130"
+      "19.3.0-experimental-f732f2ad-20261201"
     )
   );
 ReactDOMSharedInternals.findDOMNode = function (componentOrElement) {
@@ -20893,10 +20893,10 @@ ReactDOMSharedInternals.findDOMNode = function (componentOrElement) {
 };
 var internals$jscomp$inline_2924 = {
   bundleType: 0,
-  version: "19.3.0-experimental-a1612768-20261130",
+  version: "19.3.0-experimental-f732f2ad-20261201",
   rendererPackageName: "react-dom",
   currentDispatcherRef: ReactSharedInternals,
-  reconcilerVersion: "19.3.0-experimental-a1612768-20261130"
+  reconcilerVersion: "19.3.0-experimental-f732f2ad-20261201"
 };
 if ("undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__) {
   var hook$jscomp$inline_2925 = __REACT_DEVTOOLS_GLOBAL_HOOK__;
@@ -21152,4 +21152,4 @@ exports.observeVisibleRects = function (
     }
   };
 };
-exports.version = "19.3.0-experimental-a1612768-20261130";
+exports.version = "19.3.0-experimental-f732f2ad-20261201";

@@ -851,7 +851,11 @@
         descriptor = Object.getOwnPropertyDescriptor(originalMethod, "name");
         var wrapperMethod = function () {
           var request = resolveRequest();
-          if (("assert" !== methodName || !arguments[0]) && null !== request) {
+          if (
+            ("assert" !== methodName || !arguments[0]) &&
+            null !== request &&
+            0 < request.abortableTasks.size
+          ) {
             a: {
               var error = Error("react-stack-top-frame");
               collectedStackTrace = null;
@@ -1514,11 +1518,12 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      request.completedHintChunks.push(
-        textEncoder.encode(":H" + code + model + "\n")
-      );
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        request.completedHintChunks.push(
+          textEncoder.encode(":H" + code + model + "\n")
+        ),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;

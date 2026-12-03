@@ -1158,6 +1158,7 @@ function writeLedgerEntry(unit, type, entry) {
 function addToLedger(type, entry) {
   var unit = resolveRunningUnit();
   null !== unit &&
+    0 < unit.request.abortableTasks.size &&
     (("string" !== typeof entry && "bigint" !== typeof entry) ||
       throwIfTaintedValue(entry),
     writeLedgerEntry(unit, type, entry));
@@ -1199,8 +1200,8 @@ function serializeThenable(request, task, thenable) {
         settled = !1;
       thenable.then(
         function (value) {
-          settled ||
-            11 < request.status ||
+          !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size &&
             ((settled = !0),
             (value = createTaskWithID(
               request,
@@ -1214,7 +1215,10 @@ function serializeThenable(request, task, thenable) {
             pingTask(request, value));
         },
         function (reason) {
-          if (!(settled || 11 < request.status)) {
+          if (
+            !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size
+          ) {
             settled = !0;
             var newTask = createTaskWithID(
               request,
@@ -1454,12 +1458,13 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
   return serializeByValueID(streamTask.id);
 }
 function emitHint(request, code, model) {
-  model = stringify(model);
-  code = ":H" + code + model + "\n";
-  request.completedHintChunks.push(textEncoder.encode(code));
-  teeWireRow(request, code);
-  completeWork(request);
-  enqueueFlush(request);
+  0 < request.abortableTasks.size &&
+    ((model = stringify(model)),
+    (code = ":H" + code + model + "\n"),
+    request.completedHintChunks.push(textEncoder.encode(code)),
+    teeWireRow(request, code),
+    completeWork(request),
+    enqueueFlush(request));
 }
 function readThenable(thenable) {
   if ("fulfilled" === thenable.status) return thenable.value;
