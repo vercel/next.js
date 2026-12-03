@@ -29,6 +29,14 @@ pub(crate) struct Stamp {
     changed: Option<(u64, u64, u64)>,
 }
 
+impl Stamp {
+    /// Equal apart from the ctime.
+    fn eq_except_ctime(&self, other: &Stamp) -> bool {
+        let inode = |stamp: &Stamp| stamp.changed.map(|(_, _, inode)| inode);
+        self.modified == other.modified && self.len == other.len && inode(self) == inode(other)
+    }
+}
+
 /// Read uncached OS metadata, recording a missing path as `None`.
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
     let meta = match std::fs::metadata(path) {
@@ -55,44 +63,6 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         len: meta.len(),
         changed,
     }))
-}
-
-/// Whether the file at `path` still matches an observation recorded as `recorded` with contents
-/// `digest`.
-///
-/// ctime guards against edits that restore the size and mtime, which Go may have read while it
-/// ran. But the ctime of a file with several hard links also changes when a link is created or
-/// removed elsewhere, as package managers do with files linked from a shared store. For such a
-/// file, a change of only its ctime is checked against the recorded contents instead, so other
-/// installs are not reported as source edits. Files with one link keep the strict check.
-fn file_unchanged(path: &Path, recorded: &Option<Stamp>, digest: &Option<Vec<u8>>) -> Result<bool> {
-    let live = stamp(path)?;
-    if &live == recorded {
-        return Ok(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let (Some(live), Some(recorded)) = (live, recorded) else {
-            return Ok(false);
-        };
-        let inode = |stamp: &Stamp| stamp.changed.map(|(_, _, inode)| inode);
-        if live.modified != recorded.modified
-            || live.len != recorded.len
-            || inode(&live) != inode(recorded)
-            || std::fs::metadata(path)?.nlink() < 2
-        {
-            return Ok(false);
-        }
-        // Reject a change during hashing as well.
-        Ok(&content_digest(path)? == digest && stamp(path)?.as_ref() == Some(&live))
-    }
-    #[cfg(not(unix))]
-    {
-        // Only ctime is special, and it is not recorded on other platforms.
-        let _ = digest;
-        Ok(false)
-    }
 }
 
 #[turbo_tasks::task_input]
@@ -199,12 +169,9 @@ pub(crate) struct CompilerInputs {
     directories: BTreeMap<RcStr, (FileSystemPath, Option<BTreeMap<String, u8>>)>,
 }
 
-type SnapshotFile = (FileSystemPath, Option<Stamp>, Option<Vec<u8>>);
-
-/// Process-local race guards captured immediately before invoking the compiler, with the
-/// verified contents of each file.
+/// Process-local race guards captured immediately before invoking the compiler.
 pub(crate) struct CompilationSnapshot {
-    files: BTreeMap<RcStr, SnapshotFile>,
+    files: BTreeMap<RcStr, (FileSystemPath, Option<Stamp>)>,
     directories: BTreeMap<RcStr, (FileSystemPath, DirectoryInput)>,
 }
 
@@ -247,9 +214,7 @@ impl CompilerInputs {
             if before != stamp(&path_ref)? || &actual != expected {
                 return Ok(None);
             }
-            snapshot
-                .files
-                .insert(key.clone(), (path.clone(), before, actual));
+            snapshot.files.insert(key.clone(), (path.clone(), before));
         }
         Ok(snapshot.is_current().await?.then_some(snapshot))
     }
@@ -257,8 +222,9 @@ impl CompilerInputs {
 
 impl CompilationSnapshot {
     pub(crate) async fn is_current(&self) -> Result<bool> {
-        for (path, expected, digest) in self.files.values() {
-            if !file_unchanged(&input_sys_path(path).await?, expected, digest)? {
+        for (path, expected) in self.files.values() {
+            let path = input_sys_path(path).await?;
+            if &stamp(&path)? != expected {
                 return Ok(false);
             }
         }
@@ -315,11 +281,49 @@ impl Inputs {
     }
 
     /// Validate directly against the OS, including before publication when watcher delivery may
-    /// lag. Stamps guard the content hashes recorded through Tasks FS; contents are only read
-    /// again when nothing but a file's ctime changed.
+    /// lag. No file contents are polled: stamps guard the content hashes recorded through Tasks FS.
     pub(crate) async fn is_current(&self) -> Result<bool> {
         for (path, input) in self.files.values() {
-            if !file_unchanged(&input_sys_path(path).await?, &input.stamp, &input.digest)? {
+            if stamp(&input_sys_path(path).await?)? != input.stamp {
+                return Ok(false);
+            }
+        }
+        for (path, input) in self.directories.values() {
+            if input_directory(path, &input_sys_path(path).await?)
+                .await?
+                .names
+                != input.names
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Like [`Inputs::is_current`], but for a finished build: a file whose only change is its
+    /// ctime is compared by contents instead.
+    ///
+    /// ctime also changes without a content change, e.g. when a hard link to the same inode is
+    /// created or removed elsewhere, as package managers do with files linked from a shared
+    /// store. While Go runs, ctime is the only way to notice an edit that restores the size and
+    /// mtime, so discovery and compilation keep the strict check. A finished compilation
+    /// already verified with it that its inputs did not change while Go ran, so afterwards
+    /// matching contents mean the output still corresponds to these inputs.
+    pub(crate) async fn is_current_after_build(&self) -> Result<bool> {
+        for (path, input) in self.files.values() {
+            let path = input_sys_path(path).await?;
+            let live = stamp(&path)?;
+            if live == input.stamp {
+                continue;
+            }
+            let (Some(live), Some(recorded)) = (&live, &input.stamp) else {
+                return Ok(false);
+            };
+            // Re-stamp afterwards to reject a change while hashing.
+            if !live.eq_except_ctime(recorded)
+                || content_digest(&path)? != input.digest
+                || stamp(&path)?.as_ref() != Some(live)
+            {
                 return Ok(false);
             }
         }

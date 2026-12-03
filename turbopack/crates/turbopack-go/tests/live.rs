@@ -1236,6 +1236,14 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
                 root.to_str().unwrap(),
             )?;
             session.go_context.go = wrapper.to_string_lossy().into_owned().into();
+            // Edits must also be noticed in files with several hard links, whose ctime also
+            // changes for metadata-only reasons after a build.
+            for (index, file) in ["internal/message/message.go", "go.mod"].iter().enumerate() {
+                std::fs::hard_link(
+                    session.project.join(file),
+                    session.temp.path().join(format!("hard-link-{index}")),
+                )?;
+            }
             let _cancel_on_drop = CancelOnDrop(session.go_context.clone());
             let session = Arc::new(session);
             let consumer = session.clone();
