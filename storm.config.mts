@@ -213,7 +213,6 @@ const NON_JS_PREFIXES = [
 ]
 const NON_JS_FILES = new Set([
   'storm.config.mts',
-  'storm-test-timings.json',
   'run-tests.js',
   'jest.config.js',
   'jest.config.turbopack.js',
@@ -249,12 +248,20 @@ function readGitPaths(args) {
 }
 
 const root = process.env.STORM_SNAPSHOT_ROOT
-const allChanged = readGitPaths(['diff', '-z', '--name-only', root, 'HEAD'])
+const allChanged = readGitPaths([
+  'diff',
+  '--no-renames',
+  '-z',
+  '--name-only',
+  root,
+  'HEAD',
+])
 const jsChanged = allChanged.filter((p) => !isNonJsBuildPath(p))
 const deletedNextSrc = readGitPaths([
   'diff',
+  '--no-renames',
   '-z',
-  '--diff-filter=DR',
+  '--diff-filter=D',
   '--name-only',
   root,
   'HEAD',
