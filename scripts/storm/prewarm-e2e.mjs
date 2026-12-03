@@ -11,20 +11,34 @@
 //    then deletes that throwaway dir so the pnpm store and metadata cache stay warm
 //    for both rebuilt starters and custom-dependency e2e suites.
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const REPO_ROOT = path.resolve(__dirname, '../..')
+const scriptDir = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(scriptDir, '../..')
 
 const STORM_CACHE_ROOT = path.join(os.homedir(), '.cache', 'storm-next')
 const TEST_TMP_DIR =
   process.env.NEXT_TEST_DIR || path.join(STORM_CACHE_ROOT, 'test-tmp')
 const STARTER_DIR = path.join(STORM_CACHE_ROOT, 'starter')
-const STARTER_MANIFEST = path.join(STORM_CACHE_ROOT, 'starter.json')
+export const STARTER_MANIFEST = path.join(STORM_CACHE_ROOT, 'starter.json')
+
+// Files whose contents define the shared starter install recipe and defaults.
+// Packed workspace tarballs are invalidated separately whenever JS build inputs change.
+export const STARTER_INPUT_FILES = [
+  'package.json',
+  'pnpm-workspace.yaml',
+  'run-tests.js',
+  'scripts/storm/prewarm-e2e.mjs',
+  'test/lib/create-next-install.js',
+  'test/lib/default-test-deps.js',
+  'test/lib/link-packed-packages.js',
+  'test/lib/pnpm-security-settings.js',
+]
 
 // High-frequency pinned third-party test fixture dependencies (all well past
 // pnpm-workspace.yaml's 48h `minimumReleaseAge` window).
@@ -40,50 +54,22 @@ const COMMON_FIXTURE_DEPS = {
   postcss: '8.4.38',
 }
 
-function readReactPeerVersion() {
-  const runTestsSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'run-tests.js'),
-    'utf8'
-  )
-  const match = /const nextjsReactPeerVersion\s*=\s*"([^"]+)"/.exec(runTestsSrc)
-  if (!match) {
-    throw new Error('Could not parse nextjsReactPeerVersion from run-tests.js')
-  }
-  return match[1]
-}
-
-function readDefaultCustomDeps() {
-  const baseSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'test/lib/next-modes/base.ts'),
-    'utf8'
-  )
-  const blockMatch = /const finalDependencies\s*=\s*\{([\s\S]*?)\}/.exec(
-    baseSrc
-  )
-  if (!blockMatch) {
-    throw new Error(
-      'Could not parse finalDependencies from test/lib/next-modes/base.ts'
-    )
-  }
-  const deps = {}
-  for (const name of [
-    '@types/react',
-    '@types/react-dom',
-    'typescript',
-    '@types/node',
-  ]) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const versionMatch = new RegExp(
-      `['"]?${escaped}['"]?\\s*:\\s*['"]([^'"]+)['"]`
-    ).exec(blockMatch[1])
-    if (!versionMatch) {
-      throw new Error(
-        `Could not parse default version for ${name} from test/lib/next-modes/base.ts`
-      )
+export function computeStarterInputsHash(repoRoot = REPO_ROOT) {
+  const hash = createHash('sha256')
+  for (const relPath of STARTER_INPUT_FILES) {
+    const absPath = path.join(repoRoot, relPath)
+    let content
+    try {
+      content = fs.readFileSync(absPath)
+    } catch {
+      return null
     }
-    deps[name] = versionMatch[1]
+    hash.update(relPath)
+    hash.update('\0')
+    hash.update(content)
+    hash.update('\0')
   }
-  return deps
+  return hash.digest('hex')
 }
 
 const mockTrace = () => ({
@@ -106,13 +92,19 @@ async function main() {
   delete process.env.NEXT_TEST_WASM
   process.env.NEXT_TEST_DIR = TEST_TMP_DIR
 
-  const require = createRequire(import.meta.url)
-  const { createNextInstall } = require(
+  const cjsRequire = createRequire(import.meta.url)
+  const { createNextInstall } = cjsRequire(
     path.join(REPO_ROOT, 'test/lib/create-next-install.js')
   )
+  const {
+    nextjsReactPeerVersion: reactVersion,
+    DEFAULT_ISOLATED_TEST_DEPS: defaultCustomDeps,
+  } = cjsRequire(path.join(REPO_ROOT, 'test/lib/default-test-deps.js'))
 
-  const reactVersion = readReactPeerVersion()
-  const defaultCustomDeps = readDefaultCustomDeps()
+  const inputsHash = computeStarterInputsHash(REPO_ROOT)
+  if (!inputsHash) {
+    throw new Error('Could not compute starter inputs hash')
+  }
 
   console.log(
     `[storm-prewarm] Building shared e2e starter (react=${reactVersion}, NEXT_TEST_DIR=${TEST_TMP_DIR})`
@@ -134,6 +126,7 @@ async function main() {
     pkgPaths: serializedPkgPaths,
     nativeDir: process.env.NEXT_TEST_NATIVE_DIR || null,
     reactVersion,
+    inputsHash,
   }
   fs.writeFileSync(STARTER_MANIFEST, JSON.stringify(manifest, null, 2) + '\n')
   console.log(
@@ -163,7 +156,21 @@ async function main() {
   console.log(`[storm-prewarm] E2E pre-warming completed in ${elapsed}s`)
 }
 
-main().catch((err) => {
-  console.error('[storm-prewarm] Failed:', err)
-  process.exit(1)
-})
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return (
+      fs.realpathSync(process.argv[1]) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    )
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error('[storm-prewarm] Failed:', err)
+    process.exit(1)
+  })
+}

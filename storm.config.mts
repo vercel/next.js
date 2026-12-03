@@ -164,9 +164,13 @@ const PREWARM_E2E: RunnerStep = {
     'mkdir -p "$NEXT_TEST_DIR"',
     "TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'",
     'time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream',
-    "TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
-    'time node scripts/storm/prewarm-e2e.mjs',
-    `du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`
+    'if [ -f scripts/storm/prewarm-e2e.mjs ]; then',
+    "  TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
+    '  time node scripts/storm/prewarm-e2e.mjs',
+    `  du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`,
+    'else',
+    "  echo '[storm-prewarm] scripts/storm/prewarm-e2e.mjs not present at snapshot base; skipping starter prewarm'",
+    'fi'
   ),
 }
 
@@ -183,106 +187,6 @@ const NATIVE_BUILD_PATHS = [
   'packages/next/package.json',
 ].join(' ')
 
-// Subtrees under `packages/next/src/` that emit only CommonJS `dist/` outputs and are never
-// bundled into the 18 Rspack runtime/devtools bundles (`next_bundle`).
-const NEXT_NON_BUNDLE_SRC_REGEX =
-  '^packages/next/src/(cli|bin|telemetry|trace|diagnostics|experimental/(testing|testmode))/'
-
-// Classify the full diff against the snapshot base (fail-closed): only paths known never to affect
-// `pnpm build --filter='!@turbopack/nft'` are ignored. Any other path (including `apps/bundle-analyzer/`,
-// `errors/`, `docs/`, `packages/`, `crates/*/js/`, `turbopack/crates/*/js/`, or unknown files) is treated
-// as a JS build input so mixed or unrecognized edits always fall through to Turbo's build graph.
-const JS_BUILD_CLASSIFY_SCRIPT = String.raw`
-const { execFileSync } = require('node:child_process')
-
-const NON_JS_PREFIXES = [
-  'test/',
-  'scripts/storm/',
-  '.github/',
-  '.agents/',
-  '.claude/',
-  '.codex/',
-  '.cursor/',
-  '.vscode/',
-  '.cargo/',
-  'examples/',
-  'evals/',
-  'contributing/',
-  'review/',
-  'skills/',
-]
-const NON_JS_FILES = new Set([
-  'storm.config.mts',
-  'run-tests.js',
-  'jest.config.js',
-  'jest.config.turbopack.js',
-  'Cargo.toml',
-  'Cargo.lock',
-  'rust-toolchain.toml',
-  'AGENTS.md',
-  'REVIEW.md',
-  'CODE_OF_CONDUCT.md',
-  'UPGRADING.md',
-  'contributing.md',
-  'license.md',
-])
-const NEXT_NON_BUNDLE_RE = new RegExp(${JSON.stringify(NEXT_NON_BUNDLE_SRC_REGEX)})
-
-function isNonJsBuildPath(p) {
-  if (NON_JS_FILES.has(p)) return true
-  if (NON_JS_PREFIXES.some((prefix) => p.startsWith(prefix))) return true
-  if (p.startsWith('crates/') && !/^crates\/[^/]+\/js\//.test(p)) return true
-  if (
-    p.startsWith('turbopack/') &&
-    !/^turbopack\/crates\/[^/]+\/js\//.test(p) &&
-    !p.startsWith('turbopack/crates/turbopack-tests/tests/execution/')
-  ) {
-    return true
-  }
-  return false
-}
-
-function readGitPaths(args) {
-  const out = execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-  return out.split('\0').filter(Boolean)
-}
-
-const root = process.env.STORM_SNAPSHOT_ROOT
-const allChanged = readGitPaths([
-  'diff',
-  '--no-renames',
-  '-z',
-  '--name-only',
-  root,
-  'HEAD',
-])
-const jsChanged = allChanged.filter((p) => !isNonJsBuildPath(p))
-const deletedNextSrc = readGitPaths([
-  'diff',
-  '--no-renames',
-  '-z',
-  '--diff-filter=D',
-  '--name-only',
-  root,
-  'HEAD',
-  '--',
-  'packages/next/src/',
-])
-
-let mode = 'full'
-if (jsChanged.length === 0) {
-  mode = 'none'
-} else if (
-  deletedNextSrc.length === 0 &&
-  jsChanged.every((p) => p.startsWith('packages/next/src/'))
-) {
-  mode = jsChanged.every((p) => NEXT_NON_BUNDLE_RE.test(p))
-    ? 'next-src-no-bundle'
-    : 'next-src-bundle'
-}
-process.stdout.write(mode + '\n')
-`.trim()
-
 // Run incremental native (only when Rust inputs changed since the snapshot's base) and JS builds
 // in parallel. Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink
 // of `next-napi-bindings`. When only added/modified files under `packages/next/src/` changed, run
@@ -293,7 +197,7 @@ const RUN_BUILD: RunnerStep = {
   script: script(
     'export STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
     'NATIVE_PID=""',
-    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
+    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
     '  (',
     ...NATIVE_BUILD.map((line) => `    ${line}`),
     '  ) &',
@@ -302,7 +206,7 @@ const RUN_BUILD: RunnerStep = {
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
     'fi',
     'export NEXT_TELEMETRY_DISABLED=1',
-    `JS_BUILD_MODE="$(node - <<'STORM_JS_CLASSIFY_EOF'\n${JS_BUILD_CLASSIFY_SCRIPT}\nSTORM_JS_CLASSIFY_EOF\n)"`,
+    'JS_BUILD_MODE="$(node scripts/storm/classify-js-build.mjs "$STORM_SNAPSHOT_ROOT")"',
     'if [ "$JS_BUILD_MODE" != "none" ]; then',
     `  rm -f "${STORM_STARTER_MANIFEST}"`,
     'fi',

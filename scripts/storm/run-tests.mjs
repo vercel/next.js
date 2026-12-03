@@ -11,18 +11,31 @@
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { computeStarterInputsHash, STARTER_MANIFEST } from './prewarm-e2e.mjs'
+
+const cjsRequire = createRequire(import.meta.url)
+const { nextjsReactPeerVersion } = cjsRequire(
+  '../../test/lib/default-test-deps.js'
+)
 
 const TEST_FILE_REGEX = /\.test\.(js|ts|tsx)$/
 const IGNORED_DIRS = new Set(['node_modules', '.next'])
-const DEFAULT_STARTER_MANIFEST = path.join(
-  os.homedir(),
-  '.cache',
-  'storm-next',
-  'starter.json'
-)
+
+export function toRepoRelativePath(target, repoRoot = process.cwd()) {
+  const absPath = path.resolve(repoRoot, target)
+  const relPath = path.relative(repoRoot, absPath).split(path.sep).join('/')
+  if (
+    relPath === '..' ||
+    relPath.startsWith('../') ||
+    path.isAbsolute(relPath)
+  ) {
+    throw new Error(`Path must be inside the repository: ${target}`)
+  }
+  return relPath || '.'
+}
 
 function collectTestFiles(dir, repoRoot, out) {
   const entries = fs
@@ -48,15 +61,13 @@ export function resolveTestTargets(targets, repoRoot = process.cwd()) {
   const seen = new Set()
 
   for (const target of targets) {
-    const absPath = path.resolve(repoRoot, target)
-    const relPath = path.relative(repoRoot, absPath).split(path.sep).join('/')
-    if (
-      relPath === '..' ||
-      relPath.startsWith('../') ||
-      path.isAbsolute(relPath)
-    ) {
+    let relPath
+    try {
+      relPath = toRepoRelativePath(target, repoRoot)
+    } catch {
       throw new Error(`Test path must be inside the repository: ${target}`)
     }
+    const absPath = path.resolve(repoRoot, relPath)
 
     let stat
     try {
@@ -199,7 +210,8 @@ function buildEnv(opts) {
 export function applyPrewarmedStarter(
   opts,
   env,
-  manifestPath = DEFAULT_STARTER_MANIFEST
+  manifestPath = STARTER_MANIFEST,
+  repoRoot = process.cwd()
 ) {
   if (
     opts.bundler === 'rspack' ||
@@ -224,15 +236,20 @@ export function applyPrewarmedStarter(
     !Array.isArray(manifest.pkgPaths) ||
     manifest.pkgPaths.length === 0 ||
     typeof manifest.nativeDir !== 'string' ||
-    typeof manifest.reactVersion !== 'string'
+    typeof manifest.reactVersion !== 'string' ||
+    typeof manifest.inputsHash !== 'string'
   ) {
     return false
   }
 
-  if (
-    env.NEXT_TEST_REACT_VERSION &&
-    env.NEXT_TEST_REACT_VERSION !== manifest.reactVersion
-  ) {
+  const expectedReactVersion =
+    env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
+  if (expectedReactVersion !== manifest.reactVersion) {
+    return false
+  }
+
+  const currentInputsHash = computeStarterInputsHash(repoRoot)
+  if (!currentInputsHash || currentInputsHash !== manifest.inputsHash) {
     return false
   }
 
@@ -273,13 +290,13 @@ export function applyPrewarmedStarter(
 function main() {
   const opts = parseArgs(process.argv.slice(2))
   let resolvedTests = []
-  if (opts.tests.length > 0) {
-    try {
+  try {
+    if (opts.tests.length > 0) {
       resolvedTests = resolveTestTargets(opts.tests, process.cwd())
-    } catch (err) {
-      console.error(`[storm-run-tests] ${err.message}`)
-      process.exit(2)
     }
+  } catch (err) {
+    console.error(`[storm-run-tests] ${err.message}`)
+    process.exit(2)
   }
 
   logHostInfo()
