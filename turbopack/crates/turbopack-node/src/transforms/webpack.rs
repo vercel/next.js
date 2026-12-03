@@ -1,4 +1,4 @@
-use std::{mem::take, path::Path};
+use std::{collections::BTreeMap, mem::take, path::Path};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -9,7 +9,6 @@ use futures::try_join;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
-use serde_with::serde_as;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
@@ -30,6 +29,7 @@ use turbopack_core::{
     changed::any_source_content_changed_of_module,
     chunk::{ChunkingContext, ChunkingContextExt, EvaluatableAsset},
     context::{AssetContext, ProcessResult},
+    emitted_output::EmittedFile,
     file_source::FileSource,
     ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
@@ -52,7 +52,6 @@ use turbopack_core::{
     source::Source,
     source_map::{GenerateSourceMap, SourceMapType, utils::resolve_source_map_sources},
     source_transform::SourceTransform,
-    virtual_source::VirtualSource,
 };
 use turbopack_resolve::{
     ecmascript::{esm_resolve, get_condition_maps},
@@ -73,15 +72,8 @@ use crate::{
     execution_context::ExecutionContext,
     format::FormattingMode,
     source_map::{StackFrame, StructuredError},
-    transforms::util::{EmittedAsset, emitted_assets_to_virtual_sources},
+    transforms::util::{BytesBase64, LoaderEmittedAsset, loader_emitted_assets_to_files},
 };
-
-#[serde_as]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Encode, Decode)]
-struct BytesBase64 {
-    #[serde_as(as = "serde_with::base64::Base64")]
-    binary: Vec<u8>,
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[turbo_tasks::value]
@@ -92,7 +84,7 @@ struct WebpackLoadersProcessingResult {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     source: Either<RcStr, BytesBase64>,
     map: Option<RcStr>,
-    assets: Option<Vec<EmittedAsset>>,
+    assets: Option<Vec<LoaderEmittedAsset>>,
 }
 
 use turbopack_core::loader::WebpackLoaderItems;
@@ -108,6 +100,7 @@ pub struct WebpackLoaders {
     resolve_options_context: ResolvedVc<ResolveOptionsContext>,
     source_maps: bool,
     config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+    emitted_files_scope: Option<RcStr>,
 }
 
 #[turbo_tasks::value_impl]
@@ -123,6 +116,7 @@ impl WebpackLoaders {
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
         source_maps: bool,
         config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+        emitted_files_scope: Option<RcStr>,
     ) -> Vc<Self> {
         WebpackLoaders {
             evaluate_context,
@@ -134,6 +128,7 @@ impl WebpackLoaders {
             resolve_options_context,
             source_maps,
             config_tracing_context,
+            emitted_files_scope,
         }
         .cell()
     }
@@ -213,7 +208,39 @@ impl Source for WebpackLoadersProcessedAsset {
 impl Asset for WebpackLoadersProcessedAsset {
     #[turbo_tasks::function]
     async fn content(self: Vc<Self>) -> Result<Vc<AssetContent>> {
-        Ok(*self.process().await?.content)
+        let result = self.process().await?;
+        for file in &result.emitted_files {
+            file.emit();
+        }
+        Ok(*result.content)
+    }
+}
+
+/// The output of an inner loader chain, read without emitting its files. The outer chain collects
+/// them and emits them itself.
+#[turbo_tasks::value]
+struct InnerLoadersOutput {
+    inner: ResolvedVc<WebpackLoadersProcessedAsset>,
+}
+
+#[turbo_tasks::value_impl]
+impl Source for InnerLoadersOutput {
+    #[turbo_tasks::function]
+    fn ident(&self) -> Vc<AssetIdent> {
+        self.inner.ident()
+    }
+
+    #[turbo_tasks::function]
+    fn description(&self) -> Vc<RcStr> {
+        self.inner.description()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Asset for InnerLoadersOutput {
+    #[turbo_tasks::function]
+    async fn content(&self) -> Result<Vc<AssetContent>> {
+        Ok(*self.inner.process().await?.content)
     }
 }
 
@@ -229,7 +256,7 @@ impl GenerateSourceMap for WebpackLoadersProcessedAsset {
 struct ProcessWebpackLoadersResult {
     content: ResolvedVc<AssetContent>,
     source_map: ResolvedVc<FileContent>,
-    assets: Vec<ResolvedVc<VirtualSource>>,
+    emitted_files: Vec<ResolvedVc<EmittedFile>>,
 }
 
 #[turbo_tasks::function]
@@ -490,6 +517,25 @@ impl WebpackLoadersProcessedAsset {
                 env,
                 node_backend,
             } = &*transform.execution_context.await?;
+            // Read an inner loader chain's result directly, so only the outermost chain emits.
+            let (content_source, mut emitted_files) = if let Some(inner) =
+                ResolvedVc::try_downcast_type::<WebpackLoadersProcessedAsset>(self.source)
+            {
+                let files = inner
+                    .process()
+                    .await?
+                    .emitted_files
+                    .iter()
+                    .map(async |file| Ok((file.await?.name.clone(), *file)))
+                    .try_join()
+                    .await?;
+                (
+                    ResolvedVc::upcast(InnerLoadersOutput { inner }.resolved_cell()),
+                    files.into_iter().collect::<BTreeMap<_, _>>(),
+                )
+            } else {
+                (self.source, BTreeMap::new())
+            };
             let evaluate_context = transform.evaluate_context;
 
             let webpack_loaders_executor = webpack_loaders_executor(*evaluate_context).module();
@@ -544,7 +590,7 @@ impl WebpackLoadersProcessedAsset {
                 asset_context: self.asset_context,
                 args: vec![
                     EvaluateArg::SourceContent {
-                        source: self.source,
+                        source: content_source,
                         // Pass non-UTF-8 content (e.g. images) to the loaders as a `Buffer`.
                         encoding: SourceContentEncoding::TextOrBinary,
                     },
@@ -566,8 +612,8 @@ impl WebpackLoadersProcessedAsset {
                 return Ok(ProcessWebpackLoadersResult {
                     content: AssetContent::File(FileContent::NotFound.resolved_cell())
                         .resolved_cell(),
-                    assets: Vec::new(),
                     source_map: FileContent::NotFound.resolved_cell(),
+                    emitted_files: Vec::new(),
                 }
                 .cell());
             };
@@ -591,13 +637,19 @@ impl WebpackLoadersProcessedAsset {
                 Either::Left(str) => File::from(str),
                 Either::Right(bytes) => File::from(bytes.binary),
             };
-            let assets = emitted_assets_to_virtual_sources(processed.assets).await?;
+            if let Some(scope) = &transform.emitted_files_scope {
+                for file in
+                    loader_emitted_assets_to_files(processed.assets, scope, resource_fs_path)?
+                {
+                    emitted_files.insert(file.await?.name.clone(), file);
+                }
+            }
 
             let content =
                 AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
             Ok(ProcessWebpackLoadersResult {
                 content,
-                assets,
+                emitted_files: emitted_files.into_values().collect(),
                 source_map: if let Some(source_map) = source_map {
                     FileContent::Content(File::from(source_map)).resolved_cell()
                 } else {
