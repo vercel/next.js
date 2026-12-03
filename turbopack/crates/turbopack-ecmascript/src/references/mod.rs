@@ -107,7 +107,7 @@ use crate::{
         WellKnownFunctionKind, WellKnownObjectKind,
         builtin::{early_replace_builtin, replace_builtin},
         graph::{ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph, create_graph},
-        imports::{ImportAnnotations, ImportAttributes, ImportMap},
+        imports::{Export, ImportAnnotations, ImportAttributes, ImportMap},
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
@@ -956,6 +956,24 @@ async fn analyze_ecmascript_module_internal(
         };
 
         static UNREACHABLE_COMMENT: RcStr = rcstr!("TURBOPACK unreachable");
+
+        // Re-exporting `env` lets it escape, e.g. `import { env } from 'process'; export { env }`
+        // or `export { env } from 'process'`. Re-exports don't create effects.
+        for export in eval_context.imports.exports.values() {
+            if analysis.has_runtime_env_var_reference_all() {
+                break;
+            }
+            if let Export::ImportedBinding(esm_reference_index, name, _) = export
+                && name == "env"
+            {
+                let value = eval_context.imports.get_import_for_idx(
+                    arena.get_or_default(),
+                    *esm_reference_index,
+                    Some(atom!("env").into()),
+                );
+                set_runtime_all_if_process_env(value, &analysis_state, &mut analysis).await?;
+            }
+        }
 
         // This is a stack of effects to process. We use a stack since during processing
         // of an effect we might want to add more effects into the middle of the
