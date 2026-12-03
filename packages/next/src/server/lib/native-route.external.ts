@@ -11,7 +11,7 @@ import {
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
-import { proxyNativeRequest } from './native-route-proxy'
+import { proxyNativeRequest, type NativeGoModule } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
 
 const noop = () => {}
@@ -21,6 +21,7 @@ interface NativeTarget {
   executable: string
   /** The route ID without basePath, such as `/users/[id]`. Absent for proxy.go. */
   route: string | undefined
+  goModule: NativeGoModule | undefined
 }
 
 // The middleware response pipeline expects decoded bytes and removes the
@@ -171,7 +172,16 @@ export class NativeRouteManager {
     if (localPath.startsWith('..') || isAbsolute(localPath)) {
       throw new Error('Native route executable is outside the server output')
     }
-    return { executable, route: descriptor.route }
+    const goModule =
+      this.dev &&
+      typeof descriptor.goModule?.root === 'string' &&
+      typeof descriptor.goModule.importPath === 'string'
+        ? {
+            root: descriptor.goModule.root,
+            importPath: descriptor.goModule.importPath,
+          }
+        : undefined
+    return { executable, route: descriptor.route, goModule }
   }
 
   private async start(executable: string): Promise<Worker> {
@@ -325,7 +335,11 @@ export class NativeRouteManager {
   private async getWorker(
     page: string,
     entry: string
-  ): Promise<{ worker: Worker; route: string | undefined }> {
+  ): Promise<{
+    worker: Worker
+    route: string | undefined
+    goModule: NativeGoModule | undefined
+  }> {
     if (this.closed) throw new Error('Next.js server is closing')
     // Development output can change between requests; production output cannot.
     let target = this.dev ? undefined : this.targets.get(entry)
@@ -381,7 +395,7 @@ export class NativeRouteManager {
         token: worker.token,
       })
     }
-    return { worker, route }
+    return { worker, route, goModule: target.goModule }
   }
 
   async invoke(
@@ -391,7 +405,7 @@ export class NativeRouteManager {
     res: ServerResponse,
     url: string
   ): Promise<void> {
-    const { worker, route } = await this.getWorker(page, entry)
+    const { worker, route, goModule } = await this.getWorker(page, entry)
     // Production builds compile every route.go into one executable. Its worker
     // serves the route that the compiler wrote into this route's descriptor.
     if (route === undefined) {
@@ -402,7 +416,7 @@ export class NativeRouteManager {
     if (req.aborted || res.destroyed) return
     worker.active++
     try {
-      await proxyNativeRequest(req, res, url, worker, route)
+      await proxyNativeRequest(req, res, url, worker, route, goModule)
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)

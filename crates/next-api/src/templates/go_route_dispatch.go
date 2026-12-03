@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-// The Go compiler validates every declared route method against net/http's signature.
-var nextGoDeclaredMethods = map[string]func(http.ResponseWriter, *http.Request){
-	// __NEXT_GO_ROUTE_METHODS__
-}
-
 func nextGoRouteHandler() http.HandlerFunc {
 	methods := make(map[string]http.HandlerFunc, len(nextGoDeclaredMethods)+2)
 	for method, handler := range nextGoDeclaredMethods {
@@ -39,4 +34,9 @@ func nextGoRouteHandler() http.HandlerFunc {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}
+}
+
+// The Go compiler validates every declared route method against net/http's signature.
+var nextGoDeclaredMethods = map[string]func(http.ResponseWriter, *http.Request){
+	// __NEXT_GO_ROUTE_METHODS__
 }

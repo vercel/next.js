@@ -3,6 +3,7 @@ import {
   fetchViaHTTP,
   fetchViaRawHttp,
   findPort,
+  getRedboxCallStack,
   getRedboxDescription,
   getRedboxHeader,
   getRedboxSource,
@@ -741,12 +742,14 @@ func GET(w http.ResponseWriter, r *http.Request) {
         const browser = await next.browser('/panic-diagnostic')
         await waitForRedbox(browser)
         const description = await getRedboxDescription(browser)
-        expect(description).toContain(
-          'Go route /panic-diagnostic panicked while handling GET /panic-diagnostic: panic from a Go helper'
+        expect(description).toBe(
+          'Go panic in GET /panic-diagnostic: panic from a Go helper'
         )
-        expect(description).toContain('panicInHelper')
-        expect(description).toContain(`${helper}:3`)
-        expect(description).toContain(`${path}:5`)
+        const frames = await getRedboxCallStack(browser)
+        expect(frames).toEqual([
+          expect.stringContaining(`panicInHelper ${helper} (3:1)`),
+          expect.stringContaining(`GET ${path} (5:1)`),
+        ])
         await browser.close()
       } finally {
         await next.deleteFile('app/panic-diagnostic')

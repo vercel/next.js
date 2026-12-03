@@ -4,6 +4,14 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'http'
+import {
+  basename,
+  isAbsolute,
+  relative,
+  resolve as resolvePath,
+  sep,
+} from 'path'
+import { pathToFileURL } from 'url'
 import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
 const NATIVE_ROUTE_ERROR_HEADER = 'x-next-internal-go-error'
@@ -36,13 +44,82 @@ export function nativeRouteHeaderValue(route: string): string {
   return Buffer.from(route, 'utf8').toString('latin1')
 }
 
+export interface NativeGoModule {
+  root: string
+  importPath: string
+}
+
+const GO_OVERLAY_PATH = /(?:^|\/)turbopack-go-overlay-[^/]+\//
+const GO_STACK_FRAME = /^(.+)\(.*\)\n\t(.+\.go):(\d+)(?: \+0x[\da-f]+)?$/gm
+
+function getGoPanicError(
+  diagnostic: string,
+  goModule: NativeGoModule | undefined
+): Error {
+  const separator = diagnostic.indexOf(':')
+  const message = Buffer.from(
+    separator === -1 ? diagnostic : diagnostic.slice(0, separator),
+    'base64'
+  ).toString('utf8')
+  const error = new Error(
+    separator === -1 ? message.split('\n', 1)[0] : message
+  )
+  const frames: string[] = []
+  if (goModule && separator !== -1) {
+    const stack = Buffer.from(
+      diagnostic.slice(separator + 1),
+      'base64'
+    ).toString('utf8')
+    const modulePrefix = goModule.importPath + '/'
+    for (const [, method, rawFile, line] of stack.matchAll(GO_STACK_FRAME)) {
+      if (
+        !method.startsWith(modulePrefix) &&
+        !method.startsWith(goModule.importPath + '.')
+      ) {
+        continue
+      }
+
+      // Go can resolve a relative //line filename against its temporary overlay
+      // directory. Other files in the module can carry a -trimpath import prefix.
+      let file = rawFile.replaceAll('\\', '/')
+      const overlay = GO_OVERLAY_PATH.exec(file)
+      if (overlay) {
+        file = file.slice(overlay.index + overlay[0].length)
+      } else if (file.startsWith(modulePrefix)) {
+        file = file.slice(modulePrefix.length)
+      }
+      if (basename(file).startsWith('zz_next_route_')) continue
+      const source = resolvePath(goModule.root, file)
+      const fromRoot = relative(goModule.root, source)
+      if (
+        fromRoot === '..' ||
+        fromRoot.startsWith('..' + sep) ||
+        isAbsolute(fromRoot)
+      ) {
+        continue
+      }
+
+      const packageName = method.lastIndexOf('/') + 1
+      const displayName = method.slice(method.indexOf('.', packageName) + 1)
+      frames.push(
+        `    at ${displayName} (${pathToFileURL(source).href}:${line}:1)`
+      )
+    }
+  }
+  // Use the ordinary overlay stack renderer so the message and Go call sites
+  // appear in their respective sections. There are no Node proxy frames.
+  error.stack = [error.toString().replaceAll('\n', ' '), ...frames].join('\n')
+  return error
+}
+
 /** Forwards an admitted request to an authenticated worker's HTTP listener. */
 export function proxyNativeRequest(
   req: IncomingMessage,
   res: ServerResponse,
   url: string,
   target: { port: number; agent: Agent; token: string },
-  route: string
+  route: string,
+  goModule?: NativeGoModule
 ): Promise<void> {
   const { headers, hasBody } = prepareNativeRequestHeaders(
     req,
@@ -92,11 +169,9 @@ export function proxyNativeRequest(
       ) {
         response.once('error', done)
         response.resume()
-        const message = Buffer.from(
-          diagnostic.slice(target.token.length + 1),
-          'base64'
-        ).toString('utf8')
-        done(new Error(message))
+        done(
+          getGoPanicError(diagnostic.slice(target.token.length + 1), goModule)
+        )
         return
       }
       res.statusCode = response.statusCode || 502

@@ -154,6 +154,18 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 	return nextGoHandler(requiresPathMatch, panicToken)
 }
 
+func nextGoLimitPanicText(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+	const ellipsis = "…"
+	end := maxBytes - len(ellipsis)
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + ellipsis
+}
+
 func nextGoHandler(requiresPathMatch bool, panicToken string) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -189,24 +201,22 @@ func nextGoHandler(requiresPathMatch bool, panicToken string) http.HandlerFunc {
 			if recovered == http.ErrAbortHandler {
 				panic(http.ErrAbortHandler)
 			}
-			diagnostic := fmt.Sprintf("Go route %s panicked while handling %s %s: %v\n%s",
-				nextGoRoutePattern, r.Method, r.URL.EscapedPath(), recovered, debug.Stack())
+			stack := debug.Stack()
+			fmt.Fprintf(os.Stderr, "Go route %s panicked while handling %s %s: %v\n%s",
+				nextGoRoutePattern, r.Method, r.URL.EscapedPath(), recovered, stack)
 			if response == nil || response.started {
-				fmt.Fprintln(os.Stderr, diagnostic)
 				panic(http.ErrAbortHandler)
 			}
-			// The diagnostic travels only to the authenticated development proxy.
+			// Send the message and stack separately to the authenticated development proxy.
 			// Bound the encoded header to stay below Node's upstream header limit.
 			const maxDiagnosticBytes = 8 << 10
-			if len(diagnostic) > maxDiagnosticBytes {
-				end := maxDiagnosticBytes
-				for !utf8.RuneStart(diagnostic[end]) {
-					end--
-				}
-				diagnostic = diagnostic[:end] + "\n[Go panic diagnostic truncated]"
-			}
+			message := nextGoLimitPanicText(fmt.Sprintf("Go panic in %s %s: %v",
+				r.Method, r.URL.EscapedPath(), recovered), 2<<10)
+			stackText := nextGoLimitPanicText(string(stack), maxDiagnosticBytes-len(message))
 			clear(w.Header())
-			w.Header().Set(nextGoErrorHeader, panicToken+":"+base64.RawStdEncoding.EncodeToString([]byte(diagnostic)))
+			w.Header().Set(nextGoErrorHeader, panicToken+":"+
+				base64.RawStdEncoding.EncodeToString([]byte(message))+":"+
+				base64.RawStdEncoding.EncodeToString([]byte(stackText)))
 			w.WriteHeader(http.StatusInternalServerError)
 		}()
 		handler(w, r)
