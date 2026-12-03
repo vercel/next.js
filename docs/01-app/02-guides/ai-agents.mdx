@@ -65,7 +65,7 @@ Next.js makes the bundled documentation discoverable through managed instruction
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
-When changing loading or navigation UI, visit the affected flow in a browser. Check whether visible content or controls jump as data arrives, including after a click. Fix unexpected movement and repeat the same flow to verify.
+When changing loading or navigation UI, visit the affected flow in a browser. Check whether visible content or controls jump as data arrives, including after a click. Fix unexpected movement and repeat the same flow to verify. For streamed content, see [Choosing a fallback](node_modules/next/dist/docs/app/guides/streaming.md#choosing-a-fallback).
 
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
