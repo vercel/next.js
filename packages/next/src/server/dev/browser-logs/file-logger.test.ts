@@ -165,21 +165,39 @@ describe('FileLogger', () => {
   })
 
   describe('batching behavior', () => {
-    it('flushes the first warning even while new messages arrive', () => {
+    it('flushes a browser warning on time while server logs keep arriving', () => {
       jest.useFakeTimers()
+      const logPath = path.join(tempDir, 'logs', 'next-development.log')
+      const messages = () =>
+        fs
+          .readFileSync(logPath, 'utf8')
+          .trimEnd()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line).message)
+
       try {
         fileLogger.logBrowser('WARN', 'first warning')
-        jest.advanceTimersByTime(60)
-        fileLogger.logServer('INFO', 'another request')
-        jest.advanceTimersByTime(40)
-        const log = fs.readFileSync(
-          path.join(tempDir, 'logs', 'next-development.log'),
-          'utf8'
-        )
-        expect(log).toContain('first warning')
-        expect(log).toContain('another request')
+        for (const message of ['request 1', 'request 2', 'request 3']) {
+          jest.advanceTimersByTime(25)
+          fileLogger.logServer('INFO', message)
+        }
+
+        // No quiet period: the last request arrived only 25 ms before the deadline.
+        jest.advanceTimersByTime(25)
+        const firstBatch = [
+          'first warning',
+          'request 1',
+          'request 2',
+          'request 3',
+        ]
+        expect(messages()).toEqual(firstBatch)
+
+        fileLogger.logBrowser('WARN', 'next warning')
+        jest.advanceTimersByTime(100)
+        expect(messages()).toEqual([...firstBatch, 'next warning'])
       } finally {
-        fileLogger.forceFlush()
+        fileLogger.destroy()
         jest.useRealTimers()
       }
     })
@@ -235,7 +253,7 @@ describe('FileLogger', () => {
       expect(lines[0]).toContain('Auto-flush test message')
     })
 
-    it('should flush immediately when queue reaches max size', () => {
+    it('writes a large batch on forceFlush', () => {
       // Log many messages to test batching
       for (let i = 0; i < 100; i++) {
         fileLogger.logBrowser('LOG', `Message ${i}`)
