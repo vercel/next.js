@@ -188,6 +188,8 @@ If you're using [Cache Components](/docs/app/api-reference/config/next-config-js
 
 > **Good to know:** The callback tests the same UI you can inspect with **Pause on navigations** in the [Navigation Inspector](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools). When the callback finishes, `instant()` releases the pause, like clicking **Resume**.
 
+An ordinary link click in `next dev` can report [why a navigation blocked](/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks) when [request interception is off](#request-interception-in-development). By contrast, `instant()` assumes a warm cache and pauses dynamic content so the test can inspect the destination’s loading state. Timing a cold navigation requires an ordinary click in a fresh browser context against a production build.
+
 ### Installing the helper
 
 Add the helper to the package that runs your Playwright checks:
@@ -211,8 +213,6 @@ bun add -D @next/playwright
 With Cache Components enabled, you can use the helper in `next dev` without additional configuration. For `next build` and `next start`, enable the testing API as shown in [Production builds](#production-builds).
 
 You can also pass a `Page` from `playwright` or `playwright-core` to `instant()` in a standalone script. The `@playwright/test` runner is optional.
-
-Choose the test by the question you're asking. To find out whether a normal click blocks in development, visit the page in a fresh browser context without request interception and check for navigation Insights. To find out **which content can appear while dynamic data is paused**, use `instant()` and assert inside the callback. To check how fast an actual cold click completes, measure it separately in a production build; the helper assumes a warm cache.
 
 ### Initial page loads
 
