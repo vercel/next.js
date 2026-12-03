@@ -291,6 +291,7 @@
       "test/e2e/app-dir/use-selected-layout-segment-s/use-selected-layout-segment-s.test.ts",
       "test/e2e/app-dir/use-server-inserted-html/use-server-inserted-html.test.ts",
       "test/e2e/app-dir/webpack-loader-emit-file/webpack-loader-emit-file.test.ts",
+      "test/e2e/app-dir/webpack-loader-emit-file-source-maps/webpack-loader-emit-file-source-maps.test.ts",
       "test/e2e/app-dir/with-exported-function-config/with-exported-function-config.test.ts",
       "test/e2e/app-dir-export/test/config.test.ts",
       "test/e2e/app-dir-export/test/dev-custom-dist-dir.test.ts",

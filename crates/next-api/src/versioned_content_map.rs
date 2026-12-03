@@ -236,14 +236,14 @@ impl VersionedContentMap {
                 if inserted {
                     set.insert(GcRoot::pin(tt.clone(), assets_operation));
                 }
-                if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*asset).is_some() {
+                if let Some(emitted) = ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*asset) {
                     let others = set
                         .iter()
                         .map(|pin| **pin)
                         .filter(|op| *op != assets_operation)
                         .collect::<Vec<_>>();
                     if !others.is_empty() {
-                        shared_emitted_files.push((k.clone(), *asset, others));
+                        shared_emitted_files.push((k.clone(), *asset, emitted, others));
                     }
                 }
                 stale_assets.remove(k);
@@ -274,11 +274,24 @@ impl VersionedContentMap {
         .as_side_effect()
         .await?;
         // Dev emits endpoints separately; also check assets from other endpoints.
-        for (path, asset, others) in shared_emitted_files {
+        // As in one endpoint, identical files don't conflict if only one has a source map.
+        for (path, asset, emitted, others) in shared_emitted_files {
+            let content = emitted.await?.emitted_content();
             let mut assets = vec![asset];
             for op in others {
                 if let Ok(entries) = get_entries(op).read_strongly_consistent().await {
-                    assets.extend(entries.iter().filter(|(p, _)| *p == path).map(|(_, a)| *a));
+                    for (_, other) in entries.iter().filter(|(p, _)| *p == path) {
+                        if let Some(other_emitted) =
+                            ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*other)
+                        {
+                            let other_content = other_emitted.await?.emitted_content();
+                            if other_content == content || *other_content.await? == *content.await?
+                            {
+                                continue;
+                            }
+                        }
+                        assets.push(*other);
+                    }
                 }
             }
             check_duplicates(&path, &assets, &node_root).await?;
