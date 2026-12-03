@@ -7,7 +7,7 @@ import (
 )
 
 // The Go compiler validates every declared route method against net/http's signature.
-var nextGoDeclaredMethods = map[string]http.HandlerFunc{
+var nextGoDeclaredMethods = map[string]func(http.ResponseWriter, *http.Request){
 	// __NEXT_GO_ROUTE_METHODS__
 }
 

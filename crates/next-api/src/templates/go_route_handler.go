@@ -1,11 +1,15 @@
 package __NEXT_GO_PACKAGE__
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -16,6 +20,52 @@ import (
 // the platform, or Next.js under next start, sends in x-matched-path after
 // routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
+const nextGoDev = __NEXT_GO_DEV__
+const nextGoErrorHeader = "X-Next-Internal-Go-Error"
+
+// Only development workers use this writer. It tracks when net/http has
+// committed a final response, while preserving streaming and hijacking.
+type nextGoResponseWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *nextGoResponseWriter) WriteHeader(status int) {
+	w.ResponseWriter.WriteHeader(status)
+	if status == http.StatusSwitchingProtocols || status >= 200 {
+		w.started = true
+	}
+}
+
+func (w *nextGoResponseWriter) Write(data []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *nextGoResponseWriter) FlushError() error {
+	w.started = true
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *nextGoResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *nextGoResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.started = true
+	}
+	return conn, rw, err
+}
+
+func (w *nextGoResponseWriter) CloseNotify() <-chan bool {
+	return w.ResponseWriter.(http.CloseNotifier).CloseNotify()
+}
+
+func (w *nextGoResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
 
 type nextGoParamsKey struct{}
 
@@ -97,10 +147,14 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 	requiresPathMatch := fromNextServer || slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
 		return strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]")
 	})
-	return nextGoHandler(requiresPathMatch)
+	var panicToken string
+	if nextGoDev && fromNextServer {
+		panicToken = os.Getenv("__NEXT_GO_TOKEN")
+	}
+	return nextGoHandler(requiresPathMatch, panicToken)
 }
 
-func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
+func nextGoHandler(requiresPathMatch bool, panicToken string) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
 		if requiresPathMatch {
@@ -121,11 +175,39 @@ func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 		// Handlers do not see the private transport and routing metadata.
 		r.Header.Del("x-next-internal-go-token")
 		r.Header.Del("x-matched-path")
+		var response *nextGoResponseWriter
+		if panicToken != "" {
+			response = &nextGoResponseWriter{ResponseWriter: w}
+			w = response
+		}
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				fmt.Fprintln(os.Stderr, "native route panic:", recovered)
+			recovered := recover()
+			if recovered == nil {
+				return
+			}
+			// net/http's sentinel deliberately aborts without reporting a panic.
+			if recovered == http.ErrAbortHandler {
 				panic(http.ErrAbortHandler)
 			}
+			diagnostic := fmt.Sprintf("Go route %s panicked while handling %s %s: %v\n%s",
+				nextGoRoutePattern, r.Method, r.URL.EscapedPath(), recovered, debug.Stack())
+			if response == nil || response.started {
+				fmt.Fprintln(os.Stderr, diagnostic)
+				panic(http.ErrAbortHandler)
+			}
+			// The diagnostic travels only to the authenticated development proxy.
+			// Bound the encoded header to stay below Node's upstream header limit.
+			const maxDiagnosticBytes = 8 << 10
+			if len(diagnostic) > maxDiagnosticBytes {
+				end := maxDiagnosticBytes
+				for !utf8.RuneStart(diagnostic[end]) {
+					end--
+				}
+				diagnostic = diagnostic[:end] + "\n[Go panic diagnostic truncated]"
+			}
+			clear(w.Header())
+			w.Header().Set(nextGoErrorHeader, panicToken+":"+base64.RawStdEncoding.EncodeToString([]byte(diagnostic)))
+			w.WriteHeader(http.StatusInternalServerError)
 		}()
 		handler(w, r)
 	}

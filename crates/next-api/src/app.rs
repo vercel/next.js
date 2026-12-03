@@ -1668,7 +1668,16 @@ async fn emit_go_compiler_issues(
     let mut lines = message.lines().peekable();
     let mut remaining = Vec::new();
     while let Some(raw) = lines.next() {
-        if let Some((file, pos, text)) = parse_go_compiler_diagnostic(raw)
+        let diagnostic = parse_go_compiler_diagnostic(raw).map(|(file, pos, message)| {
+            let user_file = file.strip_suffix(GO_ROUTE_SIGNATURE_LOCATION_SUFFIX);
+            let message = if user_file.is_some() && !message.contains(GO_ROUTE_SIGNATURE) {
+                format!("{message}; expected {GO_ROUTE_SIGNATURE}").into()
+            } else {
+                RcStr::from(message)
+            };
+            (user_file.unwrap_or(file), pos, message)
+        });
+        if let Some((file, pos, message)) = diagnostic
             && let Some((path, source)) = go_compiler_issue_source(
                 project_root,
                 &project_directory,
@@ -1680,12 +1689,17 @@ async fn emit_go_compiler_issues(
         {
             let mut notes = Vec::new();
             while let Some(note) = lines.next_if(|line| line.starts_with([' ', '\t'])) {
-                notes.push(note);
+                let note = note.trim_start();
+                notes.push(
+                    note.strip_prefix(project_directory.to_str().unwrap_or_default())
+                        .and_then(|note| note.strip_prefix(std::path::MAIN_SEPARATOR))
+                        .unwrap_or(note),
+                );
             }
             GoCompilerIssue {
                 path,
                 source,
-                message: text.into(),
+                message,
                 notes: (!notes.is_empty()).then(|| notes.join("\n").into()),
             }
             .resolved_cell()
@@ -2078,8 +2092,48 @@ async fn analyze_go_package(
         }
     };
 
-    let (route_id, handler, dispatch) =
-        generate_go_package_sources(project.next_config(), kind, &analysis).await?;
+    if !is_proxy
+        && analysis.syntax_errors.is_empty()
+        && !analysis
+            .selected_functions
+            .iter()
+            .any(|name| GO_ROUTE_METHODS.contains(&name.as_str()))
+    {
+        let detail = if analysis.selected_packages.is_empty() {
+            "Go excluded route.go for the current build constraints.".to_owned()
+        } else if let Some((found, method)) = analysis.functions.iter().find_map(|name| {
+            GO_ROUTE_METHODS
+                .iter()
+                .find(|method| name.eq_ignore_ascii_case(method))
+                .map(|method| (name, method))
+        }) {
+            format!("Rename the `{found}` function to `{method}`.")
+        } else if let Some(name) = analysis.values.keys().find(|name| {
+            GO_ROUTE_METHODS
+                .iter()
+                .any(|method| name.eq_ignore_ascii_case(method))
+        }) {
+            format!("Declare `{name}` as a top-level function.")
+        } else {
+            format!(
+                "Declare a top-level function named {}.",
+                GO_ROUTE_METHODS.join(", ")
+            )
+        };
+        let message = format!(
+            "route.go registers no HTTP methods. {detail} Expected signature: \
+             {GO_ROUTE_SIGNATURE}."
+        );
+        return go_package_failure(*project, path, *sources, session, message.into()).await;
+    }
+
+    let (route_id, handler, dispatch) = generate_go_package_sources(
+        project.next_config(),
+        kind,
+        &analysis,
+        *project.is_watch_enabled().await?,
+    )
+    .await?;
     Ok(GoPackageAnalysis::Ready(GoPackage {
         sources,
         directory,
@@ -2117,24 +2171,33 @@ async fn go_package_failure(
     Ok(GoPackageAnalysis::Failed(Some((*result).clone())))
 }
 
+const GO_ROUTE_SIGNATURE: &str = "func(http.ResponseWriter, *http.Request)";
+const GO_ROUTE_SIGNATURE_LOCATION_SUFFIX: &str = ".next-route-signature.go";
+const GO_ROUTE_METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"];
+
 async fn generate_go_package_sources(
     next_config: Vc<NextConfig>,
     kind: &GoEndpointKind,
     analysis: &GoDeclarations,
+    dev: bool,
 ) -> Result<(String, String, String)> {
     // Files that disagree on the package name are reported by the compiler.
     let package = analysis
         .selected_packages
         .first()
         .map_or("route", |name| name.as_str());
-    let methods = analysis.selected_functions.iter().filter(|name| {
-        matches!(
-            name.as_str(),
-            "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS"
-        )
-    });
-    let declarations = methods
-        .map(|method| format!("\t\"{method}\": {method},"))
+    let declarations = analysis
+        .selected_function_positions
+        .iter()
+        .filter(|(name, _)| GO_ROUTE_METHODS.contains(&name.as_str()))
+        .map(|(method, pos)| {
+            // Give the assignment its own diagnostic origin so errors (including failed type
+            // inference) can be attributed to the declaration and show the expected signature.
+            format!(
+                "\t\"{method}\":\n//line {}{GO_ROUTE_SIGNATURE_LOCATION_SUFFIX}:{}:{}\n{method},",
+                pos.file, pos.line, pos.column
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let dispatch = include_str!("templates/go_route_dispatch.go")
@@ -2146,10 +2209,12 @@ async fn generate_go_package_sources(
         GoEndpointKind::Route { page } => {
             let id = AppPath::from(page.clone()).to_string();
             let pattern = format!("{base_path}{id}");
-            let handler = include_str!("templates/go_route_handler.go").replace(
-                "\"__NEXT_GO_ROUTE_PATTERN__\"",
-                &serde_json::to_string(&pattern)?,
-            );
+            let handler = include_str!("templates/go_route_handler.go")
+                .replace("__NEXT_GO_DEV__", if dev { "true" } else { "false" })
+                .replace(
+                    "\"__NEXT_GO_ROUTE_PATTERN__\"",
+                    &serde_json::to_string(&pattern)?,
+                );
             (id, handler)
         }
         GoEndpointKind::Proxy => (

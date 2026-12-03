@@ -6,6 +6,8 @@ import {
 } from 'http'
 import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
+const NATIVE_ROUTE_ERROR_HEADER = 'x-next-internal-go-error'
+
 // These fields use list syntax (Set-Cookie instead preserves separate field lines).
 const MERGED_RESPONSE_HEADERS = new Set([
   'set-cookie',
@@ -82,6 +84,21 @@ export function proxyNativeRequest(
     res.once('close', cancel)
     upstream.once('error', done)
     upstream.once('response', (response) => {
+      const diagnostic = response.headers[NATIVE_ROUTE_ERROR_HEADER]
+      if (
+        response.statusCode === 500 &&
+        typeof diagnostic === 'string' &&
+        diagnostic.startsWith(target.token + ':')
+      ) {
+        response.once('error', done)
+        response.resume()
+        const message = Buffer.from(
+          diagnostic.slice(target.token.length + 1),
+          'base64'
+        ).toString('utf8')
+        done(new Error(message))
+        return
+      }
       res.statusCode = response.statusCode || 502
       // Preserve repeated Set-Cookie and other response fields.
       const responseHeaders = distinctHeaders(response)
@@ -89,7 +106,13 @@ export function proxyNativeRequest(
         if (!Object.hasOwn(responseHeaders, name)) continue
         const value = responseHeaders[name]
         if (value === undefined) continue
-        if (name === 'connection' || name === 'transfer-encoding') continue
+        if (
+          name === 'connection' ||
+          name === 'transfer-encoding' ||
+          name === NATIVE_ROUTE_ERROR_HEADER
+        ) {
+          continue
+        }
         // Headers supplied by Next's routing/proxy phases remain on res.
         if (MERGED_RESPONSE_HEADERS.has(name)) {
           res.appendHeader(name, value)
@@ -98,8 +121,18 @@ export function proxyNativeRequest(
         }
       }
       response.once('error', (error) => {
-        res.destroy(error)
-        done(error)
+        if (finished) return
+        if (res.headersSent) {
+          console.error(
+            `Go route response aborted after status ${res.statusCode} (${req.method} ${route})`,
+            error
+          )
+          res.destroy()
+          done()
+        } else {
+          res.destroy(error)
+          done(error)
+        }
       })
       res.once('finish', finish)
       response.pipe(res)

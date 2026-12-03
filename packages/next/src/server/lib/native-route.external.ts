@@ -195,7 +195,7 @@ export class NativeRouteManager {
 
   private async launch(executable: string, token: string): Promise<Worker> {
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
-      stdio: ['pipe', 'pipe', 'inherit'],
+      stdio: ['pipe', 'pipe', this.dev ? 'pipe' : 'inherit'],
       env: { ...process.env, __NEXT_GO_TOKEN: token },
       windowsHide: true,
     })
@@ -212,18 +212,33 @@ export class NativeRouteManager {
     try {
       worker.port = await new Promise<number>((resolve, reject) => {
         const ready = child.stdout as Readable
+        const stderr = child.stderr
+        const maxStartupErrorBytes = 16 * 1024
+        let startupStderr = Buffer.alloc(0)
+        const captureStderr = (chunk: Buffer) => {
+          startupStderr = Buffer.concat([startupStderr, chunk]).subarray(
+            -maxStartupErrorBytes
+          )
+        }
+        stderr?.on('data', captureStderr)
+        stderr?.pipe(process.stderr, { end: false })
+        const startupError = (message: string) => {
+          const diagnostic = startupStderr.toString('utf8').trimEnd()
+          return new Error(diagnostic ? `${message}\n${diagnostic}` : message)
+        }
         const marker = Buffer.from(`\x1eNEXT_GO_READY:${token}:`)
         let message = Buffer.alloc(0)
         const timeout = setTimeout(() => {
           finish(
-            new Error('Native route did not become ready within 10 seconds')
+            startupError('Native route did not become ready within 10 seconds')
           )
         }, 10_000)
         const finish = (error?: Error, port?: number) => {
           clearTimeout(timeout)
           ready.removeAllListeners()
           child.off('error', onError)
-          child.off('exit', onExit)
+          child.off('close', onClose)
+          stderr?.off('data', captureStderr)
           if (error) reject(error)
           else {
             ready.pipe(process.stdout, { end: false })
@@ -231,10 +246,13 @@ export class NativeRouteManager {
           }
         }
         const onError = (error: Error) => finish(error)
-        const onExit = () =>
-          finish(new Error('Native route exited before readiness'))
+        // The close event waits for stderr to drain after the process exits.
+        const onClose = () => {
+          process.stdout.write(message)
+          finish(startupError('Native route exited before readiness'))
+        }
         child.once('error', onError)
-        child.once('exit', onExit)
+        child.once('close', onClose)
         ready.on('error', onError)
         ready.on('data', (data: Buffer) => {
           message = Buffer.concat([message, data])
