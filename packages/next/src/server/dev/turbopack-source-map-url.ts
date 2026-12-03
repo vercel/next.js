@@ -6,16 +6,6 @@ import { fileURLToPath, pathToFileURL } from 'url'
  * React's `findSourceMapURL` (registered via
  * `setBundlerFindSourceMapURLImplementation`).
  *
- * Shared by the dev server and the dev validation worker. Both decode Flight
- * payloads with debug info, and React's Flight client attaches the returned URL
- * to each fake stack frame function it caches. Without this lookup
- * `findSourceMapURLDEV` falls back to inlining the whole source map Node.js
- * knows for the script as a `data:` URL, which each cached fake function then
- * keeps alive.
- *
- * Only depends on `distDir`, not on the Turbopack project handle, so it works
- * on any thread.
- *
  * `distDir` must be the resolved path (see `realpathSync`), because the stack
  * frames carry resolved paths.
  */
