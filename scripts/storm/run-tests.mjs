@@ -13,11 +13,18 @@
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const TEST_FILE_REGEX = /\.test\.(js|ts|tsx)$/
 const IGNORED_DIRS = new Set(['node_modules', '.next'])
+const DEFAULT_STARTER_MANIFEST = path.join(
+  os.homedir(),
+  '.cache',
+  'storm-next',
+  'starter.json'
+)
 
 function collectTestFiles(dir, repoRoot, out) {
   const entries = fs
@@ -194,6 +201,80 @@ function buildEnv(opts) {
   return env
 }
 
+export function applyPrewarmedStarter(
+  opts,
+  env,
+  manifestPath = DEFAULT_STARTER_MANIFEST
+) {
+  if (
+    opts.bundler === 'rspack' ||
+    env.NEXT_TEST_WASM ||
+    env.NEXT_TEST_STARTER ||
+    env.NEXT_TEST_PKG_PATHS ||
+    !fs.existsSync(manifestPath)
+  ) {
+    return false
+  }
+
+  let manifest
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  } catch {
+    return false
+  }
+
+  if (
+    !manifest ||
+    typeof manifest.starterDir !== 'string' ||
+    !Array.isArray(manifest.pkgPaths) ||
+    manifest.pkgPaths.length === 0 ||
+    typeof manifest.nativeDir !== 'string' ||
+    typeof manifest.reactVersion !== 'string'
+  ) {
+    return false
+  }
+
+  if (
+    env.NEXT_TEST_REACT_VERSION &&
+    env.NEXT_TEST_REACT_VERSION !== manifest.reactVersion
+  ) {
+    return false
+  }
+
+  if (!fs.existsSync(manifest.starterDir)) {
+    return false
+  }
+
+  for (const entry of manifest.pkgPaths) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== 'string' ||
+      typeof entry[1] !== 'string' ||
+      !fs.existsSync(entry[1])
+    ) {
+      return false
+    }
+  }
+
+  let hasNativeBinary = false
+  try {
+    hasNativeBinary = fs
+      .readdirSync(manifest.nativeDir)
+      .some((item) => item.endsWith('.node'))
+  } catch {
+    return false
+  }
+  if (!hasNativeBinary) {
+    return false
+  }
+
+  env.NEXT_TEST_STARTER = manifest.starterDir
+  env.NEXT_TEST_PKG_PATHS = JSON.stringify(manifest.pkgPaths)
+  env.NEXT_TEST_NATIVE_DIR = manifest.nativeDir
+  return true
+}
+
 function stageTimings(timingsFile) {
   const target = path.resolve('test-timings.json')
   const source = path.resolve(timingsFile)
@@ -217,6 +298,10 @@ function main() {
 
   logHostInfo()
   const env = buildEnv(opts)
+  if (env.NEXT_TEST_DIR) {
+    fs.mkdirSync(env.NEXT_TEST_DIR, { recursive: true })
+  }
+  const reusedStarter = applyPrewarmedStarter(opts, env)
   const hasTimings = stageTimings(opts.timingsFile)
 
   const runArgs = ['run-tests.js']
@@ -241,7 +326,7 @@ function main() {
   }
 
   console.log(
-    `[storm-run-tests] mode=${opts.mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''}${opts.group ? `, group=${opts.group}` : ''}${resolvedTests.length > 0 ? `, explicitFiles=${resolvedTests.length}` : ''}`
+    `[storm-run-tests] mode=${opts.mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''}${opts.group ? `, group=${opts.group}` : ''}${resolvedTests.length > 0 ? `, explicitFiles=${resolvedTests.length}` : ''}${reusedStarter ? ', starter=snapshot' : ''}`
   )
 
   const res = spawnSync(process.execPath, runArgs, {
