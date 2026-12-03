@@ -657,11 +657,6 @@ export async function initialize(opts: {
         return
       }
 
-      // A route scan can fail while the routes resolve.
-      if (rejectIfRouteScanFailed(res)) {
-        return
-      }
-
       if (development && matchedOutput?.type === 'devVirtualFsItem') {
         const origUrl = req.url || '/'
 
@@ -1217,7 +1212,7 @@ export async function initialize(opts: {
 
       // TODO: allow upgrade requests to pages/app paths?
       // this was not previously supported
-      if (matchedOutput || development?.bundler.getRouteScanError()) {
+      if (matchedOutput) {
         return socket.end()
       }
 

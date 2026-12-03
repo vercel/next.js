@@ -1655,6 +1655,12 @@ async function startWatcher(
         previousRouteMatchingErrors = null
       }
 
+      // Restored if the scan throws, so that a failed scan doesn't count as the
+      // initial scan, and the next scan still sees the files that changed
+      // (e.g. an env file or tsconfig) as changed.
+      const hadInitialScanBefore = hadInitialScan
+      const fileWatchTimesBefore = new Map(fileWatchTimes)
+
       try {
         // A scan that completes, including one whose tail is handled by the
         // scan's own try/catch, has published the route definitions, rewrites
@@ -1668,6 +1674,12 @@ async function startWatcher(
         }
         routeScanError = null
       } catch (err) {
+        hadInitialScan = hadInitialScanBefore
+        fileWatchTimes.clear()
+        for (const [fileName, watchTime] of fileWatchTimesBefore) {
+          fileWatchTimes.set(fileName, watchTime)
+        }
+
         // The scan can throw before it reaches its own error handling, e.g.
         // for conflicting Proxy files. Report the error and keep the dev
         // server running, so the next scan can recover once the files are

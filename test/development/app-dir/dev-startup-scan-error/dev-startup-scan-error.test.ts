@@ -57,9 +57,24 @@ describe('dev-startup-scan-error', () => {
 
     await next.deleteFile('middleware.ts')
     await retry(expectProtected)
+    // The startup scan failed, so the first successful scan is the initial
+    // one and writes the typed env definitions.
+    await retry(async () => {
+      expect(await next.readFile(`${next.distDir}/types/env.d.ts`)).toContain(
+        'interface ProcessEnv'
+      )
+    })
     const page = await fetchWithTimeout('/')
     expect(page.status).toBe(200)
     expect(await page.text()).toContain('hello world')
+
+    // Added before the conflict comes back, so that the failing scans below
+    // visit it before they throw.
+    await next.patchFile('.env', 'SCAN_ERROR_ENV=initial\n')
+    await retry(async () => {
+      const res = await fetchWithTimeout('/')
+      expect(await res.text()).toMatch(/env: (<!-- -->)?initial/)
+    })
 
     // The conflict comes back after startup: it's reported again, and
     // requests are rejected instead of bypassing the Proxy.
@@ -75,12 +90,19 @@ describe('dev-startup-scan-error', () => {
     )
     await expectBlocked('/secret.txt')
 
+    // A failed scan doesn't record the files it saw, so an env file changed
+    // while the conflict stands is still reloaded once the scan recovers.
+    await next.patchFile('.env', 'SCAN_ERROR_ENV=updated\n')
+    await expectBlocked('/secret.txt')
+
     await next.deleteFile('middleware.ts')
     await retry(expectProtected)
     await retry(async () => {
       const res = await fetchWithTimeout('/')
       expect(res.status).toBe(200)
-      expect(await res.text()).toContain('hello again')
+      const html = await res.text()
+      expect(html).toContain('hello again')
+      expect(html).toMatch(/env: (<!-- -->)?updated/)
     })
     expect(
       next.cliOutput.slice(outputIndex).split(conflictMessage).length - 1
