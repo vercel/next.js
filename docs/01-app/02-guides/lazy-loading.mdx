@@ -337,6 +337,28 @@ This is useful for:
 
 > **Good to know:** `webpackOptional` is not supported. Use `turbopackOptional` instead when using Turbopack.
 
+### `new URL()` and `new Worker()`
+
+With Turbopack, the same comments apply to `new URL()` and `new Worker()` expressions. Place the comment before the first argument:
+
+```js
+// Resolved at runtime, the file is not bundled or checked at build time
+const url = new URL(/* turbopackIgnore: true */ './data.txt', import.meta.url)
+
+// No build error if './maybe-missing.txt' doesn't exist
+const optional = new URL(
+  /* turbopackOptional: true */ './maybe-missing.txt',
+  import.meta.url
+)
+
+// No worker bundle is created for this constructor
+const worker = new Worker(
+  /* turbopackIgnore: true */ new URL('./worker.js', import.meta.url)
+)
+```
+
+A comment on `new Worker()` applies to the worker only. The nested `new URL()` still includes `./worker.js` as an asset unless it has its own comment.
+
 </AppOnly>
 
 <PagesOnly>
