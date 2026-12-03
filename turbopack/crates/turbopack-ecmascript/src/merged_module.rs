@@ -8,6 +8,7 @@ use turbopack_core::{
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::{OutputAssets, OutputAssetsWithReferenced},
     reference::ModuleReferences,
 };
 
@@ -140,5 +141,21 @@ impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
             chunking_context,
             async_module_options,
         ))
+    }
+
+    #[turbo_tasks::function]
+    async fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let mut assets = OutputAssetsWithReferenced::from_assets(OutputAssets::empty());
+        for (module, _) in &self.modules {
+            let module = ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(*module)
+                .context("expected EcmascriptChunkPlaceable")?;
+            assets =
+                assets.concatenate(module.chunk_item_output_assets(chunking_context, module_graph));
+        }
+        Ok(assets)
     }
 }

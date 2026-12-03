@@ -13,7 +13,6 @@ use futures::try_join;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
-use serde_with::serde_as;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
@@ -36,6 +35,9 @@ use turbopack_core::{
     changed::any_source_content_changed_of_module,
     chunk::{ChunkingContext, ChunkingContextExt, EvaluatableAsset},
     context::{AssetContext, ProcessResult},
+    emitted_output::{
+        EmittedFile, EmittedFilesLocation, EmittedOutputAsset, emitted_files_output_assets,
+    },
     file_source::FileSource,
     ident::{AssetIdent, is_redundant_rename},
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
@@ -44,7 +46,10 @@ use turbopack_core::{
         ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
-    output::{ExpandOutputAssetsInput, OutputAsset, OutputAssets, expand_output_assets},
+    output::{
+        ExpandOutputAssetsInput, OutputAsset, OutputAssets, OutputAssetsReference,
+        OutputAssetsWithReferenced, expand_output_assets,
+    },
     reference_type::{EcmaScriptModulesReferenceSubType, InnerAssets, ReferenceType},
     resolve::{
         ResolveErrorMode,
@@ -58,7 +63,6 @@ use turbopack_core::{
     source::Source,
     source_map::{GenerateSourceMap, SourceMapType, utils::resolve_source_map_sources},
     source_transform::SourceTransform,
-    virtual_source::VirtualSource,
 };
 use turbopack_resolve::{
     ecmascript::{esm_resolve, get_condition_maps},
@@ -79,20 +83,13 @@ use crate::{
     execution_context::ExecutionContext,
     format::FormattingMode,
     source_map::{StackFrame, StructuredError},
-    transforms::util::{EmittedAsset, emitted_assets_to_virtual_sources},
+    transforms::util::{BytesBase64, LoaderEmittedAsset, loader_emitted_assets_to_files},
 };
 
 // Webpack parses uncached .js and .mjs build dependencies as ESM. Turbopack's config tracer also
 // supports the corresponding explicit CommonJS and TypeScript extensions.
 const TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS: [&str; 6] =
     [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
-
-#[serde_as]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Encode, Decode)]
-struct BytesBase64 {
-    #[serde_as(as = "serde_with::base64::Base64")]
-    binary: Vec<u8>,
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[turbo_tasks::value]
@@ -103,7 +100,7 @@ struct WebpackLoadersProcessingResult {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     source: Either<RcStr, BytesBase64>,
     map: Option<RcStr>,
-    assets: Option<Vec<EmittedAsset>>,
+    assets: Option<Vec<LoaderEmittedAsset>>,
 }
 
 use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
@@ -124,6 +121,7 @@ pub struct WebpackLoaders {
     resolve_options_context: ResolvedVc<ResolveOptionsContext>,
     source_maps: bool,
     config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
 }
 
 #[turbo_tasks::value_impl]
@@ -143,6 +141,7 @@ impl WebpackLoaders {
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
         source_maps: bool,
         config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+        emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     ) -> Vc<Self> {
         WebpackLoaders {
             evaluate_context,
@@ -155,6 +154,7 @@ impl WebpackLoaders {
             resolve_options_context,
             source_maps,
             config_tracing_context,
+            emitted_files_location,
         }
         .cell()
     }
@@ -243,6 +243,21 @@ impl Asset for WebpackLoadersProcessedAsset {
 }
 
 #[turbo_tasks::value_impl]
+impl OutputAssetsReference for WebpackLoadersProcessedAsset {
+    /// Files emitted by the loaders, including those of an inner loader chain.
+    #[turbo_tasks::function]
+    async fn references(self: Vc<Self>) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let this = self.await?;
+        emitted_files_output_assets(
+            this.source,
+            &self.process().await?.emitted_files,
+            this.transform.await?.emitted_files_location,
+        )
+        .await
+    }
+}
+
+#[turbo_tasks::value_impl]
 impl GenerateSourceMap for WebpackLoadersProcessedAsset {
     #[turbo_tasks::function]
     async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<FileContent>> {
@@ -254,7 +269,7 @@ impl GenerateSourceMap for WebpackLoadersProcessedAsset {
 struct ProcessWebpackLoadersResult {
     content: ResolvedVc<AssetContent>,
     source_map: ResolvedVc<FileContent>,
-    assets: Vec<ResolvedVc<VirtualSource>>,
+    emitted_files: Vec<ResolvedVc<EmittedFile>>,
 }
 
 #[turbo_tasks::function]
@@ -1014,8 +1029,8 @@ impl WebpackLoadersProcessedAsset {
                 return Ok(ProcessWebpackLoadersResult {
                     content: AssetContent::File(FileContent::NotFound.resolved_cell())
                         .resolved_cell(),
-                    assets: Vec::new(),
                     source_map: FileContent::NotFound.resolved_cell(),
+                    emitted_files: Vec::new(),
                 }
                 .cell());
             };
@@ -1039,13 +1054,13 @@ impl WebpackLoadersProcessedAsset {
                 Either::Left(str) => File::from(str),
                 Either::Right(bytes) => File::from(bytes.binary),
             };
-            let assets = emitted_assets_to_virtual_sources(processed.assets).await?;
+            let emitted_files = loader_emitted_assets_to_files(processed.assets, resource_fs_path)?;
 
             let content =
                 AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
             Ok(ProcessWebpackLoadersResult {
                 content,
-                assets,
+                emitted_files,
                 source_map: if let Some(source_map) = source_map {
                     FileContent::Content(File::from(source_map)).resolved_cell()
                 } else {
@@ -1201,7 +1216,16 @@ pub(super) enum ResponseMessage {
     ImportModule {
         entry_path: RcStr,
         chunks: Vec<ImportModuleChunk>,
+        /// Files emitted while building the imported modules, re-emitted by the importing loader.
+        emitted_files: Vec<ImportModuleEmittedFile>,
     },
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportModuleEmittedFile {
+    file: RcStr,
+    binary: String,
 }
 
 #[turbo_tasks::task_input]
@@ -1620,7 +1644,21 @@ impl EvaluateContext for WebpackLoaderContext {
                 let output_root = self.chunking_context.output_root().owned().await?;
 
                 let mut chunks = Vec::new();
+                let mut emitted_files = Vec::new();
                 for asset in all_assets {
+                    if let Some(emitted) =
+                        ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset)
+                    {
+                        let file = emitted.await?.file.await?;
+                        if let FileContent::Content(content) = &*file.content.await? {
+                            emitted_files.push(ImportModuleEmittedFile {
+                                file: file.name.clone(),
+                                binary: base64::engine::general_purpose::STANDARD
+                                    .encode(&*content.content().to_bytes()),
+                            });
+                        }
+                        continue;
+                    }
                     let asset_path = asset.path().owned().await?;
                     if !asset_path.is_inside_ref(&output_root) {
                         continue;
@@ -1670,6 +1708,7 @@ impl EvaluateContext for WebpackLoaderContext {
                 Ok(ResponseMessage::ImportModule {
                     entry_path: entry_rel.into(),
                     chunks,
+                    emitted_files,
                 })
             }
         }
