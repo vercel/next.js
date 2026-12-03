@@ -959,7 +959,8 @@
               ("assert" === methodName && arguments[0]) ||
               (null !== request && request === requestEmittingConsoleToTee) ||
               null === request
-            )
+            ) &&
+            0 < request.abortableTasks.size
           ) {
             a: {
               var error = Error("react-stack-top-frame");
@@ -1604,8 +1605,8 @@
             settled = !1;
           thenable.then(
             function (value) {
-              settled ||
-                request.status > OPEN ||
+              !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size &&
                 ((settled = !0),
                 (value = createTaskWithID(
                   request,
@@ -1624,7 +1625,10 @@
                 pingTask(request, value));
             },
             function (reason) {
-              if (!(settled || request.status > OPEN)) {
+              if (
+                !(settled || request.status > OPEN) &&
+                0 < request.abortableTasks.size
+              ) {
                 settled = !0;
                 var newTask = createTaskWithID(
                   request,
@@ -1885,12 +1889,13 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      code = ":H" + code + model + "\n";
-      request.completedHintChunks.push(textEncoder.encode(code));
-      teeWireRow(request, code);
-      completeWork(request);
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        (code = ":H" + code + model + "\n"),
+        request.completedHintChunks.push(textEncoder.encode(code)),
+        teeWireRow(request, code),
+        completeWork(request),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;
@@ -2995,6 +3000,21 @@
     function escapeStringValue(value) {
       return "$" === value[0] ? "$" + value : value;
     }
+    function isWellFormedString(value) {
+      if ("function" === typeof value.isWellFormed) return value.isWellFormed();
+      var start = value.search(surrogateCodeUnit);
+      if (-1 === start) return !0;
+      for (; start < value.length; start++) {
+        var code = value.charCodeAt(start);
+        if (!(55296 > code || 57343 < code)) {
+          if (56319 < code) return !1;
+          code = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+          if (56320 > code || 57343 < code) return !1;
+          start++;
+        }
+      }
+      return !0;
+    }
     function serializeImportString(request, value) {
       if (value.length < MIN_DEDUPLICATED_IMPORT_STRING_LENGTH)
         return escapeStringValue(value);
@@ -3376,7 +3396,9 @@
           "Z" === value[value.length - 1] &&
           parent[parentPropertyName] instanceof Date
             ? "$D" + value
-            : 1024 <= value.length && null !== byteLengthOfChunk
+            : 1024 <= value.length &&
+                null !== byteLengthOfChunk &&
+                isWellFormedString(value)
               ? serializeLargeTextString(request, value)
               : escapeStringValue(value)
         );
@@ -4300,10 +4322,13 @@
           if (0 >= counter.objectLimit)
             return serializeDeferredObject(request, value);
           counter.objectLimit--;
-          request.pendingDebugChunks++;
-          counter = request.nextChunkId++;
-          emitTextChunk(request, counter, value, !0);
-          return serializeByValueID(counter);
+          if (isWellFormedString(value))
+            return (
+              request.pendingDebugChunks++,
+              (counter = request.nextChunkId++),
+              emitTextChunk(request, counter, value, !0),
+              serializeByValueID(counter)
+            );
         }
         return escapeStringValue(value);
       }
@@ -4556,9 +4581,15 @@
     }
     function emitChunk(request, task, value, byValue) {
       var id = task.id;
-      if ("string" === typeof value && null !== byteLengthOfChunk)
-        throwIfTaintedValue(value), emitTextChunk(request, id, value, !1);
-      else if (
+      if (
+        "string" === typeof value &&
+        null !== byteLengthOfChunk &&
+        (throwIfTaintedValue(value), isWellFormedString(value))
+      ) {
+        emitTextChunk(request, id, value, !1);
+        return;
+      }
+      if (
         "object" === typeof value &&
         null !== value &&
         value.$$typeof === SERVER_REFERENCE_TAG
@@ -7006,6 +7037,7 @@
         addToLedger: function (type, entry) {
           var unit = resolveRunningUnit();
           null !== unit &&
+            0 < unit.request.abortableTasks.size &&
             (("string" !== typeof entry && "bigint" !== typeof entry) ||
               throwIfTaintedValue(entry),
             writeLedgerEntry(unit, type, entry));
@@ -7126,6 +7158,7 @@
       rowTeeDispatcher = null,
       teeValue = null,
       NEEDS_DECODE = {},
+      surrogateCodeUnit = /[\uD800-\uDFFF]/,
       modelRoot = !1,
       importStringRequest = null,
       MAX_IMPORT_METADATA_DEPTH = 16,
