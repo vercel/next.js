@@ -252,6 +252,8 @@ describe('native-route-go', () => {
     },
     coldGoBuildTimeout
   )
+  // Rewrites to dynamic Go routes return 404 on Vercel adapter previews.
+  // @gate !vercel
   it('uses Node routing, rewrites and proxy exactly once and coexists with JS and Pages', async () => {
     expect(await data('/rewritten/rewritten')).toMatchObject({
       id: 'rewritten',
