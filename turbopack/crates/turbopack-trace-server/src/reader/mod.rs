@@ -1128,6 +1128,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_deflated_zip_directories_with_data() {
+        // Highly compressible data in a directory entry is rejected without decompressing it.
+        let flags = ZIP_FLAG_DATA_DESCRIPTOR;
+        let compressed = deflate(&vec![0; 64 * 1024 * 1024]);
+        let mut archive = zip_header("traces/", 8, flags, 0, (0, 0), &[]);
+        archive.extend(&compressed);
+        archive.extend(zip_descriptor(
+            0,
+            compressed.len() as u64,
+            64 * 1024 * 1024,
+            false,
+        ));
+        archive.extend(zip_stored(&trace(10)));
+        let Err(err) = zip::open_first_file(&mut &archive[..]) else {
+            panic!("expected an error");
+        };
+        assert_eq!(err.to_string(), "Zip directory \"traces/\" is not empty");
+    }
+
+    #[test]
     fn rejects_unsupported_zip_entries() {
         let header = |method, flags| zip_header("trace", method, flags, 0, (0, 0), &[]);
         for (data, message) in [

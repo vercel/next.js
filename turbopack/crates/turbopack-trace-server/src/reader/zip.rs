@@ -279,8 +279,12 @@ pub(super) fn open_first_file(reader: &mut impl BufRead) -> io::Result<LocalHead
         if name.ends_with('/') {
             // Directories have no data, but can have a data descriptor. A deflated directory
             // still has an (empty) deflate stream, whose size is only known from the descriptor.
+            // Only one byte is decompressed, so a directory with data can't make this
+            // decompress a large amount of data.
             if header.method == METHOD_DEFLATE && header.has_data_descriptor() {
-                io::copy(&mut DeflateDecoder::new(&mut *reader), &mut io::sink())?;
+                if DeflateDecoder::new(&mut *reader).read(&mut [0])? != 0 {
+                    return Err(invalid_data(format!("Zip directory {name:?} is not empty")));
+                }
             } else {
                 skip(reader, header.compressed_size)?;
             }
