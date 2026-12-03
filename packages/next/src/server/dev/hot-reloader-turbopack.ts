@@ -24,6 +24,7 @@ import {
   HMR_MESSAGE_SENT_TO_SERVER,
 } from './hot-reloader-types'
 import { recursiveDeleteSyncWithAsyncRetries } from '../../lib/recursive-delete'
+import { ensureGoSdkQueued, goSdkOptions } from '../../lib/go-sdk'
 import type {
   Update as TurbopackUpdate,
   Endpoint,
@@ -35,6 +36,9 @@ import type {
 } from '../../build/swc/types'
 import { createDefineEnv, getBindingsSync } from '../../build/swc'
 import * as Log from '../../build/output/log'
+import { readGoProxyConfig } from '../../build/analysis/go-config'
+import type { ProxyMatcher } from '../../build/analysis/get-page-static-info'
+import { getGoProxyMatcher } from '../lib/native-proxy-matcher'
 import {
   BLOCKED_PAGES,
   CLIENT_REFERENCE_MANIFEST,
@@ -105,6 +109,7 @@ import { setBundlerFindSourceMapImplementation } from '../patch-error-inspect'
 import { setBundlerFindSourceMapURLImplementation } from '../lib/source-maps'
 import {
   formatIssue,
+  getIssueKey,
   isFileSystemCacheEnabledForDev,
   isWellKnownError,
   ModuleBuildError,
@@ -231,6 +236,12 @@ function setupServerHmr(
   // requested route against it.
   let needsReEvaluation = false
 
+  // Test-only: makes the first partial update pulled for a route whose entry
+  // paths include this value take the re-evaluation fallback below instead of
+  // being applied, so tests can exercise the fallback deterministically.
+  let forceReEvaluationForEntryPath: string | undefined =
+    process.env.NEXT_TEST_SERVER_HMR_FORCE_REEVALUATION || undefined
+
   async function recover(entryPaths: string[]) {
     try {
       await reEvaluateAllModulesExpensive()
@@ -258,6 +269,15 @@ function setupServerHmr(
           case 'none':
             return
           case 'partial': {
+            if (
+              forceReEvaluationForEntryPath !== undefined &&
+              entryPaths.includes(forceReEvaluationForEntryPath)
+            ) {
+              forceReEvaluationForEntryPath = undefined
+              console.log('[Server HMR] Test hook: forcing full re-evaluation')
+              break
+            }
+
             const handlers = globalThis.__turbopack_server_hmr_handlers__
             if (!handlers || handlers.size === 0) return
 
@@ -678,6 +698,36 @@ export async function createHotReloaderTurbopack(
       }
     }
   }, 500)
+
+  const goSdk = goSdkOptions(projectPath, distDir, nextConfig)
+  // The last written state of each Go endpoint: its stable descriptor path, or
+  // none when compilation failed, and its issues. Executable hashes are not
+  // needed: an import that starts using next/go produces a compiler issue
+  // until the SDK requirement is synchronized.
+  const goEndpointStates = new Map<EntryKey, string>()
+  // Turbopack recompiles a Go endpoint when any of its tracked inputs change,
+  // including imported packages outside the route directories that the dev
+  // server's file watcher sees. A source there can start importing next/go,
+  // which then fails to compile until go.mod requires it. Keep the go.mod
+  // mapping current whenever an endpoint's result changes. Endpoints are also
+  // written for requests that recompile nothing, so unchanged results are
+  // skipped. Syncing writes nothing when nothing needs changing, so it cannot
+  // loop; when it adds the requirement, Turbopack sees go.mod change.
+  function syncGoSdkIfChanged(
+    key: EntryKey,
+    result: TurbopackResult<WrittenEndpoint>
+  ) {
+    if (!nextConfig.experimental.goRoutes || result.value.type !== 'native') {
+      return
+    }
+    const state = [
+      result.value.entryPath ?? '',
+      ...result.issues.map(getIssueKey),
+    ].join('\0')
+    if (goEndpointStates.get(key) === state) return
+    goEndpointStates.set(key, state)
+    void ensureGoSdkQueued(goSdk)
+  }
 
   // Server HMR supports App Router entries on the Node.js runtime.
   function participatesInServerHmr(
@@ -1274,9 +1324,64 @@ export async function createHotReloaderTurbopack(
           hooks: {
             handleWrittenEndpoint: (id, result, forceDeleteCache) => {
               currentWrittenEntrypoints.set(id, result.value)
+              syncGoSdkIfChanged(id, result)
               return clearRequireCache(id, result.value, {
                 force: forceDeleteCache,
               })
+            },
+            loadNativeMiddleware: async (entryPath) => {
+              // Turbopack records proxy.go's static Config in the descriptor it
+              // just wrote. Source-level static info has no Go matchers.
+              const proxyPath = join(
+                projectPath,
+                opts.isSrcDir ? 'src' : '',
+                'proxy.go'
+              )
+              let matchers: ProxyMatcher[]
+              try {
+                // A failed compile may leave a previous descriptor on disk. Do
+                // not reload it or keep its matchers while the proxy is invalid.
+                if (!entryPath) {
+                  throw new Error(`Failed to compile ${proxyPath}`)
+                }
+                matchers = (
+                  await readGoProxyConfig(
+                    join(distDir, 'server', 'middleware.native.json'),
+                    proxyPath,
+                    nextConfig
+                  )
+                ).matchers
+                serverFields.goProxyConfigError = undefined
+              } catch (error) {
+                // Fail requests through ensureMiddleware's ModuleBuildError until
+                // a successful compile clears the error. Match every path: matching
+                // nothing would serve routes the proxy protects, and keeping the
+                // previous matchers would run it with a configuration that no
+                // longer applies.
+                const message =
+                  error instanceof Error ? error.message : String(error)
+                // Rust compilation and static-value errors are already recorded by
+                // processMiddleware. Only Next.js descriptor/schema validation can
+                // fail here after a successful native compilation.
+                if (entryPath) Log.error(message)
+                serverFields.goProxyConfigError = message
+                matchers = [{ regexp: '^/.*$', originalSource: '/:path*' }]
+              }
+              serverFields.middleware = {
+                page: '/',
+                matchers,
+                runtime: 'go',
+                nativeEntry: 'middleware.native.json',
+              }
+              opts.fsChecker.middlewareMatcher = getGoProxyMatcher(matchers)
+              // The filesystem watcher can run before native compilation
+              // finishes. Publish the compiled matchers to the render server
+              // as well, so its middleware check uses this same configuration.
+              await propagateServerField(
+                opts,
+                'middleware',
+                serverFields.middleware
+              )
             },
             propagateServerField: propagateServerField.bind(null, opts),
             sendHmr,
@@ -2178,6 +2283,7 @@ export async function createHotReloaderTurbopack(
                   subscribeToChanges: subscribeToClientChanges,
                   handleWrittenEndpoint: (id, result, forceDeleteCache) => {
                     currentWrittenEntrypoints.set(id, result.value)
+                    syncGoSdkIfChanged(id, result)
                     assetMapper.setPathsForKey(id, result.value.clientPaths)
                     serverAssetMapper.setPathsForKey(
                       id,
@@ -2263,6 +2369,7 @@ export async function createHotReloaderTurbopack(
                 handleServerComponentChanges,
                 handleWrittenEndpoint: (id, result, forceDeleteCache) => {
                   currentWrittenEntrypoints.set(id, result.value)
+                  syncGoSdkIfChanged(id, result)
                   assetMapper.setPathsForKey(id, result.value.clientPaths)
                   serverAssetMapper.setPathsForKey(
                     id,
@@ -2504,13 +2611,17 @@ export async function createHotReloaderTurbopack(
   if (serverFastRefresh) {
     serverHmr = setupServerHmr(project, {
       reEvaluateAllModulesExpensive: async () => {
-        // Evict every server-HMR-managed chunk from `require.cache`.
-        // Trailing `sep` so e.g. `server/chunks-other/...` doesn't match.
-        const serverChunksDir = join(distDir, SERVER_HMR_CHUNKS_DIR) + sep
-        const chunkPaths = Object.keys(require.cache).filter((p) =>
-          p.startsWith(serverChunksDir)
+        // Evict every cached server output file from `require.cache`: the
+        // server-HMR-managed chunks, and also the route entries (e.g.
+        // `server/app/<page>.js`) that reference them. An entry left cached
+        // would keep serving the module graph from before the re-evaluation,
+        // which later server HMR updates no longer reach.
+        // Trailing `sep` so e.g. `server-other/...` doesn't match.
+        const serverDir = join(distDir, 'server') + sep
+        const serverPaths = Object.keys(require.cache).filter((p) =>
+          p.startsWith(serverDir)
         )
-        deleteCache(chunkPaths)
+        deleteCache(serverPaths)
 
         // Clear Turbopack's runtime caches
         if (typeof __next__clear_chunk_cache__ === 'function') {

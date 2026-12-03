@@ -47,6 +47,7 @@ use next_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tracing::{Instrument, field::Empty};
+use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Completion, Completions, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue,
@@ -110,9 +111,9 @@ use turbopack_ecmascript::async_chunk::proxy::{
 };
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 use turbopack_node::child_process_backend;
-use turbopack_node::execution_context::ExecutionContext;
 #[cfg(feature = "worker_pool")]
 use turbopack_node::worker_threads_backend;
+use turbopack_node::{NodePoolOptions, execution_context::ExecutionContext};
 use turbopack_nodejs::{NodeJsChunkingContext, fs::NodeModulesPathMatcher};
 
 pub use crate::additional_roots::{AdditionalRootConfig, AdditionalRootName, BuiltinRootKind};
@@ -135,6 +136,10 @@ use crate::{
     },
     versioned_content_map::VersionedContentMap,
 };
+
+/// How long a Node.js process (e.g. one running webpack loaders) may stay idle before it is
+/// stopped. Matches the default keep-alive of tokio's blocking threads.
+const NODE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[turbo_tasks::task_input]
 #[derive(
@@ -1562,11 +1567,21 @@ impl Project {
             .next_config()
             .turbopack_plugin_runtime_strategy()
             .await?;
+        let pool_options = NodePoolOptions {
+            idle_timeout: NODE_POOL_IDLE_TIMEOUT,
+            // In watch mode (dev), keep one process per pool so that the next change doesn't
+            // have to wait for one to boot. In builds, stop all of them once they are idle.
+            min_idle: if *self.is_watch_enabled().await? {
+                1
+            } else {
+                0
+            },
+        };
         let node_backend = match strategy {
             #[cfg(feature = "worker_pool")]
-            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(),
+            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(pool_options),
             #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
-            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(),
+            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(pool_options),
         };
 
         let node_execution_chunking_context = Vc::upcast(
@@ -1851,9 +1866,7 @@ impl Project {
         self: ResolvedVc<Self>,
     ) -> Result<Vc<BaseAndFullModuleGraph>> {
         let module_graphs_op = whole_app_module_graph_operation(self);
-        let module_graphs_vc = module_graphs_op.connect();
-        scale_down_node_pool(self).await?;
-        Ok(module_graphs_vc)
+        Ok(module_graphs_op.connect())
     }
 
     /// Computes the whole app module graph, dropping issues in development mode so that
@@ -1870,7 +1883,6 @@ impl Project {
             module_graphs_op.drop_issues();
             *vc
         };
-        scale_down_node_pool(self).await?;
         Ok(module_graphs_vc)
     }
 
@@ -1940,7 +1952,6 @@ impl Project {
             source_map_generation_options: self.client_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), true),
@@ -2042,7 +2053,6 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), false),
@@ -2094,7 +2104,6 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), false),
@@ -2989,25 +2998,18 @@ impl Project {
         }
     }
 
-    /// Server entry chunk lists that server HMR pulls select from.
+    /// The server entry chunk lists of `entry_paths` (relative to the server HMR root) that a
+    /// server HMR pull diffs.
     #[turbo_tasks::function]
-    pub async fn server_hmr_chunks(self: Vc<Self>) -> Result<Vc<ServerHmrChunkLists>> {
+    pub async fn server_hmr_chunks_for_entries(
+        self: Vc<Self>,
+        entry_paths: FrozenSet<RcStr>,
+    ) -> Result<Vc<ServerHmrChunkLists>> {
         let Some(map) = self.await?.versioned_content_map else {
             bail!("must be in dev mode to hmr")
         };
         let root = self.server_hmr_root_path().owned().await?;
-        Ok(map.server_hmr_chunks_in_path(root))
-    }
-
-    #[turbo_tasks::function]
-    pub async fn server_hmr_chunks_for_entries(
-        self: Vc<Self>,
-        entry_paths: Vec<RcStr>,
-    ) -> Result<Vc<ServerHmrChunkLists>> {
-        let mut chunk_lists =
-            ServerHmrChunkLists::new(self.server_hmr_chunks().await?.as_slice().to_vec());
-        chunk_lists.retain_entry_paths(&entry_paths.into_iter().collect());
-        Ok(chunk_lists.cell())
+        Ok(map.server_hmr_chunks_in_path(root, entry_paths))
     }
 
     /// Gets a list of all client HMR chunk names that can be subscribed to.
@@ -3201,18 +3203,6 @@ impl Project {
                 .collect(),
         ))
     }
-}
-
-/// Scales down or shuts down the Node.js process pool after module graph computation.
-async fn scale_down_node_pool(project: ResolvedVc<Project>) -> Result<()> {
-    let execution_context = project.execution_context().await?;
-    let node_backend = execution_context.node_backend.into_trait_ref().await?;
-    if *project.is_watch_enabled().await? {
-        node_backend.scale_down()?;
-    } else {
-        node_backend.scale_zero()?;
-    }
-    Ok(())
 }
 
 /// Computes the client style groups of the whole-app module graph, so that they are ready by the
