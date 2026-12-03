@@ -1074,7 +1074,6 @@ const staticWorkerExposedMethods = [
   'getDefinedNamedExports',
   'exportPages',
   'exportPagesAdaptive',
-  'getStaticWorkerMemoryUsage',
 ] as const
 export type StaticWorker = typeof import('./worker') & Worker
 export function createStaticWorker(
@@ -1109,8 +1108,7 @@ export function createStaticWorker(
           // Pin each adaptive scheduler slot to one worker, so a slot's
           // follow-up steps reach the worker holding its in-flight pages.
           getWorkerSlot: (method: string, args: readonly unknown[]) =>
-            method === 'exportPagesAdaptive' ||
-            method === 'getStaticWorkerMemoryUsage'
+            method === 'exportPagesAdaptive'
               ? (args[0] as { slot: number }).slot
               : undefined,
         }

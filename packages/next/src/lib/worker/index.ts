@@ -436,6 +436,18 @@ export class Worker {
     }
   }
 
+  callOnAvailableWorkers<T>(
+    method: string,
+    ...args: unknown[]
+  ): Promise<Map<number, T>> {
+    if (!this._pool) {
+      throw new Error('Worker is shut down, no more calls can be done to it')
+    }
+    return this._pool.dispatchToAvailableWorkers(method, args) as Promise<
+      Map<number, T>
+    >
+  }
+
   setOnActivity(onActivity: (() => void) | undefined): void {
     this._onActivity = onActivity
   }

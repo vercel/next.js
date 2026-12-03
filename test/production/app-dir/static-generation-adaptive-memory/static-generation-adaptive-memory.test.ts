@@ -1,7 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 
 type ProbeObservation = {
-  kind: 'probe' | 'pin'
+  kind: 'probe'
+  pool: number
   round: number
   slot: number
   workerId: string
@@ -10,7 +11,8 @@ type ProbeObservation = {
 }
 
 type Observation =
-  | { kind: 'pool'; size: number }
+  | { kind: 'pool'; pool: number; size: number }
+  | { kind: 'spawn'; pool: number; pid: number }
   | ProbeObservation
   | {
       kind: 'phase'
@@ -22,6 +24,7 @@ type Observation =
     }
   | {
       kind: 'step'
+      pool: number
       phase: string
       slot: number
       workerId: string
@@ -49,13 +52,12 @@ describe('static-generation-adaptive-memory', () => {
       .split('\n')
       .map((line) => JSON.parse(line))
     expect(observations.filter((entry) => entry.kind === 'pool')).toEqual([
-      { kind: 'pool', size: 3 },
+      { kind: 'pool', pool: 1, size: 3 },
     ])
 
     const phases = observations.filter((entry) => entry.kind === 'phase')
     const measurements = observations.filter(
-      (entry): entry is ProbeObservation =>
-        entry.kind === 'probe' || entry.kind === 'pin'
+      (entry): entry is ProbeObservation => entry.kind === 'probe'
     )
     const allSteps = observations.filter((entry) => entry.kind === 'step')
     expect(phases.map(({ phase, slots }) => [phase, slots])).toEqual([
@@ -63,26 +65,13 @@ describe('static-generation-adaptive-memory', () => {
       ['final', 1],
     ])
 
-    let initialWorkers: string[] | undefined
     for (const [index, phase] of phases.entries()) {
       const probes = measurements
         .filter((entry) => entry.kind === 'probe' && entry.round === index + 1)
         .sort((a, b) => a.slot - b.slot)
-      expect(probes.map((entry) => entry.slot)).toEqual([0, 1, 2])
-      const workers = probes.map((entry) => entry.workerId)
-      expect(new Set(workers).size).toBe(3)
-      if (initialWorkers) expect(workers).toEqual(initialWorkers)
-      else initialWorkers = workers
+      expect(probes.length).toBeGreaterThan(0)
 
-      const repeated = measurements.filter(
-        (entry) => entry.kind === 'pin' && entry.round === index + 1
-      )
-      expect(repeated.map((entry) => entry.workerId)).toEqual([
-        workers[0],
-        workers[0],
-      ])
-
-      const idle = probes.slice(phase.slots)
+      const idle = probes.filter((probe) => probe.slot >= phase.slots)
       expect(phase.idleAllocated).toBe(
         idle.reduce((sum, entry) => sum + entry.allocated, 0)
       )
@@ -93,11 +82,20 @@ describe('static-generation-adaptive-memory', () => {
       const steps = allSteps.filter((entry) => entry.phase === phase.phase)
       expect(new Set(steps.map((entry) => entry.slot)).size).toBe(phase.slots)
       for (const step of steps) {
-        expect(step.workerId).toBe(workers[step.slot])
+        const probe = probes.find(({ slot }) => slot === step.slot)
+        if (probe) expect(step.workerId).toBe(probe.workerId)
       }
       if (phase.phase === 'final') {
-        // Two idle workers now retain 90% of the machine budget. Rendering
-        // must use the zero-budget progress path rather than forget them.
+        // The final phase reuses the physical workers that had rendering
+        // work before this phase. At least one is outside its single slot.
+        const physicalWorkers = observations
+          .filter((entry) => entry.kind === 'spawn')
+          .map(({ pid }) => `pid-${pid}`)
+        expect(probes.map(({ workerId }) => workerId).sort()).toEqual(
+          physicalWorkers.sort()
+        )
+        expect(idle.length).toBeGreaterThan(0)
+        // Idle memory alone exhausts the budget. Rendering must still progress.
         expect(phase.idleAllocated).toBeGreaterThan(
           phase.machineMemoryLimit * 0.85
         )
@@ -115,5 +113,70 @@ describe('static-generation-adaptive-memory', () => {
     for (let id = 0; id < 12; id++) {
       expect(manifest.routes[`/items/${id}`]).toBeDefined()
     }
+
+    const spans = (await next.readFile('.next/trace'))
+      .trim()
+      .split('\n')
+      .flatMap((line) => JSON.parse(line))
+      .filter((event) => event.name === 'export-page-worker')
+    expect(new Set(spans.map(({ id }) => id)).size).toBe(spans.length)
+    expect(spans).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tags: {
+            page: '/page',
+            path: '/',
+            workerId: expect.stringMatching(/^pid-\d+$/),
+            phase: 'initial',
+          },
+        }),
+        expect.objectContaining({
+          tags: {
+            page: '/items/[id]/page',
+            path: '/items/[id]',
+            workerId: expect.stringMatching(/^pid-\d+$/),
+            phase: 'final',
+          },
+        }),
+      ])
+    )
+  })
+})
+
+describe('static-generation-adaptive static export', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    env: { NODE_OPTIONS: '--require ./observe-workers.cjs' },
+  })
+
+  it('only forks the worker that copies pages in the fresh export pool', async () => {
+    await next.patchFile(
+      'next.config.ts',
+      `export default {
+        cacheComponents: false,
+        output: 'export',
+        experimental: { cpus: 8, staticGenerationAdaptive: true },
+      }`
+    )
+    await next.patchFile(
+      'pages/legacy.js',
+      'export default function Page() { return <p>legacy page</p> }'
+    )
+    expect((await next.build()).exitCode).toBe(0)
+    const observations: Observation[] = (
+      await next.readFile('worker-memory-observations.jsonl')
+    )
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(
+      observations.filter((entry) => entry.kind === 'pool').at(-1)
+    ).toEqual({ kind: 'pool', pool: 2, size: 8 })
+    const copyWorkers = observations.filter(
+      (entry) => entry.kind === 'spawn' && entry.pool === 2
+    )
+    expect(copyWorkers).toHaveLength(1)
+    expect(await next.readFile('out/legacy.html')).toContain('legacy page')
   })
 })

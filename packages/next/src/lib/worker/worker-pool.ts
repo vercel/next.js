@@ -378,6 +378,33 @@ export class WorkerPool {
     })
   }
 
+  /** Call workers with available capacity without queuing work or spawning. */
+  async dispatchToAvailableWorkers(
+    method: string,
+    args: unknown[]
+  ): Promise<Map<number, unknown>> {
+    const results = new Map<number, unknown>()
+    await Promise.all(
+      [...this._availableWorkers].map(async (worker) => {
+        try {
+          const result = await new Promise<unknown>((resolve, reject) => {
+            this._sendCall(worker, method, args, resolve, reject)
+          })
+          if (this._allWorkers.has(worker)) {
+            results.set(worker.slot, result)
+          }
+        } catch (error) {
+          // A worker can exit during a probe. There is no sample to keep and
+          // no reason to replace it until a regular dispatch needs it.
+          if (this._allWorkers.has(worker) && !this._ending) {
+            throw error
+          }
+        }
+      })
+    )
+    return results
+  }
+
   /** Returns the merged stdout stream from all worker processes */
   getStdout(): PassThrough {
     return this._stdout

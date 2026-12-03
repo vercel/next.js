@@ -28,7 +28,6 @@ export interface ExportPagesInput {
   deploymentId: string
   clientAssetToken: string
   exportPaths: ExportPathEntry[]
-  parentSpanId: number
   dir: string
   distDir: string
   outDir: string
@@ -66,7 +65,6 @@ export interface ExportPageInput {
   subFolders?: boolean
   optimizeCss: any
   disableOptimizedLoading: any
-  parentSpanId: number
   httpAgentOptions: NextConfigComplete['httpAgentOptions']
   debugOutput?: boolean
   nextConfigOutput?: NextConfigComplete['output']
@@ -75,7 +73,6 @@ export interface ExportPageInput {
   enableExperimentalReact?: boolean
   sriEnabled: boolean
   renderResumeDataCache: RenderResumeDataCache | undefined
-  phase?: StaticGenerationPhase
 }
 
 export type ExportRouteResult =
@@ -100,11 +97,21 @@ export type ExportPageResult = ExportRouteResult & {
   turborepoAccessTraceResult?: SerializableTurborepoAccessTraceResult
 }
 
+export type ExportPageTrace = {
+  /** Wall-clock start time, in milliseconds since epoch. */
+  startTime: number
+  /** Elapsed render time, in nanoseconds. */
+  duration: number
+  workerId: string
+  failed: boolean
+}
+
 export type ExportPagesResult = {
   result: ExportPageResult | undefined
   path: string
   page: string
   pageKey: string
+  pageTraces?: ExportPageTrace[]
 }[]
 
 export type WorkerRenderOptsPartial = PagesRenderOptsPartial &

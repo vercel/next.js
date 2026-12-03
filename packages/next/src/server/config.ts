@@ -17,6 +17,7 @@ import {
   type PHASE_TYPE,
 } from '../shared/lib/constants'
 import {
+  DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY,
   defaultConfig,
   normalizeConfig,
   resolveCssChunkingMode,
@@ -368,7 +369,8 @@ function assignDefaultsAndValidate(
   dir: string,
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
-  phase: PHASE_TYPE
+  phase: PHASE_TYPE,
+  { isDefaultConfig = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1890,7 +1892,25 @@ function assignDefaultsAndValidate(
       result.staticPageGenerationTimeout * 0.9
   }
 
-  return result as NextConfigComplete
+  const completeConfig = result as NextConfigComplete
+  if (
+    isDefaultConfig ||
+    userConfig.experimental?.staticGenerationMaxConcurrency == null
+  ) {
+    completeConfig[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] = true
+  }
+  return completeConfig
+}
+
+export function getAdaptiveStaticGenerationMaxConcurrency(
+  config: NextConfigComplete
+): number | undefined {
+  const cap = config.experimental.staticGenerationMaxConcurrency
+  // An adapter may have updated the cap after defaults were applied.
+  return config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] &&
+    cap === defaultConfig.experimental.staticGenerationMaxConcurrency
+    ? undefined
+    : cap
 }
 
 /**
@@ -2510,7 +2530,8 @@ async function loadConfigImpl(
     dir,
     { ...clonedDefaultConfig, configFileName },
     silent,
-    phase
+    phase,
+    { isDefaultConfig: true }
   )
 
   setHttpClientAndAgentOptions(completeConfig)

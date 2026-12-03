@@ -33,6 +33,8 @@ export type RouteCost = {
 
 type Route<T extends RouteTask> = {
   name: string
+  /** Position in the original route order. */
+  order: number
   /** Not yet handed out, sorted by id. */
   pending: T[]
   owner: number | undefined
@@ -86,8 +88,11 @@ function insertSorted<T extends RouteTask>(list: T[], task: T) {
 
 export class RouteQueue<T extends RouteTask> {
   private readonly routes = new Map<string, Route<T>>()
-  /** Routes in order of their first page, for deterministic claiming. */
-  private readonly order: Route<T>[] = []
+  /** Unowned routes with pages left, in the order of their first page. */
+  private unclaimed: Set<Route<T>>
+  private unclaimedCursor: ReturnType<Set<Route<T>>['values']>
+  private firstUnclaimed: Route<T> | undefined
+  private unclaimedNeedsSort = false
   private readonly owned = new Map<number, Route<T>>()
   private pendingCount = 0
   private claims = 0
@@ -109,6 +114,8 @@ export class RouteQueue<T extends RouteTask> {
       this.routeFor(task.route).pending.push(task)
       this.pendingCount++
     }
+    this.unclaimed = new Set(this.routes.values())
+    this.unclaimedCursor = this.unclaimed.values()
   }
 
   private routeFor(name: string): Route<T> {
@@ -116,6 +123,7 @@ export class RouteQueue<T extends RouteTask> {
     if (!route) {
       route = {
         name,
+        order: this.routes.size,
         pending: [],
         owner: undefined,
         inFlight: 0,
@@ -124,7 +132,6 @@ export class RouteQueue<T extends RouteTask> {
         claimSeq: 0,
       }
       this.routes.set(name, route)
-      this.order.push(route)
     }
     return route
   }
@@ -167,7 +174,7 @@ export class RouteQueue<T extends RouteTask> {
 
   private getMedians() {
     if (!this.medians) {
-      const measured = this.order.filter((r) => r.cost.pages > 0)
+      const measured = [...this.routes.values()].filter((r) => r.cost.pages > 0)
       const heaps = measured
         .map((r) => r.cost.avgHeapBytes)
         .filter((h): h is number => h !== undefined)
@@ -191,9 +198,8 @@ export class RouteQueue<T extends RouteTask> {
     const own = this.owned.get(slot)
     const ownSeq =
       own && this.isHeavy(own.name) ? own.claimSeq : Number.POSITIVE_INFINITY
-    for (const route of this.order) {
+    for (const route of this.owned.values()) {
       if (
-        route.owner !== undefined &&
         route.owner !== slot &&
         route.claimSeq < ownSeq &&
         (route.pending.length > 0 || route.inFlight > 0) &&
@@ -206,10 +212,9 @@ export class RouteQueue<T extends RouteTask> {
   }
 
   private remainingWork(route: Route<T>): number {
-    const fallback = this.getMedians().ms ?? 1
     return (
       route.pending.length *
-      (route.cost.pages > 0 ? route.cost.avgMs : fallback)
+      (route.cost.pages > 0 ? route.cost.avgMs : (this.getMedians().ms ?? 1))
     )
   }
 
@@ -227,10 +232,11 @@ export class RouteQueue<T extends RouteTask> {
     // set it aside for light routes.
     const own = this.owned.get(slot)
     if (own && own.pending.length > 0) {
-      const lightWaiting = this.claimable(slot).some(
-        (r) => !this.isHeavy(r.name)
-      )
-      if (!(limit && this.isHeavy(own.name) && lightWaiting)) {
+      if (
+        !limit ||
+        !this.isHeavy(own.name) ||
+        ![...this.unclaimed].some((r) => !this.isHeavy(r.name))
+      ) {
         return this.fromFront(own, count, 'route')
       }
       this.release(slot)
@@ -239,19 +245,14 @@ export class RouteQueue<T extends RouteTask> {
     }
 
     // 2b. Claim a route nobody is rendering.
-    const candidates = this.claimable(slot)
-    if (candidates.length > 0) {
-      let pick = candidates[0]
+    let pick = this.firstClaimable()
+    if (pick) {
       if (limit) {
         // Keep this worker on light routes while a heavy one renders
         // elsewhere. Routes being probed are skipped unless nothing else is
         // left.
-        pick =
-          candidates.find(
-            (r) => !this.isHeavy(r.name) && r.probe === undefined
-          ) ??
-          candidates.find((r) => !this.isHeavy(r.name)) ??
-          candidates[0]
+        const light = [...this.unclaimed].filter((r) => !this.isHeavy(r.name))
+        pick = light.find((r) => r.probe === undefined) ?? light[0] ?? pick
         if (
           !this.isHeavy(pick.name) &&
           pick.cost.pages === 0 &&
@@ -266,6 +267,7 @@ export class RouteQueue<T extends RouteTask> {
         }
       }
       if (!(limit && this.isHeavy(pick.name) && this.lightOwned(slot))) {
+        this.unclaimed.delete(pick)
         pick.owner = slot
         pick.claimSeq = ++this.claims
         this.owned.set(slot, pick)
@@ -279,9 +281,9 @@ export class RouteQueue<T extends RouteTask> {
     // 3. Everything left is owned by someone else: help the route with the
     // most remaining work, from the end. With the heavy-route limit, help
     // light routes first.
-    const helpable = this.order.filter(
-      (r) => r.pending.length > 0 && r.owner !== slot
-    )
+    const helpable = [...this.owned.values()]
+      .filter((r) => r.pending.length > 0 && r.owner !== slot)
+      .sort((a, b) => a.order - b.order)
     const pool =
       limit && helpable.some((r) => !this.isHeavy(r.name))
         ? helpable.filter((r) => !this.isHeavy(r.name))
@@ -295,25 +297,51 @@ export class RouteQueue<T extends RouteTask> {
 
   /** Some light route owned by another worker still has pages waiting. */
   private lightOwned(slot: number): boolean {
-    return this.order.some(
-      (r) =>
-        r.pending.length > 0 &&
-        r.owner !== undefined &&
-        r.owner !== slot &&
-        !this.isHeavy(r.name)
-    )
+    for (const route of this.owned.values()) {
+      if (
+        route.pending.length > 0 &&
+        route.owner !== slot &&
+        !this.isHeavy(route.name)
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
-  /** Unowned routes with pages left, in page order. */
-  private claimable(slot: number): Route<T>[] {
-    return this.order.filter(
-      (r) => r.pending.length > 0 && (r.owner === undefined || r.owner === slot)
-    )
+  private firstClaimable(): Route<T> | undefined {
+    // Releasing work can make earlier routes claimable again. Restore their
+    // order once, before the next claim. Ordinary claims only delete entries.
+    if (this.unclaimedNeedsSort) {
+      this.unclaimed = new Set(
+        [...this.unclaimed].sort((a, b) => a.order - b.order)
+      )
+      this.unclaimedCursor = this.unclaimed.values()
+      this.firstUnclaimed = undefined
+      this.unclaimedNeedsSort = false
+    }
+    // Keep the iterator between claims so deleting a route never forces the
+    // next lookup to walk past all previously deleted entries in the Set.
+    while (!this.firstUnclaimed || !this.unclaimed.has(this.firstUnclaimed)) {
+      this.firstUnclaimed = this.unclaimedCursor.next().value
+      if (!this.firstUnclaimed) break
+    }
+    return this.firstUnclaimed
+  }
+
+  private markClaimable(route: Route<T>) {
+    if (route.pending.length > 0 && !this.unclaimed.has(route)) {
+      this.unclaimed.add(route)
+      this.unclaimedNeedsSort = true
+    }
   }
 
   private release(slot: number) {
     const own = this.owned.get(slot)
-    if (own && own.owner === slot) own.owner = undefined
+    if (own && own.owner === slot) {
+      own.owner = undefined
+      this.markClaimable(own)
+    }
     this.owned.delete(slot)
   }
 
@@ -334,6 +362,7 @@ export class RouteQueue<T extends RouteTask> {
   private handOut(route: Route<T>, n: number) {
     route.inFlight += n
     this.pendingCount -= n
+    if (route.pending.length === 0) this.unclaimed.delete(route)
   }
 
   /** Puts handed-out pages back (refused, or the worker restarted). */
@@ -343,6 +372,7 @@ export class RouteQueue<T extends RouteTask> {
       route.inFlight = Math.max(0, route.inFlight - 1)
       this.endProbe(route, task)
       insertSorted(route.pending, task)
+      if (route.owner === undefined) this.markClaimable(route)
       this.pendingCount++
     }
   }
