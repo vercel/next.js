@@ -592,7 +592,6 @@ export type DynamicPrerenderManifestRouteRuntime = Pick<
   | 'fallbackRouteParams'
   | 'fallbackRootParams'
   | 'remainingPrerenderableParams'
-  // Read by getStagedFallbackParams for routes with fallback params.
   | 'throwOnEmptyStaticShell'
   | 'dataRoute'
   | 'response'
