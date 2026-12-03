@@ -38,7 +38,7 @@ enum EventChannelType {
 /// - `subscribe` locks, registers its channel in `subscribers`, and snapshots the current `history`
 ///   to replay in one critical section, then replays after unlocking.
 ///
-/// Therefore, for any event and any subscriber, exactly one of these holds:
+/// Therefore, for any retained event and any open subscriber, exactly one of these holds:
 /// - the event was pushed **before** the subscriber registered — it is in the subscriber's history
 ///   snapshot (replayed) but not in `send`'s subscriber snapshot (not delivered live), or
 /// - the event was pushed **after** — it is in `send`'s subscriber snapshot (delivered live) but
@@ -47,6 +47,9 @@ enum EventChannelType {
 /// Both critical sections run synchronously in the caller of `send` / `subscribe` (only the
 /// channel sends are spawned), so they are ordered with respect to the caller's other operations,
 /// including [`CompilationEventQueue::flush_and_close`].
+///
+/// History is bounded to `MAX_QUEUE_SIZE` events, so a late subscriber only replays the most
+/// recent ones; events sent after `flush_and_close` are only recorded in history.
 struct QueueState {
     /// Bounded ring buffer of recently-sent events, oldest first.
     history: VecDeque<Arc<dyn CompilationEvent>>,
@@ -85,11 +88,11 @@ impl CompilationEventQueue {
     /// Broadcast an event to all matching subscribers and record it in history
     /// for future subscribers to replay.
     ///
-    /// Delivery is **exactly once** per matching subscriber (a subscriber never
-    /// sees an event both live and via replay — see [`QueueState`]), but the
-    /// order in which events reach a subscriber is **not** guaranteed: each
-    /// `send` delivers from its own spawned task, so events tend to arrive in
-    /// send order but may be reordered.
+    /// Delivery to an open subscriber never overlaps between live delivery and
+    /// history replay (see `QueueState`): each event sent while it is
+    /// subscribed, or still retained in history when it subscribed, reaches it
+    /// exactly once. The order in which events reach a subscriber is **not**
+    /// guaranteed: each `send` delivers from its own spawned task.
     pub fn send(
         &self,
         message: Arc<dyn CompilationEvent>,
@@ -200,8 +203,13 @@ impl CompilationEventQueue {
             let register = !state.closed;
 
             if let Some(event_types) = &event_types {
+                // Register once per distinct type, so a repeated filter name
+                // doesn't deliver live events twice.
+                let mut distinct_types = event_types.iter().collect::<Vec<_>>();
+                distinct_types.sort_unstable();
+                distinct_types.dedup();
                 if register {
-                    for event_type in event_types.iter() {
+                    for event_type in distinct_types {
                         state
                             .subscribers
                             .entry(EventChannelType::Type(event_type.clone()))
@@ -462,23 +470,31 @@ mod tests {
         }
     }
 
-    /// Waits for all sent events to be delivered, closes the queue and collects
-    /// everything the receiver got, as sorted ids (delivery order is not
-    /// guaranteed).
+    /// Upper bound for any single queue operation in these tests, so a
+    /// regression fails with a message instead of hanging CI.
+    const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Flushes and closes the queue while concurrently reading the receiver
+    /// (deliveries may wait on the bounded channel), and returns everything the
+    /// receiver got as sorted ids (delivery order is not guaranteed).
     async fn drain(
         queue: &CompilationEventQueue,
         mut rx: mpsc::Receiver<Arc<dyn CompilationEvent>>,
     ) -> Vec<u64> {
-        queue.flush_and_close().await;
-        let mut out = Vec::new();
-        while let Some(event) = timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("subscription stayed open after flush_and_close")
-        {
-            out.push(event.message().parse().unwrap());
-        }
-        out.sort_unstable();
-        out
+        timeout(TEST_TIMEOUT, async {
+            let reader = async {
+                let mut out = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    out.push(event.message().parse::<u64>().unwrap());
+                }
+                out
+            };
+            let ((), mut out) = tokio::join!(queue.flush_and_close(), reader);
+            out.sort_unstable();
+            out
+        })
+        .await
+        .expect("queue did not flush and close in time")
     }
 
     #[tokio::test]
@@ -553,7 +569,10 @@ mod tests {
             };
 
             let rx = queue.subscribe(Some(vec!["TraceEvent".to_string()]));
-            sender.await.unwrap();
+            timeout(TEST_TIMEOUT, sender)
+                .await
+                .expect("sender did not finish in time")
+                .unwrap();
 
             let received = drain(&queue, rx).await;
             let unique: HashSet<u64> = received.iter().copied().collect();
@@ -586,6 +605,87 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn duplicate_filter_names_deliver_once() {
+        let queue = CompilationEventQueue::default();
+        queue.send(TestEvent::arc("TraceEvent", 1)).unwrap();
+
+        let rx = queue.subscribe(Some(vec![
+            "TraceEvent".to_string(),
+            "TraceEvent".to_string(),
+        ]));
+        queue.send(TestEvent::arc("TraceEvent", 2)).unwrap();
+
+        assert_eq!(drain(&queue, rx).await, vec![1, 2]);
+    }
+
+    /// A late subscriber replays the full retained history (the oldest events
+    /// have been evicted) while live events arrive concurrently; it must get
+    /// every retained and later event exactly once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_history_replay_with_concurrent_live_events() {
+        const EVICTED: u64 = 44;
+        const SENT_BEFORE: u64 = MAX_QUEUE_SIZE as u64 + EVICTED;
+        const SENT_AFTER: u64 = 32;
+
+        let queue = Arc::new(CompilationEventQueue::default());
+        for id in 0..SENT_BEFORE {
+            queue.send(TestEvent::arc("TraceEvent", id)).unwrap();
+        }
+
+        let rx = queue.subscribe(None);
+        let sender = {
+            let queue = queue.clone();
+            tokio::spawn(async move {
+                for id in SENT_BEFORE..SENT_BEFORE + SENT_AFTER {
+                    queue.send(TestEvent::arc("TraceEvent", id)).unwrap();
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        timeout(TEST_TIMEOUT, sender)
+            .await
+            .expect("sender did not finish in time")
+            .unwrap();
+
+        assert_eq!(
+            drain(&queue, rx).await,
+            (EVICTED..SENT_BEFORE + SENT_AFTER).collect::<Vec<_>>()
+        );
+    }
+
+    /// A delivery blocked on a full channel must finish (and stop counting as
+    /// pending) once that receiver is dropped, so `flush_and_close` returns.
+    #[tokio::test]
+    async fn dropped_receiver_unblocks_pending_delivery() {
+        let queue = CompilationEventQueue::default();
+        let rx = queue.subscribe(None);
+        // Fill the channel, then send one more event whose delivery blocks.
+        for id in 0..=MAX_QUEUE_SIZE as u64 {
+            queue.send(TestEvent::arc("TraceEvent", id)).unwrap();
+        }
+        tokio::task::yield_now().await;
+        drop(rx);
+
+        timeout(TEST_TIMEOUT, queue.flush_and_close())
+            .await
+            .expect("flush_and_close waited on a dropped receiver");
+    }
+
+    #[tokio::test]
+    async fn send_after_close_is_replayed_only() {
+        let queue = CompilationEventQueue::default();
+        let rx = queue.subscribe(None);
+        queue.send(TestEvent::arc("TraceEvent", 1)).unwrap();
+        assert_eq!(drain(&queue, rx).await, vec![1]);
+
+        // After close, sends are only recorded, and a new subscription replays
+        // the history and then ends.
+        queue.send(TestEvent::arc("TraceEvent", 2)).unwrap();
+        let rx = queue.subscribe(None);
+        assert_eq!(drain(&queue, rx).await, vec![1, 2]);
     }
 
     #[tokio::test]
