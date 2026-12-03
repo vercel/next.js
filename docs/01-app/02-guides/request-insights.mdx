@@ -1,24 +1,26 @@
 ---
 title: Diagnosing slow development requests with Request Insights
 nav_title: Request Insights
-description: Find what delays server responses during development with Request Insights.
+description: Inspect request timelines and server fetches to find what delays App Router responses in development with Request Insights.
 version: experimental
 related:
   links:
     - app/api-reference/cli/next
+    - app/guides/devtools
+    - app/guides/debugging
 ---
 
-Request Insights shows where time is spent as your Next.js app handles requests in development. It records a timeline for each completed App Router request, including compilation, module loading, data fetching, and rendering.
+Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
 
-This guide walks through a typical performance audit workflow that you can apply in your own app.
+You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Enable Request Insights in `next.config.js` and restart `next dev` to start recording requests.
 
 ## Example
 
-Suppose a request to `/reports` takes several seconds. We'll find it in the development overlay and inspect its timeline.
+As an example, we'll use the Request Insights panel in Next.js DevTools to diagnose a `/reports` page that takes over three seconds to load.
 
-### Step 1: Reproduce the slow request
+### Step 1: Enable Request Insights and select the slow request
 
-Enable Request Insights in `next.config.ts`, then start the development server:
+Enable Request Insights in `next.config.ts` or `next.config.js`:
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -43,21 +45,13 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
-This option enables both the **Request Insights** panel in the development overlay and the `next experimental-request-insights` CLI. If the development server is already running, restart it before continuing.
+Restart `next dev` if it is already running. Suppose `http://localhost:3000/reports` then takes `3.65s` to respond. From the browser alone, you can't tell whether that delay is on-demand route compilation or slow server work in the route itself.
 
-Open `http://localhost:3000/reports` and reproduce the slowdown. The development server keeps up to 500 completed requests in memory, including the latest RSC and HTML page requests, until it restarts.
+Click the Next.js DevTools button in the corner of the browser and select **Request Insights**. The **Requests** list shows completed requests from newest to oldest with their route, type (`Page load`, `RSC`, `API`), duration, and status. Because loading a page can trigger multiple requests, use these columns to find and select the `3.65s` `/reports` `Page load` row.
 
-### Step 2: Find the request in the overlay
+### Step 2: Inspect the request timeline
 
-Open the Next.js development tools in the browser and select **Request Insights**. The panel lists completed requests with their route, duration, type, and status.
-
-Select the `/reports` request that took several seconds. Use the route, duration, type, and status to distinguish it from other requests made while loading the page.
-
-### Step 3: Inspect the request timeline
-
-Selecting a request opens its overview, trace, and recorded fetches. The trace places each operation on the request timeline and shows its duration. Spans can overlap or contain other spans, so use their position and nesting to tell nested work apart from separate delays. Each fetch also shows its URL, cache status, and duration.
-
-In this example, `ResolveMetadata.generateMetadata` contains a 3.53-second `/metadata` fetch and spans 3.54 seconds of the 3.65-second request. Compilation and rendering complete in milliseconds, so they do not explain the slowdown. The next step is to inspect `generateMetadata` and the data it awaits.
+Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline, and **Fetches** table:
 
 <Image
   alt="Request Insights highlighting a 3.53-second metadata fetch"
@@ -67,33 +61,87 @@ In this example, `ResolveMetadata.generateMetadata` contains a 3.53-second `/met
   height="880"
 />
 
-### Step 4: Inspect requests from the command line
+The trace places each server operation on the request timeline, nested under the parent span that started it. In this example, we see:
 
-Request Insights also provides a CLI for terminal workflows and automation. List requests for a route:
+- Compilation and module loading complete in milliseconds at the start of the request, so cold compilation did not cause the delay.
+- Fetching `GET /reports` for the page starts alongside metadata generation and finishes in `120ms`.
+- `ResolveMetadata.generateMetadata` spans `3.54s` of the `3.65s` request, and almost the entire bar is filled by a `3.53s` `GET /metadata` fetch (`cache: skip` in the **Fetches** table).
 
-```bash
+This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
+
+When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to reveal internal framework handoffs such as `route to render` between routing and rendering.
+
+## CLI for scripts and coding agents
+
+For terminal workflows, scripts, and coding agents such as [`next-performance`](/docs/app/guides/ai-agents#next-performance), `next experimental-request-insights` queries the same in-memory history from the running `next dev` server.
+
+List retained requests for a route:
+
+```bash filename="Terminal"
 next experimental-request-insights list --route /reports
 ```
 
-To inspect concurrency in chronological order, include relative start and end times:
+```txt filename="Terminal"
+Showing 1 of 1 matching requests (newest first).
+/reports 3.65 s ok
+  kind request id UCnuZCvP page UCnuZCvP
+  fetch 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+  fetch 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
+```
 
-```bash
+Each entry reports its request `kind`:
+
+- `request` is browser or server request work, such as a page load, client RSC navigation, or API request.
+- `instant-insights` is a background validation render started in development for a `parent` request to check [Instant Navigation](/docs/app/guides/instant-navigation). Validation renders execute in the same development server and can overlap with, and add contention to, page or API requests.
+
+To inspect concurrency in chronological order, sort by start time to include relative start and end times:
+
+```bash filename="Terminal"
 next experimental-request-insights list --sort start
+```
+
+```txt filename="Terminal"
+Showing 1 of 1 retained requests (most recent, by start time).
+/reports 3.65 s ok
+  kind request id UCnuZCvP page UCnuZCvP
+  timeline +0 ms to +3.65 s
+  fetch 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+  fetch 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
 ```
 
 Then inspect the matching request using its full ID or an unambiguous prefix:
 
-```bash
-next experimental-request-insights get 4f83d912
+```bash filename="Terminal"
+next experimental-request-insights get UCnuZCvP
 ```
 
-Add `--json` to `get` for the complete request with span attributes, or to `list` for machine-readable summaries. If automatic server discovery fails, pass the active origin with `--url http://localhost:3000`.
+```txt filename="Terminal"
+/reports 3.65 s ok
+  request UCnuZCvPiW3e3fY9LzIAb
+  page UCnuZCvPiW3e3fY9LzIAb
+  Spans (relative to request start):
+    ...
+    +102 ms 3.55 s render route (app) /reports
+      span 0000000000000018 parent 0000000000000015
+    +112 ms 3.54 s generateMetadata /reports/page
+      span 000000000000001d parent 0000000000000018
+    +112 ms 3.53 s fetch GET http://127.0.0.1:4318/metadata
+      span 000000000000001e parent 000000000000001d
+  Fetches (relative to request start):
+    +110 ms 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+    +112 ms 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
+```
+
+`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests or `instant-insights` validation renders under `Overlapping requests` with the amount of shared time.
+
+Add `--json` to `list` for machine-readable summaries, or to `get` for the complete request with span attributes. If automatic lockfile discovery cannot find a custom dev server, pass its origin with `--url http://localhost:3000`.
 
 ## Next steps
 
-You can now inspect a slow development request in the development overlay and use the CLI for terminal workflows or automation.
+You now know how to find a retained request in Request Insights, read its trace and fetches to locate what delayed the response, and query request timelines from the CLI.
 
 Next, learn how to:
 
 - Use the [`next experimental-request-insights` CLI options](/docs/app/api-reference/cli/next#next-experimental-request-insights-options).
+- Explore [Next.js DevTools](/docs/app/guides/devtools).
 - [Debug a Next.js application](/docs/app/guides/debugging).
