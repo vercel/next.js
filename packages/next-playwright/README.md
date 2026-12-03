@@ -137,4 +137,6 @@ console.log(result)
 
 Wait for the particular content under test (for example, the products that replace a loading placeholder). The result contains each shift's time, score, recent-input flag and the rectangles of elements that moved. A moved element can be pushed by a sibling; the report does not identify the component responsible. The maximum session score excludes recent input, but the entries retain it so you can inspect a control that jumped after a click.
 
+If the movement occurs when streamed content replaces a loading state, see [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for how to reserve space for the resolved content. Check the same interaction again after the change.
+
 Read the result before a full navigation replaces the document. On a client navigation the buffer also includes earlier entries in that document; use the timestamps to relate entries to your interaction. A browser that lacks layout-shift entries returns `supported: false`. This is a diagnostic for the observed document, not a field Core Web Vitals measurement.
