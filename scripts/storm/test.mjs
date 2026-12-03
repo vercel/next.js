@@ -19,6 +19,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..')
 
 const STORM_VALUE_FLAGS = new Set([
   '--sandboxes',
+  '--config',
   '--scope',
   '--project',
   '-p',
@@ -26,7 +27,15 @@ const STORM_VALUE_FLAGS = new Set([
   '--keep-sandbox',
   '--runner',
 ])
-const STORM_BOOL_FLAGS = new Set(['--plan-only', '--show-output', '--verbose'])
+const STORM_BOOL_FLAGS = new Set([
+  '--plan-only',
+  '--show-output',
+  '--show-failures',
+  '--show-failures=false',
+  '--require-snapshot',
+  '--require-snapshot=false',
+  '--verbose',
+])
 
 const TEST_VALUE_FLAGS = new Set([
   '--mode',
@@ -43,12 +52,15 @@ function printHelp() {
 Storm options (forwarded to \`storm exec\`):
   --sandboxes <N>       Run across N runner sandboxes in parallel (1-32)
   --plan-only           Print the run plan without starting sandboxes
-  --keep-sandbox <dur>  Keep single runner sandbox alive after exit (e.g. 30m)
-  --show-output         Stream step output (single-sandbox runs only)
+  --keep-sandbox <dur>  Keep runner sandbox alive after exit (e.g. 30m)
+  --show-output         Stream step output (and shared snapshot build output)
+  --show-failures       Print failed test details and sandbox log tails on failure
+  --require-snapshot    Fail on a snapshot miss instead of building a snapshot
   --verbose             Verbose Storm output
+  --config <path>       Path to storm config file
   --scope <team>        Override Vercel team scope
   --project <name>      Override Vercel project
-  --credential <src>    Credential source (mint | github-actions | vercel-oidc)
+  --credential <src>    Credential source (mint | vercel-token | vercel-oidc | github-actions)
   --runner <kind>       Override runner (launch-machine)
 
 Test options (forwarded to scripts/storm/run-tests.mjs):
