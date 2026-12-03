@@ -61,48 +61,127 @@ function readKey(contents: string | undefined, key: string): number {
   return match ? Number(match[1]) : 0
 }
 
-/** The cgroup v2 directory this process belongs to, if any. */
-function getCgroupV2Dir(): string | undefined {
-  const line = readFile('/proc/self/cgroup')
-    ?.split('\n')
-    .find((l) => l.startsWith('0::'))
-  return line ? path.join('/sys/fs/cgroup', line.slice(3)) : undefined
+const CGROUP_V2_ROOT = '/sys/fs/cgroup'
+const CGROUP_V1_MEMORY_ROOT = '/sys/fs/cgroup/memory'
+
+interface MemoryCgroup {
+  version: 1 | 2
+  /** The cgroup's directory, under the controller's mount point. */
+  dir: string
 }
 
 /**
- * Memory left under the cgroup limit, when that limit is below physical
- * memory. Usage counts reclaimable page cache, so subtract inactive file
+ * The memory cgroup this process belongs to, if any.
+ *
+ * `/proc/self/cgroup` has one `<id>:<controllers>:<path>` line per hierarchy.
+ * A cgroup v1 `memory` controller takes precedence: on hybrid hosts the
+ * unified (`0::`) hierarchy then has no memory controller. The path is
+ * relative to the hierarchy's root, which is where it's mounted unless the
+ * process is in a container without its own cgroup namespace; then the path
+ * doesn't exist under the mount point and we use the mount point itself (the
+ * container's cgroup).
+ */
+function getMemoryCgroup(): MemoryCgroup | undefined {
+  const lines = readFile('/proc/self/cgroup')?.split('\n') ?? []
+  const cgroupDir = (root: string, line: string) =>
+    path.resolve(root, '.' + line.split(':').slice(2).join(':'))
+
+  const v1 = lines.find((line) =>
+    line.split(':')[1]?.split(',').includes('memory')
+  )
+  if (v1) {
+    const candidates = [
+      cgroupDir(CGROUP_V1_MEMORY_ROOT, v1),
+      CGROUP_V1_MEMORY_ROOT,
+    ]
+    const dir = candidates.find(
+      (d) => readFile(path.join(d, 'memory.usage_in_bytes')) !== undefined
+    )
+    return dir ? { version: 1, dir } : undefined
+  }
+
+  const v2 = lines.find((line) => line.startsWith('0::'))
+  if (v2) {
+    const candidates = [cgroupDir(CGROUP_V2_ROOT, v2)]
+    if (candidates[0] !== CGROUP_V2_ROOT) candidates.push(CGROUP_V2_ROOT)
+    // The root cgroup has no `memory.current`, but its `memory.pressure` is
+    // still useful, so fall back to it either way.
+    const dir =
+      candidates.find(
+        (d) => readFile(path.join(d, 'memory.current')) !== undefined
+      ) ?? candidates[candidates.length - 1]
+    return { version: 2, dir }
+  }
+  return undefined
+}
+
+interface CgroupHeadroom {
+  limit: number
+  available: number
+}
+
+/**
+ * Memory left under each cgroup limit that is below physical memory: the
+ * process's own cgroup and its ancestors, since any of them can trigger an
+ * OOM kill. Usage counts reclaimable page cache, so subtract inactive file
  * pages, the same "working set" container tooling uses. (Node.js'
  * `availableMemory()` doesn't, so it overstates pressure on cache-heavy
  * workloads such as a build writing its output.)
+ *
+ * Ancestors are read up to the controller's mount point. With cgroup v1 an
+ * ancestor can be outside the container's view; `hierarchical_memory_limit`
+ * still bounds the own cgroup's usage then.
  */
 function readCgroupHeadroom(
-  cgroupV2Dir: string | undefined,
+  cgroup: MemoryCgroup | undefined,
   totalMemory: number
-): { limit: number; available: number } | undefined {
-  let limit: number | undefined
-  let usage: number | undefined
-  let inactiveFile = 0
-  if (cgroupV2Dir) {
-    limit = readNumber(path.join(cgroupV2Dir, 'memory.max')) // NaN for "max"
-    usage = readNumber(path.join(cgroupV2Dir, 'memory.current'))
-    inactiveFile = readKey(
-      readFile(path.join(cgroupV2Dir, 'memory.stat')),
-      'inactive_file'
-    )
-  } else {
-    const dir = '/sys/fs/cgroup/memory'
-    limit = readNumber(path.join(dir, 'memory.limit_in_bytes'))
-    usage = readNumber(path.join(dir, 'memory.usage_in_bytes'))
-    inactiveFile = readKey(
-      readFile(path.join(dir, 'memory.stat')),
-      'total_inactive_file'
-    )
+): CgroupHeadroom[] {
+  if (!cgroup) return []
+  const headroom: CgroupHeadroom[] = []
+  const consider = (
+    limit: number | undefined,
+    usage: number | undefined,
+    inactiveFile: number
+  ) => {
+    if (
+      limit === undefined ||
+      usage === undefined ||
+      limit <= 0 ||
+      limit >= totalMemory
+    ) {
+      return
+    }
+    const available = Math.max(0, limit - Math.max(0, usage - inactiveFile))
+    headroom.push({ limit, available })
   }
-  if (limit === undefined || usage === undefined || limit >= totalMemory) {
-    return undefined
+
+  const v1 = cgroup.version === 1
+  const root = v1 ? CGROUP_V1_MEMORY_ROOT : CGROUP_V2_ROOT
+  for (let dir = cgroup.dir; dir.startsWith(root); dir = path.dirname(dir)) {
+    const stat = readFile(path.join(dir, 'memory.stat'))
+    const usage = readNumber(
+      path.join(dir, v1 ? 'memory.usage_in_bytes' : 'memory.current')
+    )
+    const inactiveFile = readKey(
+      stat,
+      v1 ? 'total_inactive_file' : 'inactive_file'
+    )
+    consider(
+      // `max` (cgroup v2) parses as undefined.
+      readNumber(path.join(dir, v1 ? 'memory.limit_in_bytes' : 'memory.max')),
+      usage,
+      inactiveFile
+    )
+    if (v1 && dir === cgroup.dir) {
+      consider(
+        readKey(stat, 'hierarchical_memory_limit') || undefined,
+        usage,
+        inactiveFile
+      )
+    }
+    if (dir === root) break
   }
-  return { limit, available: Math.max(0, limit - (usage - inactiveFile)) }
+  return headroom
 }
 
 /** Parse `avg10` of the `some` and `full` lines of a PSI file. */
@@ -133,18 +212,22 @@ export function readMemorySample(): MemorySample {
   // MemAvailable already excludes reclaimable page cache.
   const memAvailable =
     readKey(readFile('/proc/meminfo'), 'MemAvailable') * 1024 || os.freemem()
-  const cgroupV2Dir = getCgroupV2Dir()
-  const cgroup = readCgroupHeadroom(cgroupV2Dir, total)
-  const availableFraction = cgroup
-    ? Math.min(memAvailable, cgroup.available) / cgroup.limit
-    : memAvailable / total
+  const memoryCgroup = getMemoryCgroup()
+  // Each level is compared with its own limit, and host memory caps what
+  // a cgroup can still use under its limit.
+  const availableFraction = Math.min(
+    memAvailable / total,
+    ...readCgroupHeadroom(memoryCgroup, total).map(
+      ({ limit, available }) => Math.min(memAvailable, available) / limit
+    )
+  )
 
   // System-wide PSI. Inside a container this may describe the whole host, so
-  // prefer the cgroup's own when there is one; on Vercel's build machines
-  // (one VM per build) the two are the same.
+  // prefer the cgroup's own (cgroup v2 only) when there is one; on Vercel's
+  // build machines (one VM per build) the two are the same.
   const stall =
-    (cgroupV2Dir &&
-      readPressureStall(path.join(cgroupV2Dir, 'memory.pressure'))) ||
+    (memoryCgroup?.version === 2 &&
+      readPressureStall(path.join(memoryCgroup.dir, 'memory.pressure'))) ||
     readPressureStall('/proc/pressure/memory')
 
   return {
@@ -251,9 +334,11 @@ export interface MemoryPressureMonitorOptions {
 }
 
 /**
- * Sample memory periodically and call `onChange` when the pressure level
- * changes, and every `criticalRepeatMs` while it is critical. Returns a
- * function that stops the monitor.
+ * Sample memory periodically and call `onChange` with the initial level, when
+ * the level changes, and every `criticalRepeatMs` while it is critical. The
+ * initial level is always reported, even `none`, so that a consumer left at a
+ * level by an earlier monitor (e.g. workers reused across export phases) is
+ * reset. Returns a function that stops the monitor.
  */
 export function startMemoryPressureMonitor(
   onChange: (notification: MemoryPressureNotification) => void,
@@ -267,7 +352,7 @@ export function startMemoryPressureMonitor(
   }
 
   const tracker = new MemoryPressureTracker()
-  let level: MemoryPressureLevel = 'none'
+  let level: MemoryPressureLevel | undefined
   let lastCriticalNotification = 0
 
   const sample = () => {

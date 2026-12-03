@@ -42,6 +42,21 @@ export function createMessageHandler(
   /** The loaded worker module (set during INITIALIZE) */
   let main: any = null
 
+  /**
+   * Whether `setup()` has settled. Until then, NOTIFY payloads are held back
+   * (only the latest one, since they describe current state) so `onNotify()`
+   * never runs against a module that isn't set up yet.
+   */
+  let initialized = false
+  let pendingNotification: { payload: unknown } | null = null
+
+  function markInitialized(): void {
+    initialized = true
+    const pending = pendingNotification
+    pendingNotification = null
+    if (pending) notify(pending.payload)
+  }
+
   function isPromise(value: unknown): value is Promise<unknown> {
     return (
       !!value &&
@@ -157,11 +172,13 @@ export function createMessageHandler(
     }
 
     if (!main.setup) {
+      markInitialized()
       transport.send([PARENT_MESSAGE_READY])
       return
     }
 
     if (typeof main.setup !== 'function') {
+      markInitialized()
       reportInitializeError(
         new TypeError(
           `Worker module exports a non-function "setup": ${typeof main.setup}`
@@ -174,8 +191,16 @@ export function createMessageHandler(
       main.setup,
       main,
       setupArgs,
-      () => transport.send([PARENT_MESSAGE_READY]),
-      reportInitializeError
+      () => {
+        markInitialized()
+        transport.send([PARENT_MESSAGE_READY])
+      },
+      (error) => {
+        // The worker keeps serving calls after a setup error, so it should
+        // get notifications too.
+        markInitialized()
+        reportInitializeError(error)
+      }
     )
   }
 
@@ -235,14 +260,24 @@ export function createMessageHandler(
   /**
    * Hand a NOTIFY payload to the module's `onNotify()` export. Notifications
    * are fire-and-forget: there's no reply, and a module without `onNotify`
-   * (or one that failed to load) ignores them.
+   * (or one that failed to load) ignores them. A payload that arrives while
+   * `setup()` is still pending is delivered once it settles; if several
+   * arrive, only the latest is. Errors, including a rejected promise, are
+   * logged rather than crashing the worker.
    */
   function notify(payload: unknown): void {
+    if (!initialized) {
+      pendingNotification = { payload }
+      return
+    }
     if (typeof main?.onNotify !== 'function') return
-    try {
-      main.onNotify(payload)
-    } catch (err) {
+    const logError = (err: unknown) =>
       console.error('Worker onNotify() threw:', err)
+    try {
+      const result = main.onNotify(payload)
+      if (isPromise(result)) result.then(undefined, logError)
+    } catch (err) {
+      logError(err)
     }
   }
 

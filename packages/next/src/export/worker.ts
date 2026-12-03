@@ -677,18 +677,35 @@ let gc: (() => void) | undefined
 let gcCount = 0
 let gcTimeMs = 0
 
-function collectGarbage(): void {
-  if (!gc) {
-    // `gc()` exists only with `--expose-gc`. Enabling the flag at runtime
-    // exposes it to new contexts, so we get it without making it a global
-    // that user code could see.
-    gc = (globalThis as { gc?: () => void }).gc
-    if (!gc) {
-      v8.setFlagsFromString('--expose-gc')
-      gc = runInNewContext('gc') as () => void
-      v8.setFlagsFromString('--no-expose-gc')
-    }
+/**
+ * `gc()` exists only with `--expose-gc`. Enabling the flag at runtime exposes
+ * it to contexts created afterwards, so we take it from a new context instead
+ * of making it a global that user code could see.
+ *
+ * V8 flags are process-wide, so with `experimental.workerThreads` another
+ * thread can turn the flag off again between our two calls. The new context
+ * then has no `gc`; return `undefined` and try again next time rather than
+ * throwing.
+ */
+function getGc(): (() => void) | undefined {
+  const globalGc = (globalThis as { gc?: unknown }).gc
+  if (typeof globalGc === 'function') return globalGc as () => void
+  v8.setFlagsFromString('--expose-gc')
+  try {
+    const contextGc: unknown = runInNewContext(
+      'typeof gc === "function" ? gc : undefined'
+    )
+    return typeof contextGc === 'function'
+      ? (contextGc as () => void)
+      : undefined
+  } finally {
+    v8.setFlagsFromString('--no-expose-gc')
   }
+}
+
+function collectGarbage(): void {
+  gc ??= getGc()
+  if (!gc) return
   const start = performance.now()
   gc()
   gcTimeMs += performance.now() - start
