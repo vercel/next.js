@@ -46,7 +46,9 @@ import {
   FUNCTIONS_CONFIG_MANIFEST,
   PREVIEW_PROPS_MANIFEST,
 } from '../shared/lib/constants'
-import loadConfig from '../server/config'
+import loadConfig, {
+  getAdaptiveStaticGenerationMaxConcurrency,
+} from '../server/config'
 import type { ExportPathMap } from '../server/config-shared'
 import { parseMaxPostponedStateSize } from '../server/config-shared'
 import { eventCliSession } from '../telemetry/events'
@@ -77,6 +79,7 @@ import type { Params } from '../server/request/params'
 import { Bundler } from '../lib/bundler'
 import { getBuildDistDir, getExportPathPageKey } from './utils'
 import { runAdaptiveStaticGeneration } from './adaptive/orchestrator'
+import type { AdaptiveWorkerMemory } from './adaptive/types'
 import os from 'os'
 import v8 from 'v8'
 import { getStaticGenerationChunkSize } from './helpers/static-generation-chunk-size'
@@ -714,6 +717,28 @@ async function exportAppImpl(
     phase: StaticGenerationPhase,
     renderResumeDataCachesByPage?: Record<string, string>
   ): Promise<ExportPagesResult> => {
+    // The parent owns the trace writer and assigns span IDs across all slots.
+    const recordPageTraces = (results: ExportPagesResult) => {
+      for (const result of results) {
+        for (const trace of result.pageTraces ?? []) {
+          const startTime = BigInt(trace.startTime) * BigInt(1_000_000)
+          span.manualTraceChild(
+            'export-page-worker',
+            startTime,
+            startTime + BigInt(trace.duration),
+            {
+              page: result.page,
+              path: result.path,
+              workerId: trace.workerId,
+              phase,
+              ...(trace.failed ? { failed: true } : undefined),
+            }
+          )
+        }
+        result.pageTraces = undefined
+      }
+    }
+
     // Batch filtered pages into smaller batches, and call the export worker on
     // each batch. We've set a default minimum of 25 pages per batch to ensure
     // that even setups with only a few static pages can leverage a shared
@@ -728,7 +753,7 @@ async function exportAppImpl(
       Math.ceil(exportPaths.length / minPageCountPerBatch)
     )
 
-    const exportBatch = (batch: ExportPathEntry[]) => {
+    const exportBatch = async (batch: ExportPathEntry[]) => {
       // Only send the seeds this batch needs. Sending the whole map to
       // every worker can exceed the maximum IPC message size.
       let batchRenderResumeDataCaches: Record<string, string> | undefined
@@ -743,14 +768,13 @@ async function exportAppImpl(
         }
       }
 
-      return worker.exportPages({
+      const results = await worker.exportPages({
         buildId,
         deploymentId: nextConfig.deploymentId,
         clientAssetToken: nextConfig.supportsImmutableAssets
           ? ''
           : nextConfig.deploymentId,
         exportPaths: batch,
-        parentSpanId: span.getId(),
         pagesDataDir,
         renderOpts,
         options,
@@ -765,6 +789,8 @@ async function exportAppImpl(
         renderResumeDataCachesByPage: batchRenderResumeDataCaches,
         phase,
       })
+      recordPageTraces(results)
+      return results
     }
 
     if (nextConfig.experimental.staticGenerationAdaptive) {
@@ -772,25 +798,19 @@ async function exportAppImpl(
       // it, helps other routes from their end once every route is owned, and
       // picks its own concurrency from its event loop utilization and memory
       // headroom. See `export/adaptive/orchestrator.ts`.
-      const configuredMaxConcurrency =
-        nextConfig.experimental.staticGenerationMaxConcurrency
       // Analysis and earlier export phases can leave memory in workers this
-      // phase doesn't use. Measure the whole existing pool and reserve that
-      // memory without increasing the number of workers rendering pages.
-      // These calls share the export slot keys, so every sample corresponds
-      // to the same physical worker used by subsequent scheduling steps.
-      const workerMemory = await Promise.all(
-        Array.from({ length: options.numWorkers }, (_, slot) =>
-          worker.getStaticWorkerMemoryUsage({ slot })
+      // phase doesn't use. Probe the ready pool without filling empty slots.
+      const workerMemory =
+        await worker.callOnAvailableWorkers<AdaptiveWorkerMemory>(
+          'getStaticWorkerMemoryUsage'
         )
-      )
-      const idleMemory = workerMemory.slice(numWorkers).reduce(
-        (total, usage) => ({
-          allocated: total.allocated + usage.allocated,
-          rss: total.rss + usage.rss,
-        }),
-        { allocated: 0, rss: 0 }
-      )
+      const idleMemory = { allocated: 0, rss: 0 }
+      for (const [slot, usage] of workerMemory) {
+        if (slot >= numWorkers) {
+          idleMemory.allocated += usage.allocated
+          idleMemory.rss += usage.rss
+        }
+      }
       return runAdaptiveStaticGeneration({
         exportPaths,
         phase,
@@ -801,7 +821,6 @@ async function exportAppImpl(
           clientAssetToken: nextConfig.supportsImmutableAssets
             ? ''
             : nextConfig.deploymentId,
-          parentSpanId: span.getId(),
           pagesDataDir,
           renderOpts,
           options,
@@ -827,7 +846,7 @@ async function exportAppImpl(
           numWorkers,
           nextConfig.experimental.staticGenerationChunkSize
         ),
-        maxConcurrency: configuredMaxConcurrency,
+        maxConcurrency: getAdaptiveStaticGenerationMaxConcurrency(nextConfig),
         // A container limit can be larger than the machine's memory.
         machineMemoryLimit: Math.min(
           getConstrainedMemory() ?? Infinity,
@@ -836,6 +855,7 @@ async function exportAppImpl(
         memory: nextConfig.experimental.workerThreads
           ? {
               mode: 'threads',
+              initialWorkers: workerMemory,
               getRss: () => process.memoryUsage.rss(),
               getIdleAllocated: () => idleMemory.allocated,
               getParentAllocated: () => {
@@ -845,11 +865,16 @@ async function exportAppImpl(
             }
           : {
               mode: 'processes',
+              initialWorkers: workerMemory,
               getRss: () => process.memoryUsage.rss(),
               getIdleAllocated: () => idleMemory.allocated,
               getIdleRss: () => idleMemory.rss,
             },
-        callStep: (_slot, input) => worker.exportPagesAdaptive(input),
+        callStep: async (_slot, input) => {
+          const result = await worker.exportPagesAdaptive(input)
+          recordPageTraces(result.results)
+          return result
+        },
         // Experimental knob, off by default while it's being measured: keep
         // a second heavy route off other workers while light routes wait.
         heavyRouteLimit:

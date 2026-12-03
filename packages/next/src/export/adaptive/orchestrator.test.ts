@@ -586,6 +586,45 @@ describe('runAdaptiveStaticGeneration', () => {
     ])
   })
 
+  it('accounts for live workers before the first dispatch', async () => {
+    const workers = [new FakeWorker(0), new FakeWorker(1)]
+    const firstSubmissions = new Map<number, number>()
+    const { promise } = run(
+      workers,
+      [...exportPaths(10, '/a'), ...exportPaths(10, '/b')],
+      {
+        machineMemoryLimit: 2 * 1024 * MB,
+        memory: {
+          mode: 'processes',
+          getRss: () => 100 * MB,
+          initialWorkers: new Map(
+            workers.map((worker) => {
+              const bytes = (worker.slot === 0 ? 1500 : 100) * MB
+              return [
+                worker.slot,
+                { workerId: worker.workerId, allocated: bytes, rss: bytes },
+              ]
+            })
+          ),
+        },
+        chunkSize: 5,
+        callStep: (slot, input) => {
+          if (!firstSubmissions.has(slot)) {
+            firstSubmissions.set(slot, input.submit.length)
+          }
+          return workers[slot].step(input)
+        },
+      }
+    )
+    expect(await promise).toHaveLength(20)
+    expect(firstSubmissions).toEqual(
+      new Map([
+        [0, 1],
+        [1, 1],
+      ])
+    )
+  })
+
   it('reports per-page heap above the worker baseline', async () => {
     const worker = new FakeWorker(0, {
       memory: () => ({ heapUsed: 300 * MB, postGcHeap: 100 * MB }),

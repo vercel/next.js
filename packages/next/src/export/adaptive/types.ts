@@ -71,6 +71,12 @@ export type AdaptiveWorkerStatus = {
   postGcFloor: number | undefined
 }
 
+export type AdaptiveWorkerMemory = {
+  workerId: string
+  allocated: number
+  rss: number
+}
+
 export type AdaptiveStepResult = {
   workerId: string
   /** The worker has no state for this session; resend with `session`. */

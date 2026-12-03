@@ -17,6 +17,7 @@ import {
   type PHASE_TYPE,
 } from '../shared/lib/constants'
 import {
+  DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY,
   defaultConfig,
   normalizeConfig,
   resolveCssChunkingMode,
@@ -370,7 +371,7 @@ function assignDefaultsAndValidate(
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
   phase: PHASE_TYPE,
-  skipBundlerValidation = false
+  { skipBundlerValidation = false, isDefaultConfig = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1895,7 +1896,25 @@ function assignDefaultsAndValidate(
       result.staticPageGenerationTimeout * 0.9
   }
 
-  return result as NextConfigComplete
+  const completeConfig = result as NextConfigComplete
+  if (
+    isDefaultConfig ||
+    userConfig.experimental?.staticGenerationMaxConcurrency == null
+  ) {
+    completeConfig[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] = true
+  }
+  return completeConfig
+}
+
+export function getAdaptiveStaticGenerationMaxConcurrency(
+  config: NextConfigComplete
+): number | undefined {
+  const cap = config.experimental.staticGenerationMaxConcurrency
+  // An adapter may have updated the cap after defaults were applied.
+  return config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] &&
+    cap === defaultConfig.experimental.staticGenerationMaxConcurrency
+    ? undefined
+    : cap
 }
 
 /**
@@ -2235,7 +2254,7 @@ async function loadConfigImpl(
           },
           silent,
           phase,
-          skipBundlerValidation
+          { skipBundlerValidation }
         ),
         phase,
         silent,
@@ -2470,7 +2489,7 @@ async function loadConfigImpl(
       },
       silent,
       phase,
-      skipBundlerValidation
+      { skipBundlerValidation }
     )
 
     const finalConfig = finalizeConfig(
@@ -2544,7 +2563,7 @@ async function loadConfigImpl(
     { ...clonedDefaultConfig, configFileName },
     silent,
     phase,
-    skipBundlerValidation
+    { skipBundlerValidation, isDefaultConfig: true }
   )
 
   setHttpClientAndAgentOptions(completeConfig)

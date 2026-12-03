@@ -21,6 +21,7 @@
 import fs from 'fs'
 import path from 'path'
 import { performance, PerformanceObserver } from 'perf_hooks'
+import { isMajorGc } from './adaptive/memory-monitor'
 import v8 from 'v8'
 import { threadId } from 'worker_threads'
 import type { ExportPageResult } from './types'
@@ -87,7 +88,7 @@ export type GcRecord = {
   type: 'gc'
   workerId: string
   t: number
-  /** Heap in use right after a major GC. */
+  /** Heap in use when the observer callback receives a major GC event. */
   postGcHeap: number
 }
 
@@ -187,13 +188,7 @@ class StaticGenerationProfiler {
     try {
       const observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
-          // NODE_PERFORMANCE_GC_MAJOR = 4, NODE_PERFORMANCE_GC_INCREMENTAL = 8
-          const gcEntry = entry as {
-            detail?: { kind?: number }
-            kind?: number
-          }
-          const kind = gcEntry.detail?.kind ?? gcEntry.kind
-          if (kind === 4 || kind === 8) {
+          if (isMajorGc(entry)) {
             this.records.push({
               type: 'gc',
               workerId: this.workerId,
@@ -636,7 +631,7 @@ export function formatStaticGenerationSummary(
     lines.push(
       `  ${worker.workerId}: ${worker.pages} pages, finished at +${worker.finishOffsetMs}ms, ` +
         `cpu ${worker.cpuActivePct}% / io-wait ${worker.ioWaitPct}% / no-work ${worker.noWorkPct}%, ` +
-        `peak RSS ${Math.round(worker.peakRss / MB)}MB, peak post-GC heap ${Math.round(worker.peakPostGcHeap / MB)}MB, ` +
+        `peak RSS ${Math.round(worker.peakRss / MB)}MB, peak heap sampled at major GC notifications ${Math.round(worker.peakPostGcHeap / MB)}MB, ` +
         `max in flight ${worker.maxInFlight}`
     )
   }

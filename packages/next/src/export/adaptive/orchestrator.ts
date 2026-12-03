@@ -25,6 +25,7 @@ import type {
   AdaptiveStepResult,
   AdaptiveTaskInput,
   AdaptiveWorkerStatus,
+  AdaptiveWorkerMemory,
 } from './types'
 import { RouteQueue } from './route-queue'
 
@@ -48,6 +49,7 @@ type Slot = {
   sessionReady: boolean
   workerId: string | undefined
   status: AdaptiveWorkerStatus | undefined
+  initialMemory: AdaptiveWorkerMemory | undefined
   consecutiveErrors: number
   recentWorkerExits: number[]
 }
@@ -67,6 +69,8 @@ export type AdaptiveOrchestratorOptions = {
   /** Memory available to the whole build (container limit or total RAM). */
   machineMemoryLimit: number
   memory: {
+    /** Samples from workers already alive before the first dispatch. */
+    initialWorkers?: ReadonlyMap<number, AdaptiveWorkerMemory>
     /** Parent RSS in process mode; whole-process RSS in thread mode. */
     getRss: () => number
     /** Allocations retained by pool workers outside this phase's slots. */
@@ -166,6 +170,7 @@ export function runAdaptiveStaticGeneration(
     sessionReady: false,
     workerId: undefined,
     status: undefined,
+    initialMemory: memory.initialWorkers?.get(index),
     consecutiveErrors: 0,
     recentWorkerExits: [],
   }))
@@ -221,9 +226,17 @@ export function runAdaptiveStaticGeneration(
       workerId ? (outstanding.get(workerId)?.size ?? 0) : 0
 
     const totalWorkerRss = () =>
-      slots.reduce((sum, slot) => sum + (slot.status?.rss ?? 0), 0)
+      slots.reduce(
+        (sum, slot) =>
+          sum + (slot.status?.rss ?? slot.initialMemory?.allocated ?? 0),
+        0
+      )
     const totalWorkerRawRss = () =>
-      slots.reduce((sum, slot) => sum + (slot.status?.rawRss ?? 0), 0)
+      slots.reduce(
+        (sum, slot) =>
+          sum + (slot.status?.rawRss ?? slot.initialMemory?.rss ?? 0),
+        0
+      )
     const idleAllocated = () => memory.getIdleAllocated?.() ?? 0
     const idleRss = () => memory.getIdleRss?.() ?? 0
 
@@ -368,6 +381,7 @@ export function runAdaptiveStaticGeneration(
       }
       slot.workerId = result.workerId
       slot.status = result.status
+      slot.initialMemory = undefined
 
       if (result.needsSession) {
         slot.sessionReady = false
@@ -473,6 +487,7 @@ export function runAdaptiveStaticGeneration(
       }
       slot.workerId = undefined
       slot.status = undefined
+      slot.initialMemory = undefined
       pump()
     }
 

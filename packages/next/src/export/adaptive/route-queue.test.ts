@@ -73,6 +73,18 @@ describe('RouteQueue', () => {
     expect(queue.ownerOf('a')).toBe(0)
   })
 
+  it('reclaims a returned route in the original order', () => {
+    const queue = new RouteQueue(tasksFor({ a: 1, b: 1, c: 1, d: 1 }), {
+      heavyRouteLimit: false,
+    })
+    const a = queue.take(0, 1)
+    expect(queue.take(0, 1).placement).toBe('claim:b')
+    queue.giveBack(a.tasks)
+    expect(queue.take(1, 1).placement).toBe('claim:a')
+    expect(queue.take(0, 1).placement).toBe('claim:c')
+    expect(queue.take(0, 1).placement).toBe('claim:d')
+  })
+
   it('weights remaining work by measured cost when choosing whom to help', () => {
     const queue = new RouteQueue(tasksFor({ a: 10, b: 4, c: 1, d: 1 }), {
       heavyRouteLimit: false,

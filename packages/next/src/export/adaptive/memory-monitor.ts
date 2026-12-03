@@ -1,9 +1,26 @@
-import { performance, PerformanceObserver } from 'perf_hooks'
+import {
+  constants,
+  performance,
+  PerformanceObserver,
+  type PerformanceEntry,
+} from 'perf_hooks'
 import v8 from 'v8'
 import { isMainThread } from 'worker_threads'
 import type { MemorySnapshot } from './worker-session'
 
 const GC_FLOOR_WINDOW = 10
+
+export function isMajorGc(entry: PerformanceEntry): boolean {
+  // Incremental marking does not indicate a completed collection.
+  const gcEntry = entry as PerformanceEntry & {
+    detail?: { kind?: number }
+    kind?: number
+  }
+  return (
+    (gcEntry.detail?.kind ?? gcEntry.kind) ===
+    constants.NODE_PERFORMANCE_GC_MAJOR
+  )
+}
 
 /**
  * Samples event loop utilization and memory for the admission controller.
@@ -22,14 +39,7 @@ export class MemoryMonitor {
     try {
       this.observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
-          // NODE_PERFORMANCE_GC_MAJOR = 4. Incremental marking does not
-          // indicate a completed collection.
-          const gcEntry = entry as {
-            detail?: { kind?: number }
-            kind?: number
-          }
-          const kind = gcEntry.detail?.kind ?? gcEntry.kind
-          if (kind === 4) {
+          if (isMajorGc(entry)) {
             const used = v8.getHeapStatistics().used_heap_size
             this.postGcHeap = used
             this.recentPostGc.push(used)

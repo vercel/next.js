@@ -3,6 +3,7 @@ import type { RouteCacheMetadata } from './routes/types'
 import type {
   ExportPagesInput,
   ExportPageInput,
+  ExportPageTrace,
   ExportPageResult,
   ExportRouteResult,
   WorkerRenderOpts,
@@ -29,7 +30,6 @@ import { loadComponents } from '../server/load-components'
 import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { normalizeLocalePath } from '../shared/lib/i18n/normalize-locale-path'
-import { trace } from '../trace'
 import { setHttpClientAndAgentOptions } from '../server/setup-http-agent-env'
 import { addRequestMeta } from '../server/request-meta'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
@@ -76,6 +76,7 @@ import type {
   AdaptiveSessionInput,
   AdaptiveStepInput,
   AdaptiveStepResult,
+  AdaptiveWorkerMemory,
 } from './adaptive/types'
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
@@ -486,7 +487,6 @@ type ExportPageContext = {
     | 'buildId'
     | 'deploymentId'
     | 'clientAssetToken'
-    | 'parentSpanId'
     | 'distDir'
     | 'outDir'
     | 'pagesDataDir'
@@ -565,6 +565,7 @@ async function exportPageWithRetry(
   const pageKey = getExportPathPageKey(exportPath)
   let attempt = 0
   let result
+  const pageTraces: ExportPageTrace[] = []
 
   const hasDebuggerAttached =
     // Also tests for `inspect-brk`
@@ -587,33 +588,34 @@ async function exportPageWithRetry(
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined
       try {
         result = await Promise.race<ExportPageResult | undefined>([
-          exportPage({
-            exportPath,
-            distDir,
-            outDir,
-            pagesDataDir,
-            renderOpts,
-            trailingSlash: nextConfig.trailingSlash,
-            subFolders: nextConfig.trailingSlash && !options.buildExport,
-            buildExport: options.buildExport,
-            optimizeCss: nextConfig.experimental.optimizeCss,
-            disableOptimizedLoading:
-              nextConfig.experimental.disableOptimizedLoading,
-            parentSpanId: input.parentSpanId,
-            httpAgentOptions: nextConfig.httpAgentOptions,
-            debugOutput: options.debugOutput,
-            enableExperimentalReact: needsExperimentalReact(nextConfig),
-            sriEnabled: Boolean(nextConfig.experimental.sri?.algorithm),
-            buildId: input.buildId,
-            deploymentId: input.deploymentId,
-            clientAssetToken: input.clientAssetToken,
-            renderResumeDataCache,
-            phase,
-            useScopedBuildArtifacts:
-              Boolean(nextConfig.adapterPath) &&
-              nextConfig.output !== 'export' &&
-              options.buildExport,
-          }),
+          exportPage(
+            {
+              exportPath,
+              distDir,
+              outDir,
+              pagesDataDir,
+              renderOpts,
+              trailingSlash: nextConfig.trailingSlash,
+              subFolders: nextConfig.trailingSlash && !options.buildExport,
+              buildExport: options.buildExport,
+              optimizeCss: nextConfig.experimental.optimizeCss,
+              disableOptimizedLoading:
+                nextConfig.experimental.disableOptimizedLoading,
+              httpAgentOptions: nextConfig.httpAgentOptions,
+              debugOutput: options.debugOutput,
+              enableExperimentalReact: needsExperimentalReact(nextConfig),
+              sriEnabled: Boolean(nextConfig.experimental.sri?.algorithm),
+              buildId: input.buildId,
+              deploymentId: input.deploymentId,
+              clientAssetToken: input.clientAssetToken,
+              renderResumeDataCache,
+              useScopedBuildArtifacts:
+                Boolean(nextConfig.adapterPath) &&
+                nextConfig.output !== 'export' &&
+                options.buildExport,
+            },
+            pageTraces
+          ),
           hasDebuggerAttached
             ? // With a debugger attached, exporting can take infinitely if we paused script execution.
               new Promise(() => {})
@@ -710,7 +712,7 @@ async function exportPageWithRetry(
     }
   }
 
-  return { result, path, page, pageKey }
+  return { result, path, page, pageKey, pageTraces }
 }
 
 export async function exportPages(
@@ -789,7 +791,7 @@ let adaptiveSession:
   | undefined
 
 /** Measure an existing pool worker without initializing a render session. */
-export async function getStaticWorkerMemoryUsage(_input: { slot: number }) {
+export function getStaticWorkerMemoryUsage(): AdaptiveWorkerMemory {
   const heap = v8.getHeapStatistics()
   return {
     workerId: getStaticWorkerId(),
@@ -941,13 +943,9 @@ export async function exportPagesAdaptive(
 }
 
 async function exportPage(
-  input: ExportPageInput
+  input: ExportPageInput,
+  pageTraces: ExportPageTrace[]
 ): Promise<ExportPageResult | undefined> {
-  trace('export-page', input.parentSpanId).setAttribute(
-    'path',
-    input.exportPath.path
-  )
-
   // Configure the http agent.
   setHttpClientAndAgentOptions({
     httpAgentOptions: input.httpAgentOptions,
@@ -958,13 +956,6 @@ async function exportPage(
     mkdir: (dir) => fs.mkdir(dir, { recursive: true }),
   })
 
-  const exportPageSpan = trace('export-page-worker', input.parentSpanId, {
-    page: input.exportPath.page,
-    path: input.exportPath.path,
-    workerId: getStaticWorkerId(),
-    phase: input.phase ?? 'initial',
-  })
-
   const start = Date.now()
 
   const turborepoAccessTraceResult = new TurborepoAccessTraceResult()
@@ -972,12 +963,22 @@ async function exportPage(
   // Export the page.
   let result: ExportRouteResult | undefined
   try {
-    result = await exportPageSpan.traceAsyncFn(() =>
-      turborepoTraceAccess(
+    const renderStart = process.hrtime.bigint()
+    let failed = true
+    try {
+      result = await turborepoTraceAccess(
         () => exportPageImpl(input, fileWriter),
         turborepoAccessTraceResult
       )
-    )
+      failed = Boolean(result && 'error' in result)
+    } finally {
+      pageTraces.push({
+        startTime: start,
+        duration: Number(process.hrtime.bigint() - renderStart),
+        workerId: getStaticWorkerId(),
+        failed,
+      })
+    }
 
     // Wait for all the files to flush to disk.
     await fileWriter.wait()
