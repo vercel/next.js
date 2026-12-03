@@ -50,6 +50,10 @@ impl TaskStatistics {
         self.with_task_type_statistics(native_fn, |stats| stats.executions += 1)
     }
 
+    pub fn increment_execution_completed(&self, native_fn: &'static NativeFunction) {
+        self.with_task_type_statistics(native_fn, |stats| stats.execution_completed += 1)
+    }
+
     fn with_task_type_statistics(
         &self,
         native_fn: &'static NativeFunction,
@@ -64,7 +68,7 @@ impl TaskStatistics {
 }
 
 /// Statistics for an individual function.
-#[derive(Default, Serialize, Clone)]
+#[derive(Default, Clone, Serialize)]
 pub struct TaskFunctionStatistics {
     /// Calls of the function that found an existing task, in memory or in the persistent cache.
     pub cache_hit: u32,
@@ -73,6 +77,9 @@ pub struct TaskFunctionStatistics {
     /// How often a task of the function started executing. This also counts re-executions of
     /// existing tasks, e.g. after an invalidation, which their callers count as a `cache_hit`.
     pub executions: u32,
+    /// Executions that reached completion bookkeeping instead of being aborted. This includes
+    /// errors and stale results that require re-execution.
+    pub execution_completed: u32,
 }
 
 impl Serialize for TaskStatistics {
@@ -95,5 +102,42 @@ impl Serialize for TaskStatistics {
             map.serialize_entry(name, stats)?;
         }
         map.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use serde_json::json;
+
+    use super::{TaskFunctionStatistics, TaskStatisticsApi};
+
+    #[test]
+    fn disabled_statistics_do_not_run_updates() {
+        let api = TaskStatisticsApi::default();
+        let called = AtomicBool::new(false);
+        assert!(api.map(|_| called.store(true, Ordering::Relaxed)).is_none());
+        assert!(!called.load(Ordering::Relaxed));
+        assert!(api.get().is_none());
+    }
+
+    #[test]
+    fn statistics_include_completed_executions() {
+        let stats = TaskFunctionStatistics {
+            cache_hit: 3,
+            cache_miss: 2,
+            executions: 5,
+            execution_completed: 4,
+        };
+        assert_eq!(
+            serde_json::to_value(stats).unwrap(),
+            json!({
+                "cache_hit": 3,
+                "cache_miss": 2,
+                "executions": 5,
+                "execution_completed": 4,
+            })
+        );
     }
 }

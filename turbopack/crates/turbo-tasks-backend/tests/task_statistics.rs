@@ -332,16 +332,19 @@ async fn test_executions() -> Result<()> {
                     "cache_miss": 1,
                     "cache_hit": 0,
                     "executions": 1,
+                    "execution_completed": 1,
                 },
                 "task_statistics::read_step_operation": {
                     "cache_miss": 1,
                     "cache_hit": 2,
                     "executions": 2,
+                    "execution_completed": 2,
                 },
                 "task_statistics::read_step": {
                     "cache_miss": 1,
                     "cache_hit": 1,
                     "executions": 2,
+                    "execution_completed": 2,
                 },
             })
         );
@@ -446,10 +449,19 @@ fn make_stats_deterministic(mut json: serde_json::Value) -> serde_json::Value {
                 // Replace `duration` with a fixed value to simplify test assertions
                 let mut v = v.clone();
                 let object = v.as_object_mut().unwrap();
-                // These tests only assert on task lookups. Executions are asserted by
-                // `test_executions`, which waits for every execution to complete.
+                // These snapshots assert task lookups. Execution counts are covered
+                // separately with explicit completion synchronization.
                 object.remove("duration");
                 object.remove("executions");
+                object.remove("execution_completed");
+                // Strongly reading the test operation executes its outer wrapper. Execution
+                // tracking creates an entry for it, but after removing racy execution fields it
+                // has no cache activity and is irrelevant to these cache-statistics snapshots.
+                if object.get("cache_hit").and_then(serde_json::Value::as_u64) == Some(0)
+                    && object.get("cache_miss").and_then(serde_json::Value::as_u64) == Some(0)
+                {
+                    continue;
+                }
                 map.insert(k, v);
             }
         }

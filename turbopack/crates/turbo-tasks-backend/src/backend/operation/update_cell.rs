@@ -15,7 +15,7 @@ use crate::{
         TaskDataCategory,
         operation::{
             AggregationUpdateQueue, ExecuteContext, TaskGuard,
-            invalidate::make_task_dirty_without_scheduling,
+            invalidate::{MakeTaskDirtyOptions, make_task_dirty_without_scheduling},
         },
         storage_schema::TaskStorageAccessors,
     },
@@ -316,19 +316,22 @@ fn invalidate_cell_dependents(
         }
         if let Some(parent_priority) = make_task_dirty_without_scheduling(
             &mut dependent,
-            make_stale,
-            #[cfg(feature = "task_dirty_cause")]
-            TaskDirtyCause::CellChange {
-                value_type: cell_ref.cell.type_id(),
-                keys: if has_updated_key_hashes {
-                    keys.iter()
-                        .map(|key| match key.map(CellKey::kind) {
-                            Some(CellKeyKind::Hash(k)) => Some(k),
-                            None | Some(CellKeyKind::Provisional(_)) => None,
-                        })
-                        .collect()
-                } else {
-                    Default::default()
+            MakeTaskDirtyOptions {
+                make_stale,
+                schedule_when_active: true,
+                #[cfg(feature = "task_dirty_cause")]
+                cause: TaskDirtyCause::CellChange {
+                    value_type: cell_ref.cell.type_id(),
+                    keys: if has_updated_key_hashes {
+                        keys.iter()
+                            .map(|key| match key.map(CellKey::kind) {
+                                Some(CellKeyKind::Hash(k)) => Some(k),
+                                None | Some(CellKeyKind::Provisional(_)) => None,
+                            })
+                            .collect()
+                    } else {
+                        Default::default()
+                    },
                 },
             },
             &mut queue,
@@ -458,6 +461,9 @@ mod invalidate_cell_dependents_tests {
                     done_event: Event::new(|| || "test done_event".to_string()),
                     marked_as_completed: false,
                     new_children: Default::default(),
+                    collectible_deltas: Default::default(),
+                    abort_handle: None,
+                    abort_state: Default::default(),
                 },
             )));
             for k in setup.current_keys {
@@ -615,6 +621,53 @@ mod invalidate_cell_dependents_tests {
         // Hashed dependencies are untouched.
         assert!(dependent.cell_dependencies_keyed_contains(&(cell_ref(), CellKey::hash(5))));
         assert!(cell_task.has_keyed_cell_dependent(&(reverse_ref(), CellKey::hash(5))));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aborted_execution_converts_remaining_provisional_dependencies() {
+        let tt = backend();
+        // Reuse the same execution-local id in a second generation. An accessed lazy read or a
+        // keyed read whose refinement was refused can leave this edge after its reader is dropped.
+        for _ in 0..2 {
+            {
+                let mut ctx = ExecuteContext::new(&tt);
+                let (mut cell_task, mut dependent) =
+                    ctx.task_pair(task(CELL_TASK), task(DEPENDENT), TaskDataCategory::All);
+                let key = CellKey::provisional(0);
+                cell_task.add_keyed_cell_dependent((reverse_ref(), key));
+                let _ = dependent.add_cell_dependencies_keyed((cell_ref(), key));
+                let (abort_handle, _) = futures::future::AbortHandle::new_pair();
+                let in_progress = InProgressStateInner {
+                    stale: false,
+                    once_task: false,
+                    done_event: Event::new(|| || "aborted reader".to_string()),
+                    marked_as_completed: false,
+                    new_children: Default::default(),
+                    collectible_deltas: Default::default(),
+                    abort_handle: Some(abort_handle),
+                    abort_state: Default::default(),
+                };
+                in_progress.request_abort(turbo_tasks::backend::TaskExecutionAbortReason::Inactive);
+                dependent.set_in_progress(InProgressState::InProgress(Box::new(in_progress)));
+            }
+            assert_eq!(
+                tt.backend().task_execution_aborted(task(DEPENDENT), &tt),
+                None
+            );
+            let mut ctx = ExecuteContext::new(&tt);
+            let (cell_task, dependent) =
+                ctx.task_pair(task(CELL_TASK), task(DEPENDENT), TaskDataCategory::All);
+            assert!(
+                !dependent
+                    .iter_cell_dependencies_keyed()
+                    .any(|(_, key)| key.is_provisional())
+            );
+            assert!(!cell_task.has_keyed_cell_dependent(&(reverse_ref(), CellKey::provisional(0))));
+            // Keep conservative invalidation coverage until the next completed generation can
+            // replace it, without carrying a generation-local id into the next execution.
+            assert!(dependent.cell_dependencies_contains(&cell_ref()));
+            assert!(cell_task.cell_dependents_contains(&reverse_ref()));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,18 +1,22 @@
 use std::{
     fmt::{self, Debug, Display},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use futures::future::AbortHandle;
 use parking_lot::Mutex;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::TaskDirtyCause;
 use turbo_tasks::{
     CellId, RawVc, TaskExecutionReason, TaskId, TaskPriority, TraitTypeId,
-    backend::TransientTaskRoot,
+    backend::{TaskExecutionAbortReason, TransientTaskRoot},
     event::{Event, EventDescription, EventListener},
 };
 
@@ -247,6 +251,131 @@ pub struct InProgressStateInner {
     /// Children that should be connected to the task and have their active_count decremented
     /// once the task completes.
     pub new_children: FxHashSet<TaskId>,
+    /// Actual changes made to the current collectible set by this execution, after re-emissions
+    /// reconciled against `outdated_collectibles`. Abortion reverses these deltas so only the last
+    /// completed generation remains visible.
+    pub collectible_deltas: FxHashMap<CollectibleRef, i32>,
+    /// Aborts the currently executing native turbo-task function. Transient root/once tasks do not
+    /// have a handle because their futures cannot necessarily be recreated.
+    pub abort_handle: Option<AbortHandle>,
+    /// Deduplicated abort lifecycle state. Interior mutability permits requests from a shared
+    /// Meta-only guard in the activeness cascade.
+    pub abort_state: AtomicU8,
+}
+
+const ABORT_REASON_MASK: u8 = 0b0000_0001;
+const ABORT_DISARMED: u8 = 0b0000_0010;
+const ABORT_NONE: u8 = 0;
+
+impl InProgressStateInner {
+    fn decode_abort_reason(state: u8) -> Option<TaskExecutionAbortReason> {
+        match state & ABORT_REASON_MASK {
+            value if value == TaskExecutionAbortReason::Inactive as u8 => {
+                Some(TaskExecutionAbortReason::Inactive)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn abort_reason(&self) -> Option<TaskExecutionAbortReason> {
+        Self::decode_abort_reason(self.abort_state.load(Ordering::Acquire))
+    }
+
+    pub fn request_abort(&self, reason: TaskExecutionAbortReason) {
+        let mut state = self.abort_state.load(Ordering::Acquire);
+        loop {
+            if state & ABORT_DISARMED != 0 {
+                return;
+            }
+
+            // Preserve the first trigger for abort recovery.
+            let mut new_state = state;
+            let first_request = state & ABORT_REASON_MASK == ABORT_NONE;
+            if first_request {
+                new_state |= reason as u8;
+            }
+            if new_state != state {
+                match self.abort_state.compare_exchange(
+                    state,
+                    new_state,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {}
+                    Err(current) => {
+                        state = current;
+                        continue;
+                    }
+                }
+            }
+            if first_request && let Some(abort_handle) = &self.abort_handle {
+                abort_handle.abort();
+            }
+            return;
+        }
+    }
+
+    /// Prevent new abort requests after the task future completed successfully. Invalidation may
+    /// still mark the task stale, which the ordinary completion bookkeeping handles.
+    pub fn disarm_abort(&mut self) {
+        self.abort_handle = None;
+        self.abort_state.fetch_or(ABORT_DISARMED, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod abort_state_tests {
+    use super::*;
+
+    fn in_progress(abortable: bool) -> InProgressStateInner {
+        let abort_handle = abortable.then(|| AbortHandle::new_pair().0);
+        InProgressStateInner {
+            stale: false,
+            once_task: false,
+            marked_as_completed: false,
+            done_event: Event::new(|| || "abort state test".to_string()),
+            new_children: FxHashSet::default(),
+            collectible_deltas: FxHashMap::default(),
+            abort_handle,
+            abort_state: AtomicU8::new(ABORT_NONE),
+        }
+    }
+
+    #[test]
+    fn first_abort_trigger_wins() {
+        let mut state = in_progress(true);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert!(state.abort_handle.as_ref().unwrap().is_aborted());
+        assert_eq!(
+            state.abort_reason(),
+            Some(TaskExecutionAbortReason::Inactive)
+        );
+        state.disarm_abort();
+        assert!(state.abort_handle.is_none());
+    }
+
+    #[test]
+    fn unabortable_execution_has_no_handle() {
+        let mut state = in_progress(false);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert!(state.abort_handle.is_none());
+        assert_eq!(
+            state.abort_reason(),
+            Some(TaskExecutionAbortReason::Inactive)
+        );
+        state.disarm_abort();
+    }
+
+    #[test]
+    fn request_after_disarm_does_not_abort() {
+        let mut state = in_progress(true);
+        state.disarm_abort();
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        state.request_abort(TaskExecutionAbortReason::Inactive);
+        assert_eq!(state.abort_reason(), None);
+    }
 }
 
 #[derive(Debug)]

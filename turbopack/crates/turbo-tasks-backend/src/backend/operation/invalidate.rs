@@ -13,7 +13,7 @@ use crate::{
         },
         storage_schema::{ActivenessAccessors, TaskStorageAccessors},
     },
-    data::{Dirtyness, InProgressState, InProgressStateInner},
+    data::{Dirtyness, InProgressState},
 };
 
 /// Invalidates `task_ids`. Callers must not pass duplicate ids (the bulk task access expects
@@ -44,9 +44,12 @@ pub fn invalidate(
     ctx.for_each_try_task_all(task_ids, "invalidate", |mut task, ctx| {
         if let Some(parent_priority) = make_task_dirty_without_scheduling(
             &mut task,
-            true,
-            #[cfg(feature = "task_dirty_cause")]
-            cause.clone(),
+            MakeTaskDirtyOptions {
+                make_stale: true,
+                schedule_when_active: true,
+                #[cfg(feature = "task_dirty_cause")]
+                cause: cause.clone(),
+            },
             &mut queue,
             ctx,
         ) {
@@ -60,24 +63,27 @@ pub fn invalidate(
     queue.execute(&mut ctx);
 }
 
+/// Options for marking a task dirty.
+pub struct MakeTaskDirtyOptions {
+    /// Discard a running execution's result in favor of a fresh execution.
+    pub make_stale: bool,
+    /// Schedule active tasks. Disable when cleaning up an inactive execution; reconnect will
+    /// schedule it if needed after cleanup has finished.
+    pub schedule_when_active: bool,
+    #[cfg(feature = "task_dirty_cause")]
+    pub cause: TaskDirtyCause,
+}
+
 /// Requires the guard to be allocated with [`TaskDataCategory::All`]
 ///
 /// [`TaskDataCategory::All`]: crate::backend::storage::TaskDataCategory::All
 pub fn make_task_dirty_internal(
     task: &mut TaskGuard<'_>,
-    make_stale: bool,
-    #[cfg(feature = "task_dirty_cause")] cause: TaskDirtyCause,
+    options: MakeTaskDirtyOptions,
     queue: &mut AggregationUpdateQueue,
     ctx: &mut ExecuteContext<'_>,
 ) {
-    if let Some(parent_priority) = make_task_dirty_without_scheduling(
-        task,
-        make_stale,
-        #[cfg(feature = "task_dirty_cause")]
-        cause,
-        queue,
-        ctx,
-    ) {
+    if let Some(parent_priority) = make_task_dirty_without_scheduling(task, options, queue, ctx) {
         ctx.schedule_task(task, parent_priority);
     }
 }
@@ -92,11 +98,16 @@ pub fn make_task_dirty_internal(
 #[must_use]
 pub(super) fn make_task_dirty_without_scheduling(
     task: &mut TaskGuard<'_>,
-    make_stale: bool,
-    #[cfg(feature = "task_dirty_cause")] cause: TaskDirtyCause,
+    options: MakeTaskDirtyOptions,
     queue: &mut AggregationUpdateQueue,
     ctx: &mut ExecuteContext<'_>,
 ) -> Option<TaskPriority> {
+    let MakeTaskDirtyOptions {
+        make_stale,
+        schedule_when_active,
+        #[cfg(feature = "task_dirty_cause")]
+        cause,
+    } = options;
     // There must be no way to invalidate immutable tasks. If there would be a way the task is not
     // immutable.
     #[cfg(any(debug_assertions, feature = "verify_immutable"))]
@@ -118,9 +129,8 @@ pub(super) fn make_task_dirty_without_scheduling(
     #[cfg(feature = "trace_task_dirty")]
     let task_id = task.id();
     if make_stale
-        && let Some(InProgressState::InProgress(InProgressStateInner { stale, .. })) =
-            task.get_in_progress_mut()
-        && !*stale
+        && let Some(InProgressState::InProgress(in_progress)) = task.get_in_progress_mut()
+        && !in_progress.stale
     {
         #[cfg(feature = "trace_task_dirty")]
         let _span = tracing::trace_span!(
@@ -130,7 +140,7 @@ pub(super) fn make_task_dirty_without_scheduling(
             cause = %cause
         )
         .entered();
-        *stale = true;
+        in_progress.stale = true;
     }
     let current = task.get_dirty();
     let parent_priority = ctx.get_current_task_priority();
@@ -242,7 +252,8 @@ pub(super) fn make_task_dirty_without_scheduling(
         queue.extend(AggregationUpdateJob::data_update(task, aggregated_update));
     }
 
-    let should_schedule = !ctx.should_track_activeness() || task.is_active();
+    let should_schedule =
+        schedule_when_active && (!ctx.should_track_activeness() || task.is_active());
 
     if should_schedule {
         let description = EventDescription::new(|| task.get_task_desc_fn());

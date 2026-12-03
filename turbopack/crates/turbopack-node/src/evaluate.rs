@@ -711,7 +711,12 @@ pub async fn get_evaluate_entries(
 
 /// Pass the file you cared as `runtime_entries` to invalidate and reload the
 /// evaluated result automatically.
-#[turbo_tasks::function]
+///
+/// `non_cancelable` for the same reason as [`evaluate_webpack_loader`][crate::transforms::webpack]:
+/// dropping a pool operation releases its worker for reuse without canceling the JavaScript or
+/// draining its protocol messages. Aborting mid-evaluation could therefore return a still-busy
+/// worker to the pool, corrupting request/response state for the next evaluation.
+#[turbo_tasks::function(non_cancelable)]
 pub async fn evaluate(
     entries: ResolvedVc<EvaluateEntries>,
     cwd: FileSystemPath,

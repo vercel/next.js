@@ -613,7 +613,10 @@ impl WebpackLoadersProcessedAsset {
 
 /// Runs the loaders. Returns `None` when the transformed source doesn't exist or when an error was
 /// emitted as an issue.
-#[turbo_tasks::function]
+// Dropping a Node.js pool operation releases its worker for reuse without canceling the JavaScript
+// or draining its protocol messages. Aborting a loader mid-operation could return a still-busy
+// worker to the pool and corrupt request/response state for the next evaluation.
+#[turbo_tasks::function(non_cancelable)]
 pub(super) async fn evaluate_webpack_loader(
     webpack_loader_context: WebpackLoaderContext,
 ) -> Result<Vc<Option<RcStr>>> {

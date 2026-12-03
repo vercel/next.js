@@ -23,7 +23,8 @@ use turbo_persistence::CacheFileUnreadable;
 use turbo_tasks::{
     CellId, CellKey, DynTaskInputs, FxIndexMap, RawVc, SharedReference, TaskExecutionReason,
     TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypePersistence,
-    backend::CachedTaskTypeArc, macro_helpers::NativeFunction,
+    backend::{CachedTaskTypeArc, TaskExecutionAbortReason},
+    macro_helpers::NativeFunction,
 };
 
 #[cfg(any(test, feature = "verify_aggregation_graph"))]
@@ -39,10 +40,32 @@ use crate::{
         cell_data::CellData,
         snapshot_coordinator::{OperationGuard, SnapshotPhase},
         storage::{SpecificTaskDataCategory, StorageWriteGuard, TaskEntryGuard, TrackOutcome},
-        storage_schema::{TaskStorage, TaskStorageAccessors},
+        storage_schema::{ActivenessAccessors, TaskStorage, TaskStorageAccessors},
     },
     data::{CellRef, CollectibleRef, Dirtyness, InProgressState, TransientTask},
 };
+
+/// Whether a task still has caller interest, as distinct from scheduling-only
+/// `active_until_clean` state. Inner aggregation edges carry interest without increasing the
+/// follower active count. Roots themselves remain interested even without any incoming edge.
+pub fn has_task_callers(task: &TaskGuard<'_>) -> bool {
+    task.active_count() != 0
+        || !task.is_upper_empty()
+        || task
+            .get_activeness_state()
+            .is_some_and(|state| state.root_ty.is_some())
+}
+
+/// Request interruption after an incoming edge/count transition removed the last caller.
+/// This does not change activeness propagation, root disposal or GC bookkeeping.
+pub fn abort_if_inactive(task: &TaskGuard<'_>, ctx: &ExecuteContext<'_>) {
+    if ctx.should_track_activeness()
+        && !has_task_callers(task)
+        && let Some(InProgressState::InProgress(in_progress)) = task.get_in_progress()
+    {
+        in_progress.request_abort(TaskExecutionAbortReason::Inactive);
+    }
+}
 
 /// Whether an [`ExecuteContext`] task open may create the task, requires it to already exist, or
 /// tolerates its absence. A private impl detail behind the three public methods
@@ -2031,7 +2054,7 @@ pub use self::{
     },
     connect_child::connect_child,
     connect_children::connect_children,
-    invalidate::{invalidate, make_task_dirty_internal},
+    invalidate::{MakeTaskDirtyOptions, invalidate, make_task_dirty_internal},
     leaf_distance_update::{LeafDistanceUpdateQueue, compute_leaf_distance_update},
     prepare_new_children::prepare_new_children,
     update_cell::update_cell,
@@ -2767,6 +2790,7 @@ mod task_by_type_tests {
             &into_task_fn(test_fn),
             false,
             false,
+            true,
         )
     );
 
