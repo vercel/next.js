@@ -3,7 +3,7 @@
 // Starts from a Storm-managed Dockerfile-backed VCR base image (`scripts/storm/Dockerfile`,
 // content-addressed with `rust-toolchain.toml`) that bakes:
 // - OS packages: git, gcc, gcc-c++, make, and Amazon Linux 2023 Chromium shared libraries
-// - Toolchains: Node 20.9.0 (+ Corepack 0.34.7 and @napi-rs/cli 3.4.1), pnpm 12.9.1, Go 1.24.13
+// - Toolchains: Node 20.9.0 (+ Corepack 0.34.7 and @napi-rs/cli 3.4.1), pnpm 12.23.0, Go 1.24.13
 // - Rust: rustup + pinned toolchain/components from `rust-toolchain.toml`, sccache, and cargo-nextest
 // - Browser: Playwright Chromium headless shell
 //
@@ -184,7 +184,7 @@ const RUN_BUILD: RunnerStep = {
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
     'fi',
     // Invalidate the pre-built starter manifest if anything outside known test/Rust-only paths changed.
-    `if [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!storm-test-timings.json' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/')" ]; then`,
+    `if [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/')" ]; then`,
     `  rm -f "${STORM_STARTER_MANIFEST}"`,
     'fi',
     ...NEXT_BUILD

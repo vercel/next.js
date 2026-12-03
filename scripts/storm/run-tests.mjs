@@ -6,10 +6,8 @@
 //
 // Responsibilities inside each sandbox:
 // 1. Prints the sandbox CPU model for visibility into host performance.
-// 2. Stages `storm-test-timings.json` -> `test-timings.json` (gitignored) for balanced sharding.
-// 3. Configures mode (`dev` | `start`), bundler (`turbo` | `webpack` | `rspack`), and experimental flags.
-// 4. Resolves explicit test file/directory targets and invokes `run-tests.js` once with
-//    read-only timings and longest-first ordering after group assignment.
+// 2. Configures mode (`dev` | `start`), bundler (`turbo` | `webpack` | `rspack`), and experimental flags.
+// 3. Resolves explicit test file/directory targets and invokes `run-tests.js`.
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -115,7 +113,6 @@ function parseArgs(argv) {
     type: undefined,
     testPattern: undefined,
     group: undefined,
-    timingsFile: 'storm-test-timings.json',
     experimental: false,
     tests: [],
   }
@@ -129,8 +126,6 @@ function parseArgs(argv) {
       opts.testPattern = readValue(argv, ++i, arg)
     else if (arg === '--group' || arg === '-g')
       opts.group = readValue(argv, ++i, arg)
-    else if (arg === '--timings-file')
-      opts.timingsFile = readValue(argv, ++i, arg)
     else if (arg === '--experimental') opts.experimental = true
     else if (arg === '--') {
       opts.tests.push(...argv.slice(i + 1))
@@ -275,15 +270,6 @@ export function applyPrewarmedStarter(
   return true
 }
 
-function stageTimings(timingsFile) {
-  const target = path.resolve('test-timings.json')
-  const source = path.resolve(timingsFile)
-  if (!fs.existsSync(target) && fs.existsSync(source)) {
-    fs.copyFileSync(source, target)
-  }
-  return fs.existsSync(target)
-}
-
 function main() {
   const opts = parseArgs(process.argv.slice(2))
   let resolvedTests = []
@@ -302,7 +288,6 @@ function main() {
     fs.mkdirSync(env.NEXT_TEST_DIR, { recursive: true })
   }
   const reusedStarter = applyPrewarmedStarter(opts, env)
-  const hasTimings = stageTimings(opts.timingsFile)
 
   const runArgs = ['run-tests.js']
   if (opts.testPattern) {
@@ -311,14 +296,6 @@ function main() {
     runArgs.push('--type', opts.type)
   }
   if (opts.group) {
-    if (hasTimings) {
-      runArgs.push(
-        '--timings',
-        '--require-timings',
-        '--no-update-timings',
-        '--sort-longest-first'
-      )
-    }
     runArgs.push('-g', opts.group)
   }
   if (resolvedTests.length > 0) {
