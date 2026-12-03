@@ -53,7 +53,6 @@ use turbopack_core::{
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
-    EcmascriptOptions,
     async_chunk::proxy::LazyCompilationProxyModule,
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
     references::external_module::{
@@ -728,17 +727,11 @@ async fn process_default_internal(
             .await?;
 
         // If turbopackModuleType is specified, skip rule matching and directly
-        // apply the requested module type with empty transforms (loader output
-        // is already processed).
+        // apply the requested module type. Types implemented as source transforms
+        // (including ecmascript and typescript) are re-processed below.
         if let Some(type_str) = module_type {
-            let empty_transforms = EcmascriptInputTransforms::empty().to_resolved().await?;
-            let default_options = EcmascriptOptions::default().resolved_cell();
             let effect = ConfiguredModuleType::parse(type_str)?
                 .into_effect(
-                    empty_transforms,
-                    empty_transforms,
-                    empty_transforms,
-                    default_options,
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
