@@ -376,6 +376,63 @@ import { getRedboxSource, retry, waitFor, waitForRedbox } from 'next-test-utils'
       expect(documentRequests).toBe(1)
     })
 
+    it('reports a compile error in an activated dynamic import without refreshing the page', async () => {
+      const valuePath = path.join('app', 'server-import-error', 'value.ts')
+      const pageRequests: string[] = []
+      let documentRequests = 0
+      const browser = await next.browser('/server-import-error', {
+        beforePageLoad(page) {
+          page.on('request', (request) => {
+            if (new URL(request.url()).pathname === '/server-import-error') {
+              pageRequests.push(request.url())
+              if (request.resourceType() === 'document') {
+                documentRequests++
+              }
+            }
+          })
+        },
+      })
+      expect(await browser.elementByCss('#server-import-error').text()).toBe(
+        'server-import-error-marker'
+      )
+      await retry(async () => {
+        expect(
+          (await browser.log()).some(({ message }) =>
+            message.includes('[HMR] connected')
+          )
+        ).toBe(true)
+      })
+      await waitFor(1000)
+      expect(pageRequests).toHaveLength(1)
+
+      await next.patchFile(
+        valuePath,
+        `export { value } from './missing-module'\n`,
+        async () => {
+          await waitForRedbox(browser)
+          expect(await getRedboxSource(browser)).toContain(
+            './app/server-import-error/value.ts'
+          )
+          // A refresh would refetch the page into the broken module.
+          await waitFor(1000)
+          expect(pageRequests).toHaveLength(1)
+        }
+      )
+
+      await next.patchFile(
+        valuePath,
+        `export const value = 'server-import-error-fixed'\n`,
+        async () => {
+          await retry(async () => {
+            expect(
+              await browser.elementByCss('#server-import-error').text()
+            ).toBe('server-import-error-fixed')
+          })
+        }
+      )
+      expect(documentRequests).toBe(1)
+    })
+
     it('updates a Pages page after editing a target that only getServerSideProps imports', async () => {
       const targetPath = path.join('lib', 'lazy-gssp-reload-target.ts')
       let loads = 0
