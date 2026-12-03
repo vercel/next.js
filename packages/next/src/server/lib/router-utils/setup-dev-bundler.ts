@@ -110,6 +110,7 @@ import {
 } from './route-types-utils'
 import { writeCacheLifeTypes } from './cache-life-type-utils'
 import { writeRootParamsTypes } from './root-params-type-utils'
+import { serializeAndCoalesce } from './serialize-and-coalesce'
 import {
   addSlotIfNew,
   type RouteInfo,
@@ -502,7 +503,11 @@ async function startWatcher(
     // Startup only waits this long for Watchpack to observe the files found by
     // the snapshot above, so a file it never reports cannot stall the server.
     const initialScanDeadline = initialWatchTime + 30_000
-    wp.on('aggregated', async () => {
+    // Watchpack doesn't await its listeners, and a scan awaits between reading
+    // the file snapshot and publishing the route state. Run one scan at a time
+    // and coalesce the events that arrive meanwhile into one trailing scan, so
+    // an older scan can't interleave with, or publish after, a newer one.
+    const scheduleScan = serializeAndCoalesce(async () => {
       const isInitialScan = !hadInitialScan
       let writeEnvDefinitions = false
       let typescriptStatusFromLastAggregation = enabledTypeScript
@@ -1518,6 +1523,7 @@ async function startWatcher(
         }
       }
     })
+    wp.on('aggregated', scheduleScan)
 
     wp.watch({ directories: [dir], startTime: 0 })
   })

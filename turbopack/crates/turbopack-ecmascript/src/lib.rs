@@ -16,6 +16,7 @@ pub mod chunk;
 pub mod chunk_list;
 pub mod code_gen;
 mod collect_module;
+pub mod content_type_source_transform;
 mod directive;
 pub mod embed_js;
 pub mod emit_options;

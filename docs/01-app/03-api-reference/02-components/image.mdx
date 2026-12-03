@@ -285,7 +285,8 @@ Use `preload` for a known [Largest Contentful Paint (LCP)](https://nextjs.org/le
 
 - When you have multiple images that could be considered the [Largest Contentful Paint (LCP)](https://nextjs.org/learn/seo/web-performance/lcp) element depending on the viewport.
 - When the `loading` property is used.
-- When the `fetchPriority` property is used.
+
+`preload` does not set a fetch priority. On its own, the image and its preload hint use the browser's default priority. If you also set [`fetchPriority`](https://developer.mozilla.org/docs/Web/API/HTMLImageElement/fetchPriority), Next.js forwards the value to both the `<img>` element and the preload hint, so you can combine `preload` with `fetchPriority="high"` when the image also needs to be prioritized over other requests.
 
 In most cases, use [`loading="eager"`](#loading) for an above-the-fold image to disable lazy loading. Add [`fetchPriority="high"`](https://developer.mozilla.org/docs/Web/API/HTMLImageElement/fetchPriority) to ask the browser to prioritize that request over other images. `fetchPriority` alone does not disable lazy loading.
 

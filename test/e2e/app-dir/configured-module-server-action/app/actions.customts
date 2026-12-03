@@ -1,0 +1,7 @@
+'use server'
+
+const secret: string = 'TS_SERVER_ONLY_SECRET'
+
+export async function typedAction(input: number): Promise<string> {
+  return `${secret}:${input + 1}`
+}
