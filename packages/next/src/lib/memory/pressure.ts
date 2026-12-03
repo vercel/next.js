@@ -1,6 +1,7 @@
 import fs from 'fs'
 import os from 'os'
-import path from 'path'
+// Only used for Linux `/proc` and `/sys/fs/cgroup` paths.
+import { posix as path } from 'path'
 import createDebug from 'next/dist/compiled/debug'
 
 const debug = createDebug('next:memory-pressure')
