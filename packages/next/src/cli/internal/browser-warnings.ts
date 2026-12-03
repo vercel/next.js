@@ -1,10 +1,10 @@
 import { open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import isError from '../../lib/is-error'
+import loadConfig from '../../server/config'
 import { PHASE_DEVELOPMENT_SERVER } from '../../shared/lib/constants'
 
 async function projectLogFile(directory: string) {
-  const { default: loadConfig } = await import('../../server/config')
   const dir = resolve(directory)
   const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir, {
     silent: true,
