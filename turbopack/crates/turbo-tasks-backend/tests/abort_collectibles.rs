@@ -224,9 +224,12 @@ async fn conditional_non_root_parent(
 
 /// A collectible published only by an execution that is later aborted must not be reported by a
 /// strongly-consistent replacement root.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn aborted_first_execution_does_not_report_collectible() {
-    let (tt, _dir) = create_tt("aborted_first_execution_does_not_report_collectible");
+async fn first_execution_rollback(invalidate: bool) {
+    let (tt, _dir) = create_tt(if invalidate {
+        "invalidated_first_execution_does_not_report_collectible"
+    } else {
+        "aborted_first_execution_does_not_report_collectible"
+    });
     turbo_tasks::run_once(tt.clone(), {
         async move {
             let selector = ReadRef::new_owned(ChangingInput {
@@ -242,13 +245,15 @@ async fn aborted_first_execution_does_not_report_collectible() {
 
             let _ = parent.connect();
             control.wait_for_emitted(1).await;
-            // Only the selector invalidates: use an out-of-band flag to make any replacement
-            // non-emitting without keeping the producer alive as a dirty dependency.
+            // Make the replacement non-emitting before requesting interruption.
             control.suppress_emission.store(true, Ordering::Release);
-            selector.state.set(1);
-            // Read after invalidation: an earlier read may have already finished and no longer
-            // drives this parent's recomputation to disconnect the child.
-            parent.read_strongly_consistent().await?;
+            if invalidate {
+                producer_input.state.set(2);
+            } else {
+                selector.state.set(1);
+                // Read after invalidation to drive the completed parent's disconnection.
+                parent.read_strongly_consistent().await?;
+            }
             control.wait_for_dropped(1).await;
 
             let producer = collectible_producer(producer_input_vc, control.clone());
@@ -280,6 +285,16 @@ async fn aborted_first_execution_does_not_report_collectible() {
     .await
     .unwrap();
     tt.stop_and_wait().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborted_first_execution_does_not_report_collectible() {
+    first_execution_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalidated_first_execution_does_not_report_collectible() {
+    first_execution_rollback(true).await;
 }
 
 /// Rollback of an aborted non-root emitter must bypass the user-facing rule that only root tasks
@@ -331,9 +346,12 @@ async fn aborted_non_root_execution_does_not_report_collectible() {
 
 /// Aborting a recomputation must preserve the collectible published by the last completed
 /// generation, including when the aborted generation re-emitted that same collectible.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn aborted_recomputation_preserves_completed_collectible() {
-    let (tt, _persistence_dir) = create_tt("aborted_recomputation_preserves_completed_collectible");
+async fn recomputation_rollback(invalidate: bool) {
+    let (tt, _persistence_dir) = create_tt(if invalidate {
+        "invalidated_recomputation_preserves_completed_collectible"
+    } else {
+        "aborted_recomputation_preserves_completed_collectible"
+    });
     let control = TransientInstance::new(ExecutionControl::new(1));
 
     turbo_tasks::run_once(tt.clone(), {
@@ -366,8 +384,12 @@ async fn aborted_recomputation_preserves_completed_collectible() {
             producer_input.await?.state.set(2);
             control.wait_for_emitted(2).await;
             control.suppress_emission.store(true, Ordering::Release);
-            selector.await?.state.set(1);
-            parent.read_strongly_consistent().await?;
+            if invalidate {
+                producer_input.await?.state.set(3);
+            } else {
+                selector.await?.state.set(1);
+                parent.read_strongly_consistent().await?;
+            }
             control.wait_for_dropped(2).await;
             let producer = collectible_producer(producer_input_vc, control.clone());
             let read_producer = producer.read_strongly_consistent();
@@ -396,4 +418,14 @@ async fn aborted_recomputation_preserves_completed_collectible() {
     .unwrap();
 
     tt.stop_and_wait().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborted_recomputation_preserves_completed_collectible() {
+    recomputation_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalidated_recomputation_preserves_completed_collectible() {
+    recomputation_rollback(true).await;
 }

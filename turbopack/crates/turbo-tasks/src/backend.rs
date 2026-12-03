@@ -277,12 +277,14 @@ impl CachedTaskType {
 #[repr(u8)]
 pub enum TaskExecutionAbortReason {
     Inactive = 1,
+    Invalidation = 2,
 }
 
 impl TaskExecutionAbortReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Inactive => "inactive",
+            Self::Invalidation => "invalidation",
         }
     }
 }

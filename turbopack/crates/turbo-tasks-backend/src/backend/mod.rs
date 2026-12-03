@@ -2355,6 +2355,7 @@ impl TurboTasksBackend {
             .abort_reason()
             .expect("an observed abort must have a recorded trigger");
         Span::current().record("abort_trigger", abort_reason.as_str());
+        let aborted_dead = in_progress.abort_when_unneeded();
         // `outdated_collectibles` is generation-local bookkeeping initialized at execution start.
         // The aborted generation will never reach completion cleanup, so discard it before
         // reversing that generation's actual current-collectible deltas below.
@@ -2378,7 +2379,18 @@ impl TurboTasksBackend {
             new_children.remove(&child);
         }
 
-        let in_progress_cells = task.take_in_progress_cells();
+        // Invalidation transfers its waiters directly to one stale-priority replacement. A
+        // strongly consistent read may be driving this task using only active-until-clean, with
+        // no caller edge or persistent root interest. Only an explicit inactive request abandons
+        // that scheduling promise, even when invalidation won first-trigger attribution. Publish
+        // the replacement under the old generation's guard after rollback, so connections cannot
+        // schedule a competing execution.
+        let replace_stale = !aborted_dead;
+        let in_progress_cells = if replace_stale {
+            None
+        } else {
+            task.take_in_progress_cells()
+        };
         if let Some(cells) = &in_progress_cells {
             // A dead task discards these cell states. Wake every waiter first so it retries against
             // the dirty task; otherwise it could hang or read stale/missing in-progress cell data.
@@ -2397,6 +2409,17 @@ impl TurboTasksBackend {
             queue.push(AggregationUpdateJob::DecreaseActiveCounts {
                 task_ids: new_children.drain().collect(),
             });
+        }
+        if replace_stale {
+            let priority = compute_stale_priority(&task);
+            let old = task.set_in_progress(InProgressState::Scheduled {
+                done_event,
+                reason: TaskExecutionReason::Stale,
+            });
+            debug_assert!(old.is_none(), "InProgress already exists");
+            drop(task);
+            queue.execute(&mut ctx);
+            return Some(priority);
         }
         // An abandoned execution cannot finish the scheduling-only active-until-clean
         // promise. Clear it when no caller remains, so a later connection or strong read can
