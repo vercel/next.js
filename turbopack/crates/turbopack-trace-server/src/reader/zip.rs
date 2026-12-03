@@ -52,6 +52,8 @@ pub struct EntryReader {
     crc: Crc,
     /// Number of decompressed bytes. `Crc::amount` is only 32 bits.
     size: u64,
+    /// Position of the entry data in the archive, to check the compressed size.
+    data_start: u64,
     /// The rest of the archive (e.g. the central directory) is never read, so the position in the
     /// file never reaches its end. Report the end of the file once the entry is fully read.
     finished: bool,
@@ -77,6 +79,7 @@ impl EntryReader {
         let archive_len = file.get_ref().metadata()?.len();
         let header = open_first_file(&mut file)?;
         println!("Reading {:?} from zip archive", header.name);
+        let data_start = file.stream_position()?;
         let data = match header.method {
             METHOD_STORED => EntryData::Stored(file.take(header.compressed_size)),
             _ => EntryData::Deflate(DeflateDecoder::new(file)),
@@ -86,6 +89,7 @@ impl EntryReader {
             header,
             crc: Crc::new(),
             size: 0,
+            data_start,
             finished: false,
             archive_len,
         })
@@ -101,13 +105,24 @@ impl EntryReader {
 
     /// Checks the entry once all of its data has been read.
     fn verify(&mut self) -> io::Result<()> {
-        let (crc32, size) = if self.header.has_data_descriptor() {
-            let descriptor = read_data_descriptor(self.data.archive(), self.header.zip64)?;
-            (descriptor.0, descriptor.2)
+        // The deflate decoder only consumes the compressed data from the archive reader.
+        let compressed = self.data.archive().stream_position()? - self.data_start;
+        let (crc32, compressed_size, size) = if self.header.has_data_descriptor() {
+            read_data_descriptor(self.data.archive(), self.header.zip64)?
         } else {
-            (self.header.crc32, self.header.uncompressed_size)
+            (
+                self.header.crc32,
+                self.header.compressed_size,
+                self.header.uncompressed_size,
+            )
         };
         let name = &self.header.name;
+        if compressed != compressed_size {
+            return Err(corrupt(format!(
+                "Zip entry {name:?} has {compressed} compressed bytes, but the archive says \
+                 {compressed_size} bytes"
+            )));
+        }
         if self.size != size {
             return Err(corrupt(format!(
                 "Zip entry {name:?} is {} bytes, but the archive says {size} bytes",
@@ -172,21 +187,25 @@ fn skip(reader: &mut impl Read, len: u64) -> io::Result<()> {
 }
 
 /// Reads a data descriptor: CRC32, compressed and uncompressed size.
-fn read_data_descriptor(reader: &mut impl BufRead, zip64: bool) -> io::Result<(u32, u64, u64)> {
-    // The signature is optional.
-    if reader.fill_buf()?.starts_with(&DATA_DESCRIPTOR_SIGNATURE) {
-        reader.consume(DATA_DESCRIPTOR_SIGNATURE.len());
-    }
+pub(super) fn read_data_descriptor(
+    reader: &mut impl Read,
+    zip64: bool,
+) -> io::Result<(u32, u64, u64)> {
     let mut descriptor = [0; 20];
+    // The signature is optional, otherwise these are the bytes of the CRC32.
+    reader.read_exact(&mut descriptor[..4])?;
+    if descriptor[..4] == DATA_DESCRIPTOR_SIGNATURE {
+        reader.read_exact(&mut descriptor[..4])?;
+    }
     if zip64 {
-        reader.read_exact(&mut descriptor)?;
+        reader.read_exact(&mut descriptor[4..])?;
         Ok((
             u32_at(&descriptor, 0),
             u64_at(&descriptor, 4),
             u64_at(&descriptor, 12),
         ))
     } else {
-        reader.read_exact(&mut descriptor[..12])?;
+        reader.read_exact(&mut descriptor[4..12])?;
         Ok((
             u32_at(&descriptor, 0),
             u32_at(&descriptor, 4) as u64,
@@ -258,8 +277,13 @@ pub(super) fn open_first_file(reader: &mut impl BufRead) -> io::Result<LocalHead
         let header = read_local_header(reader)?;
         let name = &header.name;
         if name.ends_with('/') {
-            // Directories have no data, but can have a data descriptor.
-            skip(reader, header.compressed_size)?;
+            // Directories have no data, but can have a data descriptor. A deflated directory
+            // still has an (empty) deflate stream, whose size is only known from the descriptor.
+            if header.method == METHOD_DEFLATE && header.has_data_descriptor() {
+                io::copy(&mut DeflateDecoder::new(&mut *reader), &mut io::sink())?;
+            } else {
+                skip(reader, header.compressed_size)?;
+            }
             if header.has_data_descriptor() {
                 read_data_descriptor(reader, header.zip64)?;
             }

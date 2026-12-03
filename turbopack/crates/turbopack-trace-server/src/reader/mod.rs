@@ -711,13 +711,15 @@ mod tests {
     /// What follows the entries in an archive; must not be read as trace data.
     const ZIP_CENTRAL_DIRECTORY: &[u8] = b"PK\x01\x02 central directory PK\x05\x06";
 
-    /// A deflated file in a directory with the sizes in data descriptors, as written when
-    /// streaming an archive.
+    /// A deflated file in a deflated directory with the sizes in data descriptors, as written
+    /// when streaming an archive.
     fn zip_deflate(data: &[u8]) -> Vec<u8> {
         let flags = ZIP_FLAG_DATA_DESCRIPTOR;
         let compressed = deflate(data);
-        let mut bytes = zip_header("traces/", 0, flags, 0, (0, 0), &[]);
-        bytes.extend(zip_descriptor(0, 0, 0, false));
+        let empty = deflate(b"");
+        let mut bytes = zip_header("traces/", 8, flags, 0, (0, 0), &[]);
+        bytes.extend(&empty);
+        bytes.extend(zip_descriptor(crc32(b""), empty.len() as u64, 0, false));
         bytes.extend(zip_header("traces/trace", 8, flags, 0, (0, 0), &[]));
         bytes.extend(&compressed);
         let (compressed, uncompressed) = (compressed.len() as u64, data.len() as u64);
@@ -1030,8 +1032,14 @@ mod tests {
     #[test]
     fn reads_zip_entries_exactly() {
         let data = trace(1_000);
+        let compressed = deflate(&data);
+        let sizes = (compressed.len() as u32, data.len() as u32);
+        let mut deflate_sized = zip_header("trace", 8, 0, crc32(&data), sizes, &[]);
+        deflate_sized.extend(&compressed);
+        deflate_sized.extend(ZIP_CENTRAL_DIRECTORY);
         for (name, archive) in [
             ("deflate", zip_deflate(&data)),
+            ("deflate-sized", deflate_sized),
             ("zip64-deflate", zip64_deflate(&data)),
             ("stored", zip_stored(&data)),
             ("zip64-stored", zip64_stored(&data)),
@@ -1039,6 +1047,25 @@ mod tests {
             let (read, result) = read_zip_entry(name, &archive);
             result.unwrap_or_else(|err| panic!("{name}: {err}"));
             assert!(read == data, "{name}: different data");
+        }
+    }
+
+    #[test]
+    fn reads_zip_data_descriptors_split_across_reads() {
+        for zip64 in [false, true] {
+            for signature in [false, true] {
+                let mut descriptor = zip_descriptor(0x1234_5678, 10, 20, zip64);
+                if !signature {
+                    descriptor.drain(..4);
+                }
+                // Every buffer refill returns at most 3 bytes.
+                let mut reader = BufReader::with_capacity(3, &descriptor[..]);
+                assert_eq!(
+                    zip::read_data_descriptor(&mut reader, zip64).unwrap(),
+                    (0x1234_5678, 10, 20),
+                    "zip64: {zip64}, signature: {signature}"
+                );
+            }
         }
     }
 
@@ -1051,6 +1078,13 @@ mod tests {
         let mut deflate_crc = zip_deflate(&data);
         let descriptor_crc = deflate_crc.len() - ZIP_CENTRAL_DIRECTORY.len() - 12;
         deflate_crc[descriptor_crc] ^= 0xff;
+        let mut deflate_descriptor_size = zip_deflate(&data);
+        deflate_descriptor_size[descriptor_crc + 4] ^= 0x01;
+        let compressed = deflate(&data);
+        let mut deflate_header_size =
+            zip_header("trace", 8, 0, crc32(&data), (1, data.len() as u32), &[]);
+        deflate_header_size.extend(&compressed);
+        deflate_header_size.extend(ZIP_CENTRAL_DIRECTORY);
         let mut stored_size = zip_stored(&data);
         // Removes the end of the data, so the central directory is read as data.
         stored_size.drain(stored_size.len() - ZIP_CENTRAL_DIRECTORY.len() - 100..);
@@ -1060,6 +1094,18 @@ mod tests {
         for (name, archive, message, expected) in [
             ("stored-crc", stored_crc, "invalid CRC32", &data[..]),
             ("deflate-crc", deflate_crc, "invalid CRC32", &data[..]),
+            (
+                "deflate-descriptor-size",
+                deflate_descriptor_size,
+                "compressed bytes, but the archive says",
+                &data[..],
+            ),
+            (
+                "deflate-header-size",
+                deflate_header_size,
+                "compressed bytes, but the archive says 1 bytes",
+                &data[..],
+            ),
             ("stored-data", stored_size, "invalid CRC32", &[][..]),
             (
                 "stored-truncated",
