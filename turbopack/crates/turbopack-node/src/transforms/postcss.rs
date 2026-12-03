@@ -12,9 +12,11 @@ use turbopack_core::{
     asset::{Asset, AssetContent},
     changed::any_source_content_changed_of_module,
     context::{AssetContext, ProcessResult},
+    emitted_output::{EmittedFile, EmittedFilesLocation, emitted_files_output_assets},
     file_source::FileSource,
     ident::AssetIdent,
     module_graph::{ModuleGraph, ModuleGraphOptions, SingleModuleGraph},
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, InnerAssets, ReferenceType},
     resolve::{FindContextFileResult, find_context_file_or_package_key, options::ImportMapping},
     source::Source,
@@ -29,7 +31,7 @@ use crate::{
     evaluate::{EvaluateArg, SourceContentEncoding, get_evaluate_entries},
     execution_context::ExecutionContext,
     transforms::{
-        util::{EmittedAsset, emitted_assets_to_virtual_sources},
+        util::{LoaderEmittedAsset, loader_emitted_assets_to_files},
         webpack::{WebpackLoaderContext, evaluate_webpack_loader},
     },
 };
@@ -40,7 +42,7 @@ use crate::{
 struct PostCssProcessingResult {
     css: String,
     map: Option<String>,
-    assets: Option<Vec<EmittedAsset>>,
+    assets: Option<Vec<LoaderEmittedAsset>>,
 }
 
 #[turbo_tasks::task_input]
@@ -65,6 +67,8 @@ pub enum PostCssConfigLocation {
 pub struct PostCssTransformOptions {
     pub postcss_package: Option<ResolvedVc<ImportMapping>>,
     pub config_location: PostCssConfigLocation,
+    /// Where files from `asset` messages are written. `None` discards them.
+    pub emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     pub placeholder_for_future_extensions: u8,
 }
 
@@ -108,6 +112,7 @@ pub struct PostCssTransform {
     execution_context: ResolvedVc<ExecutionContext>,
     config_location: PostCssConfigLocation,
     source_maps: bool,
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
 }
 
 #[turbo_tasks::value_impl]
@@ -119,6 +124,7 @@ impl PostCssTransform {
         execution_context: ResolvedVc<ExecutionContext>,
         config_location: PostCssConfigLocation,
         source_maps: bool,
+        emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     ) -> Vc<Self> {
         PostCssTransform {
             evaluate_context,
@@ -126,6 +132,7 @@ impl PostCssTransform {
             execution_context,
             config_location,
             source_maps,
+            emitted_files_location,
         }
         .cell()
     }
@@ -148,6 +155,7 @@ impl SourceTransform for PostCssTransform {
                 source,
                 asset_context,
                 source_map: self.source_maps,
+                emitted_files_location: self.emitted_files_location,
             }
             .cell(),
         )
@@ -163,6 +171,7 @@ struct PostCssTransformedAsset {
     source: ResolvedVc<Box<dyn Source>>,
     asset_context: ResolvedVc<Box<dyn AssetContext>>,
     source_map: bool,
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
 }
 
 #[turbo_tasks::value_impl]
@@ -187,11 +196,26 @@ impl Asset for PostCssTransformedAsset {
     }
 }
 
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for PostCssTransformedAsset {
+    /// Files from PostCSS `asset` messages, including those emitted by loaders before PostCSS.
+    #[turbo_tasks::function]
+    async fn references(self: Vc<Self>) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let this = self.await?;
+        emitted_files_output_assets(
+            this.source,
+            &self.process().await?.emitted_files,
+            this.emitted_files_location,
+        )
+        .await
+    }
+}
+
 #[turbo_tasks::value]
 struct ProcessPostCssResult {
     content: ResolvedVc<AssetContent>,
     source_map: ResolvedVc<FileContent>,
-    assets: Vec<ResolvedVc<VirtualSource>>,
+    emitted_files: Vec<ResolvedVc<EmittedFile>>,
 }
 
 #[turbo_tasks::function]
@@ -495,7 +519,7 @@ impl PostCssTransformedAsset {
             return Ok(ProcessPostCssResult {
                 content: self.source.content().to_resolved().await?,
                 source_map,
-                assets: Vec::new(),
+                emitted_files: Vec::new(),
             }
             .cell());
         };
@@ -571,7 +595,7 @@ impl PostCssTransformedAsset {
             return Ok(ProcessPostCssResult {
                 content: AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell(),
                 source_map: FileContent::NotFound.resolved_cell(),
-                assets: Vec::new(),
+                emitted_files: Vec::new(),
             }
             .cell());
         };
@@ -586,13 +610,14 @@ impl PostCssTransformedAsset {
             None => FileContent::NotFound.resolved_cell(),
         };
         let file = File::from(processed_css.css);
-        let assets = emitted_assets_to_virtual_sources(processed_css.assets).await?;
+        let emitted_files =
+            loader_emitted_assets_to_files(processed_css.assets, &self.source.ident().await?.path)?;
         let content =
             AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
         Ok(ProcessPostCssResult {
             content,
             source_map,
-            assets,
+            emitted_files,
         }
         .cell())
     }
