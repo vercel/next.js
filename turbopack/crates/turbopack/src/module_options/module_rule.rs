@@ -137,6 +137,9 @@ pub enum ModuleType {
     NodeAddon,
     CssModule {
         source_map_generation_options: SourceMapGenerationOptions,
+        /// Whether the keys of the module's exports may be shortened, like
+        /// [`EcmascriptOptions::mangle_export_names`].
+        mangle_export_names: bool,
     },
     Css {
         ty: CssModuleType,
@@ -238,6 +241,7 @@ impl ConfiguredModuleType {
         environment: Option<ResolvedVc<Environment>>,
         source_map_generation_options: SourceMapGenerationOptions,
         lightningcss_features: turbopack_css::LightningCssFeatureFlags,
+        mangle_export_names: bool,
     ) -> Result<ModuleRuleEffect> {
         Ok(match self {
             ConfiguredModuleType::Bytes => {
@@ -287,6 +291,7 @@ impl ConfiguredModuleType {
             ConfiguredModuleType::CssModule => {
                 ModuleRuleEffect::ModuleType(ModuleType::CssModule {
                     source_map_generation_options,
+                    mangle_export_names,
                 })
             }
             ConfiguredModuleType::Json => {
