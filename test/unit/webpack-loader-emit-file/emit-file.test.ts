@@ -36,7 +36,8 @@ describe('webpack loader emitFile IPC', () => {
       [{ loader: path.join(__dirname, 'loader.js'), options }],
       'web',
       'development',
-      true
+      true,
+      null
     )
   }
 
