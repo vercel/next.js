@@ -4,7 +4,8 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::ChunkingContext,
-    output::{OutputAsset, OutputAssetsReference},
+    emitted_output::emitted_files_output_assets,
+    output::{OutputAsset, OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
 };
 #[turbo_tasks::value]
@@ -31,7 +32,16 @@ impl StaticOutputAsset {
 }
 
 #[turbo_tasks::value_impl]
-impl OutputAssetsReference for StaticOutputAsset {}
+impl OutputAssetsReference for StaticOutputAsset {
+    /// Files a loader emitted while producing this asset, e.g. for a CSS `url()` target.
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        OutputAssetsWithReferenced::from_assets(emitted_files_output_assets(
+            *self.source,
+            *self.chunking_context,
+        ))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl OutputAsset for StaticOutputAsset {

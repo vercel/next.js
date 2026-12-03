@@ -30,7 +30,7 @@ use crate::{
         EDGE_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
     },
     next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_edge_import_map},
-    next_server::context::ServerContextType,
+    next_server::context::{ServerContextType, server_emitted_files_location},
     next_shared::resolve::NextSharedRuntimeResolvePlugin,
     util::{
         NextRuntime, OptionEnvMap, defines, foreign_code_context_condition,
@@ -247,6 +247,11 @@ pub async fn get_edge_chunking_context_with_client_assets(
         environment.to_resolved().await?,
         next_mode.runtime_type(),
     )
+    .emitted_files_location(Some(server_emitted_files_location(
+        &node_root,
+        &client_root,
+        "server",
+    )?))
     .asset_base_path(Some(asset_prefix))
     .default_url_behavior(UrlBehavior {
         suffix: AssetSuffix::FromGlobal(rcstr!("NEXT_CLIENT_ASSET_SUFFIX")),
@@ -355,6 +360,11 @@ pub async fn get_edge_chunking_context(
         next_mode.runtime_type(),
     )
     .client_roots_override(rcstr!("client"), client_root.clone())
+    .emitted_files_location(Some(server_emitted_files_location(
+        &node_root,
+        &client_root,
+        "server",
+    )?))
     .asset_root_path_override(
         rcstr!("client"),
         client_root

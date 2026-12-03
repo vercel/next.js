@@ -6,6 +6,7 @@ use turbopack_core::{
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     resolve::ModulePart,
 };
@@ -364,6 +365,16 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
             chunking_context,
             async_module_options,
         ))
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        self.full_module
+            .chunk_item_output_assets(chunking_context, module_graph)
     }
 }
 

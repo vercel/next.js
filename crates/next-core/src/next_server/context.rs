@@ -20,6 +20,7 @@ use turbopack_core::{
     },
     compile_time_defines,
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{Environment, ExecutionEnvironment, NodeJsEnvironment, NodeJsVersion},
     issue::IssueSeverity,
     module_graph::{
@@ -1050,6 +1051,21 @@ pub struct ServerChunkingContextOptions {
 }
 
 /// Like `get_server_chunking_context` but all assets are emitted as client assets (so `/_next`)
+/// Places files emitted by server loaders like webpack's server `output.path`. Files emitted into
+/// `static/` are public, so they are written to the client output.
+pub fn server_emitted_files_location(
+    node_root: &FileSystemPath,
+    client_root: &FileSystemPath,
+    output_path: &str,
+) -> Result<ResolvedVc<EmittedFilesLocation>> {
+    Ok(EmittedFilesLocation {
+        root: node_root.join(output_path)?,
+        boundary: node_root.clone(),
+        rebase: Some((node_root.join("static")?, client_root.join("static")?)),
+    }
+    .resolved_cell())
+}
+
 #[turbo_tasks::function]
 pub async fn get_server_chunking_context_with_client_assets(
     options: ServerChunkingContextOptions,
@@ -1101,6 +1117,15 @@ pub async fn get_server_chunking_context_with_client_assets(
         environment.to_resolved().await?,
         next_mode.runtime_type(),
     )
+    .emitted_files_location(Some(server_emitted_files_location(
+        &node_root,
+        &client_root,
+        if next_mode.is_development() {
+            "server"
+        } else {
+            "server/chunks"
+        },
+    )?))
     .asset_prefix(Some(asset_prefix))
     .url_behavior_override(
         rcstr!("client"),
@@ -1220,6 +1245,15 @@ pub async fn get_server_chunking_context(
         next_mode.runtime_type(),
     )
     .client_roots_override(rcstr!("client"), client_root.clone())
+    .emitted_files_location(Some(server_emitted_files_location(
+        &node_root,
+        &client_root,
+        if next_mode.is_development() {
+            "server"
+        } else {
+            "server/chunks"
+        },
+    )?))
     .asset_root_path_override(
         rcstr!("client"),
         client_root

@@ -14,6 +14,7 @@ use crate::{
         ChunkItem, ChunkType, ChunkableModule, availability_info::AvailabilityInfo,
         chunk_id_strategy::ModuleIdStrategy,
     },
+    emitted_output::{EmittedFilesLocation, OptionEmittedFilesLocation},
     environment::{ChunkLoading, Environment},
     ident::AssetIdent,
     json::RcJsonRawValue,
@@ -444,6 +445,14 @@ pub trait ChunkingContext {
     /// paths.
     #[turbo_tasks::function]
     fn chunk_root_path(self: Vc<Self>) -> Vc<FileSystemPath>;
+
+    /// Where files emitted by transforms, such as webpack loaders, are written.
+    #[turbo_tasks::function]
+    async fn emitted_files_location(self: Vc<Self>) -> Result<Vc<OptionEmittedFilesLocation>> {
+        Ok(Vc::cell(Some(EmittedFilesLocation::in_output_root(
+            self.output_root().owned().await?,
+        ))))
+    }
 
     #[turbo_tasks::function]
     fn chunk_loading(self: Vc<Self>) -> Vc<ChunkLoading> {

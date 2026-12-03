@@ -5,6 +5,7 @@ use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::{EmittedFiles, SourceEmittedFiles, source_emitted_files},
     ident::AssetIdent,
     source::Source,
 };
@@ -79,5 +80,13 @@ impl Asset for WebAssemblySource {
         Ok(AssetContent::file(
             FileContent::Content(File::from(&*parsed)).cell(),
         ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl SourceEmittedFiles for WebAssemblySource {
+    #[turbo_tasks::function]
+    fn emitted_files(&self) -> Vc<EmittedFiles> {
+        source_emitted_files(*self.source)
     }
 }

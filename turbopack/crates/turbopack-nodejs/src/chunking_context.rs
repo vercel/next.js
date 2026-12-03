@@ -18,6 +18,7 @@ use turbopack_core::{
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
     },
+    emitted_output::{EmittedFilesLocation, OptionEmittedFilesLocation},
     environment::Environment,
     ident::AssetIdent,
     module::Module,
@@ -64,6 +65,15 @@ impl NodeJsChunkingContextBuilder {
 
     pub fn client_roots_override(mut self, tag: RcStr, path: FileSystemPath) -> Self {
         self.chunking_context.client_roots.insert(tag, path);
+        self
+    }
+
+    /// `None` leaves emitted files unplaced. See [`OptionEmittedFilesLocation`].
+    pub fn emitted_files_location(
+        mut self,
+        location: Option<ResolvedVc<EmittedFilesLocation>>,
+    ) -> Self {
+        self.chunking_context.emitted_files_location = location;
         self
     }
 
@@ -217,6 +227,8 @@ pub struct NodeJsChunkingContext {
     client_root: FileSystemPath,
     /// This path is used to compute the url to request chunks or assets from
     client_roots: AutoMap<RcStr, FileSystemPath>,
+    /// Where files emitted by transforms are written.
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     /// Chunks are placed at this path
     chunk_root_path: FileSystemPath,
     /// Static assets are placed at this path
@@ -283,6 +295,8 @@ impl NodeJsChunkingContext {
         environment: ResolvedVc<Environment>,
         runtime_type: RuntimeType,
     ) -> NodeJsChunkingContextBuilder {
+        let emitted_files_location =
+            Some(EmittedFilesLocation::in_output_root(output_root.clone()));
         NodeJsChunkingContextBuilder {
             chunking_context: NodeJsChunkingContext {
                 root_path,
@@ -290,6 +304,7 @@ impl NodeJsChunkingContext {
                 output_root_to_root_path,
                 client_root,
                 client_roots: Default::default(),
+                emitted_files_location,
                 chunk_root_path,
                 asset_root_path,
                 asset_root_paths: Default::default(),
@@ -429,6 +444,11 @@ impl ChunkingContext for NodeJsChunkingContext {
     #[turbo_tasks::function]
     fn output_root(&self) -> Vc<FileSystemPath> {
         self.output_root.clone().cell()
+    }
+
+    #[turbo_tasks::function]
+    fn emitted_files_location(&self) -> Vc<OptionEmittedFilesLocation> {
+        Vc::cell(self.emitted_files_location)
     }
 
     #[turbo_tasks::function]

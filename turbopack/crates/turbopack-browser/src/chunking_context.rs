@@ -21,6 +21,7 @@ use turbopack_core::{
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
     },
+    emitted_output::{EmittedFilesLocation, OptionEmittedFilesLocation},
     environment::{ChunkLoading, Environment},
     ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
@@ -234,6 +235,15 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
+    /// `None` leaves emitted files unplaced. See [`OptionEmittedFilesLocation`].
+    pub fn emitted_files_location(
+        mut self,
+        location: Option<ResolvedVc<EmittedFilesLocation>>,
+    ) -> Self {
+        self.chunking_context.emitted_files_location = location;
+        self
+    }
+
     pub fn asset_base_path_override(mut self, tag: RcStr, path: RcStr) -> Self {
         self.chunking_context.asset_base_paths.insert(tag, path);
         self
@@ -340,6 +350,8 @@ pub struct BrowserChunkingContext {
     client_root: FileSystemPath,
     /// This path is used to compute the url to request chunks or assets from
     client_roots: AutoMap<RcStr, FileSystemPath>,
+    /// Where files emitted by transforms are written.
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     /// Chunks are placed at this path
     chunk_root_path: FileSystemPath,
     /// Static assets are placed at this path
@@ -447,6 +459,8 @@ impl BrowserChunkingContext {
         environment: ResolvedVc<Environment>,
         runtime_type: RuntimeType,
     ) -> BrowserChunkingContextBuilder {
+        let emitted_files_location =
+            Some(EmittedFilesLocation::in_output_root(output_root.clone()));
         BrowserChunkingContextBuilder {
             chunking_context: BrowserChunkingContext {
                 name: None,
@@ -455,6 +469,7 @@ impl BrowserChunkingContext {
                 output_root_to_root_path,
                 client_root,
                 client_roots: Default::default(),
+                emitted_files_location,
                 chunk_root_path,
                 source_map_source_type: SourceMapSourceType::TurbopackUri,
                 asset_root_path,
@@ -707,6 +722,11 @@ impl ChunkingContext for BrowserChunkingContext {
     #[turbo_tasks::function]
     fn output_root(&self) -> Vc<FileSystemPath> {
         self.output_root.clone().cell()
+    }
+
+    #[turbo_tasks::function]
+    fn emitted_files_location(&self) -> Vc<OptionEmittedFilesLocation> {
+        Vc::cell(self.emitted_files_location)
     }
 
     #[turbo_tasks::function]

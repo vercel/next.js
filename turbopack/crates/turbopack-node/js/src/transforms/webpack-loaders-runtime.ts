@@ -27,6 +27,7 @@ export interface ImportModuleResult {
     binary?: string
     sourceMap?: string
   }>
+  emittedFiles: Array<{ file: string; binary: string }>
 }
 
 export function evaluateBundle(result: ImportModuleResult): any {

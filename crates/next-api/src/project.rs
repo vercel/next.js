@@ -1596,6 +1596,9 @@ impl Project {
                 next_mode.runtime_type(),
             )
             .emitted_source_map_type(*self.next_config().server_source_maps().await?)
+            // Files emitted by modules loaded with `importModule()` are passed to the importing
+            // loader instead.
+            .emitted_files_location(None)
             // This context is shared by every node-side transform that needs to evaluate JS at
             // build time (postcss configs, webpack loaders, next/font/google, ...). Each of those
             // builds its own module graph but they all emit the same `[turbopack]_runtime.js`, so

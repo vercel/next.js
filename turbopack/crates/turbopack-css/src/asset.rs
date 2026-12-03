@@ -5,6 +5,7 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     chunk::{ChunkItem, ChunkType, ChunkableModule, ChunkingContext},
     context::AssetContext,
+    emitted_output::emitted_files_output_assets,
     environment::Environment,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects, StyleModule, StyleType},
@@ -237,7 +238,10 @@ struct CssModuleChunkItem {
 impl OutputAssetsReference for CssModuleChunkItem {
     #[turbo_tasks::function]
     async fn references(&self) -> Result<Vc<OutputAssetsWithReferenced>> {
-        let mut references = Vec::new();
+        let mut references =
+            emitted_files_output_assets(*self.module.await?.source, *self.chunking_context)
+                .owned()
+                .await?;
         if let ParseCssResult::Ok { url_references, .. } = &*self.module.parse_css().await? {
             for (_, reference) in &*url_references.await? {
                 if let ReferencedAsset::Some(asset) = *reference
