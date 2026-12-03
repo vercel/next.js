@@ -6,8 +6,9 @@ use std::{
 const MAX_RETRY_ATTEMPTS: usize = 10;
 
 /// Retries a blocking io operation up to `MAX_RETRY_ATTEMPTS` in a loop. Retries upon
-/// [`ErrorKind::PermissionDenied`] or [`ErrorKind::WouldBlock`], and on Unix also upon `EMFILE`
-/// or `ENFILE` (too many open files). This default behavior is implemented by [`can_retry`].
+/// [`ErrorKind::PermissionDenied`] or [`ErrorKind::WouldBlock`], and also upon "too many open
+/// files" errors (`EMFILE`/`ENFILE` on Unix, `ERROR_TOO_MANY_OPEN_FILES` on Windows). This default
+/// behavior is implemented by [`can_retry`].
 ///
 /// Retry logic is rarely useful on POSIX operating systems, but is often useful on Windows with
 /// NTFS. E.g. a file deletion may fail because an AV process has opened the file, and opened files
@@ -47,10 +48,11 @@ pub(crate) async fn retry_blocking_custom<T, E>(
 /// The default implementation of error checking used by [`retry_blocking`]. Returns true if it
 /// would make sense to retry a failed IO operation.
 ///
-/// On Unix, `EMFILE` (per-process limit) and `ENFILE` (system-wide limit) are retried as well:
-/// these "too many open files" errors are usually transient, e.g. when many concurrent operations
-/// hold file descriptors at the same time, and file descriptors are freed again when they finish.
-/// They don't map to a stable [`ErrorKind`], so the raw OS error is checked.
+/// "Too many open files" errors are retried as well: `EMFILE` (per-process limit) and `ENFILE`
+/// (system-wide limit) on Unix, and `ERROR_TOO_MANY_OPEN_FILES` on Windows. These are usually
+/// transient, e.g. when many concurrent operations hold file descriptors/handles at the same time,
+/// and they are freed again when those operations finish. They don't map to a stable
+/// [`ErrorKind`], so the raw OS error is checked.
 pub fn can_retry(err: &io::Error) -> bool {
     if matches!(
         err.kind(),
@@ -60,6 +62,11 @@ pub fn can_retry(err: &io::Error) -> bool {
     }
     #[cfg(unix)]
     if matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_TOO_MANY_OPEN_FILES as i32)
+    {
         return true;
     }
     false
@@ -85,6 +92,13 @@ mod tests {
         assert!(!can_retry(&io::Error::from(ErrorKind::InvalidData)));
     }
 
+    /// The platform's raw "too many open files" error code.
+    #[cfg(unix)]
+    const TOO_MANY_OPEN_FILES: i32 = libc::EMFILE;
+    #[cfg(windows)]
+    const TOO_MANY_OPEN_FILES: i32 =
+        windows_sys::Win32::Foundation::ERROR_TOO_MANY_OPEN_FILES as i32;
+
     #[cfg(unix)]
     #[test]
     fn can_retry_too_many_open_files() {
@@ -94,14 +108,31 @@ mod tests {
         assert!(!can_retry(&io::Error::from_raw_os_error(libc::EISDIR)));
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    #[test]
+    fn can_retry_too_many_open_files() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_TOO_MANY_OPEN_FILES,
+        };
+        assert!(can_retry(&io::Error::from_raw_os_error(
+            ERROR_TOO_MANY_OPEN_FILES as i32
+        )));
+        assert!(!can_retry(&io::Error::from_raw_os_error(
+            ERROR_FILE_NOT_FOUND as i32
+        )));
+        assert!(!can_retry(&io::Error::from_raw_os_error(
+            ERROR_INVALID_NAME as i32
+        )));
+    }
+
+    #[cfg(any(unix, windows))]
     #[tokio::test(start_paused = true)]
-    async fn retry_blocking_succeeds_after_emfile() {
+    async fn retry_blocking_succeeds_after_too_many_open_files() {
         let mut attempts = 0;
         let result = retry_blocking(|| {
             attempts += 1;
             if attempts <= 2 {
-                Err(io::Error::from_raw_os_error(libc::EMFILE))
+                Err(io::Error::from_raw_os_error(TOO_MANY_OPEN_FILES))
             } else {
                 Ok(attempts)
             }
@@ -110,16 +141,19 @@ mod tests {
         assert_eq!(result.unwrap(), 3);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[tokio::test(start_paused = true)]
     async fn retry_blocking_gives_up_after_max_attempts() {
         let mut attempts = 0;
         let result: io::Result<()> = retry_blocking(|| {
             attempts += 1;
-            Err(io::Error::from_raw_os_error(libc::ENFILE))
+            Err(io::Error::from_raw_os_error(TOO_MANY_OPEN_FILES))
         })
         .await;
-        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENFILE));
+        assert_eq!(
+            result.unwrap_err().raw_os_error(),
+            Some(TOO_MANY_OPEN_FILES)
+        );
         assert_eq!(attempts, MAX_RETRY_ATTEMPTS);
     }
 
