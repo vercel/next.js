@@ -180,6 +180,34 @@ You can learn more about Playwright and Continuous Integration from these resour
 - [Playwright on your CI provider](https://playwright.dev/docs/ci)
 - [Playwright Discord](https://discord.com/invite/playwright-807756831384403968)
 
+## Measuring layout shifts
+
+The experimental `readLayoutShifts(page)` helper from `@next/playwright` returns the layout shifts a browser has recorded in the current document. It works in development and production without enabling Cache Components.
+
+With `@next/playwright` installed as a development dependency, the following test attaches a layout shift report to the Playwright test result. The product link appears when the list replaces its loading state.
+
+```ts filename="e2e/products.test.ts"
+import { expect, test } from '@playwright/test'
+import { readLayoutShifts } from '@next/playwright'
+
+test('records layout shifts as products load', async ({ page }) => {
+  await page.goto('/products')
+  await expect(page.getByRole('link', { name: 'Canvas tote' })).toBeVisible()
+
+  const report = await readLayoutShifts(page)
+  await test.info().attach('layout-shifts', {
+    contentType: 'application/json',
+    body: JSON.stringify(report, null, 2),
+  })
+})
+```
+
+- `entries` lists each shift's timestamp (`atMs`), score, and whether it followed recent user input (`hadRecentInput`). Each item in `moved` describes an affected element and its rectangles before (`from`) and after (`to`) the shift. An element can move because a sibling changed size.
+- `maxSessionScore` is the highest [CLS session score](https://web.dev/articles/cls) observed so far. Shifts following recent input appear in `entries` but do not count toward this score.
+- `supported` is `false` when the browser does not report layout shifts. In that case, `entries` is empty and `maxSessionScore` is `null`. In a supported browser, no recorded shifts gives a score of `0`.
+
+Client-side navigation preserves the document, so the report can include shifts from earlier routes. A full page load starts a new buffer. For a common cause of shifts when content streams in, see [Choosing a fallback](/docs/app/guides/streaming#choosing-a-fallback).
+
 <AppOnly>
 
 ## Testing instant navigations

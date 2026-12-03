@@ -608,6 +608,10 @@ When a Suspense fallback is replaced by the resolved content, the browser reflow
 - Design skeleton fallbacks that **match the dimensions** of the content they represent. A skeleton with the same height and width as the final card grid prevents shifts.
 - Use fixed or min-height containers around Suspense boundaries so the space is reserved before content arrives.
 
+For example, four product cards may fit in one row on desktop but wrap to two rows on a phone. If the fallback always reserves one row, the footer moves down when the second row appears. A skeleton with four placeholders that use the same aspect ratios and responsive columns as the cards reserves space at both widths. The browser may report that the footer moved even though the grid above it changed size.
+
+A [Playwright test](/docs/app/guides/testing/playwright#measuring-layout-shifts) can capture which elements moved when the content replaced its fallback.
+
 ### INP (Interaction to Next Paint)
 
 Streaming enables [selective hydration](https://react.dev/reference/react-dom/client/hydrateRoot): React hydrates components independently as they stream in, and prioritizes hydrating whatever the user is interacting with. Each `<Suspense>` boundary is a hydration unit. Without them, React hydrates the entire page in one blocking pass. With them, hydration is broken into smaller tasks that yield to the browser, keeping the main thread responsive. The [companion demo](https://streaming-demo.labs.vercel.dev/hydration-single) lets you compare a single blocking hydration pass with [split hydration](https://streaming-demo.labs.vercel.dev/hydration-split) using Suspense boundaries.

@@ -124,24 +124,14 @@ for browser-context cookie handling and cleanup when assertions fail.
 
 ## Reading layout shifts
 
-`readLayoutShifts(page)` returns the layout shifts the browser has recorded in the current document. For example, this test checks whether the page moved while the product list was loading:
+`readLayoutShifts(page)` returns the browser's buffered layout shifts for the current document. It does not require Cache Components.
 
 ```ts
-import { expect, test } from '@playwright/test'
 import { readLayoutShifts } from '@next/playwright'
 
-test('loading products does not shift the page', async ({ page }) => {
-  await page.goto('/products')
-  await expect(page.getByRole('link', { name: 'Canvas tote' })).toBeVisible()
-
-  const shifts = await readLayoutShifts(page)
-  test.skip(!shifts.supported, 'This browser does not report layout shifts')
-  expect(shifts.maxSessionScore).toBe(0)
-})
+const { supported, entries, maxSessionScore } = await readLayoutShifts(page)
 ```
 
-`maxSessionScore` is the highest [CLS session score](https://web.dev/articles/cls) observed on this page. It excludes shifts following recent input. The `entries` array includes those shifts, along with each shift's timestamp (`atMs`) and the positions of the affected elements before and after the shift. Browsers that do not support layout shift entries return `supported: false`, `maxSessionScore: null`, and an empty array.
+`entries` describes the elements that moved. `maxSessionScore` excludes shifts following recent input. When the browser does not support layout shift entries, the result is `{ supported: false, entries: [], maxSessionScore: null }`.
 
-Client-side navigations share the same document, so the result can include shifts from the previous route. A full page load starts a new buffer.
-
-An entry identifies what moved. For example, if a streamed product list is taller than its placeholder, the browser may report the footer below it as the element that moved. See [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for an example of reserving space for streamed content.
+See [Measuring layout shifts](https://nextjs.org/docs/app/guides/testing/playwright#measuring-layout-shifts) for a complete test and [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for guidance on streamed content.
