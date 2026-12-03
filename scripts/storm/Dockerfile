@@ -6,7 +6,7 @@
 #
 # Bakes:
 # - OS packages: git, gcc, gcc-c++, make, and Amazon Linux 2023 Chromium shared libraries
-# - Node 20.9.0 (+ Corepack 0.34.7, @napi-rs/cli 3.4.1, and pnpm 12.9.1)
+# - Node 20.9.0 (+ Corepack 0.34.7, @napi-rs/cli 3.4.1, and pnpm 12.23.0)
 # - Go 1.24.13 (required by Turbopack native-route-go tests)
 # - Rustup + exact nightly toolchain and components from `rust-toolchain.toml`
 # - sccache 0.20.1 (content-hashed rustc compiler cache) and cargo-nextest 0.9.133
@@ -22,7 +22,7 @@ ARG NODE_VERSION=20.9.0
 ARG NODE_SHA256_X64=f0919f092fbf74544438907fa083c21e76b2d7a4bc287f0607ada1553ef16f60
 ARG COREPACK_VERSION=0.34.7
 ARG NAPI_CLI_VERSION=3.4.1
-ARG PNPM_VERSION=12.9.1
+ARG PNPM_VERSION=12.23.0
 
 ARG GO_VERSION=1.24.13
 ARG GO_SHA256_AMD64=1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730

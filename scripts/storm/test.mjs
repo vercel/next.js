@@ -42,7 +42,6 @@ const TEST_VALUE_FLAGS = new Set([
   '--bundler',
   '--type',
   '--test-pattern',
-  '--timings-file',
 ])
 const TEST_BOOL_FLAGS = new Set(['--experimental'])
 
@@ -68,7 +67,6 @@ Test options (forwarded to scripts/storm/run-tests.mjs):
   --bundler <turbo|webpack|rspack> Bundler (default: turbo)
   --type <e2e|development|production> Test suite type
   --test-pattern <regex>          Regex matched against repo-relative test paths
-  --timings-file <path>           Timings JSON (default: storm-test-timings.json)
   --experimental                  Enable __NEXT_CACHE_COMPONENTS=true
 
 Examples:
