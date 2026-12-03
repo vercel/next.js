@@ -18,7 +18,7 @@ export async function readLayoutShifts(page: {
       typeof PerformanceObserver === 'undefined' ||
       !PerformanceObserver.supportedEntryTypes?.includes('layout-shift')
     ) {
-      return { supported: false, maxSessionScore: null, entries: [] }
+      return { supported: false as const, maxSessionScore: null, entries: [] }
     }
     const observer = new PerformanceObserver(() => {})
     observer.observe({ type: 'layout-shift', buffered: true })
@@ -78,6 +78,6 @@ export async function readLayoutShifts(page: {
         ),
       }
     })
-    return { supported: true, maxSessionScore, entries }
+    return { supported: true as const, maxSessionScore, entries }
   })
 }
