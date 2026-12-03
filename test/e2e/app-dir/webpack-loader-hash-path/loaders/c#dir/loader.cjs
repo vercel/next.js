@@ -1,3 +1,8 @@
+const path = require('path')
+
 module.exports = function () {
-  return `export default ${JSON.stringify(this.query === '' ? 'no-query' : this.query)}`
+  const query =
+    typeof this.query === 'string' ? this.query : JSON.stringify(this.query)
+  const directory = path.basename(path.dirname(this.resourcePath))
+  return `export default ${JSON.stringify(`${query} in ${directory}`)}`
 }

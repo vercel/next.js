@@ -9,7 +9,15 @@ describe('webpack-loader-hash-path', () => {
 
   it('resolves a configured loader whose path contains a #', async () => {
     const $ = await next.render$('/')
-    expect($('#plain').text()).toBe('no-query')
-    expect($('#query').text()).toBe('?label=a#b')
+    // Without options, this.query is the empty options object.
+    expect($('#plain').text()).toBe('{} in fixtures')
+    expect($('#query').text()).toBe('?label=a#b in fixtures')
+  })
+
+  it('resolves inline loader and resource paths that contain a #', async () => {
+    const $ = await next.render$('/')
+    expect($('#inline').text()).toBe('?label=inline in fixtures')
+    // A pitch forwards remainingRequest, which escapes each # in a path as \0#.
+    expect($('#pitched').text()).toBe('?label=pitched#x in d#dir')
   })
 })

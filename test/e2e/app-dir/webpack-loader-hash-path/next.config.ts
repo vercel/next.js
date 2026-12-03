@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
     rules: {
       '*.hash-dir': { loaders: [loader], as: '*.js' },
       '*.hash-dir-query': { loaders: [`${loader}?label=a#b`], as: '*.js' },
+      '*.hash-pitch': {
+        loaders: ['./loaders/pitch.cjs', `${loader}?label=pitched#x`],
+        as: '*.js',
+      },
     },
   },
 }

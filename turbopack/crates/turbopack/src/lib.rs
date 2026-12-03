@@ -457,8 +457,30 @@ impl ModuleAssetContext {
         {
             return Ok(inline.process(self, reference_type));
         }
+        if let Some(applied) =
+            ResolvedVc::try_downcast_type::<inline_loaders::ConfiguredLoadersApplied>(source)
+        {
+            let source = applied.await?.source;
+            return process_default(self, source, reference_type, Vec::new(), true).await;
+        }
         process_default(self, source, reference_type, Vec::new(), false).await
     }
+}
+
+/// Keeps configured loaders skipped for a source that a transition processes in another context.
+async fn configured_loaders_source(
+    source: ResolvedVc<Box<dyn Source>>,
+    skip_configured_loaders: bool,
+) -> Result<ResolvedVc<Box<dyn Source>>> {
+    Ok(if skip_configured_loaders {
+        ResolvedVc::upcast(
+            inline_loaders::ConfiguredLoadersApplied::new(*source)
+                .to_resolved()
+                .await?,
+        )
+    } else {
+        source
+    })
 }
 
 async fn process_default(
@@ -790,7 +812,7 @@ async fn process_default_internal(
                 .await?
             {
                 return Ok(transition.process(
-                    *current_source,
+                    *configured_loaders_source(current_source, skip_configured_loaders).await?,
                     module_asset_context,
                     plain_reference_type,
                 ));
@@ -854,7 +876,11 @@ async fn process_default_internal(
                                 .await?
                             {
                                 return Ok(transition.process(
-                                    *current_source,
+                                    *configured_loaders_source(
+                                        current_source,
+                                        skip_configured_loaders,
+                                    )
+                                    .await?,
                                     module_asset_context,
                                     reference_type,
                                 ));
@@ -1042,23 +1068,39 @@ impl AssetContext for ModuleAssetContext {
     ) -> Result<Vc<ModuleResolveResult>> {
         let context_path = origin_path.parent();
 
-        let result = if let Some(result) = inline_loaders::resolve_inline_request(
+        let inline_result = inline_loaders::resolve_inline_request(
             self,
             origin_path.clone(),
             request,
             resolve_options,
             &reference_type,
         )
-        .await?
-        {
-            result
-        } else {
-            resolve(
+        .await?;
+        let result = match inline_result {
+            Some(result) if !result.await?.primary.is_empty() => result,
+            // A request that fails as an inline loader request may be a path containing `!`.
+            Some(inline_result) => {
+                let mut result = resolve(
+                    context_path,
+                    reference_type.clone(),
+                    request,
+                    resolve_options,
+                )
+                .owned()
+                .await?;
+                result.affecting_sources = result
+                    .affecting_sources
+                    .into_iter()
+                    .chain(inline_result.await?.affecting_sources.iter().copied())
+                    .collect();
+                result.cell()
+            }
+            None => resolve(
                 context_path,
                 reference_type.clone(),
                 request,
                 resolve_options,
-            )
+            ),
         };
 
         let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);

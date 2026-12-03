@@ -8,8 +8,11 @@ use turbopack_core::{
     asset::{Asset, AssetContent},
     context::ProcessResult,
     file_source::FileSource,
-    ident::{AssetIdent, Layer},
-    loader::{WebpackLoaderItem, WebpackLoaderItems, parse_inline_loader_request},
+    ident::AssetIdent,
+    loader::{
+        WebpackLoaderItem, WebpackLoaderItems, parse_inline_loader_request, split_inline_loader,
+        split_inline_resource,
+    },
     reference_type::ReferenceType,
     resolve::{
         ResolveResult, ResolveResultItem,
@@ -19,6 +22,7 @@ use turbopack_core::{
             ResolveOptions,
         },
         parse::Request,
+        pattern::Pattern,
         resolve,
     },
     source::Source,
@@ -28,8 +32,7 @@ use turbopack_node::transforms::webpack::WebpackLoaders;
 
 use crate::{
     ModuleAssetContext,
-    evaluate_context::config_tracing_module_context,
-    module_options::{ModuleOptions, module_rule::ModuleRuleEffect},
+    module_options::{ModuleOptions, module_rule::ModuleRuleEffect, webpack_loaders_transform},
 };
 
 /// A resolved resource with a loader chain supplied by the importing request. Keep this separate
@@ -103,14 +106,52 @@ impl Source for InlineLoaderSource {
     }
 }
 
-/// Convert absolute filesystem paths to relative requests, preserving queries and fragments.
-/// Returns `None` for an absolute path that can't be reached from `lookup_path`, which callers
-/// report as unresolved so that the reference's error mode (e.g. an optional `require`) applies.
-async fn resource_request(lookup_path: &FileSystemPath, request: &str) -> Result<Option<RcStr>> {
-    let end = request.find(['?', '#']).unwrap_or(request.len());
-    let (path, suffix) = request.split_at(end);
+/// Marks a source whose loaders have already run for an inline loader request, so that
+/// processing it, possibly after a transition into another context, doesn't apply configured
+/// loaders again. It keeps the identity of the wrapped source.
+#[turbo_tasks::value]
+pub(crate) struct ConfiguredLoadersApplied {
+    pub(crate) source: ResolvedVc<Box<dyn Source>>,
+}
+
+#[turbo_tasks::value_impl]
+impl ConfiguredLoadersApplied {
+    #[turbo_tasks::function]
+    pub(crate) fn new(source: ResolvedVc<Box<dyn Source>>) -> Vc<Self> {
+        Self { source }.cell()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Asset for ConfiguredLoadersApplied {
+    #[turbo_tasks::function]
+    fn content(&self) -> Vc<AssetContent> {
+        self.source.content()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Source for ConfiguredLoadersApplied {
+    #[turbo_tasks::function]
+    fn ident(&self) -> Vc<AssetIdent> {
+        self.source.ident()
+    }
+
+    #[turbo_tasks::function]
+    fn description(&self) -> Vc<RcStr> {
+        self.source.description()
+    }
+}
+
+/// Converts an absolute filesystem path to a request relative to `lookup_path`. Returns `None`
+/// for an absolute path that can't be reached from `lookup_path`, which callers report as
+/// unresolved so that the reference's error mode (e.g. an optional `require`) applies.
+async fn relative_to_lookup_path(
+    lookup_path: &FileSystemPath,
+    path: &str,
+) -> Result<Option<RcStr>> {
     if !Path::new(path).is_absolute() {
-        return Ok(Some(request.into()));
+        return Ok(Some(path.into()));
     }
     let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(lookup_path.fs) else {
         return Ok(None);
@@ -122,9 +163,51 @@ async fn resource_request(lookup_path: &FileSystemPath, request: &str) -> Result
     else {
         return Ok(None);
     };
-    Ok(lookup_path
-        .get_relative_request_to(&target)
-        .map(|relative| format!("{relative}{suffix}").into()))
+    Ok(lookup_path.get_relative_request_to(&target))
+}
+
+/// Builds the request for an inline loader or resource whose path has already been split from
+/// its query and fragment, so any `?` or `#` left in the path is part of a file name.
+async fn path_request(
+    lookup_path: &FileSystemPath,
+    path: &str,
+    query: RcStr,
+    fragment: RcStr,
+) -> Result<Option<Vc<Request>>> {
+    let Some(path) = relative_to_lookup_path(lookup_path, path).await? else {
+        return Ok(None);
+    };
+    let request = Request::parse_string(path);
+    let literal = |path: &Pattern, query: &RcStr, fragment: &RcStr| {
+        let mut path = path.clone();
+        path.push(Pattern::Constant(format!("{query}{fragment}").into()));
+        path
+    };
+    Ok(Some(match &*request.await? {
+        Request::Relative {
+            path,
+            force_in_lookup_dir,
+            query: path_query,
+            fragment: path_fragment,
+        } => Request::relative(
+            literal(path, path_query, path_fragment),
+            query,
+            fragment,
+            *force_in_lookup_dir,
+        ),
+        Request::Module {
+            module,
+            path,
+            query: path_query,
+            fragment: path_fragment,
+        } => Request::module(
+            module.clone(),
+            literal(path, path_query, path_fragment),
+            query,
+            fragment,
+        ),
+        _ => request.with_query(query).with_fragment(fragment),
+    }))
 }
 
 fn unresolved(affecting_sources: Vec<ResolvedVc<Box<dyn Source>>>) -> Vc<ResolveResult> {
@@ -168,15 +251,12 @@ pub(crate) async fn resolve_inline_request(
     let mut loaders = Vec::with_capacity(loader_requests.len());
     let mut affecting_sources = Vec::new();
     for loader in loader_requests {
-        let end = loader.find(['?', '#']).unwrap_or(loader.len());
-        let (path, suffix) = loader.split_at(end);
-        // The loader runner only splits a loader on `?`, so a fragment without options would
-        // stay on the resolved path. Loader fragments aren't used, so drop it.
-        let suffix = if suffix.starts_with('#') { "" } else { suffix };
-        let Some(loader_request) = resource_request(&parent, path).await? else {
+        let (path, options) = split_inline_loader(loader);
+        let Some(loader_request) =
+            path_request(&parent, &path, RcStr::default(), RcStr::default()).await?
+        else {
             return Ok(Some(unresolved(affecting_sources)));
         };
-        let loader_request = Request::parse(loader_request.into());
         let resolved = resolve(
             parent.clone(),
             ReferenceType::Loader,
@@ -185,65 +265,69 @@ pub(crate) async fn resolve_inline_request(
         )
         .await?;
         affecting_sources.extend(resolved.affecting_sources.iter().copied());
+        // Preserve lookup dependencies and let the caller handle optional requires.
         let Some(source) = resolved.first_source() else {
-            // Preserve lookup dependencies and let the caller handle optional requires.
             return Ok(Some(unresolved(affecting_sources)));
         };
-        let path = project
-            .get_relative_request_to(&source.ident().await?.path)
-            .context("Inline loader must be on the project filesystem")?;
+        let Some(path) = project.get_relative_request_to(&source.ident().await?.path) else {
+            return Ok(Some(unresolved(affecting_sources)));
+        };
+        // The loader runner splits the loader at the first unescaped `?`.
+        let path = path.replace('?', "\0?");
         loaders.push(WebpackLoaderItem {
-            loader: format!("{path}{suffix}").into(),
+            loader: format!("{path}{options}").into(),
             options: Default::default(),
         });
     }
     let has_inline_loaders = !loaders.is_empty();
     let loaders = loader_items(loaders).to_resolved().await?;
-    let Some(resource) = resource_request(&parent, resource).await? else {
+    let (path, query, fragment) = split_inline_resource(resource);
+    let query = RcStr::from(query);
+    let fragment = RcStr::from(fragment);
+    let Some(resource) = path_request(&parent, &path, query.clone(), fragment.clone()).await?
+    else {
         return Ok(Some(unresolved(affecting_sources)));
     };
-    let resource = Request::parse(resource.into());
-    let mut result = resolve(parent, reference_type.clone(), resource, options)
+    let result = resolve(parent, reference_type.clone(), resource, options)
         .owned()
         .await?;
-    result.affecting_sources = result
-        .affecting_sources
-        .into_iter()
-        .chain(affecting_sources)
-        .collect();
-    for (_, item) in &mut result.primary {
-        if has_inline_loaders && let ResolveResultItem::External { target, .. } = item {
-            let Some(path) = target.clone() else {
-                return Ok(Some(
-                    ResolveResult {
-                        primary: Default::default(),
-                        affecting_sources: result.affecting_sources,
-                    }
-                    .cell(),
-                ));
-            };
+    let mut primary = Vec::with_capacity(result.primary.len());
+    for (key, item) in result.primary.into_vec() {
+        let item = match item {
             // Inline loaders must transform package sources, even when normally externalized.
-            let (query, fragment) = match &*resource.await? {
-                Request::Module {
-                    query, fragment, ..
-                } => (query.clone(), fragment.clone()),
-                _ => (RcStr::default(), RcStr::default()),
-            };
-            *item = ResolveResultItem::Source(ResolvedVc::upcast(
-                FileSource::new_with_query_and_fragment(path, query, fragment)
+            ResolveResultItem::External {
+                target: Some(path), ..
+            } if has_inline_loaders => ResolveResultItem::Source(ResolvedVc::upcast(
+                FileSource::new_with_query_and_fragment(path, query.clone(), fragment.clone())
                     .to_resolved()
                     .await?,
-            ));
-        }
-        if let ResolveResultItem::Source(source) = item {
-            *source = ResolvedVc::upcast(
-                InlineLoaderSource::new(**source, *loaders, skip_configured_loaders, None)
+            )),
+            // There is no source to run the loaders on.
+            ResolveResultItem::External { target: None, .. } if has_inline_loaders => continue,
+            item => item,
+        };
+        let item = if let ResolveResultItem::Source(source) = item {
+            ResolveResultItem::Source(ResolvedVc::upcast(
+                InlineLoaderSource::new(*source, *loaders, skip_configured_loaders, None)
                     .to_resolved()
                     .await?,
-            );
-        }
+            ))
+        } else {
+            item
+        };
+        primary.push((key, item));
     }
-    Ok(Some(result.cell()))
+    Ok(Some(
+        ResolveResult {
+            primary: primary.into_boxed_slice(),
+            affecting_sources: result
+                .affecting_sources
+                .into_iter()
+                .chain(affecting_sources)
+                .collect(),
+        }
+        .cell(),
+    ))
 }
 
 #[turbo_tasks::value_impl]
@@ -268,29 +352,40 @@ impl InlineLoaderSource {
         let has_inline_loaders = !loaders.is_empty();
         let mut configured_loaders = Vec::new();
         let mut rename_as = None;
+        // Walk the rules like `process_default_internal`: it stops at a module type, and after a
+        // rename it starts over with the new name, so no further rule for this name applies.
         'rules: for rule in &options.rules {
-            if rule.matches(source, &path, &reference_type).await? {
-                for effect in rule.effects() {
-                    match effect {
-                        ModuleRuleEffect::SourceTransforms(transforms) => {
-                            for transform in transforms.await?.iter() {
-                                if let Some(transform) =
-                                    ResolvedVc::try_downcast_type::<WebpackLoaders>(*transform)
-                                {
-                                    if !this.skip_configured_loaders {
-                                        configured_loaders.push(transform.loaders().await?);
-                                    }
-                                    if !has_inline_loaders {
-                                        rename_as = (*transform.rename_as().await?).clone();
-                                    }
+            if !rule.matches(source, &path, &reference_type).await? {
+                continue;
+            }
+            let mut renamed = false;
+            for effect in rule.effects() {
+                match effect {
+                    ModuleRuleEffect::SourceTransforms(transforms) => {
+                        for transform in transforms.await?.iter() {
+                            let Some(transform) =
+                                ResolvedVc::try_downcast_type::<WebpackLoaders>(*transform)
+                            else {
+                                continue;
+                            };
+                            if !this.skip_configured_loaders {
+                                configured_loaders.push(transform.loaders().await?);
+                            }
+                            if let Some(rule_rename_as) = &*transform.rename_as().await? {
+                                renamed = true;
+                                if !has_inline_loaders {
+                                    rename_as = Some(rule_rename_as.clone());
                                 }
                             }
                         }
-                        ModuleRuleEffect::ModuleType(_) => break 'rules,
-                        ModuleRuleEffect::Ignore => return Ok(ProcessResult::Ignore.cell()),
-                        _ => {}
                     }
+                    ModuleRuleEffect::ModuleType(_) => break 'rules,
+                    ModuleRuleEffect::Ignore => return Ok(ProcessResult::Ignore.cell()),
+                    _ => {}
                 }
+            }
+            if renamed {
+                break;
             }
         }
         // Configured transforms run in rule order, but a loader chain runs right to left.
@@ -298,10 +393,9 @@ impl InlineLoaderSource {
         for configured in configured_loaders.into_iter().rev() {
             loaders.extend(configured.iter().cloned());
         }
-        let source: ResolvedVc<Box<dyn Source>> = ResolvedVc::upcast(self);
-        if loaders.is_empty() {
+        let source: ResolvedVc<Box<dyn Source>> = if loaders.is_empty() {
             // Suppression removes loaders, not the rule's output type/extension.
-            let source = if rename_as.is_some() {
+            if rename_as.is_some() {
                 ResolvedVc::upcast(
                     Self::new(
                         *this.source,
@@ -313,68 +407,40 @@ impl InlineLoaderSource {
                     .await?,
                 )
             } else {
-                source
-            };
-            return Box::pin(crate::process_default(
-                asset_context,
-                source,
-                reference_type,
-                Vec::new(),
-                true,
-            ))
-            .await;
-        }
-        let module_options = asset_context.module_options_context().await?;
-        let webpack_options = module_options
-            .enable_webpack_loaders
-            .context("Inline loaders require webpack loaders to be enabled")?
-            .await?;
-        let execution_context = module_options
-            .execution_context
-            .context("Inline loaders require an execution context")?;
-        let import_map = if let Some(package) = webpack_options.loader_runner_package {
-            crate::module_options::package_import_map_from_import_mapping(
-                rcstr!("loader-runner"),
-                *package,
-            )
+                ResolvedVc::upcast(self)
+            }
         } else {
-            crate::module_options::package_import_map_from_context(
-                rcstr!("loader-runner"),
-                execution_context.await?.project_path.clone(),
-            )
+            let module_options = asset_context.module_options_context().await?;
+            let webpack_options = module_options
+                .enable_webpack_loaders
+                .context("Inline loaders require webpack loaders to be enabled")?
+                .await?;
+            let execution_context = module_options
+                .execution_context
+                .context("Inline loaders require an execution context")?;
+            let transform = webpack_loaders_transform(
+                execution_context,
+                &webpack_options,
+                Some(path.parent()),
+                loader_items(loaders),
+                // Keep .cjs resources CommonJS. Other loader output defaults to JavaScript,
+                // even for a CSS or text resource.
+                rename_as.or(Some(match path.extension() {
+                    Some("cjs") => rcstr!("*.cjs"),
+                    _ => rcstr!("*.js"),
+                })),
+                asset_context.resolve_options_context(),
+                module_options.ecmascript.source_map_generation_options.full,
+            )?;
+            transform
+                .transform(*ResolvedVc::upcast(self), Vc::upcast(asset_context))
+                .to_resolved()
+                .await?
         };
-        let transform = WebpackLoaders::new(
-            crate::evaluate_context::node_evaluate_asset_context(
-                *execution_context,
-                Some(import_map),
-                None,
-                Layer::new(rcstr!("webpack_loaders")),
-                false,
-            ),
-            *execution_context,
-            loader_items(loaders),
-            *webpack_options.target,
-            webpack_options.mode.clone(),
-            // Keep .cjs resources CommonJS. Other loader output defaults to JavaScript,
-            // even for a CSS or text resource.
-            rename_as.or(Some(match path.extension() {
-                Some("cjs") => rcstr!("*.cjs"),
-                _ => rcstr!("*.js"),
-            })),
-            asset_context.resolve_options_context(),
-            module_options.ecmascript.source_map_generation_options.full,
-            config_tracing_module_context(*execution_context),
-        );
-        let transformed = transform
-            .transform(*source, Vc::upcast(asset_context))
-            .to_resolved()
-            .await?;
-        Box::pin(crate::process_default(
-            asset_context,
-            transformed,
+        // Like a rename by a configured loader, the result may match a transition rule.
+        Box::pin(asset_context.process_with_transition_rules(
+            ResolvedVc::upcast(ConfiguredLoadersApplied::new(*source).to_resolved().await?),
             reference_type,
-            Vec::new(),
-            true,
         ))
         .await
     }

@@ -92,6 +92,9 @@ const LogType = Object.freeze({
   status: 'status',
 })
 
+// webpack's PATH_QUERY_REGEXP, which parses loaders without a fragment.
+const LOADER_PATH_AND_OPTIONS = /^((?:\0.|[^?\0])*)(\?.*)?$/s
+
 const loaderFlag = 'LOADER_EXECUTION'
 
 const cutOffByFlag = (stack: string, flag: string): string => {
@@ -172,20 +175,19 @@ const transform = (
     const loadersWithOptions = loaders.map((config) => {
       const { loader, options } =
         typeof config === 'string' ? { loader: config, options: {} } : config
-      // Like webpack's rule `loader`, only `?` starts options: a `#` may be part of the path.
-      const suffixStart = loader.indexOf('?')
-      const loaderPath =
-        suffixStart === -1 ? loader : loader.slice(0, suffixStart)
-      const suffix = suffixStart === -1 ? '' : loader.slice(suffixStart)
+      // Like webpack's loader parsing, only an unescaped `?` starts options: a `#` may be part
+      // of the path. Requests generated from remainingRequest escape characters with NUL.
+      const match = LOADER_PATH_AND_OPTIONS.exec(loader)
+      const loaderPath = match ? match[1] : loader
+      const suffix = match?.[2] ?? ''
       return {
-        loader: loaderPath,
-        // Preserve string options, decoding loader-runner's NUL escapes from remainingRequest.
-        // this.query and generated requests depend on their spelling, not just getOptions().
-        options: Object.keys(options).length
-          ? options
-          : suffix.startsWith('?')
-            ? suffix.slice(1).replace(/\0(.)/g, '$1')
-            : undefined,
+        loader: loaderPath.replace(/\0(.)/g, '$1'),
+        // Preserve string options: this.query and generated requests depend on their spelling,
+        // not just getOptions(). Without any, keep `{}` so that this.query stays an object.
+        options:
+          Object.keys(options).length || !suffix
+            ? options
+            : suffix.slice(1).replace(/\0(.)/gs, '$1'),
       }
     })
     const buildDependencies = new Set<string>()
@@ -199,7 +201,8 @@ const transform = (
 
     runLoaders(
       {
-        resource: resource + query,
+        // Escape a `#` in the path, like loader-runner does, so that it isn't read as a fragment.
+        resource: resource.replace(/#/g, '\0#') + query,
         context: {
           version: 2,
           _module: {

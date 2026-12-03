@@ -529,9 +529,15 @@ impl WebpackLoadersProcessedAsset {
                         encoding: SourceContentEncoding::TextOrBinary,
                     },
                     EvaluateArg::Path(resource_fs_path.clone()),
-                    // We need to pass the query string to the loader
+                    // We need to pass the query string to the loader. Escape a `#` in the query
+                    // like loader-runner does, so that only the fragment starts with one.
                     EvaluateArg::Vc(ResolvedVc::cell(
-                        format!("{}{}", source_ident.query, source_ident.fragment).into(),
+                        format!(
+                            "{}{}",
+                            source_ident.query.replace('#', "\0#"),
+                            source_ident.fragment
+                        )
+                        .into(),
                     )),
                     EvaluateArg::Vc(ResolvedVc::cell(json!(*loaders))),
                     EvaluateArg::Vc(ResolvedVc::cell(transform.target.await?.to_string().into())),

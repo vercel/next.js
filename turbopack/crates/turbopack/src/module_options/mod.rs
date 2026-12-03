@@ -18,6 +18,7 @@ use turbo_tasks_fs::{
 };
 use turbopack_core::{
     ident::Layer,
+    loader::WebpackLoaderItems,
     reference_type::{
         CssReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceTypeCondition,
         UrlReferenceSubType,
@@ -39,6 +40,45 @@ use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_wasm::source::WebAssemblySourceType;
 
 use crate::evaluate_context::{config_tracing_module_context, node_evaluate_asset_context};
+
+/// Creates the transform for a webpack loader chain. Configured rules and inline loader requests
+/// share it so that both run their loaders the same way. Without a configured `loader-runner`
+/// package, it is resolved from `loader_runner_lookup_path`.
+pub(crate) fn webpack_loaders_transform(
+    execution_context: ResolvedVc<ExecutionContext>,
+    options: &WebpackLoadersOptions,
+    loader_runner_lookup_path: Option<FileSystemPath>,
+    loaders: Vc<WebpackLoaderItems>,
+    rename_as: Option<RcStr>,
+    resolve_options_context: Vc<ResolveOptionsContext>,
+    source_maps: bool,
+) -> Result<Vc<WebpackLoaders>> {
+    let import_map = if let Some(package) = options.loader_runner_package {
+        package_import_map_from_import_mapping(rcstr!("loader-runner"), *package)
+    } else {
+        package_import_map_from_context(
+            rcstr!("loader-runner"),
+            loader_runner_lookup_path.context("loader-runner needs a lookup path")?,
+        )
+    };
+    Ok(WebpackLoaders::new(
+        node_evaluate_asset_context(
+            *execution_context,
+            Some(import_map),
+            None,
+            Layer::new(rcstr!("webpack_loaders")),
+            false,
+        ),
+        *execution_context,
+        loaders,
+        *options.target,
+        options.mode.clone(),
+        rename_as,
+        resolve_options_context,
+        source_maps,
+        config_tracing_module_context(*execution_context),
+    ))
+}
 
 #[turbo_tasks::function]
 pub(crate) fn package_import_map_from_import_mapping(
@@ -442,20 +482,15 @@ impl ModuleOptions {
             let webpack_loaders_options = webpack_loaders_options.await?;
             let execution_context =
                 execution_context.context("execution_context is required for webpack_loaders")?;
-            let import_map = if let Some(loader_runner_package) =
-                webpack_loaders_options.loader_runner_package
-            {
-                package_import_map_from_import_mapping(
-                    rcstr!("loader-runner"),
-                    *loader_runner_package,
-                )
-            } else {
-                package_import_map_from_context(
-                    rcstr!("loader-runner"),
-                    path.clone()
-                        .context("need_path in ModuleOptions::new is incorrect")?,
-                )
-            };
+            let loader_runner_lookup_path =
+                if webpack_loaders_options.loader_runner_package.is_some() {
+                    None
+                } else {
+                    Some(
+                        path.clone()
+                            .context("need_path in ModuleOptions::new is incorrect")?,
+                    )
+                };
             let builtin_conditions = webpack_loaders_options
                 .builtin_conditions
                 .into_trait_ref()
@@ -492,23 +527,15 @@ impl ModuleOptions {
                     if !rule.loaders.await?.is_empty() {
                         effects.push(ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
                             ResolvedVc::upcast(
-                                WebpackLoaders::new(
-                                    node_evaluate_asset_context(
-                                        *execution_context,
-                                        Some(import_map),
-                                        None,
-                                        Layer::new(rcstr!("webpack_loaders")),
-                                        false,
-                                    ),
-                                    *execution_context,
+                                webpack_loaders_transform(
+                                    execution_context,
+                                    &webpack_loaders_options,
+                                    loader_runner_lookup_path.clone(),
                                     *rule.loaders,
-                                    *webpack_loaders_options.target,
-                                    webpack_loaders_options.mode.clone(),
                                     rule.rename_as.clone(),
                                     resolve_options_context,
                                     ecmascript_source_map_generation_options.full,
-                                    config_tracing_module_context(*execution_context),
-                                )
+                                )?
                                 .to_resolved()
                                 .await?,
                             ),

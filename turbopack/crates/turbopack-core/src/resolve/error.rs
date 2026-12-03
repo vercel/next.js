@@ -1,6 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{PrettyPrintError, ResolvedVc, Vc};
 use turbo_tasks_fs::FileSystemPath;
 
@@ -9,6 +9,7 @@ use crate::{
         Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString,
         resolve::ResolvingIssue,
     },
+    loader::is_match_resource_request,
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, UrlReferenceSubType},
     resolve::{
         ModuleResolveResult, ModuleResolveResultItem, ResolveErrorMode, ResolveResult,
@@ -225,11 +226,25 @@ async fn emit_unresolvable_issue(
 }
 
 /// Suggests a fix for a request that failed because part of it is only known at runtime. Only
-/// covers requests that accept a `turbopackIgnore` comment.
+/// covers requests that accept a `turbopackIgnore` comment. Also explains an unsupported
+/// match resource request.
 async fn resolve_hint(
     reference_type: &ReferenceType,
     request: Vc<Request>,
 ) -> Result<Option<RcStr>> {
+    if matches!(
+        reference_type,
+        ReferenceType::EcmaScriptModules(_) | ReferenceType::CommonJs(_)
+    ) && request
+        .await?
+        .raw_request()
+        .is_some_and(|raw| is_match_resource_request(&raw))
+    {
+        return Ok(Some(rcstr!(
+            "Turbopack doesn't support webpack's match resource syntax \
+             (`<match-resource>!=!<request>`)."
+        )));
+    }
     let example = match reference_type {
         ReferenceType::Url(UrlReferenceSubType::EcmaScriptNewUrl) => {
             "new URL(/* turbopackIgnore: true */ url, import.meta.url)"

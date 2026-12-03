@@ -2,7 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 describe('webpack-loader-inline-requests', () => {
-  const { next, isNextDev } = nextTestSetup({
+  const { next, isNextDev, isTurbopack } = nextTestSetup({
     files: __dirname,
     dependencies: {
       'inline-conditions-loader': 'file:./loaders/condition-package',
@@ -175,6 +175,23 @@ describe('webpack-loader-inline-requests', () => {
       expect(await browser.elementByCss('#web-component-css').text()).toContain(
         '.web-component-style { color: purple; }'
       )
+    })
+  })
+
+  it('resolves a path containing ! that is not an inline loader request', async () => {
+    const $ = await next.render$('/')
+    // webpack only reads the request as a loader chain.
+    expect(JSON.parse($('#requests').text()).bangPath).toBe(
+      isTurbopack ? 'bang' : 'missing'
+    )
+  })
+
+  it('supports module.id and module.hot in ESM modules', async () => {
+    const browser = await next.browser('/')
+    await retry(async () => {
+      const meta = JSON.parse(await browser.elementByCss('#module-meta').text())
+      expect(meta.id).toMatch(/^(string|number)$/)
+      expect(meta.hot).toBe(isNextDev ? 'object' : 'undefined')
     })
   })
 

@@ -8,11 +8,15 @@ import '../fixtures/value.exposed'
 import isomorphic from '../fixtures/styles.isomorphic-style'
 import '../fixtures/styles.universal-style'
 import requests from '../fixtures/input.requestgen'
+import moduleMeta from '../fixtures/module-meta.js'
 
 export default function Client() {
   const [value, setValue] = useState('')
   const [webComponentCss, setWebComponentCss] = useState('')
+  const [moduleMetaText, setModuleMetaText] = useState('')
   useEffect(() => {
+    // module.hot only exists in the browser, so render it after hydration.
+    setModuleMetaText(JSON.stringify(moduleMeta))
     setValue(
       JSON.stringify({
         script: window.inlineLoaderScript,
@@ -36,6 +40,7 @@ export default function Client() {
       <p id="universal-style">universal</p>
       <pre id="web-component-css">{webComponentCss}</pre>
       <pre id="client-requests">{JSON.stringify(requests)}</pre>
+      <pre id="module-meta">{moduleMetaText}</pre>
     </>
   )
 }

@@ -91,12 +91,15 @@ module.exports.pitch = function () {
     let outsideRootResource;
     try { require(${JSON.stringify(`!!${value}!${path.join(outsideRoot, 'missing.js')}`)}) }
     catch { outsideRootResource = "missing" }
+    let bangPath;
+    try { bangPath = require("./bang!path.js") }
+    catch { bangPath = "missing" }
     let outsideRootLoader;
     try { require(${JSON.stringify(`!!${path.join(outsideRoot, 'loader.cjs')}!./identity.js`)}) }
     catch { outsideRootLoader = "missing" }
     export default {
       relative, absolute, optional, unexportedLoader, jsonLoader,
-      outsideRootResource, outsideRootLoader,
+      outsideRootResource, outsideRootLoader, bangPath,
       exportedResources: (() => {
         const results = {};
         ${Object.entries(exportedResources)
