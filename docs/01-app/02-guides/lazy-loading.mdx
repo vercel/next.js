@@ -339,10 +339,12 @@ This is useful for:
 
 ### `new URL()` and `new Worker()`
 
-With Turbopack, the same comments apply to `new URL()` and `new Worker()` expressions. Place the comment before the first argument:
+Turbopack treats `new URL('./file', import.meta.url)` as a reference to a file in your project. It includes that file in the build output and rewrites the URL to point at it. For `new Worker(new URL(...))`, it also bundles the worker script.
+
+To opt a single expression out, place a magic comment before the first argument. With `turbopackIgnore`, Turbopack leaves the expression as written, so the file is not included in the output or checked at build time. With `turbopackOptional`, a file that can't be resolved does not cause a build error. This is useful when the path is only known at runtime, or the file is not part of your source:
 
 ```js
-// Resolved at runtime, the file is not bundled or checked at build time
+// Resolved at runtime, the file is not included in the build output
 const url = new URL(/* turbopackIgnore: true */ './data.txt', import.meta.url)
 
 // No build error if './maybe-missing.txt' doesn't exist
@@ -351,7 +353,7 @@ const optional = new URL(
   import.meta.url
 )
 
-// No worker bundle is created for this constructor
+// The worker script is not bundled
 const worker = new Worker(
   /* turbopackIgnore: true */ new URL('./worker.js', import.meta.url)
 )
