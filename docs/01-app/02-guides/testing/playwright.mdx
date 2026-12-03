@@ -212,6 +212,8 @@ With Cache Components enabled, you can use the helper in `next dev` without addi
 
 You can also pass a `Page` from `playwright` or `playwright-core` to `instant()` in a standalone script. The `@playwright/test` runner is optional.
 
+Choose the test by the question you're asking. To find out whether a normal click blocks in development, visit the page in a fresh browser context without request interception and check for navigation Insights. To find out **which content can appear while dynamic data is paused**, use `instant()` and assert inside the callback. To check how fast an actual cold click completes, measure it separately in a production build; the helper assumes a warm cache.
+
 ### Initial page loads
 
 On an initial page load or reload, `instant()` lets you test the route's static shell while dynamic server content remains paused:
