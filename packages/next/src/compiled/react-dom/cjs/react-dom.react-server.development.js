@@ -345,5 +345,5 @@
             }))
           : Internals.d.m(href));
     };
-    exports.version = "19.3.0-canary-99c106c4-20261014";
+    exports.version = "19.3.0-canary-a1612768-20261130";
   })();

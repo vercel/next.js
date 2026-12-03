@@ -5,7 +5,10 @@ import type { Params } from '../request/params'
 import type { ParsedUrl } from '../../shared/lib/router/utils/parse-url'
 import type { ParsedUrlQuery } from 'querystring'
 import type { UrlWithParsedQuery } from 'url'
-import type { MiddlewareRoutingItem } from '../base-server'
+import type {
+  MiddlewareRoutingConfig,
+  MiddlewareRoutingItem,
+} from '../base-server'
 import type { RouteDefinition } from '../route-definitions/route-definition'
 
 import {
@@ -22,7 +25,7 @@ import type { PagesManifest } from '../../build/webpack/plugins/pages-manifest-p
 
 import * as React from 'react'
 import fs from 'fs'
-import { Worker } from 'next/dist/compiled/jest-worker'
+import { Worker } from '../../lib/worker/index'
 import { installUseCacheProbe } from './use-cache-probe-pool'
 import { installDevValidationWorker } from './dev-validation-worker-pool'
 import { join as pathJoin } from 'path'
@@ -48,7 +51,6 @@ import {
 } from '../../trace'
 import { traceGlobals } from '../../trace/shared'
 import { findPageFile } from '../lib/find-page-file'
-import { getFormattedNodeOptionsWithoutInspect } from '../lib/utils'
 import { withCoalescedInvoke } from '../../lib/coalesced-function'
 import {
   loadDefaultErrorComponents,
@@ -62,6 +64,7 @@ import { isMiddlewareFile } from '../../build/utils'
 import { formatServerError } from '../../lib/format-server-error'
 import { LRUCache } from '../lib/lru-cache'
 import { getMiddlewareRouteMatcher } from '../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../lib/native-proxy-matcher'
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import {
   isUnhandledRejectionListenerRegistered,
@@ -83,8 +86,10 @@ import type { PrerenderManifest } from '../../build'
 import { getRouteRegex } from '../../shared/lib/router/utils/route-regex'
 import { HMR_MESSAGE_SENT_TO_BROWSER } from './hot-reloader-types'
 import { registerLocalSpanRecorder } from '../lib/trace/local-span-recorder'
+import { registerRequestInsightsExporter } from '../lib/trace/request-insights'
 
 registerLocalSpanRecorder()
+registerRequestInsightsExporter()
 
 // Load ReactDevOverlay only when needed
 let PagesDevOverlayBridgeImpl: PagesDevOverlayBridgeType
@@ -138,7 +143,11 @@ export default class DevServer extends Server {
   private appDir?: string
   private actualMiddlewareFile?: string
   private actualInstrumentationHookFile?: string
-  private middleware?: MiddlewareRoutingItem
+  private middleware?: MiddlewareRoutingConfig
+  private middlewareMatchers = new WeakMap<
+    MiddlewareRoutingConfig,
+    MiddlewareRoutingItem
+  >()
   private readonly bundlerService: DevBundlerService
   private staticPathsCache: LRUCache<
     UnwrapPromise<ReturnType<DevServer['getStaticPaths']>>
@@ -156,27 +165,21 @@ export default class DevServer extends Server {
     loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
   } {
     const worker = new Worker(require.resolve('./static-paths-worker'), {
+      workerName: 'Next.js static paths worker',
       maxRetries: 1,
       // For dev server, it's not necessary to spin up too many workers as long as you are not doing a load test.
       // This helps reusing the memory a lot.
-      numWorkers: 1,
+      maxWorkers: 1,
+      // concurrencyPerWorker must be 1: the manifest read-modify-write in
+      // nextInvoke (next-dev-server.ts) is not safe for concurrent calls from
+      // different pages. Serializing ensures no race between concurrent
+      // loadStaticPaths completions writing the prerender-manifest.json.
+      concurrencyPerWorker: 1,
+      exposedMethods: ['loadStaticPaths'],
       enableWorkerThreads: this.nextConfig.experimental.workerThreads,
-      forkOptions: {
-        env: {
-          ...process.env,
-          // discard --inspect/--inspect-brk flags from process.env.NODE_OPTIONS. Otherwise multiple Node.js debuggers
-          // would be started if user launch Next.js in debugging mode. The number of debuggers is linked to
-          // the number of workers Next.js tries to launch. The only worker users are interested in debugging
-          // is the main Next.js one
-          NODE_OPTIONS: getFormattedNodeOptionsWithoutInspect(),
-        },
-      },
     }) as Worker & {
       loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
     }
-
-    worker.getStdout().pipe(process.stdout)
-    worker.getStderr().pipe(process.stderr)
 
     return worker
   }
@@ -189,6 +192,12 @@ export default class DevServer extends Server {
     super({ ...options, dev: true })
     this.nextConfig = options.conf
     this.bundlerService = options.bundlerService
+    const unsubscribeNativeRoutes = this.bundlerService.onNativeRoutesChanged(
+      (pages) => this.reconcileNativeRoutes(pages)
+    )
+    this.onServerClose(async () => {
+      unsubscribeNativeRoutes()
+    })
     this.startServerSpan =
       options.startServerSpan ?? trace('start-next-dev-server')
     this.renderOpts.ErrorDebug = ReactDevOverlay
@@ -273,7 +282,6 @@ export default class DevServer extends Server {
   protected async prepareImpl(): Promise<void> {
     setGlobal('distDir', this.distDir)
     setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
-
     // Use existing telemetry instance from traceGlobals instead of creating a new one.
     // Creating a new instance would overwrite the existing one, causing any telemetry
     // events recorded to the original instance to be lost during cleanup/flush.
@@ -327,7 +335,8 @@ export default class DevServer extends Server {
         this.dir,
         normalizedPath,
         this.nextConfig.pageExtensions,
-        false
+        false,
+        { goProxy: !!this.nextConfig.experimental.goRoutes }
       ).then(Boolean)
     }
 
@@ -632,15 +641,17 @@ export default class DevServer extends Server {
     return rewrites ?? []
   }
 
-  protected async getMiddleware() {
-    // We need to populate the match
-    // field as it isn't serializable
-    if (this.middleware?.match === null) {
-      this.middleware.match = getMiddlewareRouteMatcher(
-        this.middleware.matchers || []
-      )
+  protected async getMiddleware(): Promise<MiddlewareRoutingItem | undefined> {
+    const config = this.middleware
+    if (!config) return
+    let middleware = this.middlewareMatchers.get(config)
+    if (!middleware) {
+      const getMatcher =
+        config.runtime === 'go' ? getGoProxyMatcher : getMiddlewareRouteMatcher
+      middleware = { ...config, match: getMatcher(config.matchers || []) }
+      this.middlewareMatchers.set(config, middleware)
     }
-    return this.middleware
+    return middleware
   }
 
   protected getNextFontManifest() {
@@ -782,7 +793,7 @@ export default class DevServer extends Server {
         return pathsResult
       } finally {
         // we don't re-use workers so destroy the used one
-        staticPathsWorker.end()
+        await staticPathsWorker.shutdown()
       }
     }
     const result = this.staticPathsCache.get(pathname)
@@ -840,15 +851,23 @@ export default class DevServer extends Server {
           // This matches the hasGenerateStaticParams logic we do during build.
           (!isAppPath || (prerenderedRoutes && prerenderedRoutes.length > 0))
         ) {
-          // we write the static paths to partial manifest for
-          // fallback handling inside of entry handler's
-          const rawExistingManifest = await fs.promises.readFile(
-            pathJoin(this.distDir, PRERENDER_MANIFEST),
+          const prerenderManifestPath = pathJoin(
+            this.distDir,
+            PRERENDER_MANIFEST
+          )
+          // We write the static paths to the partial manifest for fallback handling
+          // inside of entry handlers
+          // NOTE: We're mutating a shared manifest, so we use sync reads/writes
+          // without any awaits in between to avoid races with other requests
+          const rawExistingManifest = fs.readFileSync(
+            prerenderManifestPath,
             'utf8'
           )
           const existingManifest: PrerenderManifest =
             JSON.parse(rawExistingManifest)
           for (const staticPath of value.staticPaths || []) {
+            // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
             existingManifest.routes[staticPath] = {} as any
           }
 
@@ -880,13 +899,10 @@ export default class DevServer extends Server {
             allowHeader: [],
           }
 
-          const updatedManifest = JSON.stringify(existingManifest)
+          const updatedManifest = JSON.stringify(existingManifest, null, 2)
 
           if (updatedManifest !== rawExistingManifest) {
-            await fs.promises.writeFile(
-              pathJoin(this.distDir, PRERENDER_MANIFEST),
-              updatedManifest
-            )
+            fs.writeFileSync(prerenderManifestPath, updatedManifest)
           }
         }
         this.staticPathsCache.set(pathname, value)
@@ -930,7 +946,7 @@ export default class DevServer extends Server {
     page: string
     clientOnly: boolean
     appPaths?: ReadonlyArray<string> | null
-    definition: RouteDefinition | undefined
+    definition?: RouteDefinition | undefined
     url?: string
   }): Promise<void> {
     await this.bundlerService.ensurePage(opts)

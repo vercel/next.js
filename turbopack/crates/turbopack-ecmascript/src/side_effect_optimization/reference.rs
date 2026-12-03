@@ -149,6 +149,7 @@ impl ModuleReference for EcmascriptModulePartReference {
                 _ => ImportUsage::TopLevel,
             },
             export: self.export_usage.clone(),
+            required: false,
         }
     }
 }
@@ -199,7 +200,7 @@ impl EcmascriptModulePartReference {
         }
 
         let export_usage = &this.export_usage;
-        if merged_index.is_some() && matches!(export_usage, ExportUsage::Evaluation) {
+        if merged_index.is_some() && this.is_evaluation_only() {
             // No need to import, the module was already executed and is available in the same scope
             // hoisting group (unless it's a namespace import)
         } else {
@@ -223,12 +224,13 @@ impl EcmascriptModulePartReference {
                     // no need to import
                 }
                 ReferencedAssetIdent::Module { .. } => {
-                    let (sym, ctxt) = ident.into_module_namespace_ident().unwrap();
-                    if subsumed_namespaces.contains(&(sym.to_string(), ctxt)) {
+                    let namespace_key = ident.into_module_namespace_ident().unwrap();
+                    if subsumed_namespaces.contains(&namespace_key) {
                         // A compact registration performs this import, including evaluation-only
                         // empty groups such as a facade's structural locals reference.
                         return Ok(CodeGeneration::hoisted_stmts(result));
                     }
+                    let (sym, ctxt) = namespace_key;
                     let key = sym.as_str().into();
                     let name = Ident::new(sym.into(), DUMMY_SP, ctxt.unwrap_or_default());
 

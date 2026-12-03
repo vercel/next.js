@@ -43,6 +43,10 @@
           if (isArrayImpl(value)) return "[...]";
           if (null !== value && value.$$typeof === CLIENT_REFERENCE_TAG)
             return "client";
+          if (null !== value && value.$$typeof === REACT_LEDGER_DATA_TYPE)
+            return "LedgerData";
+          if (null !== value && value.$$typeof === REACT_LEDGER_TOTAL_TYPE)
+            return "LedgerTotal";
           value = objectName(value);
           return "Object" === value ? "{...}" : value;
         case "function":
@@ -130,6 +134,10 @@
         objKind = "<" + describeElementType(objectOrArray.type) + "/>";
       else {
         if (objectOrArray.$$typeof === CLIENT_REFERENCE_TAG) return "client";
+        if (objectOrArray.$$typeof === REACT_LEDGER_DATA_TYPE)
+          return "LedgerData";
+        if (objectOrArray.$$typeof === REACT_LEDGER_TOTAL_TYPE)
+          return "LedgerTotal";
         if (jsxPropsParents.has(objectOrArray)) {
           objKind = jsxPropsParents.get(objectOrArray);
           objKind = "<" + (describeElementType(objKind) || "...");
@@ -983,6 +991,16 @@
             bootstrapChunks.push(endAsyncScript);
       return onHeaders;
     }
+    function resumeRenderState(resumableState, nonce) {
+      return createRenderState(
+        resumableState,
+        nonce,
+        resumableState.externalRuntimeConfig,
+        void 0,
+        void 0,
+        void 0
+      );
+    }
     function createResumableState(
       identifierPrefix,
       externalRuntimeConfig,
@@ -994,6 +1012,7 @@
         idPrefix: void 0 === identifierPrefix ? "" : identifierPrefix,
         nextFormID: 0,
         streamingFormat: 0,
+        externalRuntimeConfig: externalRuntimeConfig,
         bootstrapScriptContent: bootstrapScriptContent,
         bootstrapScripts: bootstrapScripts,
         bootstrapModules: bootstrapModules,
@@ -3740,6 +3759,19 @@
         ? hoistableState.suspenseyImages
         : 0 < hoistableState.stylesheets.size || hoistableState.suspenseyImages;
     }
+    function captureRequestContext(request) {
+      return "function" === typeof async_hooks.AsyncLocalStorage.snapshot
+        ? requestStorage.run(request, function () {
+            return async_hooks.AsyncLocalStorage.snapshot();
+          })
+        : requestStorage.run(request, function () {
+            return async_hooks.AsyncResource.bind(
+              function (callback, req, arg) {
+                return callback(req, arg);
+              }
+            );
+          });
+    }
     function getComponentNameFromType(type) {
       if (null == type) return null;
       if ("function" === typeof type)
@@ -3907,10 +3939,9 @@
       var length = 32 - clz32(totalChildren) + baseLength;
       if (30 < length) {
         var numberOfOverflowBits = baseLength - (baseLength % 5);
-        length = (
-          baseIdWithLeadingBit &
-          ((1 << numberOfOverflowBits) - 1)
-        ).toString(32);
+        length = (baseIdWithLeadingBit & ((1 << numberOfOverflowBits) - 1))
+          .toString(32)
+          .padStart(numberOfOverflowBits / 5, "0");
         baseIdWithLeadingBit >>= numberOfOverflowBits;
         baseLength -= numberOfOverflowBits;
         return {
@@ -4754,6 +4785,7 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
+      this.requestContext = captureRequestContext(this);
       this.didWarnForKey = null;
     }
     function createRequest(
@@ -4976,10 +5008,10 @@
         ((request.flushScheduled = null !== request.destination),
         null !== request.trackedPostpones || 10 === request.status
           ? scheduleMicrotask(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork, null);
             })
           : setImmediate(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork, null);
             }));
     }
     function createSuspenseBoundary(
@@ -6278,6 +6310,7 @@
                 var iteratorFn = getIteratorFn(children$jscomp$0);
                 if (iteratorFn) {
                   var iterator = iteratorFn.call(children$jscomp$0);
+                  if (request.aborted) throw null;
                   if (iterator) {
                     validateIterable(
                       task,
@@ -6287,10 +6320,12 @@
                       iteratorFn
                     );
                     var step = iterator.next();
+                    if (request.aborted) throw null;
                     if (!step.done) {
                       var rows = [];
                       do rows.push(step.value), (step = iterator.next());
                       while (!step.done);
+                      if (request.aborted) throw null;
                       renderSuspenseListRows(
                         request,
                         task,
@@ -6670,6 +6705,7 @@
                 propsWithoutRef,
                 ref
               );
+              if (request.aborted) throw null;
               finishFunctionComponent(
                 request,
                 task,
@@ -6743,8 +6779,9 @@
                 console.error(
                   "A context consumer was rendered with multiple children, or a child that isn't a function. A context consumer expects a single child that is a function. If you did pass a function, make sure there is no trailing or leading whitespace around it."
                 );
-              var newChildren = render(context$jscomp$0._currentValue),
-                prevKeyPath$jscomp$7 = task.keyPath;
+              var newChildren = render(context$jscomp$0._currentValue);
+              if (request.aborted) throw null;
+              var prevKeyPath$jscomp$7 = task.keyPath;
               task.keyPath = keyPath;
               renderNodeDestructive(request, task, newChildren, -1);
               task.keyPath = prevKeyPath$jscomp$7;
@@ -6857,18 +6894,18 @@
                 );
               task.replay.pendingTasks--;
               keyPath = getThrownInfo(task.componentStack);
-              props = request;
-              currentNode = task.blockedBoundary;
+              currentNode = request;
+              props = task.blockedBoundary;
               request = request.aborted ? request.fatalError : x;
               type = logRecoverableError(
-                props,
+                currentNode,
                 request,
                 keyPath,
                 task.debugTask
               );
               abortRemainingReplayNodes(
-                props,
                 currentNode,
+                props,
                 childNodes,
                 childSlots,
                 request,
@@ -6888,14 +6925,14 @@
             a: {
               replay = request;
               request = keyPath;
-              keyPath = node[5];
-              type = node[2];
-              ref = node[3];
-              name = null === node[4] ? [] : node[4][2];
+              var id = node[5];
+              keyPath = node[2];
+              type = node[3];
+              ref = null === node[4] ? [] : node[4][2];
               node = null === node[4] ? null : node[4][3];
-              keyOrIndex = task.keyPath;
-              var prevContext = task.formatContext,
-                prevRow = task.row,
+              name = task.keyPath;
+              keyOrIndex = task.formatContext;
+              var prevRow = task.row,
                 previousReplaySet = task.replay,
                 parentBoundary = task.blockedBoundary,
                 parentHoistableState = task.hoistableState,
@@ -6915,16 +6952,26 @@
                   !1
                 );
               resumedBoundary.parentFlushed = !0;
-              resumedBoundary.rootSegmentID = keyPath;
+              resumedBoundary.rootSegmentID = id;
+              id = [request[0], "Suspense Fallback", request[2]];
+              var trackedPostpones = replay.trackedPostpones;
+              if (null !== trackedPostpones) {
+                var fallbackReplayNode = [id[1], id[2], [], null];
+                trackedPostpones.workingMap.set(id, fallbackReplayNode);
+                resumedBoundary.tracked = {
+                  contentKeyPath: request,
+                  fallbackNode: fallbackReplayNode
+                };
+              }
               task.blockedBoundary = resumedBoundary;
               task.hoistableState = resumedBoundary.contentState;
               task.keyPath = request;
               task.formatContext = getSuspenseContentFormatContext(
                 replay.resumableState,
-                prevContext
+                keyOrIndex
               );
               task.row = null;
-              task.replay = { nodes: type, slots: ref, pendingTasks: 1 };
+              task.replay = { nodes: keyPath, slots: type, pendingTasks: 1 };
               try {
                 renderNode(replay, task, content, -1);
                 if (
@@ -6968,20 +7015,20 @@
                 (task.blockedBoundary = parentBoundary),
                   (task.hoistableState = parentHoistableState),
                   (task.replay = previousReplaySet),
-                  (task.keyPath = keyOrIndex),
-                  (task.formatContext = prevContext),
+                  (task.keyPath = name),
+                  (task.formatContext = keyOrIndex),
                   (task.row = prevRow);
               }
-              props = createReplayTask(
+              childNodes = createReplayTask(
                 replay,
                 null,
-                { nodes: name, slots: node, pendingTasks: 0 },
+                { nodes: ref, slots: node, pendingTasks: 0 },
                 props,
                 -1,
                 parentBoundary,
                 resumedBoundary.fallbackState,
                 fallbackAbortSet,
-                [request[0], "Suspense Fallback", request[2]],
+                id,
                 getSuspenseFallbackFormatContext(
                   replay.resumableState,
                   task.formatContext
@@ -6995,8 +7042,8 @@
                 emptyContextObject,
                 task.debugTask
               );
-              pushComponentStack(props);
-              replay.pingedTasks.push(props);
+              pushComponentStack(childNodes);
+              replay.pingedTasks.push(childNodes);
             }
           }
           childIndex.splice(i, 1);
@@ -7123,28 +7170,34 @@
             renderChildrenArray(request, task, node, childIndex);
             return;
           }
-          if ((key = getIteratorFn(node)))
-            if ((type = key.call(node))) {
+          if ((key = getIteratorFn(node))) {
+            type = key.call(node);
+            if (request.aborted) throw null;
+            if (type) {
               validateIterable(task, node, childIndex, type, key);
               node = type.next();
+              if (request.aborted) throw null;
               if (!node.done) {
                 key = [];
-                do key.push(node.value), (node = type.next());
+                do
+                  if (
+                    (key.push(node.value),
+                    (node = type.next()),
+                    request.aborted)
+                  )
+                    throw null;
                 while (!node.done);
                 renderChildrenArray(request, task, key, childIndex);
               }
               return;
             }
-          if ("function" === typeof node.then)
-            return (
-              (task.thenableState = null),
-              renderNodeDestructive(
-                request,
-                task,
-                unwrapThenable(node),
-                childIndex
-              )
-            );
+          }
+          if ("function" === typeof node.then) {
+            task.thenableState = null;
+            type = unwrapThenable(node);
+            if (request.aborted) throw null;
+            return renderNodeDestructive(request, task, type, childIndex);
+          }
           if (node.$$typeof === REACT_CONTEXT_TYPE)
             return renderNodeDestructive(
               request,
@@ -7361,7 +7414,8 @@
     }
     function trackPostponedBoundary(request, trackedPostpones, boundary) {
       boundary.status = POSTPONED;
-      boundary.rootSegmentID = request.nextSegmentId++;
+      -1 === boundary.rootSegmentID &&
+        (boundary.rootSegmentID = request.nextSegmentId++);
       var tracked = boundary.tracked;
       if (null === tracked)
         throw Error(
@@ -7602,8 +7656,30 @@
               thrownValue$3 === SuspenseException
                 ? getSuspendedThenable()
                 : thrownValue$3),
-            !request.aborted && "object" === typeof node && null !== node)
+            request.aborted)
           ) {
+            if (
+              null !== request.trackedPostpones &&
+              null !== task.blockedBoundary
+            ) {
+              segment =
+                thrownValue$3 === SuspenseException
+                  ? getThenableStateAfterSuspending()
+                  : null;
+              segment = spawnNewSuspendedRenderTask(request, task, segment);
+              abortTaskDEV(segment, request);
+              segment.abortSet.delete(segment);
+              finishAbortedTaskDEV(segment, request, request.fatalError);
+              task.formatContext = previousFormatContext;
+              task.context = previousContext;
+              task.keyPath = previousKeyPath;
+              task.treeContext = previousTreeContext;
+              task.componentStack = previousComponentStack;
+              task.debugTask = previousDebugTask;
+              switchContext(previousContext);
+              return;
+            }
+          } else if ("object" === typeof node && null !== node) {
             if ("function" === typeof node.then) {
               segment = node;
               node =
@@ -8042,7 +8118,9 @@
               (segment.status === COMPLETED || segment.status === ABORTED) &&
               queueCompletedSegment(boundary, segment),
             boundary.parentFlushed &&
-              request.completedBoundaries.push(boundary),
+              (boundary.status === POSTPONED
+                ? request.partialBoundaries.push(boundary)
+                : request.completedBoundaries.push(boundary)),
             boundary.status === COMPLETED)
           )
             (row = boundary.row),
@@ -9142,7 +9220,8 @@
           null !== i && (i.nextSegmentId = request.nextSegmentId),
           0 === request.allPendingTasks &&
           0 === request.clientRenderedBoundaries.length &&
-          0 === request.completedBoundaries.length
+          0 === request.completedBoundaries.length &&
+          0 === request.partialBoundaries.length
             ? ((request.flushScheduled = !1),
               (i = request.resumableState),
               i.hasBody && writeChunk(destination, endChunkForTag("body")),
@@ -9163,17 +9242,23 @@
     function startWork(request) {
       request.flushScheduled = null !== request.destination;
       scheduleMicrotask(function () {
-        return requestStorage.run(request, performWork, request);
+        return runInRequestContext(request, performWork, null);
       });
       setImmediate(function () {
         10 === request.status && (request.status = 11);
         null === request.trackedPostpones &&
-          requestStorage.run(
+          runInRequestContext(
             request,
             enqueueEarlyPreloadsAfterInitialWork,
-            request
+            null
           );
       });
+    }
+    function runInRequestContext(request, callback, arg) {
+      var requestContext = request.requestContext;
+      null !== requestContext
+        ? requestContext(callback, request, arg)
+        : callback(request, arg);
     }
     function enqueueEarlyPreloadsAfterInitialWork(request) {
       safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
@@ -9184,11 +9269,14 @@
         null !== request.destination &&
         ((request.flushScheduled = !0),
         setImmediate(function () {
-          var destination = request.destination;
-          destination
-            ? flushCompletedQueues(request, destination)
-            : (request.flushScheduled = !1);
+          return runInRequestContext(request, performScheduledFlush, null);
         }));
+    }
+    function performScheduledFlush(request) {
+      var destination = request.destination;
+      destination
+        ? flushCompletedQueues(request, destination)
+        : (request.flushScheduled = !1);
     }
     function startFlowing(request, destination) {
       if (12 === request.status)
@@ -9268,7 +9356,7 @@
           return abortTaskDEV(task, request);
         });
         setImmediate(function () {
-          return finishAbort(request, abortableTasks);
+          return runInRequestContext(request, finishAbort, abortableTasks);
         });
       }
     }
@@ -9334,11 +9422,11 @@
     }
     function ensureCorrectIsomorphicReactVersion() {
       var isomorphicReactPackageVersion = React.version;
-      if ("19.3.0-canary-99c106c4-20261014" !== isomorphicReactPackageVersion)
+      if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
         throw Error(
           'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
             (isomorphicReactPackageVersion +
-              "\n  - react-dom:  19.3.0-canary-99c106c4-20261014\nLearn more: https://react.dev/warnings/version-mismatch")
+              "\n  - react-dom:  19.3.0-canary-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
         );
     }
     function createDrainHandler(destination, request) {
@@ -9403,13 +9491,9 @@
       return resumeRequest(
         children,
         postponedState,
-        createRenderState(
+        resumeRenderState(
           postponedState.resumableState,
-          options ? options.nonce : void 0,
-          void 0,
-          void 0,
-          void 0,
-          void 0
+          options ? options.nonce : void 0
         ),
         options ? options.onError : void 0,
         options ? options.onBrowserBailout : void 0,
@@ -9473,6 +9557,8 @@
       REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel"),
       REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition"),
       REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable"),
+      REACT_LEDGER_TOTAL_TYPE = Symbol.for("react.ledger_total"),
+      REACT_LEDGER_DATA_TYPE = Symbol.for("react.ledger_data"),
       MAYBE_ITERATOR_SYMBOL = Symbol.iterator,
       ASYNC_ITERATOR = Symbol.asyncIterator,
       REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key"),
@@ -10930,6 +11016,7 @@
         cacheSignal: function () {
           throw Error("Not implemented.");
         },
+        units: null,
         getOwner: function () {
           return null === currentTaskInDEV
             ? null
@@ -11242,13 +11329,9 @@
           request = resumeRequest(
             children,
             postponedState,
-            createRenderState(
+            resumeRenderState(
               postponedState.resumableState,
-              options ? options.nonce : void 0,
-              void 0,
-              void 0,
-              void 0,
-              void 0
+              options ? options.nonce : void 0
             ),
             options ? options.onError : void 0,
             options ? options.onBrowserBailout : void 0,
@@ -11292,14 +11375,7 @@
         var request = resumeAndPrerenderRequest(
           children,
           postponedState,
-          createRenderState(
-            postponedState.resumableState,
-            void 0,
-            void 0,
-            void 0,
-            void 0,
-            void 0
-          ),
+          resumeRenderState(postponedState.resumableState, void 0),
           options ? options.onError : void 0,
           options ? options.onBrowserBailout : void 0,
           function () {
@@ -11343,14 +11419,7 @@
         var request = resumeAndPrerenderRequest(
           children,
           postponedState,
-          createRenderState(
-            postponedState.resumableState,
-            void 0,
-            void 0,
-            void 0,
-            void 0,
-            void 0
-          ),
+          resumeRenderState(postponedState.resumableState, void 0),
           options ? options.onError : void 0,
           options ? options.onBrowserBailout : void 0,
           function () {
@@ -11409,5 +11478,5 @@
         }
       };
     };
-    exports.version = "19.3.0-canary-99c106c4-20261014";
+    exports.version = "19.3.0-canary-a1612768-20261130";
   })();

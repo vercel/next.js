@@ -16,6 +16,8 @@ import {
 } from './webpack-loaders-runtime'
 import fs from 'fs'
 import path from 'path'
+import { absolutify, contextify, createHash } from './webpack-loaders-utils'
+import { fileURLToPath } from 'url'
 
 export type IpcInfoMessage =
   | {
@@ -193,6 +195,7 @@ const transform = (
           target,
           mode,
           sourceMap,
+          utils: { absolutify, contextify, createHash },
           getOptions() {
             const entry = this.loaders[this.loaderIndex]
             return entry.options && typeof entry.options === 'object'
@@ -203,11 +206,70 @@ const transform = (
             buildDependencies.add(dependency)
           },
           fs: {
+            readdir(p: fs.PathLike, optionsOrCb: any, maybeCb?: any) {
+              // Subscribe before reading, including when the directory is missing.
+              // Node supplies the actual entries, options and filesystem errors.
+              if (typeof p === 'string' && !path.isAbsolute(p)) {
+                p = pathResolve(fs.realpathSync('.'), p)
+              }
+              const directory =
+                p instanceof URL ? fileURLToPath(p) : p.toString()
+              const recursive =
+                typeof optionsOrCb === 'object' &&
+                optionsOrCb?.recursive === true
+              ipc
+                .sendRequest({
+                  type: 'trackDirectoryRead',
+                  directory,
+                  recursive,
+                })
+                .then(
+                  () => {
+                    if (typeof optionsOrCb === 'function') {
+                      fs.readdir(p, optionsOrCb)
+                    } else {
+                      fs.readdir(p, optionsOrCb, maybeCb)
+                    }
+                  },
+                  (err) => ipc.sendError(err)
+                )
+            },
+            stat(
+              p: fs.PathLike,
+              optionsOrCallback:
+                | fs.StatOptions
+                | undefined
+                | ((
+                    err: NodeJS.ErrnoException | null,
+                    stats: fs.Stats | fs.BigIntStats
+                  ) => void),
+              callback?: (
+                err: NodeJS.ErrnoException | null,
+                stats: fs.Stats | fs.BigIntStats
+              ) => void
+            ) {
+              const file = p instanceof URL ? fileURLToPath(p) : p.toString()
+              ipc
+                .sendRequest({
+                  type: 'trackFileStat',
+                  file,
+                })
+                .then(
+                  () => {
+                    if (typeof optionsOrCallback === 'function') {
+                      fs.stat(p, optionsOrCallback)
+                    } else {
+                      fs.stat(p, optionsOrCallback, callback!)
+                    }
+                  },
+                  (err) => ipc.sendError(err)
+                )
+            },
             readFile(p: string, optionsOrCb: any, maybeCb: any) {
               ipc
                 .sendRequest({
                   type: 'trackFileRead',
-                  file: pathResolve(p),
+                  file: p,
                 })
                 .then(
                   () => {

@@ -158,7 +158,7 @@ impl ImportAnnotations {
 
         let turbopack_loader = turbopack_loader_name.map(|name| WebpackLoaderItem {
             loader: name,
-            options: turbopack_loader_options,
+            options: turbopack_loader_options.into(),
         });
 
         if !map.is_empty()
@@ -564,7 +564,9 @@ pub(crate) enum ImportedSymbol {
     ModuleEvaluation,
     Symbol(Atom),
     Exports,
+    ExportsBinding(Atom),
     Part(u32),
+    PartBinding(u32, Atom),
     PartEvaluation(u32),
 }
 
@@ -894,9 +896,21 @@ impl ImportMap {
                             if s.is_type_only() {
                                 continue;
                             }
-                            let symbol = internal_symbol
+                            let mut symbol = internal_symbol
                                 .clone()
                                 .unwrap_or_else(|| get_import_symbol_from_import(s));
+                            if let ImportedSymbol::Part(index) = symbol
+                                && let ImportedSymbol::Symbol(name) =
+                                    get_import_symbol_from_import(s)
+                            {
+                                symbol = ImportedSymbol::PartBinding(index, name);
+                            }
+                            if let ImportedSymbol::Exports = symbol
+                                && let ImportedSymbol::Symbol(name) =
+                                    get_import_symbol_from_import(s)
+                            {
+                                symbol = ImportedSymbol::ExportsBinding(name);
+                            }
                             let i = analyzer.ensure_reference(
                                 import.span,
                                 import.src.value.clone(),
@@ -1167,9 +1181,19 @@ impl Visit for Analyzer<'_> {
             let internal_symbol = parse_with(export.with.as_deref());
 
             for spec in export.specifiers.iter() {
-                let symbol = internal_symbol
+                let mut symbol = internal_symbol
                     .clone()
                     .unwrap_or_else(|| get_import_symbol_from_export(spec));
+                if let ImportedSymbol::Part(index) = symbol
+                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
+                {
+                    symbol = ImportedSymbol::PartBinding(index, name);
+                }
+                if let ImportedSymbol::Exports = symbol
+                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
+                {
+                    symbol = ImportedSymbol::ExportsBinding(name);
+                }
 
                 let i = self.ensure_reference(
                     export.span,
@@ -1468,10 +1492,13 @@ impl Visit for Analyzer<'_> {
         n.visit_children_with(self);
     }
 
+    /// check if `new Worker()` or `new URL()` contains magic comments, e.g.
+    /// - new Worker(/* turbopackIgnore: true */ new URL("./worker.js", import.meta.url))
+    /// - new URL(/* turbopackIgnore: true */ url, import.meta.url)
     fn visit_new_expr(&mut self, n: &NewExpr) {
         if let Some(comments) = self.comments {
             let callee_span = match &*n.callee {
-                Expr::Ident(Ident { sym, .. }) if sym == "Worker" => Some(n.span),
+                Expr::Ident(Ident { sym, .. }) if sym == "Worker" || sym == "URL" => Some(n.span),
                 _ => None,
             };
 
