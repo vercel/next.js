@@ -33,6 +33,9 @@ function buildAgentRulesBlock(): string {
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in \`node_modules/next/dist/docs/\` (resolved from this file's directory; in monorepos the \`next\` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+For Next.js development tools, see \`node_modules/next/dist/docs/app/guides/ai-agents.md\`.
+After visiting the page in development, check \`.next/dev/logs/next-development.log\` for browser and server messages.
+
 \`next dev\` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 ${AGENT_RULES_END_MARKER}`
