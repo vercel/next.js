@@ -44,6 +44,38 @@ export function getStaticGenerationSummaryPath(distDir: string): string {
   return path.join(distDir, 'diagnostics', 'static-generation-summary.json')
 }
 
+function getStaticGenerationDiagnosticsDir(distDir: string): string {
+  return path.join(distDir, 'diagnostics')
+}
+
+function assertRealDirectory(dir: string): void {
+  const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+  if (stat && !stat.isDirectory()) {
+    throw new Error(
+      `Refusing to use non-directory path for diagnostics: ${dir}`
+    )
+  }
+}
+
+function assertStaticGenerationProfileDirsAreReal(distDir: string): void {
+  assertRealDirectory(getStaticGenerationDiagnosticsDir(distDir))
+  assertRealDirectory(getStaticGenerationProfileDir(distDir))
+}
+
+function ensureStaticGenerationProfileDirs(distDir: string): void {
+  const diagnosticsDir = getStaticGenerationDiagnosticsDir(distDir)
+  assertRealDirectory(diagnosticsDir)
+  fs.mkdirSync(diagnosticsDir, { recursive: true, mode: 0o700 })
+  // `mkdirSync` leaves the mode of an existing directory unchanged, so a
+  // directory created by an earlier build could still be world-readable.
+  fs.chmodSync(diagnosticsDir, 0o700)
+
+  const profileDir = getStaticGenerationProfileDir(distDir)
+  assertRealDirectory(profileDir)
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+  fs.chmodSync(profileDir, 0o700)
+}
+
 /**
  * An identifier for the current export worker: the process id, plus the
  * thread id when running in worker thread mode. A worker that is restarted
@@ -58,7 +90,6 @@ export type PageRecord = {
   workerId: string
   phase: StaticGenerationPhase
   page: string
-  path: string
   /** Epoch milliseconds. */
   start: number
   /** Epoch milliseconds. */
@@ -162,7 +193,7 @@ class StaticGenerationProfiler {
 
     const dir = getStaticGenerationProfileDir(distDir)
     try {
-      fs.mkdirSync(dir, { recursive: true })
+      ensureStaticGenerationProfileDirs(distDir)
       this.file = path.join(
         dir,
         `worker-${process.pid}${threadId ? `-${threadId}` : ''}.jsonl`
@@ -279,7 +310,6 @@ class StaticGenerationProfiler {
     info: {
       phase: StaticGenerationPhase
       page: string
-      path: string
       result: ExportPageResult | undefined
       placement?: string
     }
@@ -291,7 +321,6 @@ class StaticGenerationProfiler {
       workerId: this.workerId,
       phase: info.phase,
       page: info.page,
-      path: info.path,
       start: started.start,
       end: Date.now(),
       ok: Boolean(result && !('error' in result)),
@@ -306,10 +335,22 @@ class StaticGenerationProfiler {
     this.records = []
     if (!this.file) return
     try {
-      fs.appendFileSync(
+      const fd = fs.openSync(
         this.file,
-        records.map((record) => JSON.stringify(record)).join('\n') + '\n'
+        fs.constants.O_WRONLY |
+          fs.constants.O_CREAT |
+          fs.constants.O_APPEND |
+          fs.constants.O_NOFOLLOW,
+        0o600
       )
+      try {
+        fs.writeFileSync(
+          fd,
+          records.map((record) => JSON.stringify(record)).join('\n') + '\n'
+        )
+      } finally {
+        fs.closeSync(fd)
+      }
     } catch {
       // Profiling must never fail the build.
     }
@@ -320,11 +361,14 @@ let profiler: StaticGenerationProfiler | undefined
 
 /**
  * Returns the worker-side profiler, or `undefined` when profiling is off.
+ * Callers that already know whether profiling is enabled pass the parent's
+ * decision explicitly, so a failed cleanup can't be overridden by the
+ * environment. When omitted, the current process's environment decides.
  */
-export function getStaticGenerationProfiler():
-  | StaticGenerationProfiler
-  | undefined {
-  if (!isStaticGenerationProfileEnabled()) return undefined
+export function getStaticGenerationProfiler(
+  enabled = isStaticGenerationProfileEnabled()
+): StaticGenerationProfiler | undefined {
+  if (!enabled) return undefined
   profiler ??= new StaticGenerationProfiler()
   return profiler
 }
@@ -395,7 +439,18 @@ export function readProfileRecords(dir: string): ProfileRecord[] {
   for (const file of files) {
     let content: string
     try {
-      content = fs.readFileSync(path.join(dir, file), 'utf8')
+      // Only read regular files that the build wrote itself. A symlink here
+      // could point the parent process at an arbitrary file, and the
+      // directory check alone doesn't cover entries inside it.
+      const fd = fs.openSync(
+        path.join(dir, file),
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW
+      )
+      try {
+        content = fs.readFileSync(fd, 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
     } catch {
       continue
     }
@@ -645,18 +700,50 @@ export function formatStaticGenerationSummary(
 export function writeStaticGenerationSummary(
   distDir: string
 ): StaticGenerationSummary | null {
+  assertStaticGenerationProfileDirsAreReal(distDir)
   const summary = summarizeStaticGenerationProfile(
     readProfileRecords(getStaticGenerationProfileDir(distDir))
   )
   if (!summary) return null
-  fs.writeFileSync(
-    getStaticGenerationSummaryPath(distDir),
-    JSON.stringify(summary, null, 2)
+  ensureStaticGenerationProfileDirs(distDir)
+  const summaryPath = getStaticGenerationSummaryPath(distDir)
+  const fd = fs.openSync(
+    summaryPath,
+    fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_TRUNC |
+      fs.constants.O_NOFOLLOW,
+    0o600
   )
+  try {
+    fs.writeFileSync(fd, JSON.stringify(summary, null, 2))
+  } finally {
+    fs.closeSync(fd)
+  }
   return summary
 }
 
+/**
+ * Prepares the profile artifacts for an export run. This runs for every
+ * static export, including runs where profiling is disabled, so stale
+ * profiles can't survive a later unprofiled build. A cleanup failure disables
+ * profiling for the whole run instead of leaving workers to append to paths
+ * that could not be safely removed.
+ */
+export function prepareStaticGenerationProfile(
+  distDir: string,
+  enabled: boolean
+): { enabled: boolean; error?: unknown } {
+  try {
+    resetStaticGenerationProfile(distDir)
+    return { enabled }
+  } catch (error) {
+    return { enabled: false, error }
+  }
+}
+
 export function resetStaticGenerationProfile(distDir: string): void {
+  assertStaticGenerationProfileDirsAreReal(distDir)
   fs.rmSync(getStaticGenerationProfileDir(distDir), {
     recursive: true,
     force: true,

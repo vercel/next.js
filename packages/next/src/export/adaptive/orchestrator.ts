@@ -17,6 +17,7 @@
  * can be tested with fake workers.
  */
 import type { ExportPagesResult, ExportPathEntry } from '../types'
+import { formatLoggedExportPath } from '../utils'
 import type { StaticGenerationPhase } from '../static-generation-profile'
 import { WorkerExitError } from '../../lib/worker'
 import type {
@@ -283,7 +284,7 @@ export function runAdaptiveStaticGeneration(
         if (task.crashes > maxCrashRetries) {
           fail(
             new StaticGenerationCrashError(
-              `Static generation failed: rendering "${task.exportPath.path}" crashed the build worker ${task.crashes} times.`
+              `Static generation failed: rendering "${formatLoggedExportPath(task.exportPath.path)}" crashed the build worker ${task.crashes} times.`
             )
           )
           return
@@ -291,7 +292,7 @@ export function runAdaptiveStaticGeneration(
         requeue(task, `retry-after-${reason}`)
       }
       log(
-        `Retrying ${pages.length} page(s) from a ${reason} build worker one at a time: ${pages.slice(0, 5).join(', ')}${pages.length > 5 ? ', ...' : ''}`
+        `Retrying ${pages.length} page(s) from a ${reason} build worker one at a time: ${pages.slice(0, 5).map(formatLoggedExportPath).join(', ')}${pages.length > 5 ? ', ...' : ''}`
       )
     }
 
@@ -477,7 +478,7 @@ export function runAdaptiveStaticGeneration(
           if (task.crashes > maxCrashRetries) {
             fail(
               new StaticGenerationCrashError(
-                `Static generation failed: rendering "${task.exportPath.path}" crashed the build worker ${task.crashes} times.`
+                `Static generation failed: rendering "${formatLoggedExportPath(task.exportPath.path)}" crashed the build worker ${task.crashes} times.`
               )
             )
             return
