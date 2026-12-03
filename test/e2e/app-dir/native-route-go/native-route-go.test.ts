@@ -295,6 +295,16 @@ describe('native-route-go', () => {
       expect(direct.status).toBe(403)
     }
   })
+  it('rejects literal fragments before invoking Go routes', async () => {
+    for (const path of [
+      '/adapter-static?resource=public#&resource=private',
+      '/adapter-static#?resource=private',
+    ]) {
+      const response = await fetchViaRawHttp(next.url, path)
+      expect({ path, status: response.status }).toEqual({ path, status: 400 })
+      expect(await response.text()).not.toContain('resource=private')
+    }
+  })
   it('matches Next parameter decoding and normalization', async () => {
     for (const [pattern, controlPath] of [
       ['/native/[id]', '/control'],
@@ -1856,6 +1866,31 @@ func GET(w http.ResponseWriter, r *http.Request) {
           }
         )
       }
+      const adapterStaticOutput = goOutputs.find(
+        (output) => output.pathname === '/adapter-base/adapter-static'
+      )!
+      await withStandaloneRoute(
+        adapterStaticOutput,
+        async (_fetchOutput, port) => {
+          for (const path of [
+            '/adapter-base/adapter-static?resource=public#&resource=private',
+            '/adapter-base/adapter-static#?resource=private',
+          ]) {
+            const response = await fetchViaRawHttp(port, path, {
+              headers: {
+                'x-matched-path': Buffer.from(adapterStaticOutput.id).toString(
+                  'latin1'
+                ),
+              },
+            })
+            expect({ path, status: response.status }).toEqual({
+              path,
+              status: 400,
+            })
+            expect(await response.text()).not.toContain('resource=private')
+          }
+        }
+      )
     }, 180_000)
   }
 })

@@ -184,6 +184,14 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 	})
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
+		// route.ts parses a literal # as a fragment, while Go's HTTP server keeps
+		// it in the request target. A JavaScript proxy may authorize only the
+		// fields before #, so reject the request instead of exposing hidden query
+		// fields to route code.
+		if strings.Contains(r.RequestURI, "#") {
+			http.Error(w, "Invalid request target", http.StatusBadRequest)
+			return
+		}
 		// Switchyard can dispatch an unrewritten request without a Node routing
 		// pass. It strips the internal marker, so only Node can attest to
 		// having replaced client-supplied query parameters.
