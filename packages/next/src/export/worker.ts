@@ -61,7 +61,7 @@ import type { PagesRenderContext, PagesSharedContext } from '../server/render'
 import type { AppSharedContext } from '../server/app-render/app-render'
 import { MultiFileWriter } from '../lib/multi-file-writer'
 import { createRenderResumeDataCache } from '../server/resume-data-cache/resume-data-cache'
-import { getExportPathPageKey } from './utils'
+import { formatLoggedExportPath, getExportPathPageKey } from './utils'
 import { installGlobalBehaviors } from '../server/node-environment-extensions/global-behaviors'
 import {
   getStaticGenerationProfiler,
@@ -563,6 +563,7 @@ async function exportPageWithRetry(
   const { distDir, outDir, pagesDataDir, nextConfig, options } = input
   const { page, path } = exportPath
   const pageKey = getExportPathPageKey(exportPath)
+  const loggedPageKey = formatLoggedExportPath(pageKey)
   let attempt = 0
   let result
   const pageTraces: ExportPageTrace[] = []
@@ -653,7 +654,7 @@ async function exportPageWithRetry(
           // We only care to do this if maxAttempts was configured.
           if (maxAttempts > 1) {
             console.info(
-              `Failed to build ${pageKey} after ${maxAttempts} attempts.`
+              `Failed to build ${loggedPageKey} after ${maxAttempts} attempts.`
             )
           }
           // If prerenderEarlyExit is enabled, we'll exit the build immediately.
@@ -671,7 +672,7 @@ async function exportPageWithRetry(
               code?: string
               isPrerenderEarlyExit?: boolean
             } = new Error(
-              `Export encountered an error on ${pageKey}, exiting the build.`
+              `Export encountered an error on ${loggedPageKey}, exiting the build.`
             )
             exportError.code = 'NEXT_EXPORT_ERROR'
             // Lets the build tell an early exit apart from the end-of-build
@@ -685,11 +686,11 @@ async function exportPageWithRetry(
           // Otherwise, we have more attempts to make. Wait before retrying
           if (err instanceof TimeoutError) {
             console.info(
-              `Failed to build ${pageKey} (attempt ${attempt + 1} of ${maxAttempts}) because it took more than ${nextConfig.staticPageGenerationTimeout} seconds. Retrying again shortly.`
+              `Failed to build ${loggedPageKey} (attempt ${attempt + 1} of ${maxAttempts}) because it took more than ${nextConfig.staticPageGenerationTimeout} seconds. Retrying again shortly.`
             )
           } else {
             console.info(
-              `Failed to build ${pageKey} (attempt ${attempt + 1} of ${maxAttempts}). Retrying again shortly.`
+              `Failed to build ${loggedPageKey} (attempt ${attempt + 1} of ${maxAttempts}). Retrying again shortly.`
             )
           }
 
@@ -708,7 +709,7 @@ async function exportPageWithRetry(
     // Also record pages that threw, so the profile's in-flight count stays
     // balanced.
     if (profiler && profiledPage) {
-      profiler.endPage(profiledPage, { phase, page, path, result, placement })
+      profiler.endPage(profiledPage, { phase, page, result, placement })
     }
   }
 
@@ -728,8 +729,8 @@ export async function exportPages(
     placement,
   } = input
 
-  const profiler = input.options.buildExport
-    ? getStaticGenerationProfiler()
+  const profiler = input.profileStaticGeneration
+    ? getStaticGenerationProfiler(true)
     : undefined
   const profiledCall = profiler?.beginCall(distDir)
 
@@ -816,10 +817,9 @@ async function createAdaptiveSession(
 ) {
   await prepareExportWorker(input.nextConfig)
 
-  // The final static-export pass copies already generated artifacts. Keep
-  // its calls and pages out of the static generation profile.
-  const profiler = input.options.buildExport
-    ? getStaticGenerationProfiler()
+  // The parent disables profiling when the profile could not be cleaned up.
+  const profiler = input.profileStaticGeneration
+    ? getStaticGenerationProfiler(true)
     : undefined
   const incrementalCacheOptions = getIncrementalCacheOptions(input)
   const retryCount =
@@ -993,7 +993,7 @@ async function exportPage(
   } catch (err) {
     if (!isEarlyExiting) {
       console.error(
-        `Error occurred prerendering page "${input.exportPath.path}". Read more: https://nextjs.org/docs/messages/prerender-error`
+        `Error occurred prerendering page "${formatLoggedExportPath(input.exportPath.path)}". Read more: https://nextjs.org/docs/messages/prerender-error`
       )
 
       // bailoutToCSRError errors should not leak to the user as they are not actionable; they're

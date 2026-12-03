@@ -77,7 +77,11 @@ import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import type { Params } from '../server/request/params'
 import { Bundler } from '../lib/bundler'
-import { getBuildDistDir, getExportPathPageKey } from './utils'
+import {
+  formatLoggedExportPath,
+  getBuildDistDir,
+  getExportPathPageKey,
+} from './utils'
 import { runAdaptiveStaticGeneration } from './adaptive/orchestrator'
 import type { AdaptiveWorkerMemory } from './adaptive/types'
 import os from 'os'
@@ -87,7 +91,7 @@ import {
   formatStaticGenerationSummary,
   getConstrainedMemory,
   isStaticGenerationProfileEnabled,
-  resetStaticGenerationProfile,
+  prepareStaticGenerationProfile,
   writeStaticGenerationSummary,
   type StaticGenerationPhase,
 } from './static-generation-profile'
@@ -728,7 +732,6 @@ async function exportAppImpl(
             startTime + BigInt(trace.duration),
             {
               page: result.page,
-              path: result.path,
               workerId: trace.workerId,
               phase,
               ...(trace.failed ? { failed: true } : undefined),
@@ -787,6 +790,7 @@ async function exportAppImpl(
         fetchCache: true,
         fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
         renderResumeDataCachesByPage: batchRenderResumeDataCaches,
+        profileStaticGeneration,
         phase,
       })
       recordPageTraces(results)
@@ -824,6 +828,7 @@ async function exportAppImpl(
           pagesDataDir,
           renderOpts,
           options,
+          profileStaticGeneration,
           dir,
           distDir,
           outDir: options.buildExport
@@ -934,6 +939,24 @@ async function exportAppImpl(
   let worker: StaticWorker | null = null
   let results: ExportPagesResult = []
 
+  // `output: export` calls exportApp again to copy the prerendered output.
+  // Keep that pass from replacing the profile of the actual generation work.
+  // This also removes stale artifacts when profiling is disabled.
+  let profileStaticGeneration = false
+  if (options.buildExport) {
+    const profile = prepareStaticGenerationProfile(
+      distDir,
+      isStaticGenerationProfileEnabled()
+    )
+    profileStaticGeneration = profile.enabled
+    if (profile.error) {
+      // Profiling must never fail the build.
+      Log.warn(
+        `Failed to reset the static generation profile: ${profile.error}`
+      )
+    }
+  }
+
   if (totalExportPaths > 0) {
     const progress = createProgress(
       totalExportPaths,
@@ -954,19 +977,6 @@ async function exportAppImpl(
         numberOfWorkers: options.numWorkers,
         progress,
       })
-    }
-
-    // `output: export` calls exportApp again to copy the prerendered output.
-    // Keep that pass from replacing the profile of the actual generation work.
-    const profileStaticGeneration =
-      options.buildExport && isStaticGenerationProfileEnabled()
-    if (profileStaticGeneration) {
-      try {
-        resetStaticGenerationProfile(distDir)
-      } catch (err) {
-        // Profiling must never fail the build.
-        Log.warn(`Failed to reset the static generation profile: ${err}`)
-      }
     }
 
     results = await exportPagesInBatches(
@@ -1233,6 +1243,7 @@ async function exportAppImpl(
     throw new ExportError(
       `Export encountered errors on ${failedPages.length} ${failedPages.length === 1 ? 'path' : 'paths'}:\n\t${failedPages
         .sort()
+        .map(formatLoggedExportPath)
         .join('\n\t')}`
     )
   }

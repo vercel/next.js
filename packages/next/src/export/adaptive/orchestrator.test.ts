@@ -415,6 +415,25 @@ describe('runAdaptiveStaticGeneration', () => {
     )
   })
 
+  it('escapes control characters in paths when recovering from a crash', async () => {
+    let crashed = false
+    const crashOnce = (path: string, worker: FakeWorker) => {
+      if (path === '/p/0\nforged' && !crashed) {
+        crashed = true
+        setTimeout(() => worker.restart(), 0)
+      }
+    }
+    const workers = [new FakeWorker(0, { onPageStart: crashOnce })]
+    const paths = exportPaths(3)
+    paths[0].path = '/p/0\nforged'
+    const { promise, logs } = run(workers, paths)
+
+    expect(await promise).toHaveLength(3)
+    const recovery = logs.find((line) => line.includes('crashed build worker'))
+    expect(recovery).toContain('/p/0\\nforged')
+    expect(recovery).not.toContain('\n')
+  })
+
   it('re-sends the session to a worker that restarted between steps', async () => {
     const workers = [new FakeWorker(0)]
     let restarted = false

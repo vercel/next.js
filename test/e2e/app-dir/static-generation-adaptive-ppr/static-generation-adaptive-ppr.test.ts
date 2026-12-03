@@ -58,16 +58,12 @@ describe('static-generation-adaptive-ppr', () => {
         (record) => record.page === '/adaptive/[id]/page'
       )
       expect(
-        routePages
-          .filter((record) => record.phase === 'initial')
-          .map((record) => record.path)
-          .sort()
-      ).toEqual(Array.from({ length: 6 }, (_, id) => `/adaptive/${id}`))
+        routePages.filter((record) => record.phase === 'initial')
+      ).toHaveLength(6)
       expect(
-        routePages
-          .filter((record) => record.phase === 'final')
-          .map((record) => record.path)
-      ).toEqual(['/adaptive/[id]'])
+        routePages.filter((record) => record.phase === 'final')
+      ).toHaveLength(1)
+      expect(routePages.every((record) => !('path' in record))).toBe(true)
       expect(routePages.every((record) => record.ok)).toBe(true)
 
       const calls = records.filter((record) => record.type === 'call')

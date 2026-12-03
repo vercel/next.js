@@ -125,7 +125,6 @@ describe('static-generation-adaptive-memory', () => {
         expect.objectContaining({
           tags: {
             page: '/page',
-            path: '/',
             workerId: expect.stringMatching(/^pid-\d+$/),
             phase: 'initial',
           },
@@ -133,7 +132,6 @@ describe('static-generation-adaptive-memory', () => {
         expect.objectContaining({
           tags: {
             page: '/items/[id]/page',
-            path: '/items/[id]',
             workerId: expect.stringMatching(/^pid-\d+$/),
             phase: 'final',
           },

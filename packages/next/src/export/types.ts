@@ -40,6 +40,13 @@ export interface ExportPagesInput {
   fetchCacheKeyPrefix: string | undefined
   options: ExportAppOptions
   renderResumeDataCachesByPage: Record<string, string> | undefined
+  /**
+   * Whether this export run should write static generation profiles. The
+   * parent decides once so a failed profile cleanup disables profiling in
+   * every worker, rather than letting each worker re-enable it from the
+   * environment.
+   */
+  profileStaticGeneration: boolean
   /** Which static generation phase these pages belong to. */
   phase?: StaticGenerationPhase
   /**

@@ -5,9 +5,11 @@ import type { IncrementalCache } from '../server/lib/incremental-cache'
 import type { getStaticGenerationProfiler } from './static-generation-profile'
 import {
   getStaticGenerationProfileDir,
+  prepareStaticGenerationProfile,
   readProfileRecords,
   STATIC_GENERATION_PROFILE_ENV,
   summarizeStaticGenerationProfile,
+  writeStaticGenerationSummary,
   type ProfileRecord,
 } from './static-generation-profile'
 
@@ -21,7 +23,6 @@ const page = (
   workerId,
   phase,
   page: '/p',
-  path: `/p/${workerId}/${start}`,
   start,
   end,
   ok: true,
@@ -155,7 +156,6 @@ describe('StaticGenerationProfiler', () => {
     profiler.endPage(started, {
       phase: 'initial',
       page: '/p',
-      path: '/p/1',
       result: undefined,
     })
     call.end('initial', 1)
@@ -196,7 +196,6 @@ describe('StaticGenerationProfiler', () => {
     profiler.endPage(started, {
       phase: 'initial',
       page: '/p',
-      path: '/p/1',
       result: undefined,
     })
     second.end('initial', 0)
@@ -213,5 +212,237 @@ describe('StaticGenerationProfiler', () => {
       fetchMisses: 2,
       fetchHitRate: 0.5,
     })
+  })
+
+  it('writes owner-only profile files and directories', () => {
+    if (process.platform === 'win32') return
+
+    const call = profiler.beginCall(distDir)
+    const started = profiler.beginPage()
+    profiler.endPage(started, {
+      phase: 'initial',
+      page: '/p',
+      result: undefined,
+    })
+    call.end('initial', 1)
+
+    const dir = getStaticGenerationProfileDir(distDir)
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700)
+    for (const file of fs.readdirSync(dir)) {
+      expect(fs.statSync(path.join(dir, file)).mode & 0o777).toBe(0o600)
+    }
+  })
+
+  it('tightens permissions on pre-existing profile directories', () => {
+    if (process.platform === 'win32') return
+
+    const dir = getStaticGenerationProfileDir(distDir)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o755 })
+    fs.chmodSync(dir, 0o755)
+    fs.chmodSync(path.dirname(dir), 0o755)
+
+    const call = profiler.beginCall(distDir)
+    call.end('initial', 0)
+
+    expect(fs.statSync(path.dirname(dir)).mode & 0o777).toBe(0o700)
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700)
+  })
+
+  it('does not follow a symlink when appending a profile', () => {
+    if (process.platform === 'win32') return
+
+    const dir = getStaticGenerationProfileDir(distDir)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const target = path.join(distDir, 'target.jsonl')
+    fs.writeFileSync(target, 'unchanged')
+    fs.symlinkSync(target, path.join(dir, `worker-${process.pid}.jsonl`))
+
+    const call = profiler.beginCall(distDir)
+    const started = profiler.beginPage()
+    profiler.endPage(started, {
+      phase: 'initial',
+      page: '/p',
+      result: undefined,
+    })
+    call.end('initial', 1)
+
+    expect(fs.readFileSync(target, 'utf8')).toBe('unchanged')
+  })
+
+  it('does not follow a symlinked profile directory when appending', () => {
+    if (process.platform === 'win32') return
+
+    const diagnosticsDir = path.join(distDir, 'diagnostics')
+    const target = path.join(distDir, 'target')
+    fs.mkdirSync(diagnosticsDir)
+    fs.mkdirSync(target)
+    fs.symlinkSync(target, getStaticGenerationProfileDir(distDir))
+
+    const call = profiler.beginCall(distDir)
+    call.end('initial', 0)
+
+    expect(fs.readdirSync(target)).toEqual([])
+  })
+
+  it('lets an explicit disabled decision override the environment', () => {
+    process.env[STATIC_GENERATION_PROFILE_ENV] = '1'
+    jest.isolateModules(() => {
+      const profile =
+        require('./static-generation-profile') as typeof import('./static-generation-profile')
+      expect(profile.isStaticGenerationProfileEnabled()).toBe(true)
+      expect(profile.getStaticGenerationProfiler(false)).toBeUndefined()
+      expect(profile.getStaticGenerationProfiler(true)).toBeDefined()
+    })
+  })
+
+  it('does not read records through a symlinked file', () => {
+    if (process.platform === 'win32') return
+
+    const dir = getStaticGenerationProfileDir(distDir)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const target = path.join(distDir, 'target.jsonl')
+    fs.writeFileSync(
+      target,
+      JSON.stringify({
+        type: 'page',
+        workerId: 'worker-1',
+        phase: 'initial',
+        page: '/p',
+        start: 0,
+        end: 1,
+        ok: true,
+        inFlightAtStart: 0,
+      }) + '\n'
+    )
+    fs.symlinkSync(target, path.join(dir, 'worker-1.jsonl'))
+
+    expect(readProfileRecords(dir)).toEqual([])
+  })
+})
+
+describe('prepareStaticGenerationProfile', () => {
+  let distDir: string
+
+  beforeEach(() => {
+    distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'static-gen-profile-'))
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    fs.rmSync(distDir, { recursive: true, force: true })
+  })
+
+  it('removes stale artifacts when profiling is disabled', () => {
+    const profileDir = getStaticGenerationProfileDir(distDir)
+    fs.mkdirSync(profileDir, { recursive: true })
+    fs.writeFileSync(path.join(profileDir, 'worker-1.jsonl'), '{}')
+    const summaryPath = path.join(
+      distDir,
+      'diagnostics',
+      'static-generation-summary.json'
+    )
+    fs.writeFileSync(summaryPath, '{}')
+
+    expect(prepareStaticGenerationProfile(distDir, false)).toEqual({
+      enabled: false,
+    })
+    expect(fs.existsSync(profileDir)).toBe(false)
+    expect(fs.existsSync(summaryPath)).toBe(false)
+  })
+
+  it('disables profiling when stale artifacts cannot be removed', () => {
+    const error = new Error('cleanup failed')
+    jest.spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw error
+    })
+
+    expect(prepareStaticGenerationProfile(distDir, true)).toEqual({
+      enabled: false,
+      error,
+    })
+  })
+
+  it('does not remove through a symlinked diagnostics directory', () => {
+    if (process.platform === 'win32') return
+
+    const target = path.join(distDir, 'target')
+    const targetProfileDir = path.join(target, 'static-generation')
+    fs.mkdirSync(targetProfileDir, { recursive: true })
+    fs.writeFileSync(path.join(targetProfileDir, 'worker-1.jsonl'), '{}')
+    fs.writeFileSync(path.join(target, 'static-generation-summary.json'), '{}')
+    fs.symlinkSync(target, path.join(distDir, 'diagnostics'))
+
+    expect(prepareStaticGenerationProfile(distDir, false)).toMatchObject({
+      enabled: false,
+      error: expect.any(Error),
+    })
+    expect(
+      fs.readFileSync(path.join(targetProfileDir, 'worker-1.jsonl'), 'utf8')
+    ).toBe('{}')
+    expect(
+      fs.readFileSync(
+        path.join(target, 'static-generation-summary.json'),
+        'utf8'
+      )
+    ).toBe('{}')
+  })
+
+  it('writes an owner-only summary file', () => {
+    if (process.platform === 'win32') return
+    const profileDir = getStaticGenerationProfileDir(distDir)
+    fs.mkdirSync(profileDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(profileDir, 'worker-1.jsonl'),
+      JSON.stringify({
+        type: 'page',
+        workerId: 'worker-1',
+        phase: 'initial',
+        page: '/p',
+        start: 0,
+        end: 1,
+        ok: true,
+        inFlightAtStart: 0,
+      }) + '\n'
+    )
+
+    expect(writeStaticGenerationSummary(distDir)).not.toBeNull()
+    const summaryPath = path.join(
+      distDir,
+      'diagnostics',
+      'static-generation-summary.json'
+    )
+    expect(fs.statSync(summaryPath).mode & 0o777).toBe(0o600)
+  })
+
+  it('does not write a summary through a symlinked diagnostics directory', () => {
+    if (process.platform === 'win32') return
+    const target = path.join(distDir, 'target')
+    const targetProfileDir = path.join(target, 'static-generation')
+    fs.mkdirSync(targetProfileDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(targetProfileDir, 'worker-1.jsonl'),
+      JSON.stringify({
+        type: 'page',
+        workerId: 'worker-1',
+        phase: 'initial',
+        page: '/p',
+        start: 0,
+        end: 1,
+        ok: true,
+        inFlightAtStart: 0,
+      }) + '\n'
+    )
+    fs.writeFileSync(path.join(target, 'static-generation-summary.json'), '{}')
+    fs.symlinkSync(target, path.join(distDir, 'diagnostics'))
+
+    expect(() => writeStaticGenerationSummary(distDir)).toThrow(
+      'Refusing to use non-directory path for diagnostics'
+    )
+    expect(
+      fs.readFileSync(
+        path.join(target, 'static-generation-summary.json'),
+        'utf8'
+      )
+    ).toBe('{}')
   })
 })
