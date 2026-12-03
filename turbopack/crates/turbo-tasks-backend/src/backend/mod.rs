@@ -685,6 +685,75 @@ struct TaskExecutionCompletePrepareResult {
     pub is_session_dependent: bool,
 }
 
+/// Records that `reader` depends on the output of `task_id`, which consumes both guards. Locking
+/// both together (see [`lock_task_and_optional_reader`]) ensures no invalidation is lost between
+/// grabbing the locks.
+fn add_output_dependency<'e>(
+    ctx: &mut ExecuteContext<'e>,
+    task_id: TaskId,
+    mut task: TaskGuard<'e>,
+    reader: TaskId,
+    mut reader_task: TaskGuard<'e>,
+) {
+    #[cfg(feature = "trace_task_output_dependencies")]
+    let _span = tracing::trace_span!(
+        "add output dependency",
+        task = %task_id,
+        dependent_task = ?reader
+    )
+    .entered();
+    // The reader's updated leaf distance together with its output dependents, which need to be
+    // updated after all locks are released.
+    let mut leaf_distance_propagation: Option<(LeafDistance, SmallVec<[TaskId; 4]>)> = None;
+    #[cfg(feature = "trace_leaf_distance_update")]
+    let mut leaf_distance_span = None;
+    // Note: We use `task_pair` earlier to lock the task and its reader at the same time. If we
+    // didn't and just locked the reader here, an invalidation could occur between grabbing the
+    // locks. If that happened, and if the task is "outdated" or doesn't have the dependency edge
+    // yet, the invalidation would be lost.
+    //
+    // The reader's forward edge tells whether the reverse edge exists: an edge from the reader's
+    // previous execution (outdated) or an earlier read in this execution already has one, so only
+    // a new edge adds it.
+    let is_new_edge = !reader_task.remove_outdated_output_dependencies(&task_id)
+        && reader_task.add_output_dependencies(task_id);
+    if is_new_edge {
+        task.push_output_dependent(reader);
+        // Ensure that dependent leaf distance is strictly monotonic increasing.
+        let leaf_distance = task.get_leaf_distance().copied().unwrap_or_default();
+        if let Some(new_reader_leaf_distance) = compute_leaf_distance_update(
+            reader_task.get_leaf_distance().copied().unwrap_or_default(),
+            leaf_distance.distance,
+            leaf_distance.max_distance_in_buffer,
+        ) {
+            #[cfg(feature = "trace_leaf_distance_update")]
+            {
+                leaf_distance_span = Some(tracing::trace_span!(
+                    "update leaf distance (inline)",
+                    dependencies_distance = leaf_distance.distance,
+                    dependencies_max_distance_in_buffer = leaf_distance.max_distance_in_buffer
+                ));
+            }
+            reader_task.set_leaf_distance(new_reader_leaf_distance);
+            let dependents: SmallVec<[TaskId; 4]> = reader_task.iter_output_dependent().collect();
+            if !dependents.is_empty() {
+                leaf_distance_propagation = Some((new_reader_leaf_distance, dependents));
+            }
+        }
+    }
+
+    drop(task);
+    drop(reader_task);
+
+    if let Some((reader_leaf_distance, dependents)) = leaf_distance_propagation {
+        #[cfg(feature = "trace_leaf_distance_update")]
+        let _guard = leaf_distance_span.map(|span| span.entered());
+        let mut queue = LeafDistanceUpdateQueue::new();
+        queue.push_dependents(dependents, reader_leaf_distance);
+        queue.execute(ctx);
+    }
+}
+
 /// Locks the task being read, and the reader too when a dependency edge may need to be added.
 ///
 /// Returns `None` if the task being read is gone (collected by GC, or missing from storage).
@@ -793,11 +862,12 @@ impl TurboTasksBackend {
                         done_event,
                     ))))
                 }
-                Some(InProgressState::Canceled) => Some(Err(anyhow::anyhow!(
-                    "{} was canceled",
-                    task.get_task_description()
-                ))),
-                None => None,
+                // `task_execution_canceled` gives a canceled task a terminal error output, so
+                // read that like any other output. That records the output dependency: the
+                // reader's error output is persisted, and the canceled task re-executes in the
+                // next session (it is marked session-dependent dirty). The dependency is what
+                // invalidates the reader then, instead of replaying the error from the cache.
+                Some(InProgressState::Canceled) | None => None,
             }
         }
 
@@ -989,71 +1059,10 @@ impl TurboTasksBackend {
                 OutputValue::Output(task) => Ok(RawVc::task_output(*task)),
                 OutputValue::Error(error) => Err(error.clone()),
             };
-            if let Some(mut reader_task) = reader_task.take()
+            if let Some(reader_task) = reader_task.take()
                 && options.tracking.should_track(result.is_err())
             {
-                #[cfg(feature = "trace_task_output_dependencies")]
-                let _span = tracing::trace_span!(
-                    "add output dependency",
-                    task = %task_id,
-                    dependent_task = ?reader
-                )
-                .entered();
-                // The reader's updated leaf distance together with its output dependents, which
-                // need to be updated after all locks are released.
-                let mut leaf_distance_propagation: Option<(LeafDistance, SmallVec<[TaskId; 4]>)> =
-                    None;
-                #[cfg(feature = "trace_leaf_distance_update")]
-                let mut leaf_distance_span = None;
-                let reader = reader.unwrap();
-                // Note: We use `task_pair` earlier to lock the task and its reader at the same
-                // time. If we didn't and just locked the reader here, an invalidation could occur
-                // between grabbing the locks. If that happened, and if the task is "outdated" or
-                // doesn't have the dependency edge yet, the invalidation would be lost.
-                //
-                // The reader's forward edge tells whether the reverse edge exists: an edge from the
-                // reader's previous execution (outdated) or an earlier read in this execution
-                // already has one, so only a new edge adds it.
-                let is_new_edge = !reader_task.remove_outdated_output_dependencies(&task_id)
-                    && reader_task.add_output_dependencies(task_id);
-                if is_new_edge {
-                    task.push_output_dependent(reader);
-                    // Ensure that dependent leaf distance is strictly monotonic increasing.
-                    let leaf_distance = task.get_leaf_distance().copied().unwrap_or_default();
-                    if let Some(new_reader_leaf_distance) = compute_leaf_distance_update(
-                        reader_task.get_leaf_distance().copied().unwrap_or_default(),
-                        leaf_distance.distance,
-                        leaf_distance.max_distance_in_buffer,
-                    ) {
-                        #[cfg(feature = "trace_leaf_distance_update")]
-                        {
-                            leaf_distance_span = Some(tracing::trace_span!(
-                                "update leaf distance (inline)",
-                                dependencies_distance = leaf_distance.distance,
-                                dependencies_max_distance_in_buffer =
-                                    leaf_distance.max_distance_in_buffer
-                            ));
-                        }
-                        reader_task.set_leaf_distance(new_reader_leaf_distance);
-                        let dependents: SmallVec<[TaskId; 4]> =
-                            reader_task.iter_output_dependent().collect();
-                        if !dependents.is_empty() {
-                            leaf_distance_propagation =
-                                Some((new_reader_leaf_distance, dependents));
-                        }
-                    }
-                }
-
-                drop(task);
-                drop(reader_task);
-
-                if let Some((reader_leaf_distance, dependents)) = leaf_distance_propagation {
-                    #[cfg(feature = "trace_leaf_distance_update")]
-                    let _guard = leaf_distance_span.map(|span| span.entered());
-                    let mut queue = LeafDistanceUpdateQueue::new();
-                    queue.push_dependents(dependents, reader_leaf_distance);
-                    queue.execute(&mut ctx);
-                }
+                add_output_dependency(&mut ctx, task_id, task, reader.unwrap(), reader_task);
             } else {
                 drop(task);
             }
@@ -1222,9 +1231,25 @@ impl TurboTasksBackend {
         // task to get the cell content.
 
         // Bail early if the task was cancelled — no point in registering a listener
-        // on a task that won't execute again.
+        // on a task that won't execute again in this session.
         if is_cancelled {
-            bail!("{} was canceled", task.get_task_description());
+            let task_desc = task.get_task_description();
+            // Still record a dependency: the reader's error output is persisted, and the canceled
+            // task re-executes in the next session (it is marked session-dependent dirty). The
+            // dependency is what invalidates the reader then, instead of replaying the error from
+            // the cache.
+            //
+            // It has to be an output dependency, not a cell dependency: the re-execution usually
+            // computes the same cell content, which doesn't invalidate cell dependents (e.g. for
+            // hash-only cells, whose hash is persisted). But it always changes the task's output,
+            // from the terminal error that `task_execution_canceled` set. (A canceled task is no
+            // longer immutable, see `task_execution_canceled`, so a reader guard is available.)
+            if tracking.should_track(true)
+                && let Some(reader_task) = reader_task
+            {
+                add_output_dependency(&mut ctx, task_id, task, reader.unwrap(), reader_task);
+            }
+            bail!("{task_desc} was canceled");
         }
 
         // Listen to the cell and potentially schedule the task
@@ -2309,6 +2334,12 @@ impl TurboTasksBackend {
         // subsequent builds. By marking the task session-dependent dirty, the next build
         // re-executes it, which invalidates dependents and corrects the stale errors.
         let data_update = if self.should_track_dependencies() && !task_id.is_transient() {
+            // An immutable task can be canceled too, e.g. when it is recomputed for a cell whose
+            // content isn't persisted. It isn't immutable anymore: its terminal error output
+            // differs from what the next execution produces. Readers skip recording dependencies
+            // on immutable tasks, so without this they wouldn't be invalidated by the
+            // re-execution either.
+            task.set_immutable(false);
             task.update_dirty_state(Some(Dirtyness::SessionDependent))
         } else {
             None
