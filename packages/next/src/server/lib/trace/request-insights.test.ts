@@ -41,7 +41,6 @@ describe('request insights', () => {
   })
 
   it('derives request history from local span records', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_1' })
 
     recordSpan({
@@ -145,7 +144,6 @@ describe('request insights', () => {
   })
 
   it('notifies subscribers when a request insight changes', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_2' })
     const listener = jest.fn()
     const unsubscribe = subscribeRequestInsights(listener)
@@ -169,7 +167,6 @@ describe('request insights', () => {
   })
 
   it('names the request span with the request route', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_named' })
     recordSpan({
       name: 'executing api route (app) /api/items',
@@ -200,11 +197,9 @@ describe('request insights', () => {
   })
 
   it('imports a worker span batch with the main-thread identity', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({
       requestId: 'instant_1',
       parentRequestId: 'req_1',
-      kind: 'instant-insights',
     })
     const listener = jest.fn()
     const unsubscribe = subscribeRequestInsights(listener)
@@ -213,7 +208,6 @@ describe('request insights', () => {
       {
         requestId: 'instant_1',
         parentRequestId: 'req_1',
-        kind: 'instant-insights',
         htmlRequestId: 'html_1',
         url: '/dashboard',
       },
@@ -299,7 +293,6 @@ describe('request insights', () => {
   })
 
   it('uses the HTTP request span as the end-to-end request timing', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_timing' })
 
     recordSpan({
@@ -333,7 +326,6 @@ describe('request insights', () => {
   it.each([false, true])(
     'includes both Proxy and page passes in request timing (reverse delivery: %s)',
     (reverse) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
       startRequestInsight({ requestId: 'req_proxy_timing' })
 
       const passes = [
@@ -356,7 +348,6 @@ describe('request insights', () => {
   )
 
   it('waits for explicit outer completion after middleware and final routing', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'middleware-route' })
 
     recordSpan({
@@ -391,7 +382,6 @@ describe('request insights', () => {
   })
 
   it('keeps active requests until they finish before applying the completed request limit', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'long-running' })
 
     recordSpan({
@@ -481,7 +471,6 @@ describe('request insights', () => {
   })
 
   it('closes an untraced request without reopening it when its identity is reused', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     const identity = resolveRequestInsightsIdentity({
       previousIdentity: undefined,
       requestIdHeader: undefined,
@@ -511,8 +500,10 @@ describe('request insights', () => {
   it.each(['request', 'instant-insights'] as const)(
     'keeps an active %s eligible for its first span across completed request eviction',
     (kind) => {
-      process.env.__NEXT_DEV_SERVER = 'true'
-      startRequestInsight({ requestId: 'waiting', kind })
+      startRequestInsight({
+        requestId: 'waiting',
+        parentRequestId: kind === 'instant-insights' ? 'parent' : undefined,
+      })
       expect(getRequestInsightsSnapshot().requests).toEqual([])
       for (let i = 0; i <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
         const identity = { requestId: `completed-${i}` }
@@ -525,7 +516,6 @@ describe('request insights', () => {
         name: 'first span',
         requestId: 'waiting',
         parentRequestId: kind === 'instant-insights' ? 'parent' : undefined,
-        requestInsightKind: kind,
       })
       expect(getRequestInsightsSnapshot().requests).toHaveLength(
         MAX_LIVE_COMPLETED_REQUEST_INSIGHTS + 1
@@ -539,17 +529,14 @@ describe('request insights', () => {
   )
 
   it('does not restart a completed Instant Insights lifetime on a repeated start', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     const identity = {
       requestId: 'instant',
       parentRequestId: 'parent',
-      kind: 'instant-insights' as const,
     }
     const span = {
       name: 'Instant Insights',
       requestId: identity.requestId,
       parentRequestId: identity.parentRequestId,
-      requestInsightKind: identity.kind,
       durationMs: 1,
       attributes: { 'next.span_type': 'AppRender.instantInsights' },
     }
@@ -567,7 +554,6 @@ describe('request insights', () => {
     recordSpan({
       name: 'late Instant work',
       requestId: identity.requestId,
-      requestInsightKind: identity.kind,
     })
     expect(
       getRequestInsightsSnapshot().requests.some(
@@ -594,7 +580,6 @@ describe('request insights', () => {
       startRequestInsight({
         requestId: 'not-recorded-instant',
         parentRequestId: identity.requestId,
-        kind: 'instant-insights',
       })
 
       process.env.__NEXT_DEV_SERVER = 'true'
@@ -604,14 +589,12 @@ describe('request insights', () => {
         name: 'Instant span',
         requestId: 'not-recorded-instant',
         parentRequestId: identity.requestId,
-        requestInsightKind: 'instant-insights',
       })
       expect(getRequestInsightsSnapshot().requests).toEqual([])
     }
   )
 
   it('classifies framework request sources without letting the root span erase a specific source', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_source' })
 
     recordSpan({
@@ -639,7 +622,6 @@ describe('request insights', () => {
     ['NextNodeServer.imageOptimizer', 'image'],
     ['Middleware.execute', 'proxy'],
   ] as const)('classifies %s spans as %s requests', (spanType, source) => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: `req_${source}` })
 
     recordSpan({
@@ -656,7 +638,6 @@ describe('request insights', () => {
   })
 
   it('records an authoritative static asset source after tracing starts', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     const identity: Parameters<typeof recordRequestInsightSource>[0] = {
       requestId: 'req_asset',
     }
@@ -678,8 +659,6 @@ describe('request insights', () => {
   })
 
   it('does not create a request only because a source was recorded', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
-
     startRequestInsight({ requestId: 'untraced-asset' })
     recordRequestInsightSource({ requestId: 'untraced-asset' }, 'asset')
 
@@ -687,7 +666,6 @@ describe('request insights', () => {
   })
 
   it('does not classify the middleware pass as a page before an App Route runs', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     const identity = {
       requestId: 'middleware-app-route',
       source: 'proxy' as const,
@@ -748,7 +726,6 @@ describe('request insights', () => {
   })
 
   it('classifies the route pass as a page after middleware completes', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     const identity = {
       requestId: 'middleware-page',
       source: 'proxy' as 'proxy' | undefined,
@@ -793,7 +770,6 @@ describe('request insights', () => {
   })
 
   it('does not treat aggregate client component loading as a trace span', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_client_loading' })
 
     recordSpan({
@@ -810,7 +786,6 @@ describe('request insights', () => {
   })
 
   it('records request fetch metrics when the OTel fetch span does not complete locally', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_3' })
     recordRequestInsightFetch(
       {
@@ -850,7 +825,6 @@ describe('request insights', () => {
   })
 
   it('redacts sensitive request insight payload fields', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
     startRequestInsight({ requestId: 'req_4' })
 
     const secret = 'Q2_SECRET_SENTINEL'
@@ -944,8 +918,6 @@ describe('request insights', () => {
   })
 
   it('only exposes bounded URLs without query payloads', () => {
-    process.env.__NEXT_DEV_SERVER = 'true'
-
     const cases = [
       {
         requestId: 'relative',

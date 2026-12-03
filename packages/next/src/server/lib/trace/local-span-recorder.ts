@@ -16,11 +16,6 @@ import {
   type LocalSpanParent,
 } from './span-store'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
-import type {
-  RequestInsightKind,
-  RequestInsightProxyStatus,
-  RequestInsightSource,
-} from '../../../shared/lib/request-insights'
 
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -262,15 +257,15 @@ function getLocalSpanAsyncStorage() {
   }>('local-span-storage')
 }
 
-type RequestIdentity = {
-  requestId?: string
-  parentRequestId?: string
-  requestInsightKind?: RequestInsightKind
-  requestInsightSource?: RequestInsightSource
-  requestInsightProxyStatus?: RequestInsightProxyStatus
-  htmlRequestId?: string
-  url?: string
-}
+type RequestIdentity = Pick<
+  SpanStoreRecord,
+  | 'requestId'
+  | 'parentRequestId'
+  | 'requestInsightSource'
+  | 'requestInsightProxyStatus'
+  | 'htmlRequestId'
+  | 'url'
+>
 
 class LocalRecordingSpan implements Span {
   public name: string
@@ -486,13 +481,7 @@ class LocalRecordingSpan implements Span {
         traceId: this.spanContextValue.traceId,
         spanId: this.spanContextValue.spanId,
         parentSpanId: this.parentSpanId,
-        requestId: this.requestIdentity.requestId,
-        parentRequestId: this.requestIdentity.parentRequestId,
-        requestInsightKind: this.requestIdentity.requestInsightKind,
-        requestInsightSource: this.requestIdentity.requestInsightSource,
-        requestInsightProxyStatus:
-          this.requestIdentity.requestInsightProxyStatus,
-        htmlRequestId: this.requestIdentity.htmlRequestId,
+        ...this.requestIdentity,
         route:
           getStringAttribute(recordAttributes, 'next.route') ??
           getStringAttribute(recordAttributes, 'http.route'),
@@ -688,7 +677,6 @@ function getCurrentRequestIdentity(): RequestIdentity {
     return {
       requestId: requestInsightsIdentity?.requestId ?? workStore?.requestId,
       parentRequestId: requestInsightsIdentity?.parentRequestId,
-      requestInsightKind: requestInsightsIdentity?.kind,
       requestInsightSource: requestInsightsIdentity?.source,
       requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
       htmlRequestId:

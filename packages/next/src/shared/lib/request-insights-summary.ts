@@ -1,5 +1,4 @@
 import {
-  getRequestInsightKind,
   getRequestInsightSource,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
@@ -117,8 +116,8 @@ export function getRequestInsightIsRsc(
   )
 }
 
-/** Keys of the newest RSC and HTML page requests, exempt from window eviction. */
-export function getLatestPageRequestInsightKeys(
+/** IDs of the newest RSC and HTML page requests, exempt from window eviction. */
+export function getLatestPageRequestIds(
   completedRequests: readonly RequestInsight[]
 ): Set<string> {
   let rsc: string | undefined
@@ -130,10 +129,10 @@ export function getLatestPageRequestInsightKeys(
     if (isRsc === true) rsc ??= request.requestId
     else if (isRsc === false) html ??= request.requestId
   }
-  const keys = new Set<string>()
-  if (rsc) keys.add(rsc)
-  if (html) keys.add(html)
-  return keys
+  const requestIds = new Set<string>()
+  if (rsc) requestIds.add(rsc)
+  if (html) requestIds.add(html)
+  return requestIds
 }
 
 export function hasRequestInsightError(request: RequestInsight): boolean {
@@ -205,7 +204,7 @@ export function getRequestInsightTags(
   if (hasRequestInsightProxyActivity(request)) {
     tags.add('activity:proxy')
   }
-  if (getRequestInsightKind(request) === 'instant-insights') {
+  if (request.kind === 'instant-insights') {
     tags.add('activity:instant-insights')
   }
 
