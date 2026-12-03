@@ -26,7 +26,6 @@ export function importRequestInsightSpans(
       ...span,
       requestId: identity.requestId,
       parentRequestId: identity.parentRequestId,
-      requestInsightKind: identity.kind,
       requestInsightSource: identity.source,
       requestInsightProxyStatus: identity.proxyStatus,
       htmlRequestId: identity.htmlRequestId,

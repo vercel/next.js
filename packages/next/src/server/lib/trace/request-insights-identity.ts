@@ -1,6 +1,5 @@
 import type { AsyncLocalStorage } from 'async_hooks'
 import type {
-  RequestInsightKind,
   RequestInsightProxyStatus,
   RequestInsightSource,
 } from '../../../shared/lib/request-insights'
@@ -16,7 +15,6 @@ export type RequestInsightsIdentity = Readonly<{
   requestId: string
   parentRequestId?: string
   debugRequestId?: string
-  kind?: RequestInsightKind
   source?: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId: string

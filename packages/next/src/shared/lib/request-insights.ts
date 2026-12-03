@@ -65,7 +65,7 @@ export type RequestInsightFetch = {
 // Instant Insights validates another request, so it must name that request.
 export type RequestInsightRelation =
   | {
-      kind?: Exclude<RequestInsightKind, 'instant-insights'>
+      kind: 'request'
       parentRequestId?: undefined
     }
   | { kind: 'instant-insights'; parentRequestId: string }
@@ -131,17 +131,11 @@ export function isSameRequestInsightFetch(
   )
 }
 
-export function getRequestInsightKind(insight: {
-  kind?: RequestInsightKind
-}): RequestInsightKind {
-  return insight.kind ?? 'request'
-}
-
 export function getRequestInsightSource(insight: {
   kind?: RequestInsightKind
   source?: RequestInsightSource
 }): RequestInsightSource {
-  if (getRequestInsightKind(insight) === 'instant-insights') {
+  if (insight.kind === 'instant-insights') {
     return 'instant-insights'
   }
   return insight.source ?? 'unknown'

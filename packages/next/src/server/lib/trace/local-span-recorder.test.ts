@@ -341,7 +341,7 @@ describe('local recording span', () => {
       runWithRequestInsightsIdentity(
         {
           requestId: 'originating-request',
-          kind: 'instant-insights',
+          parentRequestId: 'validated-request',
           htmlRequestId: 'originating-html',
           url: '/dashboard',
         },
@@ -355,7 +355,7 @@ describe('local recording span', () => {
     expect(spanRecords).toEqual([
       expect.objectContaining({
         requestId: 'originating-request',
-        requestInsightKind: 'instant-insights',
+        parentRequestId: 'validated-request',
         htmlRequestId: 'originating-html',
       }),
     ])

@@ -1,6 +1,5 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
-  getRequestInsightKind,
   getRequestInsightSource,
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
@@ -8,7 +7,6 @@ import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightFetch,
-  type RequestInsightKind,
   type RequestInsightProxyStatus,
   type RequestInsightRelation,
   type RequestInsightSource,
@@ -20,8 +18,9 @@ import {
   setLocalSpanExporter,
   type SpanStoreRecord,
 } from './span-store'
-import { getLatestPageRequestInsightKeys } from '../../../shared/lib/request-insights-summary'
+import { getLatestPageRequestIds } from '../../../shared/lib/request-insights-summary'
 import { AppRenderSpan } from './constants'
+import { getRequestSpanName } from './utils'
 export { isRequestInsightsEnabled }
 
 const MAX_REQUEST_INSIGHT_URL_LENGTH = 2048
@@ -34,7 +33,6 @@ type RequestInsightsListener = (insight: RequestInsight) => void
 type RequestInsightIdentity = Readonly<{
   requestId?: string
   parentRequestId?: string
-  kind?: RequestInsightKind
   source?: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId?: string
@@ -96,7 +94,6 @@ class InMemoryRequestInsightsStore {
       {
         requestId: span.requestId,
         parentRequestId: span.parentRequestId,
-        kind: span.requestInsightKind,
         source: span.requestInsightSource,
         proxyStatus: span.requestInsightProxyStatus,
         htmlRequestId: span.htmlRequestId,
@@ -114,7 +111,6 @@ class InMemoryRequestInsightsStore {
     this.updateClassification(
       insight,
       {
-        kind: span.requestInsightKind,
         source: span.requestInsightSource,
         proxyStatus: span.requestInsightProxyStatus,
       },
@@ -296,14 +292,20 @@ class InMemoryRequestInsightsStore {
       if (!this.activeRequests.has(requestId)) {
         return
       }
-      const relation = getRequestInsightRelation(identity)
-      if (!relation) {
-        return
-      }
+      // Only Instant Insights names a parent: the request it validated.
+      const relation: RequestInsightRelation = identity.parentRequestId
+        ? {
+            kind: 'instant-insights',
+            parentRequestId: identity.parentRequestId,
+          }
+        : { kind: 'request' }
       insight = {
         ...relation,
         requestId,
-        source: getRequestInsightSource(identity),
+        source: getRequestInsightSource({
+          kind: relation.kind,
+          source: identity.source,
+        }),
         proxyStatus: identity.proxyStatus,
         htmlRequestId: identity.htmlRequestId ?? requestId,
         route: identity.route,
@@ -373,8 +375,8 @@ class InMemoryRequestInsightsStore {
     ) {
       return
     }
-    const retained = getLatestPageRequestInsightKeys(
-      this.completedRequestOrder.flatMap((key) => this.requests.get(key) ?? [])
+    const retained = getLatestPageRequestIds(
+      this.completedRequestOrder.flatMap((id) => this.requests.get(id) ?? [])
     )
     while (
       this.completedRequestOrder.length > MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
@@ -413,24 +415,16 @@ export function registerRequestInsightsExporter(): void {
   })
 }
 
-function getRequestInsightRelation(
-  identity: RequestInsightIdentity
-): RequestInsightRelation | undefined {
-  const kind = getRequestInsightKind(identity)
-  if (kind !== 'instant-insights') {
-    return { kind }
-  }
-  // An Instant Insights span without its validated request is unattributable.
-  return identity.parentRequestId
-    ? { kind: 'instant-insights', parentRequestId: identity.parentRequestId }
-    : undefined
-}
-
+// Base-server names this span from root span attributes, which need a registered
+// OTel context manager. Without an SDK, name it from the rendering span's route.
 function nameRequestSpan(span: RequestInsightSpan, route: string): void {
   const method = span.attributes?.['http.method']
-  // Already named by the tracer.
   if (typeof method !== 'string' || span.attributes?.['next.route']) return
-  const name = `${span.attributes?.['next.rsc'] ? 'RSC ' : ''}${method} ${route}`
+  const name = getRequestSpanName(
+    method,
+    route,
+    span.attributes?.['next.rsc'] === true
+  )
   span.name = name
   span.attributes = {
     ...span.attributes,
