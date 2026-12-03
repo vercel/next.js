@@ -486,6 +486,12 @@ impl ModuleOptions {
                 let mut all_rule_condition = RuleCondition::All(rule_conditions);
                 all_rule_condition.flatten();
                 if !matches!(all_rule_condition, RuleCondition::False) {
+                    let module_type = rule
+                        .module_type
+                        .as_ref()
+                        .map(|type_str| ConfiguredModuleType::parse(type_str))
+                        .transpose()?;
+
                     let mut effects = Vec::new();
 
                     // Add source transforms if loaders are specified
@@ -516,9 +522,30 @@ impl ModuleOptions {
                     }
 
                     // Add module type if specified
-                    if let Some(type_str) = rule.module_type.as_ref() {
+                    if let Some(module_type) = module_type {
+                        if let Some(css_url_effect) = module_type.css_url_effect() {
+                            // Split the rule into one for CSS `url()` references, which need a
+                            // different module type, and one for all other references. The
+                            // conditions are mutually exclusive, so loaders still run only once.
+                            let css_url_condition = RuleCondition::ReferenceType(
+                                ReferenceTypeCondition::Url(Some(UrlReferenceSubType::CssUrl)),
+                            );
+                            let mut css_url_effects = effects.clone();
+                            css_url_effects.push(css_url_effect);
+                            rules.push(ModuleRule::new(
+                                RuleCondition::all(vec![
+                                    all_rule_condition.clone(),
+                                    css_url_condition.clone(),
+                                ]),
+                                css_url_effects,
+                            ));
+                            all_rule_condition = RuleCondition::all(vec![
+                                all_rule_condition,
+                                RuleCondition::not(css_url_condition),
+                            ]);
+                        }
                         effects.push(
-                            ConfiguredModuleType::parse(type_str)?
+                            module_type
                                 .into_effect(
                                     environment,
                                     css_source_map_generation_options,
