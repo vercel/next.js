@@ -2,6 +2,7 @@ mod heaptrack;
 mod nextjs;
 mod threaded;
 pub(crate) mod turbopack;
+mod zip;
 
 use std::{
     any::Any,
@@ -125,7 +126,7 @@ impl ObjectSafeTraceFormat for ErasedTraceFormat {
 #[derive(Default)]
 enum TraceFile {
     Raw(BufReader<File>),
-    /// A zstd, gzip or xz compressed file, decompressed on a background thread.
+    /// A zstd, gzip, xz or zip compressed file, decompressed on a background thread.
     Compressed {
         decoder: threaded::ThreadedDecoder,
         /// Handle to the compressed file, used for size queries.
@@ -263,13 +264,21 @@ impl TraceReader {
         let is_zstd = path.ends_with(".zst") || magic_bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
         let is_gz = path.ends_with(".gz") || magic_bytes.starts_with(&[0x1f, 0x8b]);
         let is_xz = path.ends_with(".xz") || magic_bytes == [0xfd, b'7', b'z', b'X', b'Z', 0x00];
-        if !is_zstd && !is_gz && !is_xz {
+        let is_zip =
+            path.ends_with(".zip") || magic_bytes.starts_with(&zip::LOCAL_FILE_HEADER_SIGNATURE);
+        if !is_zstd && !is_gz && !is_xz && !is_zip {
             return Ok(TraceFile::Raw(file));
         }
         // Keep a handle to the compressed file for size queries, since the decoder (and the
         // file it reads from) moves to the decompression thread.
         let size_handle = file.get_ref().try_clone()?;
-        let decoder = if is_zstd {
+        let decoder = if is_zip {
+            threaded::ThreadedDecoder::new(
+                zip::EntryReader::open(file)?,
+                BATCH_SIZE,
+                zip::EntryReader::stream_position,
+            )
+        } else if is_zstd {
             threaded::ThreadedDecoder::new(
                 zstd::Decoder::with_buffer(file)?,
                 BATCH_SIZE,
@@ -633,6 +642,58 @@ mod tests {
         encoder.finish().unwrap()
     }
 
+    /// A zip local file header followed by the entry data.
+    fn zip_entry(name: &str, method: u16, flags: u16, size: u32, extra: &[u8]) -> Vec<u8> {
+        let mut bytes = b"PK\x03\x04".to_vec();
+        bytes.extend(20u16.to_le_bytes()); // version needed
+        bytes.extend(flags.to_le_bytes());
+        bytes.extend(method.to_le_bytes());
+        bytes.extend([0; 8]); // time, date, crc32
+        bytes.extend(size.to_le_bytes()); // compressed size
+        bytes.extend(size.to_le_bytes()); // uncompressed size
+        bytes.extend((name.len() as u16).to_le_bytes());
+        bytes.extend((extra.len() as u16).to_le_bytes());
+        bytes.extend(name.as_bytes());
+        bytes.extend(extra);
+        bytes
+    }
+
+    /// What follows the entries in a real archive; must not be read as trace data.
+    const ZIP_CENTRAL_DIRECTORY: &[u8] = b"PK\x01\x02 central directory PK\x05\x06";
+
+    /// A deflated file in a directory with sizes in data descriptors, like file managers write.
+    fn zip_deflate(data: &[u8]) -> Vec<u8> {
+        let descriptor = b"PK\x07\x08\0\0\0\0\0\0\0\0\0\0\0\0";
+        let mut bytes = zip_entry("traces/", 0, 1 << 3, 0, &[]);
+        bytes.extend(descriptor);
+        bytes.extend(zip_entry("traces/trace", 8, 1 << 3, 0, &[]));
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        bytes.extend(encoder.finish().unwrap());
+        bytes.extend(descriptor);
+        bytes.extend(ZIP_CENTRAL_DIRECTORY);
+        bytes
+    }
+
+    fn zip_stored(data: &[u8]) -> Vec<u8> {
+        let mut bytes = zip_entry("trace", 0, 0, data.len() as u32, &[]);
+        bytes.extend(data);
+        bytes.extend(ZIP_CENTRAL_DIRECTORY);
+        bytes
+    }
+
+    /// A stored file whose sizes are in the zip64 extra field.
+    fn zip64_stored(data: &[u8]) -> Vec<u8> {
+        let mut extra = vec![0x01, 0x00, 16, 0];
+        extra.extend((data.len() as u64).to_le_bytes());
+        extra.extend((data.len() as u64).to_le_bytes());
+        let mut bytes = zip_entry("trace", 0, 0, u32::MAX, &extra);
+        bytes.extend(data);
+        bytes.extend(ZIP_CENTRAL_DIRECTORY);
+        bytes
+    }
+
     /// Reads one trace file with a [`TraceReader`] on a background thread, like the server
     /// does, but only for a single [`TraceReader::try_read`] pass. Dropping it deletes the file,
     /// which makes the reader stop waiting for more data, and joins the reader thread.
@@ -743,6 +804,9 @@ mod tests {
             ("identical.trace.xz", xz(&raw)),
             // Detected by magic bytes, without a file extension.
             ("identical-xz.trace", xz(&raw)),
+            ("identical.trace.zip", zip_deflate(&raw)),
+            ("identical-zip.trace", zip_stored(&raw)),
+            ("identical-zip64.trace.zip", zip64_stored(&raw)),
         ] {
             let reader = ReaderFixture::new(name, &data);
             reader.wait_for_span_count(spans as usize);
@@ -773,6 +837,7 @@ mod tests {
             ("truncated.trace.zst", zstd(&raw)),
             ("truncated.trace.gz", gzip(&raw)),
             ("truncated.trace.xz", xz(&raw)),
+            ("truncated.trace.zip", zip_deflate(&raw)),
         ] {
             data.truncate(data.len() / 2);
             let reader = ReaderFixture::new(name, &data);
@@ -872,6 +937,33 @@ mod tests {
         }
         waiter.join().unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsupported_zip_entries() {
+        for (data, message) in [
+            (
+                zip_entry("trace", 14, 0, 0, &[]),
+                "Zip entry \"trace\" uses unsupported compression method 14",
+            ),
+            (
+                zip_entry("trace", 8, 1, 0, &[]),
+                "Zip entry \"trace\" is encrypted",
+            ),
+            (
+                zip_entry("trace", 0, 1 << 3, 0, &[]),
+                "Zip entry \"trace\" is stored without a size",
+            ),
+            (
+                [&zip_entry("dir/", 0, 0, 0, &[])[..], ZIP_CENTRAL_DIRECTORY].concat(),
+                "Zip archive contains no files",
+            ),
+        ] {
+            let Err(err) = zip::open_first_file(&mut &data[..]) else {
+                panic!("expected an error: {message}");
+            };
+            assert!(err.to_string().starts_with(message), "{err}");
+        }
     }
 
     #[test]
