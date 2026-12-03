@@ -67,7 +67,7 @@ The following loaders have been tested to work with Turbopack's webpack loader i
 
 Loaders can use [`this.emitFile(name, content)`](https://webpack.js.org/api/loaders/#thisemitfile) to emit output assets with string or `Buffer` contents. Files emitted with PostCSS `asset` messages are written the same way.
 
-Emitting different content to the same path is an error, including when the files come from different routes. Across the browser and server compilers, this is only checked for public files under `static/`. Elsewhere, as in webpack, whichever compiler writes last wins. Identical files are written once. File names that point outside of the build output directory or name a directory are errors.
+Emitting different content to the same path is an error, including when the files come from different routes during `next build` (in `next dev`, each route is checked separately). Across the browser and server compilers, this is only checked for public files under `static/`. Elsewhere, as in webpack, whichever compiler writes last wins. Identical files are written once. File names that point outside of the build output directory or name a directory are errors.
 
 Unlike webpack, Turbopack writes a module's emitted files only when the module is part of the output. Files from dependencies skipped as side-effect-free, or from modules that tree shaking removes entirely, are not written. Removing only some of a module's exports keeps its files.
 
