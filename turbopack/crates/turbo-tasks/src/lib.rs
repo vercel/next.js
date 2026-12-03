@@ -295,7 +295,8 @@ pub use turbo_tasks_macros::value;
 /// - `impl TaskInput for X` with a field-walking `is_transient`. By default `is_resolved` and
 ///   `resolve_input` use the trait defaults (`true` and a `CloneReady` future — 8 bytes, no
 ///   async-fn envelope) and `MAY_NEED_RESOLVE` is `false`; when `contains_unresolved_vcs` is
-///   set, both are emitted as field-walking implementations as well.
+///   set, both are emitted as field-walking implementations as well, and `MAY_NEED_RESOLVE` is
+///   `true`.
 ///
 /// Default form (most types):
 ///

@@ -112,13 +112,18 @@ impl<'a, T> Unpin for CloneReady<'a, T> {}
 pub trait TaskInput:
     Send + Sync + Clone + Debug + PartialEq + Eq + Hash + Encode + Decode<()>
 {
-    /// `false` if this type can never contain unresolved [`Vc`]s, i.e. [`TaskInput::is_resolved`]
-    /// always returns `true`. In that case the argument resolution functor of a task function is a
-    /// plain clone instead of the [`TaskInput::resolve_input`] future, which saves code size.
+    /// `false` if this type can never contain unresolved [`Vc`]s: [`TaskInput::is_resolved`]
+    /// always returns `true` and [`TaskInput::resolve_input`] is equivalent to a clone. In that
+    /// case the argument resolution functor of a task function is a plain clone instead of the
+    /// [`TaskInput::resolve_input`] future, which saves code size.
     ///
-    /// Defaults to `true`, which is always correct. `#[turbo_tasks::task_input]` (without
-    /// `contains_unresolved_vcs`) and `#[turbo_tasks::value(task_input)]` set it to `false`.
-    const MAY_NEED_RESOLVE: bool = true;
+    /// Must be `true` whenever a value may be unresolved or resolving it does more than cloning.
+    /// Setting it to `false` incorrectly skips argument resolution; debug builds assert that such
+    /// arguments are resolved.
+    ///
+    /// There is intentionally no default. `#[turbo_tasks::task_input]` and
+    /// `#[turbo_tasks::value(task_input)]` set it for you.
+    const MAY_NEED_RESOLVE: bool;
 
     /// This method should resolve any [`Vc`]s nested inside of this object, cloning the object in
     /// the process. If the input is unresolved ([`TaskInput::is_resolved`] returns `false`), a
@@ -355,6 +360,8 @@ impl<T> TaskInput for Vc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = true;
+
     fn is_resolved(&self) -> bool {
         Vc::is_resolved(*self)
     }
@@ -706,6 +713,8 @@ mod tests {
     }
 
     impl TaskInput for ResolvableInput {
+        const MAY_NEED_RESOLVE: bool = true;
+
         async fn resolve_input(&self) -> Result<Self> {
             Ok(match *self {
                 Self::Unresolved(value) => Self::Resolved(value),
@@ -912,7 +921,7 @@ mod tests {
         const { assert!(<BTreeMap<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
         const { assert!(<EitherTaskInput<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
 
-        // Hand-written impls that don't opt out are conservatively `true`.
+        // Hand-written impls whose values may be unresolved must opt in.
         const { assert!(ResolvableInput::MAY_NEED_RESOLVE) };
     }
 

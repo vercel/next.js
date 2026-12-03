@@ -7,8 +7,8 @@
 //!   field can carry transience). By default `is_resolved` returns `true` and `resolve_input`
 //!   returns a `CloneReady` future (8 bytes per awaitee), and `MAY_NEED_RESOLVE` is `false`. When
 //!   `contains_unresolved_vcs` is set, the macro instead emits field-walking `is_resolved` and
-//!   `resolve_input` (and keeps the default `MAY_NEED_RESOLVE = true`) — correct for types that
-//!   hold a `Vc<T>` somewhere.
+//!   `resolve_input` (and sets `MAY_NEED_RESOLVE = true`) — correct for types that hold a `Vc<T>`
+//!   somewhere.
 //!
 //! Two usages:
 //!
@@ -191,6 +191,8 @@ pub fn task_input(args: TokenStream, input: TokenStream) -> TokenStream {
                 #(#existing_predicates,)*
                 #(#generic_type_params: turbo_tasks::TaskInput,)*
             {
+                const MAY_NEED_RESOLVE: bool = true;
+
                 #[allow(non_snake_case)]
                 #[allow(unreachable_code)] // can occur for enums with no variants
                 fn is_resolved(&self) -> bool {
