@@ -136,7 +136,7 @@ pub async fn emitted_files_output_assets(
 /// source, such as a JSON module created from a loader's output.
 #[turbo_tasks::value]
 pub struct EmittedFilesForwardingSource {
-    source: ResolvedVc<Box<dyn Source>>,
+    pub source: ResolvedVc<Box<dyn Source>>,
     emitted_from: ResolvedVc<Box<dyn Source>>,
 }
 
