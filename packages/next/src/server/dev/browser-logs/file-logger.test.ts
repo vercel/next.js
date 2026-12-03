@@ -165,6 +165,25 @@ describe('FileLogger', () => {
   })
 
   describe('batching behavior', () => {
+    it('flushes the first warning even while new messages arrive', () => {
+      jest.useFakeTimers()
+      try {
+        fileLogger.logBrowser('WARN', 'first warning')
+        jest.advanceTimersByTime(60)
+        fileLogger.logServer('INFO', 'another request')
+        jest.advanceTimersByTime(40)
+        const log = fs.readFileSync(
+          path.join(tempDir, 'logs', 'next-development.log'),
+          'utf8'
+        )
+        expect(log).toContain('first warning')
+        expect(log).toContain('another request')
+      } finally {
+        fileLogger.forceFlush()
+        jest.useRealTimers()
+      }
+    })
+
     it('should batch multiple logs and flush them together', async () => {
       // Log multiple messages without forcing flush
       fileLogger.logBrowser('LOG', 'First batched message')

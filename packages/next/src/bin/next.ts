@@ -881,6 +881,25 @@ internal
   })
 
 internal
+  .command('browser-warnings')
+  .description(
+    'Summarize recorded browser warnings and errors after visiting the app in next dev.'
+  )
+  .option(
+    '--log-file <path>',
+    'Development log to inspect.',
+    '.next/dev/logs/next-development.log'
+  )
+  .action(async (options: { logFile: string }) => {
+    const { readBrowserWarnings } = await import(
+      '../cli/internal/browser-warnings.js'
+    )
+    console.log(
+      JSON.stringify(await readBrowserWarnings(options.logFile), null, 2)
+    )
+  })
+
+internal
   .command('trace')
   .alias('turbo-trace-server')
   .argument('file', 'Trace file to serve.')
