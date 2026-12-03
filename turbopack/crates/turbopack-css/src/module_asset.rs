@@ -1,6 +1,6 @@
 use std::{fmt::Write, sync::Arc};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use lightningcss::css_modules::CssModuleReference;
 use swc_core::common::{BytePos, FileName, LineCol, SourceMap};
 use turbo_rcstr::{RcStr, rcstr};
@@ -29,7 +29,7 @@ use turbopack_ecmascript::{
 };
 
 use crate::{
-    module_composes::css_modules_composes,
+    module_composes::css_module_flattened_classes,
     process::{CssWithPlaceholderResult, ProcessCss},
     references::{compose::CssModuleComposeReference, internal::InternalCssAssetReference},
 };
@@ -169,9 +169,9 @@ pub(crate) enum ModuleCssClass {
 /// 3. class3: [Local("exported_class3), Import("class4", "./other.module.css")]
 ///
 /// The first entry of every export is its own class name, the following entries are the classes it
-/// composes directly. They are expanded transitively by [`css_modules_composes`].
+/// composes directly. They are expanded transitively by [`css_module_flattened_classes`].
 ///
-/// [`css_modules_composes`]: crate::module_composes::css_modules_composes
+/// [`css_module_flattened_classes`]: crate::module_composes::css_module_flattened_classes
 #[turbo_tasks::value(transparent)]
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleCssClasses(OrderedAutoMap<String, Vec<ModuleCssClass>>);
@@ -283,17 +283,9 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
         _async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
-        // `composes` are flattened across the whole module graph, so the exports are plain
-        // strings and don't need to import other CSS modules at runtime.
-        let Some(classes) = css_modules_composes(module_graph).get(&self).await? else {
-            // The map is computed from the same module graph this module is chunked in, so a
-            // missing entry can only be a transient, eventually consistent read while the graph is
-            // being recomputed.
-            bail!(
-                "CSS module {} is missing from the module graph",
-                turbofmt!("{}", self.ident()).await?
-            );
-        };
+        // `composes` are flattened at code generation time, so the exports are plain strings and
+        // don't need to import other CSS modules at runtime.
+        let classes = css_module_flattened_classes(*self, module_graph).await?;
 
         let mut code = format!("{TURBOPACK_EXPORT_VALUE}({{\n");
         for (export_name, class_names) in &classes.0 {
