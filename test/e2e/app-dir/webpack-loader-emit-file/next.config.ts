@@ -52,6 +52,8 @@ const nextConfig: NextConfig = {
         loaders: ['./loaders/css.js'],
         as: '*.css',
       },
+      // Matches the module Turbopack generates for `*.emit-json`, which loaders must not see.
+      '*.emit-json.*': { loaders: ['./loaders/generated-guard.js'] },
       // Referenced from CSS `url()`, so it becomes a static asset without an explicit type.
       '*.emit-url': {
         loaders: [
