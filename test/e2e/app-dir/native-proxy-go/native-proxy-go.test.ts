@@ -562,6 +562,12 @@ function testLocalProxy(
           pathname: '/_middleware',
           sourcePage: '/proxy',
         })
+        // The instrumentation hook is built for Node.js, not the Go proxy.
+        expect(await next.hasFile('.next/server/instrumentation.js')).toBe(true)
+        expect(output.assets).toEqual({})
+        expect(
+          output.assetsHashes[join('.next', 'server', 'instrumentation.js')]
+        ).toBeUndefined()
         expect(output.config.matchers).toEqual([
           expect.objectContaining({ source: '/:path*' }),
         ])

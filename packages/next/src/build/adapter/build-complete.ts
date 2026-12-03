@@ -890,7 +890,7 @@ export async function handleBuildComplete({
 
       async function handleTraceFiles(
         entryFilePath: string,
-        type: 'pages' | 'app' | 'proxy'
+        type: 'pages' | 'app' | 'proxy' | 'go-proxy'
       ) {
         const assets: Record<string, string> = {}
         const assetsHashes: Record<string, string> = {}
@@ -902,20 +902,24 @@ export async function handleBuildComplete({
           syntheticSymlinks,
           config.outputHashSalt || ''
         )
-        Object.assign(
-          assets,
-          sharedNodeAssets,
-          type !== 'proxy' ? routeSharedNodeAssets : {},
-          type === 'pages' ? pagesSharedNodeAssets : {},
-          type === 'app' ? appPagesSharedNodeAssets : {}
-        )
-        Object.assign(
-          assetsHashes,
-          sharedNodeAssetsHashes,
-          type !== 'proxy' ? routeSharedNodeAssetsHashes : {},
-          type === 'pages' ? pagesSharedNodeAssetsHashes : {},
-          type === 'app' ? appPagesSharedNodeAssetsHashes : {}
-        )
+        // Go proxies only need their native trace, not Node.js bootstrap or
+        // instrumentation files.
+        if (type !== 'go-proxy') {
+          Object.assign(
+            assets,
+            sharedNodeAssets,
+            type !== 'proxy' ? routeSharedNodeAssets : {},
+            type === 'pages' ? pagesSharedNodeAssets : {},
+            type === 'app' ? appPagesSharedNodeAssets : {}
+          )
+          Object.assign(
+            assetsHashes,
+            sharedNodeAssetsHashes,
+            type !== 'proxy' ? routeSharedNodeAssetsHashes : {},
+            type === 'pages' ? pagesSharedNodeAssetsHashes : {},
+            type === 'app' ? appPagesSharedNodeAssetsHashes : {}
+          )
+        }
         if (entryHash) {
           assetsHashes[path.relative(repoRoot, entryFilePath)] = entryHash
         }
@@ -1263,7 +1267,7 @@ export async function handleBuildComplete({
         )
         const { assets, assetsHashes } = await handleTraceFiles(
           middlewareFile,
-          'proxy'
+          isGoProxy ? 'go-proxy' : 'proxy'
         )
         let filePath = middlewareFile
         let sourcePage = 'middleware'
