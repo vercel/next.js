@@ -424,7 +424,7 @@ The file name is generated on the server instead of trusting the client. Record 
 
 ### Server Actions for small files
 
-When a Server Action is used as a form `action`, it receives the form's [`FormData`](https://developer.mozilla.org/docs/Web/API/FormData), and a file input appears in it as a [`File`](https://developer.mozilla.org/docs/Web/API/File). See [Forms](/docs/app/guides/forms) for how Server Actions handle forms. Parsing `FormData` holds the whole file in memory, and the request body is limited to 1MB by default, see [`serverActions.bodySizeLimit`](/docs/app/api-reference/config/next-config-js/serverActions#bodysizelimit) for how to raise and estimate it. For larger files, upload directly to storage or use a Route Handler.
+A file is submitted to a Server Action inside [`FormData`](https://developer.mozilla.org/docs/Web/API/FormData), where it arrives as a [`File`](https://developer.mozilla.org/docs/Web/API/File). See [Forms](/docs/app/guides/forms) for how to submit a form to a Server Action. The whole file is held in memory, and the request body is limited to 1MB by default, see [`serverActions.bodySizeLimit`](/docs/app/api-reference/config/next-config-js/serverActions#bodysizelimit). For larger files, upload directly to storage or use a Route Handler.
 
 ```ts filename="app/actions.ts"
 'use server'
