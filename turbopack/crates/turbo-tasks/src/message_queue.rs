@@ -436,9 +436,7 @@ impl CompilationEvent for TraceEvent {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use tokio::time::timeout;
+    use std::{collections::HashSet, future::Future};
 
     use super::*;
 
@@ -474,6 +472,22 @@ mod tests {
     /// regression fails with a message instead of hanging CI.
     const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+    /// Awaits `future`, failing with `what` if it takes longer than
+    /// [`TEST_TIMEOUT`].
+    ///
+    /// Not enforced on wasm: there, a Tokio worker parked until a timer
+    /// deadline is not woken early on the wasi test host, so every timeout
+    /// stalls the multi-thread tests until it expires.
+    async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
+        if cfg!(target_family = "wasm") {
+            future.await
+        } else {
+            tokio::time::timeout(TEST_TIMEOUT, future)
+                .await
+                .unwrap_or_else(|_| panic!("{what} did not finish in time"))
+        }
+    }
+
     /// Flushes and closes the queue while concurrently reading the receiver
     /// (deliveries may wait on the bounded channel), and returns everything the
     /// receiver got as sorted ids (delivery order is not guaranteed).
@@ -481,7 +495,7 @@ mod tests {
         queue: &CompilationEventQueue,
         mut rx: mpsc::Receiver<Arc<dyn CompilationEvent>>,
     ) -> Vec<u64> {
-        timeout(TEST_TIMEOUT, async {
+        bounded("flush and close", async {
             let reader = async {
                 let mut out = Vec::new();
                 while let Some(event) = rx.recv().await {
@@ -494,7 +508,6 @@ mod tests {
             out
         })
         .await
-        .expect("queue did not flush and close in time")
     }
 
     #[tokio::test]
@@ -569,10 +582,7 @@ mod tests {
             };
 
             let rx = queue.subscribe(Some(vec!["TraceEvent".to_string()]));
-            timeout(TEST_TIMEOUT, sender)
-                .await
-                .expect("sender did not finish in time")
-                .unwrap();
+            bounded("sender", sender).await.unwrap();
 
             let received = drain(&queue, rx).await;
             let unique: HashSet<u64> = received.iter().copied().collect();
@@ -599,9 +609,8 @@ mod tests {
             // channel must end instead of lingering open.
             let mut rx = rx;
             assert!(
-                timeout(Duration::from_secs(5), rx.recv())
+                bounded("closing the subscription", rx.recv())
                     .await
-                    .expect("subscription stayed open after flush_and_close")
                     .is_none()
             );
         }
@@ -645,10 +654,7 @@ mod tests {
                 }
             })
         };
-        timeout(TEST_TIMEOUT, sender)
-            .await
-            .expect("sender did not finish in time")
-            .unwrap();
+        bounded("sender", sender).await.unwrap();
 
         assert_eq!(
             drain(&queue, rx).await,
@@ -669,9 +675,11 @@ mod tests {
         tokio::task::yield_now().await;
         drop(rx);
 
-        timeout(TEST_TIMEOUT, queue.flush_and_close())
-            .await
-            .expect("flush_and_close waited on a dropped receiver");
+        bounded(
+            "flush_and_close after dropping the receiver",
+            queue.flush_and_close(),
+        )
+        .await;
     }
 
     #[tokio::test]
