@@ -1827,17 +1827,21 @@ async fn embed_patterns_only_track_entries_they_can_match() -> Result<()> {
         is_current().await?,
         "removing the new match restores the inputs"
     );
-    // An edit that keeps the size and mtime is still noticed.
-    let modified = std::fs::metadata(&message)?.modified()?;
-    std::fs::write(&message, "message-v2")?;
-    std::fs::File::options()
-        .write(true)
-        .open(&message)?
-        .set_modified(modified)?;
-    assert!(
-        !is_current().await?,
-        "an edit that keeps the size and mtime must be noticed"
-    );
+    // An edit that keeps the size and mtime is still noticed. Only ctime reveals it, which is
+    // recorded on Unix only.
+    #[cfg(unix)]
+    {
+        let modified = std::fs::metadata(&message)?.modified()?;
+        std::fs::write(&message, "message-v2")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&message)?
+            .set_modified(modified)?;
+        assert!(
+            !is_current().await?,
+            "an edit that keeps the size and mtime must be noticed"
+        );
+    }
     session.stop().await;
     Ok(())
 }
