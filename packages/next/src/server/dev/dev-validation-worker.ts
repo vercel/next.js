@@ -10,7 +10,7 @@ import '../require-hook'
 import '../node-environment'
 
 import { isAbsolute, relative } from 'path'
-import { readFileSync, realpathSync } from 'fs'
+import { readFileSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { installBindings } from '../../build/swc/install-bindings'
 import { installCodeFrameSupport } from '../lib/install-code-frame'
@@ -98,21 +98,8 @@ function createWorkerSpanCollector() {
 }
 
 /**
- * Resolves `distDir` the way the stack frames name it: frames carry resolved
- * paths, so comparing against the resolved `distDir` keeps the containment
- * checks meaningful when the project sits behind a symlink.
- */
-function getCanonicalDistDir(distDir: string): string {
-  try {
-    return realpathSync(distDir)
-  } catch {
-    return distDir
-  }
-}
-
-/**
  * Resolves a chunk's source map by reading the `.map` file the bundler emitted
- * next to it, for chunks inside `canonicalDistDir` (see `getCanonicalDistDir`).
+ * next to it, for chunks inside `canonicalDistDir` (the resolved `distDir`).
  *
  * The main thread answers the same question through the Turbopack project
  * handle, which cannot cross a thread boundary. Reading from disk is
@@ -442,9 +429,8 @@ async function runDevValidationOperation(
   // worker bundle, the same way the unbundled build worker loads it.
   await installBindings()
   installCodeFrameSupport()
-  const canonicalDistDir = getCanonicalDistDir(message.distDir)
   setBundlerFindSourceMapImplementation(
-    createDiskSourceMapLookup(canonicalDistDir)
+    createDiskSourceMapLookup(message.canonicalDistDir)
   )
   // The URL React attaches to each fake stack frame function it creates while
   // decoding the transported payload. Without this, `findSourceMapURLDEV`
@@ -453,7 +439,7 @@ async function runDevValidationOperation(
   // for the lifetime of this worker. Same lookup as the dev server's (see
   // `hot-reloader-turbopack.ts`).
   setBundlerFindSourceMapURLImplementation(
-    getSourceMapURLFromTurbopack.bind(null, canonicalDistDir)
+    getSourceMapURLFromTurbopack.bind(null, message.canonicalDistDir)
   )
   setHttpClientAndAgentOptions({
     httpAgentOptions: message.nextConfigSerializable.httpAgentOptions,
