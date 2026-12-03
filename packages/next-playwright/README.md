@@ -1,7 +1,7 @@
 # @next/playwright
 
 > - **Status:** Experimental. This API is not yet stable.
-> - **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) to be enabled.
+> - **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) for `instant()`.
 
 Playwright helpers for testing Next.js applications.
 
@@ -122,21 +122,26 @@ document.cookie = 'next-instant-navigation-testing=; path=/; max-age=0'
 See the [helper implementation](https://github.com/vercel/next.js/blob/canary/packages/next-playwright/src/index.ts)
 for browser-context cookie handling and cleanup when assertions fail.
 
-## Inspecting layout shifts
+## Reading layout shifts
 
-After a page load or client navigation has settled, read the layout shifts recorded by the browser in the current document:
+`readLayoutShifts(page)` returns the layout shifts the browser has recorded in the current document. For example, this test checks whether the page moved while the product list was loading:
 
 ```ts
+import { expect, test } from '@playwright/test'
 import { readLayoutShifts } from '@next/playwright'
 
-await page.goto('/products')
-await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible()
-const result = await readLayoutShifts(page)
-console.log(result)
+test('loading products does not shift the page', async ({ page }) => {
+  await page.goto('/products')
+  await expect(page.getByRole('link', { name: 'Canvas tote' })).toBeVisible()
+
+  const shifts = await readLayoutShifts(page)
+  test.skip(!shifts.supported, 'This browser does not report layout shifts')
+  expect(shifts.maxSessionScore).toBe(0)
+})
 ```
 
-Wait for the particular content under test (for example, the products that replace a loading placeholder). The result contains each shift's time, score, recent-input flag and the rectangles of elements that moved. A moved element can be pushed by a sibling; the report does not identify the component responsible. The maximum session score excludes recent input, but the entries retain it so you can inspect a control that jumped after a click.
+`maxSessionScore` is the highest [CLS session score](https://web.dev/articles/cls) observed on this page. It excludes shifts following recent input. The `entries` array includes those shifts, along with each shift's timestamp (`atMs`) and the positions of the affected elements before and after the shift. Browsers that do not support layout shift entries return `supported: false`, `maxSessionScore: null`, and an empty array.
 
-If the movement occurs when streamed content replaces a loading state, see [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for how to reserve space for the resolved content. Check the same interaction again after the change.
+Client-side navigations share the same document, so the result can include shifts from the previous route. A full page load starts a new buffer.
 
-Read the result before a full navigation replaces the document. On a client navigation the buffer also includes earlier entries in that document; use the timestamps to relate entries to your interaction. A browser that lacks layout-shift entries returns `supported: false`. This is a diagnostic for the observed document, not a field Core Web Vitals measurement.
+An entry identifies what moved. For example, if a streamed product list is taller than its placeholder, the browser may report the footer below it as the element that moved. See [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for an example of reserving space for streamed content.
