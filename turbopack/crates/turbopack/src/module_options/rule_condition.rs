@@ -12,6 +12,7 @@ use turbo_tasks::{NonLocalValue, ReadRef, ResolvedVc};
 use turbo_tasks_fs::{FileContent, FileSystemPath, glob::Glob};
 use turbopack_core::{
     asset::Asset,
+    emitted_output::EmittedFilesForwardingSource,
     reference_type::{ReferenceType, ReferenceTypeCondition},
     source::Source,
     virtual_source::VirtualSource,
@@ -224,6 +225,15 @@ impl RuleCondition {
                         return Ok(condition_ty.includes(reference_type));
                     }
                     RuleCondition::ResourceIsVirtualSource => {
+                        // Look through the wrapper that keeps the files a loader emitted, so a
+                        // loader's generated output still counts as virtual.
+                        let source = match ResolvedVc::try_downcast_type::<
+                            EmittedFilesForwardingSource,
+                        >(source)
+                        {
+                            Some(forwarding) => forwarding.await?.source,
+                            None => source,
+                        };
                         return Ok(ResolvedVc::try_downcast_type::<VirtualSource>(source).is_some());
                     }
                     RuleCondition::ResourcePathEquals(other) => {
