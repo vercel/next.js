@@ -165,6 +165,10 @@ module.exports = {
 
 ## Path Matching
 
+Rewrites match the `source` path case-insensitively by default, in `beforeFiles`, `afterFiles`, and `fallback`. For example, a rewrite with the source `/blog/:slug` also matches `/Blog/first-post` and `/BLOG/first-post`.
+
+If a rewrite should only apply to one spelling of a path, check `request.nextUrl.pathname` in [Proxy](/docs/app/api-reference/file-conventions/proxy) and call `NextResponse.rewrite()` there instead.
+
 Path matches are allowed, for example `/blog/:slug` will match `/blog/first-post` (no nested paths):
 
 ```js filename="next.config.js"

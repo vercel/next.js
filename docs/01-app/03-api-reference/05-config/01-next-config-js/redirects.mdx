@@ -56,7 +56,7 @@ When `/old-blog/post-1?hello=world` is requested, the client will be redirected 
 
 ## Path Matching
 
-Redirects match the `source` path case-insensitively by default. For example, a redirect from `/About` to `/about` also matches `/about`, so the destination redirects to itself.
+Redirects match the `source` path case-insensitively by default. For example, a redirect from `/About` to `/about` also matches `/about`, so the destination redirects to itself. [Rewrites](/docs/app/api-reference/config/next-config-js/rewrites#path-matching) and [headers](/docs/app/api-reference/config/next-config-js/headers#path-matching) match their `source` the same way.
 
 For a redirect that only changes letter case, replace the `next.config.js` rule with a [redirect in Proxy](/docs/app/guides/redirecting#nextresponseredirect-in-proxy). Check `request.nextUrl.pathname === '/About'` before redirecting so the lowercase path continues to the page.
 
