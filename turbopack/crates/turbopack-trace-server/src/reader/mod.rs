@@ -458,6 +458,11 @@ impl TraceReader {
                     if err.kind() == io::ErrorKind::UnexpectedEof
                         || err.kind() == io::ErrorKind::InvalidInput
                     {
+                        // Corrupt compressed data, e.g. a checksum error. Keep the data that was
+                        // read before it.
+                        if err.kind() == io::ErrorKind::InvalidInput {
+                            println!("\nTrace file error: {err}");
+                        }
                         self.store.write().optimize();
                         if self
                             .wait_for_more_data(
@@ -642,15 +647,38 @@ mod tests {
         encoder.finish().unwrap()
     }
 
-    /// A zip local file header followed by the entry data.
-    fn zip_entry(name: &str, method: u16, flags: u16, size: u32, extra: &[u8]) -> Vec<u8> {
+    const ZIP_FLAG_DATA_DESCRIPTOR: u16 = 1 << 3;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        crc.sum()
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// A zip local file header. The sizes are (compressed, uncompressed).
+    fn zip_header(
+        name: &str,
+        method: u16,
+        flags: u16,
+        crc32: u32,
+        sizes: (u32, u32),
+        extra: &[u8],
+    ) -> Vec<u8> {
         let mut bytes = b"PK\x03\x04".to_vec();
         bytes.extend(20u16.to_le_bytes()); // version needed
         bytes.extend(flags.to_le_bytes());
         bytes.extend(method.to_le_bytes());
-        bytes.extend([0; 8]); // time, date, crc32
-        bytes.extend(size.to_le_bytes()); // compressed size
-        bytes.extend(size.to_le_bytes()); // uncompressed size
+        bytes.extend([0; 4]); // time, date
+        bytes.extend(crc32.to_le_bytes());
+        bytes.extend(sizes.0.to_le_bytes());
+        bytes.extend(sizes.1.to_le_bytes());
         bytes.extend((name.len() as u16).to_le_bytes());
         bytes.extend((extra.len() as u16).to_le_bytes());
         bytes.extend(name.as_bytes());
@@ -658,26 +686,71 @@ mod tests {
         bytes
     }
 
-    /// What follows the entries in a real archive; must not be read as trace data.
+    /// A data descriptor with a signature: CRC32, compressed and uncompressed size.
+    fn zip_descriptor(crc32: u32, compressed: u64, uncompressed: u64, zip64: bool) -> Vec<u8> {
+        let mut bytes = b"PK\x07\x08".to_vec();
+        bytes.extend(crc32.to_le_bytes());
+        if zip64 {
+            bytes.extend(compressed.to_le_bytes());
+            bytes.extend(uncompressed.to_le_bytes());
+        } else {
+            bytes.extend((compressed as u32).to_le_bytes());
+            bytes.extend((uncompressed as u32).to_le_bytes());
+        }
+        bytes
+    }
+
+    /// A zip64 extra field with both sizes, for a header whose sizes are `u32::MAX`.
+    fn zip64_extra(compressed: u64, uncompressed: u64) -> Vec<u8> {
+        let mut extra = vec![0x01, 0x00, 16, 0];
+        extra.extend(uncompressed.to_le_bytes());
+        extra.extend(compressed.to_le_bytes());
+        extra
+    }
+
+    /// What follows the entries in an archive; must not be read as trace data.
     const ZIP_CENTRAL_DIRECTORY: &[u8] = b"PK\x01\x02 central directory PK\x05\x06";
 
-    /// A deflated file in a directory with sizes in data descriptors, like file managers write.
+    /// A deflated file in a directory with the sizes in data descriptors, as written when
+    /// streaming an archive.
     fn zip_deflate(data: &[u8]) -> Vec<u8> {
-        let descriptor = b"PK\x07\x08\0\0\0\0\0\0\0\0\0\0\0\0";
-        let mut bytes = zip_entry("traces/", 0, 1 << 3, 0, &[]);
-        bytes.extend(descriptor);
-        bytes.extend(zip_entry("traces/trace", 8, 1 << 3, 0, &[]));
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(data).unwrap();
-        bytes.extend(encoder.finish().unwrap());
-        bytes.extend(descriptor);
+        let flags = ZIP_FLAG_DATA_DESCRIPTOR;
+        let compressed = deflate(data);
+        let mut bytes = zip_header("traces/", 0, flags, 0, (0, 0), &[]);
+        bytes.extend(zip_descriptor(0, 0, 0, false));
+        bytes.extend(zip_header("traces/trace", 8, flags, 0, (0, 0), &[]));
+        bytes.extend(&compressed);
+        let (compressed, uncompressed) = (compressed.len() as u64, data.len() as u64);
+        bytes.extend(zip_descriptor(crc32(data), compressed, uncompressed, false));
+        bytes.extend(ZIP_CENTRAL_DIRECTORY);
+        bytes
+    }
+
+    /// Like [`zip_deflate`], with zip64 extra fields and data descriptors.
+    fn zip64_deflate(data: &[u8]) -> Vec<u8> {
+        let flags = ZIP_FLAG_DATA_DESCRIPTOR;
+        let compressed = deflate(data);
+        let max = (u32::MAX, u32::MAX);
+        let mut bytes = zip_header("traces/", 0, flags, 0, max, &zip64_extra(0, 0));
+        bytes.extend(zip_descriptor(0, 0, 0, true));
+        bytes.extend(zip_header(
+            "traces/trace",
+            8,
+            flags,
+            0,
+            max,
+            &zip64_extra(0, 0),
+        ));
+        bytes.extend(&compressed);
+        let (compressed, uncompressed) = (compressed.len() as u64, data.len() as u64);
+        bytes.extend(zip_descriptor(crc32(data), compressed, uncompressed, true));
         bytes.extend(ZIP_CENTRAL_DIRECTORY);
         bytes
     }
 
     fn zip_stored(data: &[u8]) -> Vec<u8> {
-        let mut bytes = zip_entry("trace", 0, 0, data.len() as u32, &[]);
+        let size = data.len() as u32;
+        let mut bytes = zip_header("trace", 0, 0, crc32(data), (size, size), &[]);
         bytes.extend(data);
         bytes.extend(ZIP_CENTRAL_DIRECTORY);
         bytes
@@ -685,13 +758,27 @@ mod tests {
 
     /// A stored file whose sizes are in the zip64 extra field.
     fn zip64_stored(data: &[u8]) -> Vec<u8> {
-        let mut extra = vec![0x01, 0x00, 16, 0];
-        extra.extend((data.len() as u64).to_le_bytes());
-        extra.extend((data.len() as u64).to_le_bytes());
-        let mut bytes = zip_entry("trace", 0, 0, u32::MAX, &extra);
+        let size = data.len() as u64;
+        let extra = zip64_extra(size, size);
+        let max = (u32::MAX, u32::MAX);
+        let mut bytes = zip_header("trace", 0, 0, crc32(data), max, &extra);
         bytes.extend(data);
         bytes.extend(ZIP_CENTRAL_DIRECTORY);
         bytes
+    }
+
+    /// Reads the first file of a zip archive until the end or an error.
+    fn read_zip_entry(name: &str, archive: &[u8]) -> (Vec<u8>, io::Result<()>) {
+        let path = env::temp_dir().join(format!("trace-server-zip-{}-{name}", std::process::id()));
+        std::fs::write(&path, archive).unwrap();
+        let mut reader =
+            zip::EntryReader::open(BufReader::new(File::open(&path).unwrap())).unwrap();
+        let mut data = Vec::new();
+        let result = reader.read_to_end(&mut data).map(|_| ());
+        // The error is reported once, followed by the end of the data.
+        assert_eq!(reader.read(&mut [0; 16]).unwrap(), 0);
+        std::fs::remove_file(&path).unwrap();
+        (data, result)
     }
 
     /// Reads one trace file with a [`TraceReader`] on a background thread, like the server
@@ -807,6 +894,7 @@ mod tests {
             ("identical.trace.zip", zip_deflate(&raw)),
             ("identical-zip.trace", zip_stored(&raw)),
             ("identical-zip64.trace.zip", zip64_stored(&raw)),
+            ("identical-zip64-deflate.trace.zip", zip64_deflate(&raw)),
         ] {
             let reader = ReaderFixture::new(name, &data);
             reader.wait_for_span_count(spans as usize);
@@ -940,22 +1028,78 @@ mod tests {
     }
 
     #[test]
+    fn reads_zip_entries_exactly() {
+        let data = trace(1_000);
+        for (name, archive) in [
+            ("deflate", zip_deflate(&data)),
+            ("zip64-deflate", zip64_deflate(&data)),
+            ("stored", zip_stored(&data)),
+            ("zip64-stored", zip64_stored(&data)),
+        ] {
+            let (read, result) = read_zip_entry(name, &archive);
+            result.unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(read == data, "{name}: different data");
+        }
+    }
+
+    #[test]
+    fn reports_corrupt_zip_entries_after_their_data() {
+        let data = trace(1_000);
+        let crc_offset = 14;
+        let mut stored_crc = zip_stored(&data);
+        stored_crc[crc_offset] ^= 0xff;
+        let mut deflate_crc = zip_deflate(&data);
+        let descriptor_crc = deflate_crc.len() - ZIP_CENTRAL_DIRECTORY.len() - 12;
+        deflate_crc[descriptor_crc] ^= 0xff;
+        let mut stored_size = zip_stored(&data);
+        // Removes the end of the data, so the central directory is read as data.
+        stored_size.drain(stored_size.len() - ZIP_CENTRAL_DIRECTORY.len() - 100..);
+        stored_size.extend([0; 100]);
+        let mut stored_truncated = zip_stored(&data);
+        stored_truncated.truncate(stored_truncated.len() - ZIP_CENTRAL_DIRECTORY.len() - 100);
+        for (name, archive, message, expected) in [
+            ("stored-crc", stored_crc, "invalid CRC32", &data[..]),
+            ("deflate-crc", deflate_crc, "invalid CRC32", &data[..]),
+            ("stored-data", stored_size, "invalid CRC32", &[][..]),
+            (
+                "stored-truncated",
+                stored_truncated,
+                "but the archive says",
+                &data[..data.len() - 100],
+            ),
+        ] {
+            let (read, result) = read_zip_entry(name, &archive);
+            let err = result.expect_err(name);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{name}: {err}");
+            assert!(err.to_string().contains(message), "{name}: {err}");
+            if !expected.is_empty() {
+                assert!(
+                    read == expected,
+                    "{name}: data before the error is not kept"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_unsupported_zip_entries() {
+        let header = |method, flags| zip_header("trace", method, flags, 0, (0, 0), &[]);
         for (data, message) in [
             (
-                zip_entry("trace", 14, 0, 0, &[]),
+                header(14, 0),
                 "Zip entry \"trace\" uses unsupported compression method 14",
             ),
+            (header(8, 1), "Zip entry \"trace\" is encrypted"),
             (
-                zip_entry("trace", 8, 1, 0, &[]),
-                "Zip entry \"trace\" is encrypted",
-            ),
-            (
-                zip_entry("trace", 0, 1 << 3, 0, &[]),
+                header(0, ZIP_FLAG_DATA_DESCRIPTOR),
                 "Zip entry \"trace\" is stored without a size",
             ),
             (
-                [&zip_entry("dir/", 0, 0, 0, &[])[..], ZIP_CENTRAL_DIRECTORY].concat(),
+                [
+                    &zip_header("dir/", 0, 0, 0, (0, 0), &[])[..],
+                    ZIP_CENTRAL_DIRECTORY,
+                ]
+                .concat(),
                 "Zip archive contains no files",
             ),
         ] {
