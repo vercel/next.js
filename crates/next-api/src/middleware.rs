@@ -249,7 +249,7 @@ impl MiddlewareEndpoint {
                 entrypoint,
                 regions,
                 matchers: matchers.clone(),
-                env: this.project.edge_env().owned().await?,
+                env: this.project.edge_env().owned().await?.into_iter().collect(),
             };
             let middleware_manifest_v2 = MiddlewaresManifestV2 {
                 middleware: [(rcstr!("/"), edge_function_definition)]
@@ -333,6 +333,8 @@ impl Endpoint for MiddlewareEndpoint {
                 .resolved_cell(),
                 output_assets: output_assets.to_resolved().await?,
                 project: this.project,
+                native_build: None,
+                first_load_chunks: None,
             }
             .cell())
         }

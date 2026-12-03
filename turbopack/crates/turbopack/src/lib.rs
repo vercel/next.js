@@ -10,6 +10,8 @@ pub mod module_options;
 pub mod runtime_asset_context;
 pub mod transition;
 
+use std::mem::take;
+
 use anyhow::{Context as _, Result, bail};
 use module_options::{
     ConfiguredModuleType, ModuleOptions, ModuleOptionsContext, ModuleRule, ModuleRuleEffect,
@@ -51,7 +53,6 @@ use turbopack_core::{
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
-    EcmascriptOptions,
     async_chunk::proxy::LazyCompilationProxyModule,
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
     references::external_module::{
@@ -70,7 +71,7 @@ use crate::{
     evaluate_context::{config_tracing_module_context, node_evaluate_asset_context},
     module_options::{
         CssOptionsContext, CustomModuleType, EcmascriptOptionsContext, TypescriptTransformOptions,
-        package_import_map_from_context, package_import_map_from_import_mapping,
+        webpack_loader_import_map,
     },
     transition::{Transition, TransitionOptions},
 };
@@ -157,11 +158,13 @@ async fn apply_module_type(
             let mut builder = EcmascriptModuleAsset::builder(
                 source,
                 ResolvedVc::upcast(context_for_module),
-                preprocess
-                    .extend(**main)
-                    .extend(**postprocess)
-                    .to_resolved()
-                    .await?,
+                EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(vec![
+                    *preprocess,
+                    *main,
+                    *postprocess,
+                ]))
+                .to_resolved()
+                .await?,
                 *options,
                 module_asset_context
                     .compile_time_info()
@@ -525,42 +528,44 @@ async fn apply_module_rule_transforms(
             ..
         } => {
             // Apply collected preprocess/main in order, then module type's transforms
-            let mut final_preprocess = EcmascriptInputTransforms::empty();
-            for vc in collected_preprocess.drain(..) {
-                final_preprocess = final_preprocess.extend(*vc);
+            if !collected_preprocess.is_empty() {
+                collected_preprocess.push(*preprocess);
+                *preprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(
+                    collected_preprocess,
+                )))
+                .to_resolved()
+                .await?;
             }
-            final_preprocess = final_preprocess.extend(**preprocess);
-            *preprocess = final_preprocess.to_resolved().await?;
 
-            let mut final_main = EcmascriptInputTransforms::empty();
-            for vc in collected_main.drain(..) {
-                final_main = final_main.extend(*vc);
+            if !collected_main.is_empty() {
+                collected_main.push(*main);
+                *main =
+                    EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(collected_main)))
+                        .to_resolved()
+                        .await?;
             }
-            final_main = final_main.extend(**main);
-            *main = final_main.to_resolved().await?;
 
             // Apply module type's postprocess first, then collected postprocess
-            let mut final_postprocess = **postprocess;
-            for vc in collected_postprocess.drain(..) {
-                final_postprocess = final_postprocess.extend(*vc);
+            if !collected_postprocess.is_empty() {
+                collected_postprocess.insert(0, *postprocess);
+                *postprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(
+                    collected_postprocess,
+                )))
+                .to_resolved()
+                .await?;
             }
-            *postprocess = final_postprocess.to_resolved().await?;
         }
         ModuleType::Custom(custom_module_type) => {
             if has_transforms {
                 // Combine collected transforms into single Vcs
-                let mut combined_preprocess = EcmascriptInputTransforms::empty();
-                for vc in collected_preprocess.drain(..) {
-                    combined_preprocess = combined_preprocess.extend(*vc);
-                }
-                let mut combined_main = EcmascriptInputTransforms::empty();
-                for vc in collected_main.drain(..) {
-                    combined_main = combined_main.extend(*vc);
-                }
-                let mut combined_postprocess = EcmascriptInputTransforms::empty();
-                for vc in collected_postprocess.drain(..) {
-                    combined_postprocess = combined_postprocess.extend(*vc);
-                }
+                let combined_preprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(
+                    take(collected_preprocess),
+                ));
+                let combined_main =
+                    EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(collected_main)));
+                let combined_postprocess = EcmascriptInputTransforms::concat(
+                    ResolvedVc::deref_vec(take(collected_postprocess)),
+                );
 
                 match custom_module_type
                     .extend_ecmascript_transforms(
@@ -670,17 +675,15 @@ async fn process_default_internal(
             .source_map_generation_options
             .full;
 
-        // Determine the import map for loader-runner
-        let loader_runner_package = webpack_loaders_options.loader_runner_package;
-
-        let import_map = if let Some(loader_runner_package) = loader_runner_package {
-            package_import_map_from_import_mapping(rcstr!("loader-runner"), *loader_runner_package)
-        } else {
-            package_import_map_from_context(
-                rcstr!("loader-runner"),
-                execution_context_value.project_path.clone(),
-            )
-        };
+        let import_map = webpack_loader_import_map(
+            webpack_loaders_options
+                .loader_runner_package
+                .map(|mapping| *mapping),
+            webpack_loaders_options
+                .schema_utils_package
+                .map(|mapping| *mapping),
+            Some(execution_context_value.project_path.clone()),
+        );
 
         let evaluate_context = node_evaluate_asset_context(
             *execution_context,
@@ -722,17 +725,11 @@ async fn process_default_internal(
             .await?;
 
         // If turbopackModuleType is specified, skip rule matching and directly
-        // apply the requested module type with empty transforms (loader output
-        // is already processed).
+        // apply the requested module type. Types implemented as source transforms
+        // (including ecmascript and typescript) are re-processed below.
         if let Some(type_str) = module_type {
-            let empty_transforms = EcmascriptInputTransforms::empty().to_resolved().await?;
-            let default_options = EcmascriptOptions::default().resolved_cell();
             let effect = ConfiguredModuleType::parse(type_str)?
                 .into_effect(
-                    empty_transforms,
-                    empty_transforms,
-                    empty_transforms,
-                    default_options,
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
