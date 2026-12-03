@@ -87,7 +87,7 @@ module.exports = {
     ignoreIssue: [
       {
         path: '**/src/**',
-        title: 'Module not found',
+        title: /^Module not found/,
       },
     ],
   },
@@ -125,7 +125,7 @@ const nextConfig: NextConfig = {
     ignoreIssue: [
       {
         path: '**/lib/optional-feature/**',
-        title: 'Module not found',
+        title: /^Module not found/,
       },
     ],
   },
@@ -141,7 +141,7 @@ const nextConfig = {
     ignoreIssue: [
       {
         path: '**/lib/optional-feature/**',
-        title: 'Module not found',
+        title: /^Module not found/,
       },
     ],
   },
@@ -159,7 +159,7 @@ module.exports = {
   turbopack: {
     ignoreIssue: [
       { path: '**/vendor/**' },
-      { path: '**/legacy/**', title: 'Module not found' },
+      { path: '**/legacy/**', title: /^Module not found/ },
       { path: /generated\//, description: /expected identifier/ },
     ],
   },
