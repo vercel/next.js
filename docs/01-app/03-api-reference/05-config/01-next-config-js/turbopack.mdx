@@ -112,6 +112,8 @@ module.exports = {
 }
 ```
 
+The root should be an absolute path, and it must be the project directory or one of its parent directories. The same applies to `outputFileTracingRoot`, which shares this value. Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
+
 To resolve files from linked dependencies outside the project root (e.g. [`npm link`]), you must either configure the `turbopack.root` to the parent directory of both the project and the linked dependencies or configure an additional root.
 
 Use this option to configure the root when working in a monorepo. Do not extend the root directory too broadly (e.g. to your home directory). Turbopack may watch all files inside of roots, and configuring too broad of a root directory can cause significant performance problems.
