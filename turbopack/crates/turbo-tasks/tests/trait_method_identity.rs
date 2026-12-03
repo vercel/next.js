@@ -5,8 +5,11 @@
 //! code emitted by `#[turbo_tasks::function]` does) can point to a different copy of that slice
 //! than the one reachable from the registry.
 
+#![feature(arbitrary_self_types)]
+#![feature(arbitrary_self_types_pointers)]
+
 use turbo_tasks::{
-    TraitMethod, TraitType, ValueToString,
+    TraitMethod, TraitType, ValueDefault, ValueToString, Vc,
     macro_helpers::RegistryDef,
     registry::{get_trait, get_trait_type_id},
 };
@@ -36,18 +39,27 @@ fn trait_method_eq_and_hash_match_registry_entry() {
     assert_eq!(hash(registry_method), hash(CROSS_CRATE_TRAIT_METHOD));
 }
 
+#[turbo_tasks::value_trait]
+trait TwoMethods {
+    #[turbo_tasks::function]
+    fn first(self: Vc<Self>) -> Vc<()>;
+    #[turbo_tasks::function]
+    fn second(self: Vc<Self>) -> Vc<()>;
+}
+
 #[test]
-fn trait_methods_of_different_traits_are_not_equal() {
-    let other: &TraitType =
-        <Box<dyn turbo_tasks::debug::ValueDebug> as RegistryDef<TraitType>>::DEF;
-    for a in TRAIT_TYPE.methods {
-        for b in other.methods {
-            assert_ne!(a, b);
-        }
-    }
-    for (i, a) in TRAIT_TYPE.methods.iter().enumerate() {
-        for (j, b) in TRAIT_TYPE.methods.iter().enumerate() {
-            assert_eq!(i == j, a == b);
-        }
-    }
+fn same_index_of_different_traits_is_not_equal() {
+    let other: &TraitType = <Box<dyn ValueDefault> as RegistryDef<TraitType>>::DEF;
+    let a = &TRAIT_TYPE.methods[0];
+    let b = &other.methods[0];
+    assert_eq!(a.index, b.index);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn different_indices_of_same_trait_are_not_equal() {
+    let methods = <Box<dyn TwoMethods> as RegistryDef<TraitType>>::DEF.methods;
+    assert_eq!(methods.len(), 2);
+    assert_eq!(methods[0], methods[0]);
+    assert_ne!(methods[0], methods[1]);
 }
