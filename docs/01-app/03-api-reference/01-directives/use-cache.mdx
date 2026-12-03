@@ -271,7 +271,7 @@ Hosting providers can replace the default cache handler, and some do not store `
 If the default in-memory cache isn't enough, or your provider does not store runtime output, consider **[`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote)** which allows platforms to provide a dedicated cache handler (like Redis or KV database). This helps reduce hits against data sources not scaled to your total traffic, though it comes with costs (storage, network latency, platform fees).
 
 > [!NOTE]
-> With the default in-memory handler, serverless instances are ephemeral, so entries may not be reused between requests, unlike with `use cache: remote`. In-memory entries are also lost on a new deploy, while remote entries can be reused. See [Persistence across deploys](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys).
+> With the default in-memory handler, serverless instances are ephemeral, so entries may not be reused between requests, unlike with `use cache: remote`. In-memory entries are also lost on a new deploy, while entries in a durable cache handler can be reused. See [Persistence across deploys](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys).
 
 Very rarely, for compliance requirements or when you can't refactor your code to pass runtime data as arguments to a `use cache` scope, you might need [`use cache: private`](/docs/app/api-reference/directives/use-cache-private).
 

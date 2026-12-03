@@ -87,11 +87,13 @@ Next.js provides three caching directives, each designed for different use cases
 | **Server cache utilization**            | May be low outside static shell | High (shared across instances)    | N/A                    |
 | **Additional costs**                    | None                            | Infrastructure (storage, network) | None                   |
 | **Latency impact**                      | None                            | Cache handler lookup              | None                   |
-| **Persists across deploys**             | No (in-memory by default)       | Yes, while the code is unchanged  | N/A                    |
+| **Persists across deploys**             | With a durable cache handler    | With a durable cache handler      | N/A                    |
 
 ### Persistence across deploys
 
-Remote cache entries can persist across deploys. In production builds with Turbopack, the cache key is derived from the cached function's code, the Next.js version, and the runtime environment variables that code reads, so a new deploy reuses an entry while those inputs are unchanged and the entry hasn't expired or been invalidated. See [Cache keys](/docs/app/api-reference/directives/use-cache#cache-keys) for the full key composition.
+Cache entries can persist across deploys when the [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) that stores them is durable. In production builds with Turbopack, the cache key is derived from the cached function's code, the Next.js version, and the runtime environment variables that code reads, so a new deploy reuses an entry while those inputs are unchanged and the entry hasn't expired or been invalidated. See [Cache keys](/docs/app/api-reference/directives/use-cache#cache-keys) for the full key composition.
+
+A durable handler is the usual case for `use cache: remote`, where the hosting provider supplies the handler or you configure one. The cache key is built the same way for every `use cache` function, so the same applies to `use cache` if you configure a durable handler for it. With the in-memory handler, entries do not outlive the deployment.
 
 A deploy that changes one of those inputs produces new keys, and the previous entries are no longer reachable. Refactoring a cached function, upgrading a CMS client, or changing a dependency could produce a value that doesn't match what the new code expects, so those entries are recomputed.
 
