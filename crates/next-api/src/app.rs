@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -61,7 +64,7 @@ use turbopack_core::{
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
-    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
@@ -75,6 +78,7 @@ use turbopack_core::{
         FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
         pattern::Pattern,
     },
+    source_pos::SourcePos,
     virtual_output::VirtualOutputAsset,
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
@@ -1562,6 +1566,146 @@ impl Issue for GoRouteIssue {
     }
 }
 
+#[turbo_tasks::value]
+struct GoCompilerIssue {
+    path: FileSystemPath,
+    source: IssueSource,
+    message: RcStr,
+    notes: Option<RcStr>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for GoCompilerIssue {
+    fn stage(&self) -> IssueStage {
+        IssueStage::CodeGen
+    }
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+    fn source(&self) -> Option<IssueSource> {
+        Some(self.source)
+    }
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!("Go compiler error: {}", self.message).into(),
+        ))
+    }
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(self.notes.clone().map(StyledString::Text))
+    }
+}
+
+/// Go reports diagnostics as `file.go:line[:column]: message`. The path may contain spaces,
+/// and on Windows it can begin with a drive letter.
+fn parse_go_compiler_diagnostic(line: &str) -> Option<(&str, SourcePos, &str)> {
+    if line.starts_with(char::is_whitespace) || line.starts_with("# ") {
+        return None;
+    }
+    let (file, location) = line.split_once(".go:")?;
+    let file = &line[..file.len() + ".go".len()];
+    let (position, message) = location.split_once(": ")?;
+    let (line, column) = match position.split_once(':') {
+        Some((line, column)) => (line, column.parse::<u32>().ok()?),
+        None => (position, 1),
+    };
+    Some((
+        file,
+        SourcePos {
+            line: line.parse::<u32>().ok()?.checked_sub(1)?,
+            column: column.checked_sub(1)?,
+        },
+        message,
+    ))
+}
+
+async fn go_compiler_issue_source(
+    project_root: &FileSystemPath,
+    project_directory: &Path,
+    module_directory: &Path,
+    file: &str,
+    pos: SourcePos,
+) -> Option<(FileSystemPath, IssueSource)> {
+    let absolute = module_directory.join(file);
+    let relative = absolute.strip_prefix(project_directory).ok()?.to_str()?;
+    let path = project_root
+        .join(&relative.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok()?;
+    // A Go //line directive can name any file. Only show code frames for real project sources.
+    if path.realpath().await.ok()?.ok()? != path {
+        return None;
+    }
+    let FileContent::Content(content) = &*path.read().await.ok()? else {
+        return None;
+    };
+    // Go and the code frame renderer both use byte columns. A stale or synthetic location
+    // can still be reported as plain compiler output.
+    let content = content.content().to_str().ok()?;
+    content
+        .split('\n')
+        .nth(pos.line as usize)?
+        .get(..pos.column as usize)?;
+    let source = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await.ok()?);
+    Some((path, IssueSource::from_single_line_col(source, pos)))
+}
+
+/// Emit one issue per diagnostic that points to user code. Return the remaining compiler
+/// output (for example, toolchain errors or diagnostics in generated files) for the caller.
+async fn emit_go_compiler_issues(
+    project_root: &FileSystemPath,
+    module_root: &FileSystemPath,
+    message: &RcStr,
+) -> Result<Option<RcStr>> {
+    let (Some(project_directory), Some(module_directory)) = (
+        to_sys_path(project_root.clone()).await?,
+        to_sys_path(module_root.clone()).await?,
+    ) else {
+        return Ok(Some(message.clone()));
+    };
+    let mut lines = message.lines().peekable();
+    let mut remaining = Vec::new();
+    while let Some(raw) = lines.next() {
+        if let Some((file, pos, text)) = parse_go_compiler_diagnostic(raw)
+            && let Some((path, source)) = go_compiler_issue_source(
+                project_root,
+                &project_directory,
+                &module_directory,
+                file,
+                pos,
+            )
+            .await
+        {
+            let mut notes = Vec::new();
+            while let Some(note) = lines.next_if(|line| line.starts_with([' ', '\t'])) {
+                notes.push(note);
+            }
+            GoCompilerIssue {
+                path,
+                source,
+                message: text.into(),
+                notes: (!notes.is_empty()).then(|| notes.join("\n").into()),
+            }
+            .resolved_cell()
+            .emit();
+        } else {
+            remaining.push(raw);
+        }
+    }
+    if remaining.len() == message.lines().count() {
+        Ok(Some(message.clone()))
+    } else if remaining
+        .iter()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("# "))
+    {
+        Ok(Some(remaining.join("\n").into()))
+    } else {
+        Ok(None)
+    }
+}
+
 /// A production route validation error, or its warning in development.
 #[turbo_tasks::value]
 struct GoRouteValidationIssue {
@@ -2502,6 +2646,9 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     let content = match &result.outcome {
         GoBuildOutcome::Success(content) => *content,
         GoBuildOutcome::Failed(message) => {
+            let Some(message) = emit_go_compiler_issues(&source_root, &root, message).await? else {
+                return Ok(failed(route_entries, Some((*result).clone())));
+            };
             // Attribute the diagnostic to the routes whose files it names. A failure elsewhere,
             // such as in a shared package, affects every route.
             // Relative diagnostic paths are relative to the directory Go ran in.
@@ -2523,7 +2670,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                         names.push(relative.to_string_lossy().into_owned());
                     }
                 }
-                if go_diagnostic_mentions_directory(message, &names) {
+                if go_diagnostic_mentions_directory(&message, &names) {
                     attributed.push(path.clone());
                 }
             }
@@ -2748,12 +2895,17 @@ impl Endpoint for GoEndpoint {
             let content = match &result.outcome {
                 GoBuildOutcome::Success(content) => *content,
                 GoBuildOutcome::Failed(message) => {
-                    GoRouteIssue {
-                        path: this.path.clone(),
-                        message: message.clone(),
+                    let project_root = project.project_root_path().owned().await?;
+                    if let Some(message) =
+                        emit_go_compiler_issues(&project_root, &module_root, message).await?
+                    {
+                        GoRouteIssue {
+                            path: this.path.clone(),
+                            message,
+                        }
+                        .resolved_cell()
+                        .emit();
                     }
-                    .resolved_cell()
-                    .emit();
                     return native_failed(Some((*result).clone())).await;
                 }
                 GoBuildOutcome::Retry => {
