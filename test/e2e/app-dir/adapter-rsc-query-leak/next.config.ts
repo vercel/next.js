@@ -9,7 +9,6 @@ const nextConfig: NextConfig = {
   experimental: {
     cachedNavigations: true,
     optimisticRouting: true,
-    collapseAdapterRoutes: process.env.TEST_COLLAPSE_ADAPTER_ROUTES === 'true',
   },
 }
 
