@@ -91,9 +91,14 @@ class NextRootCommand extends Command {
   createCommand(name: string) {
     const command = new Command(name)
 
-    command.hook('preAction', (event) => {
+    command.hook('preAction', (event, actionCommand) => {
       const commandName = event.name()
-      const defaultEnv = commandName === 'dev' ? 'development' : 'production'
+      const defaultEnv =
+        commandName === 'dev' ||
+        (commandName === 'internal' &&
+          actionCommand.name() === 'browser-warnings')
+          ? 'development'
+          : 'production'
       const standardEnv = ['production', 'development', 'test']
       // `next build` reruns itself as a child to show the upgrade menu. The
       // parent already warned, and it sets NODE_ENV for --debug-prerender.
@@ -885,19 +890,22 @@ internal
   .description(
     'Summarize recorded browser warnings and errors after visiting the app in next dev.'
   )
+  .argument(
+    '[directory]',
+    'Project directory. Defaults to the current directory.'
+  )
   .option(
     '--log-file <path>',
-    'Development log to inspect.',
-    '.next/dev/logs/next-development.log'
+    'Read this log file instead of the project’s development log. Relative paths are resolved from the current directory.'
   )
-  .action(async (options: { logFile: string }) => {
-    const { readBrowserWarnings } = await import(
-      '../cli/internal/browser-warnings.js'
-    )
-    console.log(
-      JSON.stringify(await readBrowserWarnings(options.logFile), null, 2)
-    )
-  })
+  .action(
+    async (directory: string | undefined, options: { logFile?: string }) => {
+      const { browserWarningsCli } = await import(
+        '../cli/internal/browser-warnings.js'
+      )
+      await browserWarningsCli(directory, options.logFile)
+    }
+  )
 
 internal
   .command('trace')
