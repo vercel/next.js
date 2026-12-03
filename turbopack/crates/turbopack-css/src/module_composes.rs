@@ -16,18 +16,11 @@
 //! [`ModuleGraphSnapshot::traverse_cycles`]: turbopack_core::module_graph::ModuleGraphSnapshot::traverse_cycles
 
 use anyhow::Result;
-use async_trait::async_trait;
 use rustc_hash::{FxHashMap, FxHashSet};
-use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, FxIndexSet, OrderedAutoMap, ReadRef, ResolvedVc, TryJoinIterExt, ValueToStringRef,
-    Vc,
+    FxIndexMap, FxIndexSet, OrderedAutoMap, ReadRef, ResolvedVc, TryJoinIterExt, Vc,
 };
-use turbo_tasks_fs::FileSystemPath;
-use turbopack_core::{
-    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
-    module_graph::{GraphTraversalAction, ModuleGraph, RefData},
-};
+use turbopack_core::module_graph::{GraphTraversalAction, ModuleGraph, RefData};
 
 use crate::{
     module_asset::{EcmascriptCssModule, ModuleCssClass, ModuleCssClasses},
@@ -60,9 +53,9 @@ fn is_composes_edge(edge: &RefData) -> bool {
 
 /// Flattens the `composes` of all CSS modules in `module_graph`.
 ///
-/// Emits a warning for every cycle of CSS modules that compose from each other. The modules of
-/// such a cycle are flattened together, so their class names are complete. Only class-level cycles
-/// are broken, by skipping the class that is already being expanded.
+/// The modules of a cycle of CSS modules that compose from each other are flattened together, so
+/// their class names are complete. Only class-level cycles are broken, by not expanding a class
+/// again that was already reached.
 #[turbo_tasks::function(root)]
 pub(crate) async fn css_modules_composes(
     module_graph: ResolvedVc<ModuleGraph>,
@@ -73,8 +66,6 @@ pub(crate) async fn css_modules_composes(
     let modules: ModuleClasses = graph
         .iter_reachable_modules()?
         .filter_map(ResolvedVc::try_downcast_type::<EcmascriptCssModule>)
-        .collect::<FxIndexSet<_>>()
-        .into_iter()
         .map(async |module| Ok((module, (*module).classes().await?)))
         .try_join()
         .await?
@@ -82,7 +73,6 @@ pub(crate) async fn css_modules_composes(
         .collect();
 
     let cycles = find_cycles(&graph, &modules)?;
-    report_cycles(&graph, &cycles).await?;
 
     let mut flattener = Flattener::new(&modules, &cycles);
     graph.traverse_edges_dfs(
@@ -115,8 +105,8 @@ pub(crate) async fn css_modules_composes(
             }
             Ok(())
         },
-        false,
-        false,
+        /* include_traced */ false,
+        /* include_unused */ false,
     )?;
 
     let result = flattener
@@ -142,15 +132,18 @@ pub(crate) async fn css_modules_composes(
 type Cycles = Vec<Vec<ResolvedVc<EcmascriptCssModule>>>;
 
 /// Finds the cycles (strongly connected components) of CSS modules that are connected by
-/// `composes: ... from ...` references. Every module is part of at most one cycle.
+/// `composes: ... from ...` references.
+///
+/// The strongly connected components are disjoint, so every module is part of at most one cycle.
 fn find_cycles(graph: &ModuleGraph, modules: &ModuleClasses) -> Result<Cycles> {
     let mut cycles = Vec::new();
-    let mut in_cycle = FxHashSet::default();
     graph.traverse_cycles(is_composes_edge, |cycle| {
         let cycle: Vec<_> = cycle
             .iter()
             .filter_map(|module| ResolvedVc::try_downcast_type::<EcmascriptCssModule>(**module))
-            .filter(|module| modules.contains_key(module) && in_cycle.insert(*module))
+            // `traverse_cycles` also visits modules that are only reachable through unused
+            // references.
+            .filter(|module| modules.contains_key(module))
             .collect();
         if !cycle.is_empty() {
             cycles.push(cycle);
@@ -158,37 +151,6 @@ fn find_cycles(graph: &ModuleGraph, modules: &ModuleClasses) -> Result<Cycles> {
         Ok(())
     })?;
     Ok(cycles)
-}
-
-/// Emits a warning for every cycle of CSS modules.
-async fn report_cycles(graph: &ModuleGraph, cycles: &Cycles) -> Result<()> {
-    for cycle in cycles {
-        let mut paths = cycle
-            .iter()
-            .map(async |module| {
-                let path = graph
-                    .module_ident(ResolvedVc::upcast(*module))?
-                    .await?
-                    .path
-                    .clone();
-                let display = path.to_string_ref().await?;
-                Ok((display, path))
-            })
-            .try_join()
-            .await?;
-        paths.sort_by(|(a, _), (b, _)| a.cmp(b));
-        let Some((_, file_path)) = paths.first().cloned() else {
-            continue;
-        };
-        CssModuleComposesCycleIssue {
-            file_path,
-            modules: paths.into_iter().map(|(display, _)| display).collect(),
-        }
-        .resolved_cell()
-        .emit();
-    }
-
-    Ok(())
 }
 
 /// The flattened exports of a module: export name to expanded class names.
@@ -319,11 +281,27 @@ impl<'f, 'a> Expander<'f, 'a> {
     /// make classes reachable through many different paths.
     fn expand(&self, module: ResolvedVc<EcmascriptCssModule>, export: &'a str) -> Vec<&'a str> {
         let flattener = self.flattener;
+        // Starts expanding `export` in `module`, unless it was already reached.
+        let enter =
+            |module: ResolvedVc<EcmascriptCssModule>,
+             export: &'a str,
+             reached: &mut FxHashSet<ClassKey<'a>>,
+             stack: &mut Vec<(ResolvedVc<EcmascriptCssModule>, PendingClasses<'a>)>| {
+                if !reached.insert((module, export)) {
+                    return;
+                }
+                let classes: Option<&'a ExportClasses> =
+                    flattener.modules.get(&module).map(|c| &**c);
+                if let Some(classes) = classes.and_then(|classes| classes.get(export)) {
+                    stack.push((module, classes.iter().enumerate()));
+                }
+            };
+
         let mut names = FxIndexSet::default();
         let mut reached = FxHashSet::default();
         // The exports that are being expanded, innermost last.
         let mut stack = Vec::new();
-        self.enter(module, export, &mut reached, &mut stack);
+        enter(module, export, &mut reached, &mut stack);
         while let Some((module, classes)) = stack.last_mut() {
             let module = *module;
             let Some((i, class)) = classes.next() else {
@@ -342,7 +320,7 @@ impl<'f, 'a> Expander<'f, 'a> {
                         })
                         .flatten();
                     if let Some(composed_export) = composed_export {
-                        self.enter(module, composed_export, &mut reached, &mut stack);
+                        enter(module, composed_export, &mut reached, &mut stack);
                     } else {
                         names.insert(name.as_str());
                     }
@@ -357,7 +335,7 @@ impl<'f, 'a> Expander<'f, 'a> {
                         continue;
                     };
                     if self.group.contains(&target) {
-                        self.enter(target, original, &mut reached, &mut stack);
+                        enter(target, original, &mut reached, &mut stack);
                     } else if let Some(composed) = flattener
                         .flattened
                         .get(&target)
@@ -370,66 +348,5 @@ impl<'f, 'a> Expander<'f, 'a> {
             }
         }
         names.into_iter().collect()
-    }
-
-    /// Starts expanding `export` in `module`, unless it was already reached.
-    fn enter(
-        &self,
-        module: ResolvedVc<EcmascriptCssModule>,
-        export: &'a str,
-        reached: &mut FxHashSet<ClassKey<'a>>,
-        stack: &mut Vec<(ResolvedVc<EcmascriptCssModule>, PendingClasses<'a>)>,
-    ) {
-        if !reached.insert((module, export)) {
-            return;
-        }
-        let classes: Option<&'a ExportClasses> = self.flattener.modules.get(&module).map(|c| &**c);
-        if let Some(classes) = classes.and_then(|classes| classes.get(export)) {
-            stack.push((module, classes.iter().enumerate()));
-        }
-    }
-}
-
-#[turbo_tasks::value(shared)]
-struct CssModuleComposesCycleIssue {
-    file_path: FileSystemPath,
-    modules: Vec<RcStr>,
-}
-
-#[async_trait]
-#[turbo_tasks::value_impl]
-impl Issue for CssModuleComposesCycleIssue {
-    fn severity(&self) -> IssueSeverity {
-        IssueSeverity::Warning
-    }
-
-    async fn title(&self) -> Result<StyledString> {
-        Ok(StyledString::Text(rcstr!(
-            "CSS modules form a `composes: ... from ...;` import cycle"
-        )))
-    }
-
-    fn stage(&self) -> IssueStage {
-        IssueStage::CodeGen
-    }
-
-    async fn file_path(&self) -> Result<FileSystemPath> {
-        Ok(self.file_path.clone())
-    }
-
-    async fn description(&self) -> Result<Option<StyledString>> {
-        let mut lines = vec![StyledString::Text(rcstr!(
-            "These CSS modules compose classes from each other:"
-        ))];
-        lines.extend(
-            self.modules
-                .iter()
-                .map(|module| StyledString::Code(module.clone())),
-        );
-        lines.push(StyledString::Text(rcstr!(
-            "Composed class names are linearized by skipping classes that are already being \
-             expanded. Remove the cycle to get a well-defined set of class names."
-        )));
-        Ok(Some(StyledString::Stack(lines)))
     }
 }
