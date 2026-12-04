@@ -51,6 +51,7 @@ use std::{
     collections::hash_map::Entry,
     fmt::{Debug, Display, Formatter},
     mem::take,
+    ops::Deref,
     sync::{Arc, Mutex},
 };
 
@@ -2050,7 +2051,6 @@ async fn process_parse_result(
                             is_import_mark,
                             module_syntax_contexts_cache,
                             preserved_exports,
-                            export_contexts,
                         )),
                         prepend_ident_comment,
                     )
@@ -2126,7 +2126,7 @@ async fn process_parse_result(
                     }
                 }
 
-                if let Some((is_import_mark, _, preserved_exports, _)) = &retain_syntax_context {
+                if let Some((is_import_mark, _, preserved_exports)) = &retain_syntax_context {
                     program.visit_mut_with(&mut hygiene_rename_only(
                         Some(top_level_mark),
                         *is_import_mark,
@@ -2191,8 +2191,7 @@ async fn process_parse_result(
                 ),
                 indent: emit_options.indent,
                 scope_hoisting_syntax_contexts: retain_syntax_context
-                    // TODO ideally don't clone here
-                    .map(|(_, ctxts, _, export_contexts)| (ctxts, export_contexts.clone())),
+                    .map(|(_, ctxts, _)| (ctxts, eval_context.take_exports_ids())),
             })
         },
         async |parse_result| -> Result<CodeGenResult> {
@@ -2273,6 +2272,41 @@ async fn process_parse_result(
     .await
 }
 
+/// The [`EvalContext`] handed to the success closure of [`with_consumed_parse_result`].
+///
+/// The closure receives this by reference rather than receiving an owned `EvalContext`, so that its
+/// future doesn't have to hold a whole `EvalContext` across every await point. It still allows
+/// moving data out when the parse result was uniquely owned.
+enum ParsedEvalContext<'a> {
+    /// The parse result was uniquely owned, so its data can be moved out.
+    Owned(&'a mut EvalContext),
+    /// The parse result is shared with other readers, so its data must be cloned.
+    Shared(&'a EvalContext),
+}
+
+impl ParsedEvalContext<'_> {
+    /// Returns `imports.exports_ids`, moving it out if owned and cloning it otherwise.
+    ///
+    /// When owned, `imports.exports_ids` is left empty afterwards.
+    fn take_exports_ids(&mut self) -> FxHashMap<RcStr, (Id, Span)> {
+        match self {
+            Self::Owned(eval_context) => take(&mut eval_context.imports.exports_ids),
+            Self::Shared(eval_context) => eval_context.imports.exports_ids.clone(),
+        }
+    }
+}
+
+impl Deref for ParsedEvalContext<'_> {
+    type Target = EvalContext;
+
+    fn deref(&self) -> &EvalContext {
+        match self {
+            Self::Owned(eval_context) => eval_context,
+            Self::Shared(eval_context) => eval_context,
+        }
+    }
+}
+
 /// Try to avoid cloning the AST and Globals by unwrapping the ReadRef (and cloning otherwise).
 async fn with_consumed_parse_result<T>(
     parsed: Option<ResolvedVc<ParseResult>>,
@@ -2280,14 +2314,14 @@ async fn with_consumed_parse_result<T>(
         Program,
         &Arc<SourceMap>,
         &Arc<Globals>,
-        &EvalContext,
+        &mut ParsedEvalContext<'_>,
         Arc<ImmutableComments>,
     ) -> Result<T>,
     error: impl AsyncFnOnce(&ParseResult) -> Result<T>,
 ) -> Result<T> {
     let Some(parsed) = parsed else {
         let globals = Globals::new();
-        let eval_context = GLOBALS.set(&globals, || EvalContext {
+        let mut eval_context = GLOBALS.set(&globals, || EvalContext {
             unresolved_mark: Mark::new(),
             top_level_mark: Mark::new(),
             imports: Default::default(),
@@ -2297,7 +2331,7 @@ async fn with_consumed_parse_result<T>(
             Program::Module(swc_core::ecma::ast::Module::dummy()),
             &Default::default(),
             &Default::default(),
-            &eval_context,
+            &mut ParsedEvalContext::Owned(&mut eval_context),
             Arc::new(Default::default()),
         )
         .await;
@@ -2307,8 +2341,7 @@ async fn with_consumed_parse_result<T>(
     match &*parsed {
         ParseResult::Ok { .. } => {
             let mut parsed = ReadRef::try_unwrap(parsed);
-            let mut owned_eval_context: Option<EvalContext> = None;
-            let (program, source_map, globals, eval_context, comments) = match &mut parsed {
+            let (program, source_map, globals, mut eval_context, comments) = match &mut parsed {
                 Ok(ParseResult::Ok {
                     program,
                     source_map,
@@ -2316,24 +2349,13 @@ async fn with_consumed_parse_result<T>(
                     eval_context,
                     comments,
                     ..
-                }) => {
-                    let ec = owned_eval_context.insert(std::mem::replace(
-                        eval_context,
-                        EvalContext {
-                            unresolved_mark: eval_context.unresolved_mark,
-                            top_level_mark: eval_context.top_level_mark,
-                            imports: Default::default(),
-                            force_free_values: Default::default(),
-                        },
-                    ));
-                    (
-                        program.take(),
-                        &*source_map,
-                        &*globals,
-                        &*ec,
-                        take(comments),
-                    )
-                }
+                }) => (
+                    program.take(),
+                    &*source_map,
+                    &*globals,
+                    ParsedEvalContext::Owned(eval_context),
+                    take(comments),
+                ),
                 Err(parsed) => {
                     let ParseResult::Ok {
                         program,
@@ -2350,14 +2372,14 @@ async fn with_consumed_parse_result<T>(
                         program.clone(),
                         source_map,
                         globals,
-                        eval_context,
+                        ParsedEvalContext::Shared(eval_context),
                         comments.clone(),
                     )
                 }
                 _ => unreachable!(),
             };
 
-            success(program, source_map, globals, eval_context, comments).await
+            success(program, source_map, globals, &mut eval_context, comments).await
         }
         _ => error(&parsed).await,
     }
@@ -3455,6 +3477,62 @@ fn merge_option_vec<T>(a: Option<Vec<T>>, b: Option<Vec<T>>) -> Option<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eval_context_with_exports(names: &[&str]) -> EvalContext {
+        GLOBALS.set(&Globals::new(), || {
+            let mut eval_context = EvalContext {
+                unresolved_mark: Mark::new(),
+                top_level_mark: Mark::new(),
+                imports: Default::default(),
+                force_free_values: Default::default(),
+            };
+            for name in names {
+                eval_context.imports.exports_ids.insert(
+                    RcStr::from(*name),
+                    ((Atom::from(*name), SyntaxContext::empty()), DUMMY_SP),
+                );
+            }
+            eval_context
+        })
+    }
+
+    fn sorted_keys(map: &FxHashMap<RcStr, (Id, Span)>) -> Vec<RcStr> {
+        let mut keys: Vec<_> = map.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn parsed_eval_context_owned_moves_exports_ids() {
+        let mut eval_context = eval_context_with_exports(&["a", "b"]);
+        let capacity = eval_context.imports.exports_ids.capacity();
+        let mut parsed = ParsedEvalContext::Owned(&mut eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // The map was moved, not cloned: it keeps its allocation and the source is left empty.
+        assert_eq!(exports_ids.capacity(), capacity);
+        assert!(eval_context.imports.exports_ids.is_empty());
+        assert_eq!(eval_context.imports.exports_ids.capacity(), 0);
+    }
+
+    #[test]
+    fn parsed_eval_context_shared_clones_exports_ids() {
+        let eval_context = eval_context_with_exports(&["a", "b"]);
+        let mut parsed = ParsedEvalContext::Shared(&eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // A shared context is left untouched.
+        assert_eq!(
+            sorted_keys(&eval_context.imports.exports_ids),
+            vec![rcstr!("a"), rcstr!("b")]
+        );
+    }
 
     #[test]
     fn source_maps_without_inputs_ignore_completeness() {
