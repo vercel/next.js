@@ -127,7 +127,6 @@ export const installTemplate = async ({
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
       },
     },
   },

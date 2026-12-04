@@ -18,9 +18,9 @@ function expectTurbopackTailwindSetup(cwd: string, projectName: string) {
     tailwindcss: '4.3.3',
   })
   expect(pkg.devDependencies).not.toHaveProperty('@tailwindcss/postcss')
-  expect(readFileSync(join(projectRoot, 'next.config.ts'), 'utf8')).toContain(
-    'loaders: ["@tailwindcss/turbopack"]'
-  )
+  const config = readFileSync(join(projectRoot, 'next.config.ts'), 'utf8')
+  expect(config).toContain('loaders: ["@tailwindcss/turbopack"]')
+  expect(config).not.toMatch(/\bas:\s*['"]\*\.css['"]/)
 }
 
 describe('create-next-app prompts', () => {
