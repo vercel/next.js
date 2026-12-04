@@ -220,11 +220,12 @@ impl AvailableChunkGroups {
     /// crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_group_ident_to_name_hash
     #[turbo_tasks::function]
     pub async fn hash(&self) -> Result<Vc<FixintU64>> {
+        // One read of the whole map rather than a keyed read per member: see
+        // `chunk_group_idents_to_bitset`.
         let name_hashes = self
             .module_graph
             .chunk_group_info()
             .chunk_group_ident_to_name_hash()
-            .keyed_reader()
             .await?;
         let hashes = self
             .members
@@ -235,9 +236,8 @@ impl AvailableChunkGroups {
                     .copied()
                     .context("an available chunk group is not part of the module graph")
             })
-            .collect::<Result<Vec<_>>>();
-        drop(name_hashes);
-        Ok(Vc::cell(hash_chunk_group_ident_hashes(hashes?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Vc::cell(hash_chunk_group_ident_hashes(hashes)))
     }
 }
 

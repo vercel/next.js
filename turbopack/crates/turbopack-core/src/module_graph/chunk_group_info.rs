@@ -200,8 +200,13 @@ pub enum UnknownChunkGroups {
 }
 
 /// Resolves chunk group identities to indices into the current [`ChunkGroupInfo`] of
-/// `module_graph`. Only depends on the entries of the keyed [`ChunkGroupIdentToIndex`] that it
-/// reads.
+/// `module_graph`.
+///
+/// Reads the whole [`ChunkGroupIdentToIndex`] map, one dependency, rather than one keyed read per
+/// member: every keyed read is persisted as a forward edge in the reader and a reverse edge on the
+/// map, which for batches and availabilities with many members costs far more cache than the
+/// narrower invalidation saves. A renumbering changes most of these results anyway, and when
+/// nothing is renumbered the recomputed bitset is equal and doesn't propagate.
 pub async fn chunk_group_idents_to_bitset(
     module_graph: ResolvedVc<ModuleGraph>,
     idents: &[ChunkGroupIdent],
@@ -210,7 +215,6 @@ pub async fn chunk_group_idents_to_bitset(
     let indices = module_graph
         .chunk_group_info()
         .chunk_group_ident_to_index()
-        .keyed_reader()
         .await?;
     let mut chunk_groups = Bitset::new();
     for ident in idents {
@@ -220,7 +224,6 @@ pub async fn chunk_group_idents_to_bitset(
             }
             None if unknown == UnknownChunkGroups::Skip => {}
             None => {
-                drop(indices);
                 bail!(
                     "chunk group {} is not part of the module graph",
                     ident.asset_ident()?.to_string().await?
@@ -228,8 +231,29 @@ pub async fn chunk_group_idents_to_bitset(
             }
         }
     }
-    drop(indices);
     Ok(chunk_groups)
+}
+
+/// See [`chunk_group_ident_set_of_indices`].
+#[turbo_tasks::value(transparent)]
+pub struct ChunkGroupIdentSetValue(ChunkGroupIdentSet);
+
+/// The identities of the chunk groups `chunk_groups` (indices) of `module_graph`.
+///
+/// A task of its own, so the caller depends on this one result rather than on the whole
+/// [`ChunkGroupIdents`] table or on one keyed entry per member. When chunk groups are added
+/// without renumbering these, the result is equal and the caller isn't invalidated.
+#[turbo_tasks::function]
+pub async fn chunk_group_ident_set_of_indices(
+    module_graph: ResolvedVc<ModuleGraph>,
+    chunk_groups: Bitset,
+) -> Result<Vc<ChunkGroupIdentSetValue>> {
+    let idents = module_graph.chunk_group_info().chunk_group_idents().await?;
+    Ok(Vc::cell(ChunkGroupIdentSet::from_bitset(
+        module_graph,
+        &chunk_groups,
+        &idents,
+    )?))
 }
 
 type ChunkGroupEntryModule = ResolvedVc<Box<dyn Module>>;
