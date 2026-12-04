@@ -47,6 +47,7 @@ type ImageElementProps = ImgProps & {
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>
   setBlurComplete: (b: boolean) => void
   setShowAltText: (b: boolean) => void
+  setLoadedSrcSet?: (srcSet: string) => void
   sizesInput: string | undefined
 }
 
@@ -59,8 +60,13 @@ function handleLoading(
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>,
   setBlurComplete: (b: boolean) => void,
   unoptimized: boolean,
-  sizesInput: string | undefined
+  sizesInput: string | undefined,
+  setLoadedSrcSet?: (srcSet: string) => void
 ) {
+  // Only the img needs to reselect a candidate when sizes changes after load.
+  if (setLoadedSrcSet && img?.naturalWidth && img.srcset) {
+    setLoadedSrcSet(img.srcset)
+  }
   const src = img?.src
   if (!img || img['data-loaded-src'] === src) {
     return
@@ -219,6 +225,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onLoadingCompleteRef,
       setBlurComplete,
       setShowAltText,
+      setLoadedSrcSet,
       sizesInput,
       onLoad,
       onError,
@@ -263,7 +270,8 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrcSet
           )
         }
         didInsertRef.current = true
@@ -276,6 +284,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onError,
       unoptimized,
       sizesInput,
+      setLoadedSrcSet,
     ])
 
     const ref = useMergedRef(forwardedRef, insertedImgRef)
@@ -316,7 +325,8 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrcSet
           )
         }}
         onError={(event) => {
@@ -406,6 +416,7 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
 
     const [blurComplete, setBlurComplete] = useState(false)
     const [showAltText, setShowAltText] = useState(false)
+    const [loadedSrcSet, setLoadedSrcSet] = useState<string | null>(null)
     const { props: imgAttributes, meta: imgMeta } = getImgProps(props, {
       defaultLoader,
       imgConf: config,
@@ -425,11 +436,15 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
             onLoadingCompleteRef={onLoadingCompleteRef}
             setBlurComplete={setBlurComplete}
             setShowAltText={setShowAltText}
+            setLoadedSrcSet={
+              isAppRouter && imgMeta.preload ? setLoadedSrcSet : undefined
+            }
             sizesInput={props.sizes}
             ref={forwardedRef}
           />
         }
-        {imgMeta.preload ? (
+        {imgMeta.preload &&
+        (!isAppRouter || loadedSrcSet !== imgAttributes.srcSet) ? (
           <ImagePreload
             isAppRouter={isAppRouter}
             imgAttributes={imgAttributes}
