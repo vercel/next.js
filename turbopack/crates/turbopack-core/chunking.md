@@ -83,7 +83,8 @@ Modules implementing the [`MergeableModule`] trait can be merged together (scope
   receiver. Treating such modules as non-mergeable would require knowing which exports can be
   called with a caller-provided `this`, across all sources of exports including re-exports.
   The execution tests `scope-hoisting/namespace-member-this` (current behavior) and
-  `scope-hoisting/namespace-member-this-no-hoisting` (expected behavior) cover this.
+  `scope-hoisting/namespace-member-this-no-hoisting` (expected behavior) cover this. The
+  user-facing note is in `docs/01-app/03-api-reference/08-turbopack.mdx`.
 
 ## Chunk Item Creation
 
