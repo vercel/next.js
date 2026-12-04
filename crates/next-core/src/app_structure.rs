@@ -1073,7 +1073,8 @@ pub async fn get_entrypoints(
 /// conflicting routes or a missing root layout).
 ///
 /// They're not emitted by [`get_entrypoints`], because every route's operation reads the
-/// entrypoints, see [`AppStructureIssues`].
+/// entrypoints. Emitted there, they would be reported for every route, and kept by the routes that
+/// aren't compiled again after the issue is fixed.
 #[turbo_tasks::function]
 pub async fn emit_entrypoints_issues(
     app_dir: FileSystemPath,
