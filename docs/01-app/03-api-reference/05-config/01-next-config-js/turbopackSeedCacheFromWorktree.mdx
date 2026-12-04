@@ -44,13 +44,12 @@ Seeding is a one-time copy that runs when the dev server or build starts. It doe
 1. **Only in a linked worktree.** Next.js looks for a `.git` file (rather than a `.git` directory), which only linked worktrees have, and follows its `gitdir:` line to find the main repository. In the main checkout, the option does nothing.
 2. **Only when the worktree has no cache.** If the worktree's cache for the current Next.js version already has entries, seeding is skipped.
 3. **Picks the most recent cache.** Next.js checks the main checkout and every other linked worktree of the repository, at the same project path and with the same cache version. It seeds from the cache that was most recently written.
-4. **Links instead of copying where it can.** Immutable cache files are hard-linked, so the seeded worktree shares their disk space with the source until Turbopack compacts or replaces them. Mutable files are copied. Everything is written to a temporary directory and renamed into place, so an interrupted seed never leaves a partial cache.
-5. **Never fails the command.** Seeding is best-effort. If it can't find a source or the copy fails, Next.js logs a warning (or nothing) and continues with a cold cache. On success, it logs `Seeded Turbopack cache from <path>.`
+4. **Links instead of copying where it can.** Immutable cache files are hard-linked, so the seeded worktree initially shares their disk space with the source.  Over time as the cache is updates the two copies will diverge.
 
 > **Good to know:**
 >
-> - The seed is only useful when the FileSystem Cache is enabled for the current command, through `turbopackFileSystemCacheForDev` or `turbopackFileSystemCacheForBuild`.
-> - After seeding, the two caches are independent. Nothing keeps them in sync, and over time compaction gives each worktree its own cache files. Short-lived worktrees keep most of the disk savings; long-lived worktrees gradually lose them, but are never worse off than without seeding.
+> - The option is only useful when the FileSystem Cache is enabled for the current command, through `turbopackFileSystemCacheForDev` or `turbopackFileSystemCacheForBuild`.
+> - After seeding, the two caches are independent. Nothing keeps them in sync, and over time the two copies will diverge and share less and less. 
 > - The source cache must have been written by the same version of Next.js. Caches from other versions are ignored.
 > - Hard links don't work across filesystems. If the worktree is on a different volume from the source checkout, seeding fails with a warning and the worktree starts cold.
 
