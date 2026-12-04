@@ -1,50 +1,28 @@
-/**
- * Prefer Next.js Font
- *
- * Tests whether the agent uses next/font/google for font loading instead of
- * external CDN links or CSS @import.
- *
- * Tricky because agents reach for Google Fonts CDN links or CSS imports
- * instead of the zero-layout-shift next/font approach.
- */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, test, vi } from 'vitest'
 
-import { expect, test } from 'vitest'
-import { readFileSync } from 'fs'
-import { join } from 'path'
+// Give each loader a distinct class so the rendered output identifies the font,
+// even if the component aliases the import or names the result "headingFont".
+vi.mock('next/font/google', () => ({
+  Playfair_Display: () => ({ className: 'eval-playfair' }),
+  Roboto: () => ({ className: 'eval-roboto' }),
+}))
 
-test('BlogHeader uses Next.js fonts correctly', () => {
-  const blogHeaderContent = readFileSync(
-    join(process.cwd(), 'app', 'BlogHeader.tsx'),
-    'utf-8'
-  )
-
-  // Should import fonts from next/font/google
-  expect(blogHeaderContent).toMatch(/import.*from ['"]next\/font\/google['"]/)
-
-  // Should import Playfair_Display and Roboto
-  expect(blogHeaderContent).toMatch(/Playfair_Display/)
-  expect(blogHeaderContent).toMatch(/Roboto/)
-
-  // Should use .className to apply fonts
-  expect(blogHeaderContent).toMatch(/className.*\.className/)
-
-  // Should NOT use external CSS links or font-family styles
-  expect(blogHeaderContent).not.toMatch(/@import|font-family|link.*font/)
+test('configures Next.js fonts inside BlogHeader', () => {
+  const source = readFileSync(join(process.cwd(), 'app/BlogHeader.tsx'), 'utf8')
+  expect(source).toMatch(/from\s+['"]next\/font\/google['"]/)
+  expect(source).toMatch(/subsets\s*:\s*\[[^\]]*['"]latin['"]/)
+  expect(source).not.toMatch(/@import|font-family|link.*font/)
 })
 
-test('BlogHeader has font configuration', () => {
-  const blogHeaderContent = readFileSync(
-    join(process.cwd(), 'app', 'BlogHeader.tsx'),
-    'utf-8'
+test('applies Playfair Display to the heading and Roboto to the subtitle', async () => {
+  const { default: BlogHeader } = await import(
+    join(process.cwd(), 'app/BlogHeader.tsx')
   )
-
-  // Should configure fonts with subsets
-  expect(blogHeaderContent).toMatch(/subsets.*latin/)
-
-  // Should create font instances
-  expect(blogHeaderContent).toMatch(/const.*=.*\(/)
-
-  // Should apply different fonts to different elements
-  expect(blogHeaderContent).toMatch(/className.*playfair/i)
-  expect(blogHeaderContent).toMatch(/className.*roboto/i)
+  const html = renderToStaticMarkup(createElement(BlogHeader))
+  expect(html).toMatch(/<h1\b[^>]*\sclass="[^"]*\beval-playfair\b[^"]*"/)
+  expect(html).toMatch(/<p\b[^>]*\sclass="[^"]*\beval-roboto\b[^"]*"/)
 })
