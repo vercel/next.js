@@ -1347,8 +1347,8 @@ describe('background request insights', () => {
     }
   })
 
-  it('keeps request insights disabled unless opted in', () => {
-    delete process.env.__NEXT_REQUEST_INSIGHTS
+  it('keeps request insights disabled when opted out', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'false'
     startBackground('compile-path').end()
     expect(getRequestInsightsSnapshot().requests).toEqual([])
   })
