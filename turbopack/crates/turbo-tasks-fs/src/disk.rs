@@ -1760,6 +1760,16 @@ impl DiskFileSystem {
     }
 }
 
+/// A write that [`FileSystemPath::write_bound`] declared: the path and the hash of the content
+/// that the declaring task read, see [`DiskFileSystem::write_declared`].
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug)]
+pub(crate) struct DeclaredWrite {
+    pub path: FileSystemPath,
+    #[bincode(fixint)]
+    pub content_hash: u128,
+}
+
 impl Debug for DiskFileSystem {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "name: {}, root: {}", self.inner.name, self.inner.root)
@@ -1770,14 +1780,22 @@ impl Debug for DiskFileSystem {
 impl DiskFileSystem {
     /// Like [`FileSystem::write`], for a write that [`FileSystemPath::write_bound`] declared with
     /// the hash of its content. Only such writes are written early.
+    ///
+    /// The declaration is a cell of the declaring task, so that this task stays the same (and the
+    /// only writer of its path) when the content changes. The declaring task may reuse the cell
+    /// for a write of another path: then this write is outdated.
     #[turbo_tasks::function(fs)]
     pub(crate) async fn write_declared(
         self: ResolvedVc<Self>,
         fs_path: FileSystemPath,
         content: ResolvedVc<FileContent>,
-        expected_hash: u128,
+        declared: ResolvedVc<DeclaredWrite>,
     ) -> Result<()> {
-        DiskFileSystem::write_file(self, fs_path, content, Some(expected_hash)).await
+        let declared = declared.await?;
+        if declared.path != fs_path {
+            turbobail!("the write of {fs_path} is outdated: its declaration is for another path");
+        }
+        DiskFileSystem::write_file(self, fs_path, content, Some(declared.content_hash)).await
     }
 
     /// Tracks changes relevant to an external stat call, including sizes and timestamps.

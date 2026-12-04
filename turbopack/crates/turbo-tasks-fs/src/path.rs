@@ -451,8 +451,13 @@ impl FileSystemPath {
         let Some(disk) = ResolvedVc::try_downcast_type::<crate::DiskFileSystem>(self.fs) else {
             return Ok(self.write(content));
         };
-        let expected_hash = crate::disk::content_hash_of(&*content.await?);
-        Ok(disk.write_declared(self.clone(), content, expected_hash))
+        let content_hash = crate::disk::content_hash_of(&*content.await?);
+        let declared = crate::disk::DeclaredWrite {
+            path: self.clone(),
+            content_hash,
+        }
+        .resolved_cell();
+        Ok(disk.write_declared(self.clone(), content, *declared))
     }
 
     /// Writes a file composed from other tasks' cells.

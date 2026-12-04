@@ -24,7 +24,6 @@ use turbopack::global_module_ids::get_global_module_id_strategy;
 use turbopack_browser::{BrowserChunkingContext, CurrentChunkMethod};
 use turbopack_cli_utils::issue::{ConsoleUi, LogOptions};
 use turbopack_core::{
-    asset::Asset,
     chunk::{
         ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing, EmitOption,
         EvaluatableAsset, availability_info::AvailabilityInfo,
@@ -274,7 +273,8 @@ async fn build_internal(
     let all_assets = js_assets.concatenate(go_assets).await?;
     all_assets
         .iter()
-        .map(async |asset| asset.content().write(asset.path().owned().await?).await)
+        // Bound to their paths, so that they're written early, see `FileSystemPath::write_bound`.
+        .map(async |asset| turbopack::emit_asset(**asset).as_side_effect().await)
         .try_join()
         .await?;
     Ok(())
