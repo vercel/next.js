@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'fs'
-import { dirname, join, resolve } from 'path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import findUp from 'next/dist/compiled/find-up'
 
 function getGitProjectRoot(dotGitFile: string): string | undefined {
@@ -10,7 +10,9 @@ function getGitProjectRoot(dotGitFile: string): string | undefined {
     if (!gitWorktreePath) return undefined
     // The format here is <project>/.git/worktrees/<name>
     // So we are trying to get to project directory
-    return dirname(dirname(dirname(resolve(dotGitFile, gitWorktreePath[1]))))
+    return dirname(
+      dirname(dirname(resolve(dirname(dotGitFile), gitWorktreePath[1])))
+    )
   } catch {
     return undefined
   }
@@ -29,10 +31,17 @@ export function getGitWorktreeInfo(cwd: string): GitWorktreeInfo | undefined {
   const projectRoot = getGitProjectRoot(found)
   if (!projectRoot) return undefined
 
+  const worktreeRoot = dirname(found)
+  const rel = relative(projectRoot, worktreeRoot)
+
   return {
-    worktreeRoot: dirname(found),
+    worktreeRoot,
     mainRepoRoot: projectRoot,
-    isChild: dirname(found).startsWith(projectRoot),
+    isChild:
+      rel !== '' &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
+      !isAbsolute(rel),
   }
 }
 
