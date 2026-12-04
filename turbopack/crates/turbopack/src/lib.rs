@@ -711,10 +711,14 @@ async fn apply_inline_loader(
 /// This follows the rule processing in [process_default_internal] without creating a module:
 /// - Source transforms that keep the ident (e.g. PostCSS, a loader without `as`) are applied and
 ///   rule matching continues.
-/// - A source transform that changes the ident (e.g. a configured `type: 'text'`, `json`, or a
-///   loader with `as`) decides: the attribute is a no-op if its own transform, applied to the same
-///   source, results in the same ident.
+/// - A source transform that changes the ident (e.g. a configured `type: 'text'` or `json`)
+///   decides: the attribute is a no-op if its own transform, applied to the same source, results in
+///   the same ident.
 /// - Otherwise the first rule that selects a module type decides.
+///
+/// Rules are not matched again for a renamed source: when a webpack loader rule renames its
+/// output (`rename_as`), the attribute is not a no-op, and the requested module type applies to
+/// the original source without that rule's loaders.
 async fn rules_select_module_type(
     module_asset_context: Vc<ModuleAssetContext>,
     options: Vc<ModuleOptions>,
