@@ -91,6 +91,7 @@ pub async fn go_source_set(
             .context("Go module requires a disk filesystem")?,
         go_context,
     )?;
+    let listed = matches!(selection, GoSourceSelection::Directory);
     let names = match selection {
         GoSourceSelection::Files(names) => names,
         GoSourceSelection::Directory => {
@@ -131,8 +132,13 @@ pub async fn go_source_set(
             )
             .await?;
         let content = path.read().await?;
-        let FileContent::Content(content) = &*content else {
-            anyhow::bail!("Go source is missing: {name}");
+        let content = match &*content {
+            FileContent::Content(content) => content,
+            // The listing and this read are separate cells, and the file can be removed or
+            // renamed between them. The tracker recorded the listing and the missing file, so
+            // the source set is stale and consumers retry instead of compiling it.
+            FileContent::NotFound if listed => continue,
+            FileContent::NotFound => anyhow::bail!("Go source is missing: {name}"),
         };
         let mut source = String::new();
         content.read().read_to_string(&mut source)?;
