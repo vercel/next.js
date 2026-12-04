@@ -583,6 +583,14 @@ function upstreamTimedOut(href: string): ImageError {
   )
 }
 
+function upstreamRequestFailed(href: string, err: unknown): ImageError {
+  Log.error('upstream image request failed for', href, err)
+  return new ImageError(
+    502,
+    '"url" parameter is valid but upstream request failed'
+  )
+}
+
 const agentOptions = {
   keepAlive: true,
   timeout: 7_000,
@@ -845,7 +853,11 @@ export async function fetchExternalImage(
       // A literal address is connected to as-is, without any DNS resolution
       addresses = [{ address: hostname, family: literalFamily }]
     } else {
-      addresses = await lookupAsSocketWould(hostname)
+      try {
+        addresses = await lookupAsSocketWould(hostname)
+      } catch (err) {
+        throw upstreamRequestFailed(href, err)
+      }
       pinnedLookup = createPinnedLookup(hostname, addresses)
     }
     imageLookupKey = addresses
@@ -877,13 +889,13 @@ export async function fetchExternalImage(
   const signal = abortSignal
     ? AbortSignal.any([timeoutSignal, abortSignal])
     : timeoutSignal
-  const toAbortError = (err: unknown) => {
+  const toUpstreamError = (err: unknown) => {
     // Our own errors (e.g. an oversized body) were not caused by the signal,
     // even if it happened to abort around the same time
-    if (err instanceof ImageError) return err
+    if (err instanceof ImageError || err instanceof InvariantError) return err
     if (abortSignal?.aborted) return abortSignal.reason
     if (timeoutSignal.aborted) return upstreamTimedOut(href)
-    return err
+    return upstreamRequestFailed(href, err)
   }
   let res: IncomingMessage
   try {
@@ -895,7 +907,7 @@ export async function fetchExternalImage(
       signal
     )
   } catch (err) {
-    throw toAbortError(err)
+    throw toUpstreamError(err)
   }
 
   const statusCode = res.statusCode
@@ -964,7 +976,7 @@ export async function fetchExternalImage(
     }
   } catch (err) {
     res.destroy()
-    throw toAbortError(err)
+    throw toUpstreamError(err)
   }
 
   if (totalSize === 0) {

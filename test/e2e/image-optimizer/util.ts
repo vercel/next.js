@@ -232,6 +232,16 @@ export function runTests(ctx: RunTestsCtx) {
       const res = await next.fetch(`/_next/image?${toQueryString(query)}`)
       expect(res.status).toBe(504)
     })
+
+    it('should return 502 when the upstream refuses the connection', async () => {
+      const url = `http://localhost:${await findPort()}/refused.png`
+      const query = { url, w: ctx.w, q: ctx.q }
+      const res = await next.fetch(`/_next/image?${toQueryString(query)}`)
+      expect(res.status).toBe(502)
+      expect(await res.text()).toBe(
+        `"url" parameter is valid but upstream request failed`
+      )
+    })
   }
 
   if (domains.length > 0) {
