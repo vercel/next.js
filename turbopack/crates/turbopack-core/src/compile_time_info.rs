@@ -173,6 +173,29 @@ impl CompileTimeDefineValue {
     pub fn display_ecmascript(&self) -> impl Display + '_ {
         CompileTimeDefineValueDisplay { value: self }
     }
+
+    /// The result of `typeof` applied to this value, or `None` when replacing the expression with
+    /// that result could change behavior (an arbitrary expression to evaluate, including one nested
+    /// inside an array or object).
+    pub fn type_of(&self) -> Option<&'static str> {
+        match self {
+            CompileTimeDefineValue::Bool(_) => Some("boolean"),
+            CompileTimeDefineValue::Number(_) => Some("number"),
+            CompileTimeDefineValue::String(_) => Some("string"),
+            CompileTimeDefineValue::BigInt(_) => Some("bigint"),
+            CompileTimeDefineValue::Undefined => Some("undefined"),
+            CompileTimeDefineValue::Null | CompileTimeDefineValue::Regex(..) => Some("object"),
+            CompileTimeDefineValue::Array(items) => items
+                .iter()
+                .all(|item| item.type_of().is_some())
+                .then_some("object"),
+            CompileTimeDefineValue::Object(properties) => properties
+                .iter()
+                .all(|(_, value)| value.type_of().is_some())
+                .then_some("object"),
+            CompileTimeDefineValue::Evaluate(_) => None,
+        }
+    }
 }
 
 struct CompileTimeDefineValueDisplay<'a> {

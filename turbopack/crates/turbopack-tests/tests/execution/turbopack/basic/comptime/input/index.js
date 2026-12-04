@@ -412,3 +412,102 @@ it('should consider side-effects of conditions', () => {
   expect(calculate()).toBe(1)
   expect(sideEffects).toBe(2)
 })
+
+it('should evaluate typeof of user defines', () => {
+  expect(typeof TEST_DEFINE_FALSE).toBe('boolean')
+  expect(typeof TEST_DEFINE_TRUE).toBe('boolean')
+  expect(typeof TEST_DEFINE_STRING).toBe('string')
+  expect(typeof TEST_DEFINE_NUMBER).toBe('number')
+  expect(typeof TEST_DEFINE_NULL).toBe('object')
+  expect(typeof TEST_DEFINE_UNDEFINED).toBe('undefined')
+  expect(typeof TEST_DEFINE_OBJECT).toBe('object')
+  expect(typeof TEST_DEFINE_ARRAY).toBe('object')
+  expect(typeof TEST_DEFINE_BIGINT).toBe('bigint')
+  expect(typeof TEST_DEFINE_REGEX).toBe('object')
+  expect(typeof TEST_DEFINE_NESTED.FLAG).toBe('boolean')
+  expect(typeof TEST_DEFINE_TYPEOF_OVERRIDE).toBe('custom')
+})
+
+it('should keep side effects of typeof of evaluated user defines', () => {
+  globalThis.typeofDefineSideEffects = 0
+  expect(typeof TEST_DEFINE_OBJECT_EVALUATE).toBe('object')
+  expect(globalThis.typeofDefineSideEffects).toBe(1)
+})
+
+it('should not evaluate typeof of shadowed or unknown names', () => {
+  const TEST_DEFINE_FALSE = 'local'
+  expect(typeof TEST_DEFINE_FALSE).toBe('string')
+  expect(typeof TEST_DEFINE_UNKNOWN).toBe('undefined')
+})
+
+it('should not follow references guarded by typeof of user defines', () => {
+  if (typeof TEST_DEFINE_FALSE === 'undefined' || TEST_DEFINE_FALSE) {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_FALSE === 'undefined') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_FALSE !== 'boolean' || TEST_DEFINE_FALSE) {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_TRUE === 'undefined' || !TEST_DEFINE_TRUE) {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_STRING !== 'string') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_NUMBER !== 'number') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_NULL !== 'object') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_UNDEFINED !== 'undefined') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_OBJECT !== 'object') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_ARRAY !== 'object') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_BIGINT !== 'bigint') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_REGEX !== 'object') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_NESTED.FLAG !== 'boolean') {
+    require('fail')
+    import('fail')
+  }
+  if (typeof TEST_DEFINE_TYPEOF_OVERRIDE !== 'custom') {
+    require('fail')
+    import('fail')
+  }
+})
+
+it('should inline typeof of user defines', () => {
+  function getTypeOfFalse() {
+    return typeof TEST_DEFINE_FALSE
+  }
+  function getTypeOfNested() {
+    return typeof TEST_DEFINE_NESTED.FLAG
+  }
+  expect(getTypeOfFalse()).toBe('boolean')
+  expect(getTypeOfFalse.toString()).not.toMatch(/typeof\s/)
+  expect(getTypeOfNested()).toBe('boolean')
+  expect(getTypeOfNested.toString()).not.toMatch(/typeof\s/)
+})

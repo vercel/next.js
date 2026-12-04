@@ -246,7 +246,9 @@ where
                         work_queue_stack.push(Step::Enter(take(child)));
                         false
                     });
-                    if has_early_children {
+                    // `typeof x` is early visited before its operand is linked, so that a
+                    // `typeof x` replacement can take precedence over a replacement of `x`.
+                    if has_early_children || matches!(val, JsValue::TypeOf(..)) {
                         work_queue_stack[i] = Step::EarlyVisit(val);
                     } else {
                         val.for_each_children_mut(&mut |child| {

@@ -177,6 +177,22 @@ impl<'a> JsValue<'a> {
                     }
                     self.update_total_nodes();
                 }
+            JsValue::TypeOf(_, operand) => {
+                // `typeof` of a value with a statically known type, e.g. a define that was
+                // replaced with a constant: `typeof false` => `"boolean"`
+                let type_of = match &**operand {
+                    JsValue::Constant(value) => Some(value.type_of()),
+                    JsValue::Array { .. } | JsValue::Object { .. }
+                        if !operand.has_side_effects() =>
+                    {
+                        Some("object")
+                    }
+                    _ => None,
+                };
+                if let Some(type_of) = type_of {
+                    *self = type_of.into();
+                }
+            }
             _ => {}
         }
     }
