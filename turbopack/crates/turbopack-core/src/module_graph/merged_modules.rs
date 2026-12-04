@@ -913,6 +913,27 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
         // Dedupe the lists
         let lists = lists.into_iter().flatten().collect::<FxHashSet<_>>();
 
+        // Modules with the same bitmap can end up in different lists when a list was split up
+        // while collecting the execution traces (to keep the execution order). A reference between
+        // such lists crosses a merge group boundary, so the referenced module needs to be exposed.
+        {
+            let list_of_module = lists
+                .iter()
+                .enumerate()
+                .flat_map(|(i, list)| list.iter().map(move |&m| (ResolvedVc::upcast(m), i)))
+                .collect::<FxHashMap<ResolvedVc<Box<dyn Module>>, usize>>();
+            for (parent, children) in &intra_group_references {
+                let parent_list = list_of_module.get(parent);
+                for child in children {
+                    if let Some(child_list) = list_of_module.get(child)
+                        && parent_list != Some(child_list)
+                    {
+                        exposed_modules_imported.insert(*child);
+                    }
+                }
+            }
+        }
+
         drop(inner_span);
         let inner_span = tracing::info_span!("merging");
         // Call MergeableModule impl to merge the modules.
