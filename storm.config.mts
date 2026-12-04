@@ -289,31 +289,29 @@ process.stdout.write(mode + '\n')
 const FAST_BUNDLE_ENABLED = process.env.STORM_NEXT_FAST_BUNDLE === '1'
 
 function selectFastBundleTasks(): string[] {
-  const mode = process.env.STORM_NEXT_MODE === 'start' ? 'prod' : 'dev'
   const turbo =
     !process.env.STORM_NEXT_BUNDLER ||
     process.env.STORM_NEXT_BUNDLER === 'turbo'
       ? '_turbo'
       : ''
 
-  // Rebuild both standard and experimental React channels for the selected
-  // mode/bundler: fixtures opt into experimental React via their own
-  // `next.config` (`needsExperimentalReact`), independent of `--experimental`
-  // (`__NEXT_CACHE_COMPONENTS`).
-  const tasks = [
-    `next_bundle_app_${mode}${turbo}`,
-    `next_bundle_app_${mode}${turbo}_experimental`,
-    `next_bundle_pages_${mode}${turbo}`,
+  // Rebuild both dev and prod runtimes (and both standard and experimental
+  // React channels) for the selected bundler: production tests such as
+  // `--debug-prerender` run with `NODE_ENV=development` (which selects the
+  // dev runtime in `module.compiled.js`), and fixtures opt into experimental
+  // React via `next.config` independently of CLI flags.
+  return [
+    `next_bundle_app_dev${turbo}`,
+    `next_bundle_app_dev${turbo}_experimental`,
+    `next_bundle_app_prod${turbo}`,
+    `next_bundle_app_prod${turbo}_experimental`,
+    `next_bundle_pages_dev${turbo}`,
+    `next_bundle_pages_prod${turbo}`,
+    `next_bundle_app_worker_dev${turbo}`,
+    `next_bundle_app_worker_dev${turbo}_experimental`,
     'next_bundle_server',
+    'next_bundle_devtools',
   ]
-  if (mode === 'dev') {
-    tasks.push(
-      `next_bundle_app_worker_dev${turbo}`,
-      `next_bundle_app_worker_dev${turbo}_experimental`,
-      'next_bundle_devtools'
-    )
-  }
-  return tasks
 }
 
 const FAST_BUNDLE_TASKS = FAST_BUNDLE_ENABLED ? selectFastBundleTasks() : []
