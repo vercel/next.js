@@ -538,9 +538,7 @@ function assignDefaultsAndValidate(
   // Seed new git worktrees' Turbopack cache by default on canary to get
   // dogfooding before it is enabled for stable releases. An explicit value
   // always wins.
-  if (result.experimental.turbopackSeedCacheFromWorktree === undefined) {
-    result.experimental.turbopackSeedCacheFromWorktree = !isStableBuild()
-  }
+  result.experimental.turbopackSeedCacheFromWorktree ??= !isStableBuild()
 
   // Normalize the user-facing `turbopackMemoryEviction` (`false | 'full' |
   // 'auto' | undefined`) into the `turbopackMemoryEvictionMode` enum expected by
