@@ -133,14 +133,25 @@ const STORM_TEST_TMP_DIR = '/home/vercel-sandbox/.cache/storm-next/test-tmp'
 const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
 
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
-// Turbo's local cache is preserved in the snapshot.
+// Turbo's local cache is preserved in the snapshot, and we also warm an incremental TypeScript
+// buildinfo file outside the repo working tree so per-run edits inside `packages/next/src/`
+// avoid both a full non-incremental `tsc` pass (~31-43s) and a Turbo global-hash cache bust
+// across unrelated workspace packages (root `package.json` depends on `next: workspace:*`).
+const NEXT_TSBUILDINFO = '$HOME/.cache/storm-next/next-build.tsbuildinfo'
+const NEXT_INCREMENTAL_TYPES_CMD = `pnpm exec tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --incremental --tsBuildInfoFile "${NEXT_TSBUILDINFO}" --declarationDir dist`
 const NEXT_BUILD = [
   'export NEXT_TELEMETRY_DISABLED=1',
   "pnpm build --filter='!@turbopack/nft'",
 ]
 const BUILD: RunnerStep = {
-  label: 'Building Next.js (pnpm build)',
-  script: script(...NEXT_BUILD),
+  label: 'Building Next.js (pnpm build) and warming TS buildinfo',
+  script: script(
+    ...NEXT_BUILD,
+    `mkdir -p "$(dirname "${NEXT_TSBUILDINFO}")"`,
+    "TIMEFORMAT='Warming next incremental tsbuildinfo took %R seconds'",
+    `time (cd packages/next && ${NEXT_INCREMENTAL_TYPES_CMD})`,
+    `ls -lh "${NEXT_TSBUILDINFO}"`
+  ),
 }
 
 // Pre-pack isolated test tarballs, pre-build the shared `NEXT_TEST_STARTER` install, and warm
@@ -178,20 +189,43 @@ const NATIVE_BUILD_PATHS = [
 
 // Run incremental native (only when Rust inputs changed since the snapshot's base) + JS builds.
 // Skipping `napi build` on pure JS/test changes avoids the ~15s `vergen_gitcl` relink of `next-napi-bindings`.
+// When only added/modified files under `packages/next/src/` changed, run `taskr compile` (or
+// `taskr next_compile` when only non-bundled subtrees changed) and incremental `tsc` in parallel
+// without wiping `dist/` or rebuilding unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
-    'STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
+    'export STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
     `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
     ...NATIVE_BUILD.map((line) => `  ${line}`),
     'else',
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
     'fi',
-    // Invalidate the pre-built starter manifest if anything outside known test/Rust-only paths changed.
-    `if [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/')" ]; then`,
+    'export NEXT_TELEMETRY_DISABLED=1',
+    'JS_BUILD_MODE="$(node scripts/storm/classify-js-build.mjs "$STORM_SNAPSHOT_ROOT")"',
+    'if [ "$JS_BUILD_MODE" != "none" ]; then',
     `  rm -f "${STORM_STARTER_MANIFEST}"`,
     'fi',
-    ...NEXT_BUILD
+    `if { [ "$JS_BUILD_MODE" = "next-src-bundle" ] || [ "$JS_BUILD_MODE" = "next-src-no-bundle" ]; } && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
+    '  if [ "$JS_BUILD_MODE" = "next-src-bundle" ]; then',
+    '    NEXT_TASK="compile"',
+    "    echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
+    '  else',
+    '    NEXT_TASK="next_compile"',
+    "    echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
+    '  fi',
+    '  (cd packages/next && pnpm exec taskr precompile)',
+    '  (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
+    '  COMPILE_PID=$!',
+    `  (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
+    '  TYPES_PID=$!',
+    '  BUILD_STATUS=0',
+    '  wait "$COMPILE_PID" || BUILD_STATUS=$?',
+    '  wait "$TYPES_PID" || BUILD_STATUS=$?',
+    '  exit "$BUILD_STATUS"',
+    'else',
+    "  pnpm build --filter='!@turbopack/nft'",
+    'fi'
   ),
 }
 
