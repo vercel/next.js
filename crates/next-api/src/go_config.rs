@@ -303,6 +303,8 @@ mod tests {
                             .map(|(name, path)| GoImport {
                                 name: (*name).into(),
                                 path: (*path).into(),
+                                start: 0,
+                                end: 0,
                             })
                             .collect(),
                         value: value.clone(),

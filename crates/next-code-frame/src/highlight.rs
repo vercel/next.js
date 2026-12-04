@@ -39,17 +39,77 @@ pub enum Language {
     JavaScript,
     /// CSS keywords (currently empty — CSS has no keyword highlighting)
     Css,
+    /// Go keywords and predeclared constants
+    Go,
 }
 
 impl Language {
+    /// Picks a language from a file path's extension, falling back to
+    /// [`Language::JavaScript`] for anything unrecognized.
+    pub fn from_path(path: &str) -> Self {
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        match ext {
+            "go" => Language::Go,
+            "css" | "scss" | "sass" | "less" => Language::Css,
+            _ => Language::JavaScript,
+        }
+    }
+
     /// Returns true if the given identifier is a keyword in this language.
     pub fn is_keyword(self, ident: &str) -> bool {
         match self {
             Language::JavaScript => JS_KEYWORDS.contains(ident),
             Language::Css => false,
+            Language::Go => GO_KEYWORDS.contains(ident),
         }
     }
+
+    /// Whether `/` can start a regex literal. Go has no regex literals.
+    fn has_regex_literals(self) -> bool {
+        !matches!(self, Language::Go)
+    }
+
+    /// Whether backticks delimit JS-style template literals with `${...}`
+    /// interpolation. In Go, backticks delimit raw strings with no escapes or
+    /// interpolation.
+    fn has_template_literals(self) -> bool {
+        !matches!(self, Language::Go)
+    }
 }
+
+/// Go keywords plus the predeclared constants `true`, `false`, `nil`, and
+/// `iota` (compile-time perfect hash set)
+static GO_KEYWORDS: phf::Set<&'static str> = phf_set! {
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "false",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "iota",
+    "map",
+    "nil",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "true",
+    "type",
+    "var",
+};
 
 /// JavaScript/TypeScript keywords (compile-time perfect hash set)
 static JS_KEYWORDS: phf::Set<&'static str> = phf_set! {
@@ -803,6 +863,17 @@ impl Scanner<'_> {
                     self.add_span(start, end, TokenType::String);
                     last_token = LastToken::Value;
                 }
+                TokenKind::Template if !self.language.has_template_literals() => {
+                    // Raw string (e.g. Go): runs to the next backtick, no
+                    // escapes or interpolation.
+                    let raw_end =
+                        memchr::memchr(b'`', &self.source.as_bytes()[start + 1..scan_end])
+                            .map_or(scan_end, |i| start + 1 + i + 1);
+                    self.add_span(start, raw_end, TokenType::String);
+                    last_token = LastToken::Value;
+                    pos = raw_end;
+                    continue;
+                }
                 TokenKind::Template => {
                     // The regex only matched the opening backtick. Walk the
                     // full template literal (quasis + expression holes)
@@ -821,7 +892,8 @@ impl Scanner<'_> {
                     last_token = LastToken::PostfixOp;
                 }
                 TokenKind::Slash => {
-                    if last_token.slash_means_regex()
+                    if self.language.has_regex_literals()
+                        && last_token.slash_means_regex()
                         && let Some(re_match) = REGEX_LITERAL_RE.find_at(self.source, start)
                         && re_match.start() == start
                     {
@@ -1550,6 +1622,99 @@ pub mod tests {
             !has_keyword,
             "CSS language should not produce keyword markers"
         );
+    }
+
+    #[test]
+    fn test_go_keywords_highlighted() {
+        let source = "func main() { var x = nil; return }";
+        let highlights = extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Go, None);
+
+        let keywords: Vec<&str> = highlights[0]
+            .iter()
+            .filter(|s| s.token_type == TokenType::Keyword)
+            .map(|s| &source[s.start..s.end])
+            .collect();
+        assert_eq!(keywords, vec!["func", "var", "nil", "return"]);
+
+        // JS-only keywords are not keywords in Go
+        let source = "function let await";
+        let highlights = extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Go, None);
+        assert!(
+            highlights[0]
+                .iter()
+                .all(|s| s.token_type != TokenType::Keyword),
+            "JS keywords should not be highlighted in Go: {:?}",
+            highlights[0]
+        );
+    }
+
+    #[test]
+    fn test_go_raw_string_no_interpolation() {
+        // In Go, `${` inside a raw string is literal text, and the raw
+        // string can span lines.
+        let source = "s := `a ${b} c\nd`\nvar x = 1";
+        let highlights = extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Go, None);
+        assert_eq!(highlights.len(), 3);
+
+        let line0 = "s := `a ${b} c";
+        let raw_start = line0.find('`').unwrap();
+        assert_eq!(
+            highlights[0],
+            vec![StyleSpan {
+                start: raw_start,
+                // multi-line token spans include the line terminator
+                end: line0.len() + 1,
+                token_type: TokenType::String,
+            }],
+        );
+        assert_eq!(
+            highlights[1],
+            vec![StyleSpan {
+                start: 0,
+                end: 2,
+                token_type: TokenType::String,
+            }],
+        );
+        assert!(
+            highlights[2]
+                .iter()
+                .any(|s| s.token_type == TokenType::Keyword && s.start == 0),
+            "`var` after the raw string should be a keyword: {:?}",
+            highlights[2]
+        );
+    }
+
+    #[test]
+    fn test_go_no_regex_literals() {
+        // After `,` the JS tokenizer would treat `/2/` as a regex literal.
+        let source = "x := (a) / b / c\ny := f(1, /2/ 3)";
+        let js = extract_highlights(&Lines::new(source), 0..usize::MAX, JS, None);
+        assert!(
+            js.iter()
+                .flatten()
+                .any(|s| s.token_type == TokenType::Regex)
+        );
+
+        let highlights = extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Go, None);
+        assert!(
+            highlights
+                .iter()
+                .flatten()
+                .all(|s| s.token_type != TokenType::Regex),
+            "Go has no regex literals: {highlights:?}"
+        );
+    }
+
+    #[test]
+    fn test_language_from_path() {
+        assert_eq!(Language::from_path("proxy.go"), Language::Go);
+        assert_eq!(
+            Language::from_path("./app/styles.module.css"),
+            Language::Css
+        );
+        assert_eq!(Language::from_path("styles.scss"), Language::Css);
+        assert_eq!(Language::from_path("app/page.tsx"), Language::JavaScript);
+        assert_eq!(Language::from_path("Makefile"), Language::JavaScript);
     }
 
     // -----------------------------------------------------------------------

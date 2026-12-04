@@ -78,7 +78,7 @@ triggers, and the consequence is only incorrect highlighting, never a failure.
 ## Features
 
 - Caller-provided output width (no terminal detection — sans-io)
-- Syntax highlighting for JS, TS, JSX, TSX
+- Syntax highlighting for JS, TS, JSX, TSX, and Go (keywords, raw strings, no regex literals)
 - Graceful degradation for non-JS files or parsing errors
 - ANSI color support matching babel-code-frame aesthetics
 - Support for single-line and multi-line error ranges

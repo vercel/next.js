@@ -1951,6 +1951,32 @@ describe('native route diagnostics', () => {
     files: __dirname,
     skipStart: true,
   })
+  it('highlights a legacy Go SDK import in route.go during a build', async () => {
+    const file = 'app/(group)/native/[id]/route.go'
+    const source = await next.readFile(file)
+    await next.patchFile(
+      file,
+      source.replace('import (', 'import (\n\t_ "next/go/proxy"'),
+      async () => {
+        const result = await next.runCommand(['build', '--turbopack'], {
+          env: {
+            IS_WEBPACK_TEST: '',
+            IS_TURBOPACK_TEST: '1',
+            NEXT_RSPACK: '',
+            NEXT_TEST_USE_RSPACK: '',
+          },
+        })
+        expect(result.exitCode).not.toBe(0)
+        const output = stripAnsi(result.cliOutput)
+        expect(output).toContain(`${file}:4:4`)
+        expect(output).toMatch(/\|\s*_ "next\/go\/proxy"/)
+        expect(output).toContain(
+          'Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.'
+        )
+      }
+    )
+  }, 240_000)
+
   it('reports each Go type error once with its own source frame in a build', async () => {
     const routes = await Promise.all(
       [
