@@ -762,11 +762,19 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - numbers include their unit (`10px`, `1.5em`, `50%`)
 /// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
-/// - only block comments: `//` is not a comment in CSS, and treating it as one would swallow unquoted
-///   `url(https://...)` values
+/// - `//` line comments (SCSS / Sass / Less). Like the Sass and Less tokenizers, an unquoted `url(...)`
+///   is consumed as a single token first, so the `//` in `url(https://...)` is not a comment. Plain
+///   CSS has no `//` comments, but outside of `url()` it can't appear in valid CSS.
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (TokenKind::String, STRING_RULE),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
+    (TokenKind::LineComment, LINE_COMMENT_RULE),
+    // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside. Quoted URLs are
+    // matched as `url` + a string instead. Not highlighted (like other values).
+    (
+        TokenKind::PlainIdent,
+        r#"(?i:url)\([ \t]*(?:[^)'"\s\\]|\\.)+[ \t]*\)"#,
+    ),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
     (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
     (TokenKind::Hash, r"#[\w\-\x80-\xff]+"),
@@ -1879,9 +1887,9 @@ pub mod tests {
     }
 
     #[test]
-    fn test_css_no_line_comments_or_js_tokens() {
-        // `//` is not a comment in CSS (it would swallow the rest of an unquoted URL), backticks
-        // are not template literals, and `/` never starts a regex literal.
+    fn test_css_url_not_comment_and_no_js_tokens() {
+        // The `//` in an unquoted URL is not a comment, backticks are not template literals, and
+        // `/` never starts a regex literal.
         let source = "a { background: url(https://example.com/a.png); grid-area: 1 / 2 / 3; } `x`";
         let highlights = tokens(source, Language::Css);
         assert!(
@@ -1898,6 +1906,50 @@ pub mod tests {
                 ("2", TokenType::Number),
                 ("3", TokenType::Number),
             ]
+        );
+    }
+
+    #[test]
+    fn test_css_line_comments() {
+        use TokenType::{Comment, String};
+        // SCSS / Less `//` comments, so a quote in them doesn't start a string.
+        assert_eq!(
+            tokens("// don't nest", Language::Css),
+            vec![("// don't nest", Comment)]
+        );
+        // Unquoted URLs (any case, with escapes and padding) are not comments; quoted ones are
+        // strings.
+        assert_eq!(
+            tokens(
+                "a { b: url(//cdn.x/a.png) URL( http://x/\\)y ); c: url('//q') } // it's",
+                Language::Css
+            ),
+            vec![("'//q'", String), ("// it's", Comment)]
+        );
+        // An unclosed `url(` is not a URL token.
+        assert_eq!(
+            tokens("a: url(x // y", Language::Css),
+            vec![("// y", Comment)]
+        );
+        // A block comment is still a block comment, even with `//` inside.
+        assert_eq!(
+            tokens("/* a // b */ c", Language::Css),
+            vec![("/* a // b */", Comment)]
+        );
+        // The quote in a comment doesn't open a string that spans the following lines.
+        let lines = extract_highlights(
+            &Lines::new("// don't nest\na { b: c }\nd { e: 'f' }"),
+            0..usize::MAX,
+            Language::Css,
+            None,
+        );
+        let per_line: Vec<Vec<_>> = lines
+            .iter()
+            .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
+            .collect();
+        assert_eq!(
+            per_line,
+            vec![vec![(0..13, Comment)], vec![], vec![(7..10, String)]]
         );
     }
 

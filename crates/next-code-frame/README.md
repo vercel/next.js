@@ -39,8 +39,10 @@ cargo run -p next-code-frame --bin code_frame -- --color proxy.go 10:5
 The highlighter uses a single compiled regex pass over the visible content to
 tokenize strings, comments, numbers, regex literals, and identifiers. Each
 `Language` has its own token rule table (e.g. Go has raw strings instead of
-template literals and no regex literals; CSS has at-rules, units and hex
-color literals). Keywords are identified via a compile-time perfect hash set (`phf`).
+template literals and no regex literals; CSS has at-rules, units, hex
+color literals, and SCSS / Less `//` comments, with unquoted `url(...)` consumed
+as one token first, as the Sass and Less tokenizers do, so `url(https://...)` is
+not a comment). Keywords are identified via a compile-time perfect hash set (`phf`).
 
 ### Skip-scan heuristic
 
@@ -83,7 +85,7 @@ triggers, and the consequence is only incorrect highlighting, never a failure.
 ## Features
 
 - Caller-provided output width (no terminal detection — sans-io)
-- Syntax highlighting for JS, TS, JSX, TSX, Go (keywords, raw strings, no regex literals), and CSS (at-rules, `!important`, numbers with units, `#rrggbb` literals)
+- Syntax highlighting for JS, TS, JSX, TSX, Go (keywords, raw strings, no regex literals), and CSS (at-rules, `!important`, numbers with units, `#rrggbb` literals, SCSS / Less `//` comments)
 - Graceful degradation for non-JS files or parsing errors
 - ANSI color support matching babel-code-frame aesthetics
 - Support for single-line and multi-line error ranges
