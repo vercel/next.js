@@ -772,10 +772,12 @@ const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (TokenKind::LineComment, LINE_COMMENT_RULE),
     // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside, optionally padded
     // with whitespace (including newlines). Quoted URLs are matched as `url` + a string instead.
-    // Not highlighted (like other values).
+    // The closing `)` is optional (like the closing quote of `STRING_RULE`), so a URL cut off by
+    // the end of the scanned window still matches up to that edge instead of turning its `//`
+    // into a comment. Not highlighted (like other values).
     (
         TokenKind::PlainIdent,
-        r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+\s*\)"#,
+        r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+(?:\s*\))?"#,
     ),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
     (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
@@ -1928,11 +1930,15 @@ pub mod tests {
             ),
             vec![("'//q'", String), ("// it's", Comment)]
         );
-        // An unclosed `url(` is not a URL token.
+        // An unclosed `url(` only covers its whitespace-free body, so a later `//` is still a
+        // comment...
         assert_eq!(
             tokens("a: url(x // y", Language::Css),
             vec![("// y", Comment)]
         );
+        // ...but a URL whose `)` is beyond the end of the source (or scanned window) is not a
+        // comment.
+        assert_eq!(tokens("a: url(https://x/y.png", Language::Css), vec![]);
         // A block comment is still a block comment, even with `//` inside.
         assert_eq!(
             tokens("/* a // b */ c", Language::Css),
@@ -1967,6 +1973,19 @@ pub mod tests {
         assert_eq!(
             per_line,
             vec![vec![], vec![], vec![(6..9, TokenType::Number)]]
+        );
+        // A long (e.g. minified) line truncated inside a URL: the scan stops at the visible
+        // window's edge, before the URL's `)`, and the visible `//` is still not a comment.
+        let source = "a{b:url(https://example.com/a.png)}";
+        let lines = extract_highlights(
+            &Lines::new(source),
+            0..usize::MAX,
+            Language::Css,
+            Some((0, 20)),
+        );
+        assert!(
+            lines.iter().flatten().all(|s| s.token_type != Comment),
+            "{lines:?}"
         );
     }
 
