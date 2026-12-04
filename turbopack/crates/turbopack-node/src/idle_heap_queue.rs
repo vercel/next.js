@@ -15,15 +15,15 @@ pub(crate) struct IdleHeapQueue<T> {
     heap: Mutex<BinaryHeap<Idle<T>>>,
     /// Notified when an item is pushed and when the queue is dropped; owners may notify it too,
     /// e.g. when they close the pool. Both [`Self::pop`] and the idle reaper (see
-    /// [`IdleQueue::idle_changed`]) wait on it.
-    idle_changed: Arc<Notify>,
+    /// [`IdleQueue::pushed_or_closed`]) wait on it.
+    pushed_or_closed: Arc<Notify>,
 }
 
 impl<T> Drop for IdleHeapQueue<T> {
     fn drop(&mut self) {
         // The idle reaper only holds a weak reference to the queue: wake it so that it notices the
         // queue is gone and ends. The queued items are dropped with the heap.
-        self.idle_changed.notify_waiters();
+        self.pushed_or_closed.notify_waiters();
     }
 }
 
@@ -31,14 +31,14 @@ impl<T: Ord> IdleHeapQueue<T> {
     pub(crate) fn new() -> Self {
         Self {
             heap: Mutex::new(BinaryHeap::new()),
-            idle_changed: Arc::new(Notify::new()),
+            pushed_or_closed: Arc::new(Notify::new()),
         }
     }
 
     /// Queues `item`.
     pub(crate) fn push(&self, item: T) {
         self.heap.lock().push(Idle::now(item));
-        self.idle_changed.notify_waiters();
+        self.pushed_or_closed.notify_waiters();
     }
 
     /// Takes the greatest item out of the queue, if there is one.
@@ -56,7 +56,7 @@ impl<T: Ord> IdleHeapQueue<T> {
     )]
     pub(crate) async fn pop(&self) -> T {
         loop {
-            let mut notified = pin!(self.idle_changed.notified());
+            let mut notified = pin!(self.pushed_or_closed.notified());
             // Register before checking the heap, so that a push between the check and the await
             // isn't missed.
             notified.as_mut().enable();
@@ -105,8 +105,8 @@ impl<T: Ord + Send + 'static> IdleQueue for IdleHeapQueue<T> {
         Some(expired)
     }
 
-    fn idle_changed(&self) -> &Arc<Notify> {
-        &self.idle_changed
+    fn pushed_or_closed(&self) -> &Arc<Notify> {
+        &self.pushed_or_closed
     }
 }
 

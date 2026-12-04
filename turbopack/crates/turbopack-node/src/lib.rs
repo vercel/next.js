@@ -32,12 +32,12 @@ mod idle_heap_queue;
 ))]
 mod idle_timeout;
 // Only used by the pools.
+mod pool_stats;
 #[cfg(any(
     all(feature = "process_pool", not(target_family = "wasm")),
     feature = "worker_pool"
 ))]
-mod pool_acquire;
-mod pool_stats;
+mod worker_permits;
 // The child-process pool needs `tokio::process` and a TCP listener, neither of which exists on
 // wasi, so `process_pool` is inert on wasm and `worker_pool` is the only available backend there.
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]

@@ -18,7 +18,7 @@ use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
-    pool_acquire::{IdleWorker, OperationPermits, PoolAcquirer},
+    worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
     worker_pool::{
         operation::{
             TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
@@ -51,7 +51,7 @@ struct WorkerThreadPool {
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     state: PoolStateOwner<Arc<WorkerOptions>>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    acquirer: PoolAcquirer,
+    permits: WorkerPermits,
 }
 
 impl WorkerThreadPool {
@@ -73,7 +73,7 @@ impl WorkerThreadPool {
         let state =
             PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
         let concurrency = if debug { 1 } else { concurrency };
-        let acquirer = PoolAcquirer::new(state.stats.clone(), concurrency);
+        let permits = WorkerPermits::new(state.stats.clone(), concurrency);
         EvaluatePool::new(
             Box::new(Self {
                 worker_options,
@@ -82,7 +82,7 @@ impl WorkerThreadPool {
                 assets_root: assets_root.clone(),
                 project_dir: project_dir.clone(),
                 state,
-                acquirer,
+                permits,
             }) as Box<dyn EvaluateOperation>,
             assets_for_source_mapping,
             assets_root,
@@ -91,7 +91,7 @@ impl WorkerThreadPool {
     }
 
     async fn acquire_worker(&self) -> Result<(PoolWorker, OperationPermits)> {
-        self.acquirer
+        self.permits
             .acquire(
                 || {
                     if let Some(worker) = self.state.pop_idle() {

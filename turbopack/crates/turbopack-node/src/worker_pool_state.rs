@@ -122,7 +122,7 @@ impl PoolState {
             waiters.closed = true;
             self.idle_workers.drain()
         };
-        self.idle_workers.idle_changed().notify_waiters();
+        self.idle_workers.pushed_or_closed().notify_waiters();
         self.stats.lock().remove_workers(workers.len());
         workers.into_iter().map(|worker| worker.id).collect()
     }
@@ -164,8 +164,8 @@ impl IdleQueue for PoolState {
         })
     }
 
-    fn idle_changed(&self) -> &Arc<Notify> {
-        self.idle_workers.idle_changed()
+    fn pushed_or_closed(&self) -> &Arc<Notify> {
+        self.idle_workers.pushed_or_closed()
     }
 }
 
@@ -273,7 +273,7 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::*;
-    use crate::pool_acquire::{IdleWorker, PoolAcquirer};
+    use crate::worker_permits::{IdleWorker, WorkerPermits};
 
     /// Each test uses its own key, so that tests running in parallel don't observe each other's
     /// terminations.
@@ -609,19 +609,19 @@ mod tests {
     #[tokio::test]
     async fn dropped_acquire_returns_a_sent_worker() {
         let owner = PoolStateOwner::new(12, record_termination, NO_TIMEOUT);
-        let acquirer = PoolAcquirer::new(owner.stats.clone(), 2);
+        let worker_permits = WorkerPermits::new(owner.stats.clone(), 2);
         // Blocks booting, so that the acquire can only wait for an idle worker.
-        let blocker = acquirer.clone();
+        let blocker = worker_permits.clone();
         tokio::spawn(async move {
             blocker
                 .boot_ahead(std::future::pending::<anyhow::Result<PoolWorker>>())
                 .await
         });
-        while acquirer.available_bootup_permits() > 0 {
+        while worker_permits.available_bootup_permits() > 0 {
             tokio::task::yield_now().await;
         }
 
-        let mut acquire = Box::pin(acquirer.acquire(
+        let mut acquire = Box::pin(worker_permits.acquire(
             || match owner.pop_idle_or_waiter() {
                 Ok(worker) => IdleWorker::Ready(worker),
                 Err(waiter) => IdleWorker::Wait(async { Ok(waiter.recv().await?) }),

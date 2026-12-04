@@ -16,7 +16,7 @@ use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
-    pool_acquire::OperationPermits,
+    worker_permits::OperationPermits,
     worker_pool::worker_thread,
     worker_pool_state::{PoolState, PoolWorker},
 };

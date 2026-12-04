@@ -15,7 +15,7 @@ use tokio::{
 
 use crate::pool_stats::NodeJsPoolStats;
 
-/// What [`PoolAcquirer::acquire`] gets from the pool's idle workers.
+/// What [`WorkerPermits::acquire`] gets from the pool's idle workers.
 pub(crate) enum IdleWorker<T, W> {
     /// An idle worker that can be used right away.
     #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
@@ -24,9 +24,10 @@ pub(crate) enum IdleWorker<T, W> {
     Wait(W),
 }
 
-/// Limits and records the acquisition of a pool's workers. Clones share the same limits and stats.
+/// The concurrency and bootup permits of a pool's workers: limits acquiring and booting workers,
+/// and records it in the pool's stats. Clones share the same permits and stats.
 #[derive(Clone)]
-pub(crate) struct PoolAcquirer {
+pub(crate) struct WorkerPermits {
     stats: Arc<Mutex<NodeJsPoolStats>>,
     /// Limits the number of concurrent operations.
     concurrency_semaphore: Arc<Semaphore>,
@@ -42,7 +43,7 @@ pub(crate) struct PoolAcquirer {
     bootup_semaphore: Arc<Semaphore>,
 }
 
-impl PoolAcquirer {
+impl WorkerPermits {
     pub(crate) fn new(stats: Arc<Mutex<NodeJsPoolStats>>, concurrency: usize) -> Self {
         Self {
             stats,
@@ -262,9 +263,9 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    fn acquirer(concurrency: usize) -> (PoolAcquirer, Arc<Mutex<NodeJsPoolStats>>) {
+    fn worker_permits(concurrency: usize) -> (WorkerPermits, Arc<Mutex<NodeJsPoolStats>>) {
         let stats: Arc<Mutex<NodeJsPoolStats>> = Default::default();
-        (PoolAcquirer::new(stats.clone(), concurrency), stats)
+        (WorkerPermits::new(stats.clone(), concurrency), stats)
     }
 
     fn snapshot(stats: &Mutex<NodeJsPoolStats>) -> PoolStatsSnapshot {
@@ -281,20 +282,20 @@ mod tests {
         Ok(worker)
     }
 
-    /// Holds the only bootup permit of `acquirer` with a boot that never ends, so that acquiring
-    /// can only get idle workers.
-    async fn block_bootup(acquirer: &PoolAcquirer) {
-        let blocker = acquirer.clone();
+    /// Holds the only bootup permit of `worker_permits` with a boot that never ends, so that
+    /// acquiring can only get idle workers.
+    async fn block_bootup(worker_permits: &WorkerPermits) {
+        let blocker = worker_permits.clone();
         tokio::spawn(async move { blocker.boot_ahead(pending::<Result<u32>>()).await });
-        while acquirer.available_bootup_permits() > 0 {
+        while worker_permits.available_bootup_permits() > 0 {
             tokio::task::yield_now().await;
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn boot_and_cold_operation_record_their_times() {
-        let (acquirer, stats) = acquirer(2);
-        let (worker, mut permits) = acquirer
+        let (worker_permits, stats) = worker_permits(2);
+        let (worker, mut permits) = worker_permits
             .acquire(none_idle, || boot_after(30 * MS, 1))
             .await
             .unwrap();
@@ -321,9 +322,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ready_idle_worker_records_a_warm_operation_without_booting() {
-        let (acquirer, stats) = acquirer(2);
+        let (worker_permits, stats) = worker_permits(2);
         let booted = AtomicBool::new(false);
-        let (worker, permits) = acquirer
+        let (worker, permits) = worker_permits
             .acquire(
                 || IdleWorker::<_, Pending<_>>::Ready(7),
                 || {
@@ -344,19 +345,19 @@ mod tests {
         assert_eq!(finished.cold_operation_count, 0);
         assert_eq!(finished.bootup_count, 0);
         assert_eq!(finished.queued_tasks, 0);
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn worker_that_becomes_idle_is_used() {
-        let (acquirer, stats) = acquirer(2);
-        block_bootup(&acquirer).await;
+        let (worker_permits, stats) = worker_permits(2);
+        block_bootup(&worker_permits).await;
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             sleep(10 * MS).await;
             tx.send(3).unwrap();
         });
-        let (worker, permits) = acquirer
+        let (worker, permits) = worker_permits
             .acquire(
                 || IdleWorker::Wait(async { Ok(rx.await?) }),
                 || boot_after(MS, 1),
@@ -373,13 +374,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn selected_boot_completes_when_a_worker_becomes_idle_meanwhile() {
-        let (acquirer, stats) = acquirer(2);
+        let (worker_permits, stats) = worker_permits(2);
         let (tx, rx) = oneshot::channel::<u32>();
         let returned = tokio::spawn(async move {
             sleep(10 * MS).await;
             tx.send(3).is_ok()
         });
-        let (worker, permits) = acquirer
+        let (worker, permits) = worker_permits
             .acquire(
                 || IdleWorker::Wait(async { Ok(rx.await?) }),
                 || boot_after(50 * MS, 1),
@@ -397,8 +398,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn failed_boot_removes_the_worker_and_the_queued_task() {
-        let (acquirer, stats) = acquirer(2);
-        let result = acquirer
+        let (worker_permits, stats) = worker_permits(2);
+        let result = worker_permits
             .acquire(none_idle, || async {
                 sleep(10 * MS).await;
                 Err::<u32, _>(anyhow!("boot failed"))
@@ -411,15 +412,15 @@ mod tests {
         assert_eq!(after.bootup_count, 0);
         assert_eq!(after.queued_tasks, 0);
         // A failed boot doesn't add a bootup permit.
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn canceled_boot_removes_the_worker_and_the_queued_task() {
-        let (acquirer, stats) = acquirer(2);
+        let (worker_permits, stats) = worker_permits(2);
         let result = timeout(
             5 * MS,
-            acquirer.acquire(none_idle, || boot_after(30 * MS, 1)),
+            worker_permits.acquire(none_idle, || boot_after(30 * MS, 1)),
         )
         .await;
         assert!(result.is_err());
@@ -428,13 +429,13 @@ mod tests {
         assert_eq!(after.booting_workers, 0);
         assert_eq!(after.bootup_count, 0);
         assert_eq!(after.queued_tasks, 0);
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn canceled_acquisitions_remove_their_queued_task() {
-        let (acquirer, stats) = acquirer(1);
-        let (_, permits) = acquirer
+        let (worker_permits, stats) = worker_permits(1);
+        let (_, permits) = worker_permits
             .acquire(
                 || IdleWorker::<_, Pending<_>>::Ready(1),
                 || boot_after(MS, 2),
@@ -443,24 +444,32 @@ mod tests {
             .unwrap();
 
         // Waiting for the concurrency permit.
-        let waiting = timeout(10 * MS, acquirer.acquire(none_idle, || boot_after(MS, 2))).await;
+        let waiting = timeout(
+            10 * MS,
+            worker_permits.acquire(none_idle, || boot_after(MS, 2)),
+        )
+        .await;
         assert!(waiting.is_err());
         assert_eq!(snapshot(&stats).queued_tasks, 1);
         drop(permits);
         assert_eq!(snapshot(&stats).queued_tasks, 0);
 
         // Waiting for an idle worker.
-        block_bootup(&acquirer).await;
-        let waiting = timeout(10 * MS, acquirer.acquire(none_idle, || boot_after(MS, 2))).await;
+        block_bootup(&worker_permits).await;
+        let waiting = timeout(
+            10 * MS,
+            worker_permits.acquire(none_idle, || boot_after(MS, 2)),
+        )
+        .await;
         assert!(waiting.is_err());
         assert_eq!(snapshot(&stats).queued_tasks, 0);
     }
 
     #[tokio::test(start_paused = true)]
     async fn failed_wait_for_an_idle_worker_removes_the_queued_task() {
-        let (acquirer, stats) = acquirer(2);
-        block_bootup(&acquirer).await;
-        let result = acquirer
+        let (worker_permits, stats) = worker_permits(2);
+        block_bootup(&worker_permits).await;
+        let result = worker_permits
             .acquire(
                 || IdleWorker::Wait(async { Err::<u32, _>(anyhow!("pool closed")) }),
                 || boot_after(MS, 1),
@@ -472,21 +481,21 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn bootup_permits_ramp_up_with_boots_for_operations() {
-        let (acquirer, _stats) = acquirer(4);
-        let (_, permits) = acquirer
+        let (worker_permits, _stats) = worker_permits(4);
+        let (_, permits) = worker_permits
             .acquire(none_idle, || boot_after(MS, 1))
             .await
             .unwrap();
         // The cold operation keeps its bootup permit, and the boot added one.
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
         drop(permits);
-        assert_eq!(acquirer.available_bootup_permits(), 2);
+        assert_eq!(worker_permits.available_bootup_permits(), 2);
     }
 
     #[tokio::test(start_paused = true)]
     async fn boot_ahead_records_the_boot_without_adding_a_permit() {
-        let (acquirer, stats) = acquirer(2);
-        let worker = acquirer.boot_ahead(boot_after(20 * MS, 1)).await;
+        let (worker_permits, stats) = worker_permits(2);
+        let worker = worker_permits.boot_ahead(boot_after(20 * MS, 1)).await;
         assert_eq!(worker.unwrap().unwrap(), 1);
         let after = snapshot(&stats);
         assert_eq!(after.bootup_count, 1);
@@ -494,28 +503,28 @@ mod tests {
         assert_eq!(after.workers, 1);
         assert_eq!(after.booting_workers, 0);
         assert_eq!(after.queued_tasks, 0);
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
 
-        let failed = acquirer
+        let failed = worker_permits
             .boot_ahead(async { Err::<u32, _>(anyhow!("boot failed")) })
             .await;
         assert!(failed.unwrap().is_err());
         let after = snapshot(&stats);
         assert_eq!(after.workers, 1);
         assert_eq!(after.booting_workers, 0);
-        assert_eq!(acquirer.available_bootup_permits(), 1);
+        assert_eq!(worker_permits.available_bootup_permits(), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn wait_before_bootup_uses_the_recorded_times() {
-        let (acquirer, stats) = acquirer(2);
-        let (_, permits) = acquirer
+        let (worker_permits, stats) = worker_permits(2);
+        let (_, permits) = worker_permits
             .acquire(none_idle, || boot_after(30 * MS, 1))
             .await
             .unwrap();
         sleep(40 * MS).await;
         drop(permits);
-        let (_, permits) = acquirer
+        let (_, permits) = worker_permits
             .acquire(
                 || IdleWorker::<_, Pending<_>>::Ready(1),
                 || boot_after(MS, 2),

@@ -38,9 +38,9 @@ use crate::{
     format::FormattingMode,
     idle_heap_queue::IdleHeapQueue,
     idle_timeout::spawn_idle_reaper,
-    pool_acquire::{IdleWorker, OperationPermits, PoolAcquirer},
     pool_stats::NodeJsPoolStats,
     source_map::apply_source_mapping,
+    worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
 };
 
 #[cfg(test)]
@@ -652,7 +652,7 @@ struct ChildProcessPool {
     /// Limits the number of concurrent operations and of booting processes (excluding one-off
     /// processes), and records them in `stats`.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    acquirer: PoolAcquirer,
+    permits: WorkerPermits,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     shared_stdout: SharedOutputSet,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
@@ -720,7 +720,7 @@ impl ChildProcessPool {
             assets_for_source_mapping,
             assets_root,
             project_dir,
-            acquirer: PoolAcquirer::new(stats.clone(), if debug { 1 } else { concurrency }),
+            permits: WorkerPermits::new(stats.clone(), if debug { 1 } else { concurrency }),
             idle_processes,
             shared_stdout: Arc::new(Mutex::new(FxIndexSet::default())),
             shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
@@ -819,11 +819,11 @@ impl EvaluateOperation for ChildProcessPool {
     /// on the bootup semaphore and will resume when the process is ready.
     fn pre_warm(&self) {
         let args = self.process_args();
-        let acquirer = self.acquirer.clone();
+        let permits = self.permits.clone();
         let idle_processes = Arc::downgrade(&self.idle_processes);
 
         tokio::spawn(async move {
-            if let Some(Ok(process)) = acquirer.boot_ahead(args.create_process()).await {
+            if let Some(Ok(process)) = permits.boot_ahead(args.create_process()).await {
                 // If the pool was dropped in the meantime, this kills the process.
                 return_idle_process(&idle_processes, process);
             }
@@ -833,7 +833,7 @@ impl EvaluateOperation for ChildProcessPool {
 
 impl ChildProcessPool {
     async fn acquire_process(&self) -> Result<(NodeJsPoolProcess, OperationPermits)> {
-        self.acquirer
+        self.permits
             .acquire(
                 || IdleWorker::Wait(async { Ok(self.idle_processes.pop().await) }),
                 || self.create_process(),
