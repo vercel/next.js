@@ -79,10 +79,7 @@ impl PoolState {
 
     /// Takes an idle worker if there is one, or registers `waiter` to receive the next worker
     /// that becomes idle otherwise.
-    pub(crate) fn pop_idle_or_wait(
-        &self,
-        waiter: oneshot::Sender<PoolWorker>,
-    ) -> Option<PoolWorker> {
+    fn pop_idle_or_wait(&self, waiter: oneshot::Sender<PoolWorker>) -> Option<PoolWorker> {
         let mut waiters = self.waiters.lock();
         if let Some(worker) = self.pop_idle() {
             return Some(worker);
@@ -92,6 +89,9 @@ impl PoolState {
     }
 
     /// Hands a worker that finished an operation to a waiting operation, or makes it idle.
+    ///
+    /// A worker sent to a waiter counts as handed over: if the waiter is dropped without receiving
+    /// it, [`IdleWaiter`] returns it again.
     ///
     /// Returns the worker id back if the pool is closed: the caller must terminate the worker.
     #[must_use]
@@ -202,6 +202,52 @@ impl<K: Clone + Send + Sync + 'static> PoolStateOwner<K> {
             terminate,
         }
     }
+
+    /// Takes an idle worker if there is one, or registers to receive the next worker that becomes
+    /// idle otherwise.
+    pub(crate) fn pop_idle_or_waiter(&self) -> Result<PoolWorker, IdleWaiter<K>> {
+        let (tx, rx) = oneshot::channel();
+        match self.state.pop_idle_or_wait(tx) {
+            Some(worker) => Ok(worker),
+            None => Err(IdleWaiter {
+                rx,
+                state: self.state.clone(),
+                key: self.key.clone(),
+                terminate: self.terminate,
+            }),
+        }
+    }
+}
+
+/// An operation's wait for the next worker that becomes idle.
+///
+/// If this is dropped without receiving the worker that was sent to it, e.g. because the operation
+/// booted a worker instead or was canceled, it returns that worker to the pool, so that the worker
+/// isn't lost.
+pub(crate) struct IdleWaiter<K> {
+    rx: oneshot::Receiver<PoolWorker>,
+    state: Arc<PoolState>,
+    key: K,
+    terminate: TerminateWorker<K>,
+}
+
+impl<K> IdleWaiter<K> {
+    /// Waits for the worker. Fails if the pool's state is dropped without sending one.
+    pub(crate) async fn recv(mut self) -> Result<PoolWorker, oneshot::error::RecvError> {
+        (&mut self.rx).await
+    }
+}
+
+impl<K> Drop for IdleWaiter<K> {
+    fn drop(&mut self) {
+        // Closing first makes later sends fail, so that `return_worker` tries the next waiter.
+        self.rx.close();
+        if let Ok(worker) = self.rx.try_recv()
+            && let Some(worker_id) = self.state.return_worker(worker)
+        {
+            (self.terminate)(&self.key, worker_id);
+        }
+    }
 }
 
 impl<K: Send + Sync + 'static> Deref for PoolStateOwner<K> {
@@ -227,6 +273,7 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::*;
+    use crate::pool_acquire::{IdleWorker, PoolAcquirer};
 
     /// Each test uses its own key, so that tests running in parallel don't observe each other's
     /// terminations.
@@ -490,5 +537,103 @@ mod tests {
         // The reaper ends without terminating anything else.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(terminated(7), vec![70]);
+    }
+
+    /// Records a booted worker in the stats of `state`.
+    fn add_worker_to_stats(state: &PoolState) {
+        let mut stats = state.stats.lock();
+        stats.add_booting_worker();
+        stats.finished_booting_worker();
+    }
+
+    #[tokio::test]
+    async fn dropped_waiter_returns_a_sent_worker() {
+        let owner = PoolStateOwner::new(8, record_termination, NO_TIMEOUT);
+        let waiter = owner.pop_idle_or_waiter().unwrap_err();
+        // Sent to the waiter, which is dropped without receiving it.
+        assert_eq!(owner.return_worker(worker(80, 25)), None);
+        assert_eq!(owner.idle_workers(), Vec::<u32>::new());
+        drop(waiter);
+        assert_eq!(owner.pop_idle(), Some(worker(80, 25)));
+        assert_eq!(terminated(8), Vec::<u32>::new());
+    }
+
+    #[tokio::test]
+    async fn dropped_waiter_hands_a_sent_worker_to_the_next_waiter() {
+        let owner = PoolStateOwner::new(9, record_termination, NO_TIMEOUT);
+        let next = owner.pop_idle_or_waiter().unwrap_err();
+        let dropped = owner.pop_idle_or_waiter().unwrap_err();
+        // The latest waiter gets the worker first.
+        assert_eq!(owner.return_worker(worker(90, 5)), None);
+        drop(dropped);
+        let received = tokio::time::timeout(Duration::from_secs(5), next.recv()).await;
+        assert_eq!(
+            received,
+            Ok(Ok(worker(90, 5))),
+            "the next waiter got no worker"
+        );
+        assert_eq!(owner.idle_workers(), Vec::<u32>::new());
+    }
+
+    #[tokio::test]
+    async fn dropped_waiter_terminates_a_sent_worker_after_close() {
+        let owner = PoolStateOwner::new(10, record_termination, NO_TIMEOUT);
+        let state = Arc::clone(&owner);
+        add_worker_to_stats(&state);
+        let waiter = owner.pop_idle_or_waiter().unwrap_err();
+        assert_eq!(owner.return_worker(PoolWorker::fresh(100)), None);
+        // The pool is dropped while the worker waits in the waiter.
+        drop(owner);
+        assert_eq!(state.stats.lock().snapshot().workers, 1);
+        drop(waiter);
+        assert_eq!(terminated(10), vec![100]);
+        assert_eq!(state.stats.lock().snapshot().workers, 0);
+        assert_eq!(state.idle_workers(), Vec::<u32>::new());
+    }
+
+    #[tokio::test]
+    async fn received_worker_is_not_returned_again() {
+        let owner = PoolStateOwner::new(11, record_termination, NO_TIMEOUT);
+        let waiter = owner.pop_idle_or_waiter().unwrap_err();
+        assert_eq!(owner.return_worker(PoolWorker::fresh(110)), None);
+        assert_eq!(waiter.recv().await, Ok(PoolWorker::fresh(110)));
+        assert_eq!(owner.idle_workers(), Vec::<u32>::new());
+        // An idle worker is handed out right away.
+        assert_eq!(owner.return_worker(PoolWorker::fresh(111)), None);
+        assert_eq!(
+            owner.pop_idle_or_waiter().ok(),
+            Some(PoolWorker::fresh(111))
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_acquire_returns_a_sent_worker() {
+        let owner = PoolStateOwner::new(12, record_termination, NO_TIMEOUT);
+        let acquirer = PoolAcquirer::new(owner.stats.clone(), 2);
+        // Blocks booting, so that the acquire can only wait for an idle worker.
+        let blocker = acquirer.clone();
+        tokio::spawn(async move {
+            blocker
+                .boot_ahead(std::future::pending::<anyhow::Result<PoolWorker>>())
+                .await
+        });
+        while acquirer.available_bootup_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let mut acquire = Box::pin(acquirer.acquire(
+            || match owner.pop_idle_or_waiter() {
+                Ok(worker) => IdleWorker::Ready(worker),
+                Err(waiter) => IdleWorker::Wait(async { Ok(waiter.recv().await?) }),
+            },
+            std::future::pending::<anyhow::Result<PoolWorker>>,
+        ));
+        assert!(futures::poll!(&mut acquire).is_pending());
+        // Sent to the waiting acquire, which is dropped before it's polled again.
+        assert_eq!(owner.return_worker(worker(120, 15)), None);
+        assert_eq!(owner.idle_workers(), Vec::<u32>::new());
+        drop(acquire);
+        assert_eq!(owner.pop_idle(), Some(worker(120, 15)));
+        assert_eq!(owner.stats.lock().snapshot().queued_tasks, 0);
     }
 }

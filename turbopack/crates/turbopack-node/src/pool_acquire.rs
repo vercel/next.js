@@ -124,7 +124,7 @@ impl PoolAcquirer {
     }
 
     #[cfg(test)]
-    fn available_bootup_permits(&self) -> usize {
+    pub(crate) fn available_bootup_permits(&self) -> usize {
         self.bootup_semaphore.available_permits()
     }
 }

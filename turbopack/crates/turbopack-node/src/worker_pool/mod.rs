@@ -8,7 +8,6 @@ use std::{
 
 use anyhow::Result;
 use rustc_hash::FxHashMap;
-use tokio::sync::oneshot;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, duration_span};
 use turbo_tasks_fs::FileSystemPath;
@@ -98,10 +97,9 @@ impl WorkerThreadPool {
                     if let Some(worker) = self.state.pop_idle() {
                         return IdleWorker::Ready(worker);
                     }
-                    let (tx, rx) = oneshot::channel();
-                    match self.state.pop_idle_or_wait(tx) {
-                        Some(worker) => IdleWorker::Ready(worker),
-                        None => IdleWorker::Wait(async { Ok(rx.await?) }),
+                    match self.state.pop_idle_or_waiter() {
+                        Ok(worker) => IdleWorker::Ready(worker),
+                        Err(waiter) => IdleWorker::Wait(async { Ok(waiter.recv().await?) }),
                     }
                 },
                 || async {
