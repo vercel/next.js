@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -215,26 +215,20 @@ impl ImportSource {
     /// has to be evaluated first, if any (see [`DeferredImport::evaluate_first`]).
     fn deferred_namespace_ident(&self, evaluate_first: Option<&ModuleId>) -> String {
         let namespace_ident = self.namespace_ident();
-        // `__TURBOPACK__imported__module__...` -> `__TURBOPACK__deferred__module__...`
-        let ident = if let Some(rest) = namespace_ident.strip_prefix(IMPORTED_MODULE_IDENT_PREFIX) {
-            format!("{DEFERRED_MODULE_IDENT_PREFIX}{rest}")
-        } else {
-            format!("{namespace_ident}deferred__")
+        // The namespace ident is a magic identifier: compose the unmangled content and mangle it
+        // once. `imported module <id>` -> `deferred module <id>`
+        let content = magic_identifier::unmangle(namespace_ident)
+            .unwrap_or_else(|| namespace_ident.to_string());
+        let mut content = match content.strip_prefix("imported module ") {
+            Some(rest) => format!("deferred module {rest}"),
+            None => format!("deferred {content}"),
         };
-        match evaluate_first {
-            Some(id) => format!(
-                "{ident}{}",
-                magic_identifier::mangle(&format!("after {id}"))
-            ),
-            None => ident,
+        if let Some(id) = evaluate_first {
+            write!(content, " after {id}").unwrap();
         }
+        magic_identifier::mangle(&content)
     }
 }
-
-/// `magic_identifier::mangle("imported module ")`
-const IMPORTED_MODULE_IDENT_PREFIX: &str = "__TURBOPACK__imported__module__";
-/// `magic_identifier::mangle("deferred module ")`
-const DEFERRED_MODULE_IDENT_PREFIX: &str = "__TURBOPACK__deferred__module__";
 
 impl ReferencedAssetIdent {
     pub fn into_module_namespace_ident(self) -> Option<(String, Option<SyntaxContext>)> {

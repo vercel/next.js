@@ -46,10 +46,14 @@ it('should use the ordinary namespace for async modules', async () => {
   expect(asyncNs.value).toBe('async-value')
 })
 
-it('should use the ordinary namespace for modules that are also imported eagerly', () => {
-  expect(eagerDeferred).toBe(eager)
+it('should use a deferred namespace for modules that are also imported eagerly', async () => {
+  expect(eagerDeferred).not.toBe(eager)
   expect(eagerDeferred.value).toBe('eager-value')
-  expect(Object.prototype.toString.call(eagerDeferred)).toBe('[object Module]')
+  expect(Object.prototype.toString.call(eagerDeferred)).toBe(
+    '[object Deferred Module]'
+  )
+  // prettier-ignore
+  expect(await import.defer('./eager-target.js')).toBe(eagerDeferred)
 })
 
 it('should create a deferred namespace distinct from the ordinary namespace', async () => {
