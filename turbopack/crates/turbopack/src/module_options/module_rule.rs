@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{NonLocalValue, ResolvedVc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
@@ -12,6 +12,7 @@ use turbopack_core::{
 use turbopack_css::CssModuleType;
 use turbopack_ecmascript::{
     EcmascriptInputTransforms, EcmascriptOptions, bytes_source_transform::BytesSourceTransform,
+    content_type_source_transform::ContentTypeSourceTransform,
     json_source_transform::JsonSourceTransform, text_source_transform::TextSourceTransform,
 };
 use turbopack_wasm::source::WebAssemblySourceType;
@@ -228,16 +229,28 @@ impl ConfiguredModuleType {
         })
     }
 
+    /// The module type effect to use instead of [`ConfiguredModuleType::into_effect`] when the
+    /// module is referenced from a CSS `url()`, or `None` if it's the same for all references.
+    ///
+    /// A CSS `url()` can only be replaced with the URL of a module that implements `CssEmbed`,
+    /// and the asset module used for other references doesn't implement it.
+    pub fn css_url_effect(&self) -> Option<ModuleRuleEffect> {
+        match self {
+            ConfiguredModuleType::Asset => {
+                Some(ModuleRuleEffect::ModuleType(ModuleType::StaticUrlCss {
+                    tag: None,
+                }))
+            }
+            _ => None,
+        }
+    }
+
     /// Convert this configured module type into module rule effects.
     ///
     /// Some module types (like `Bytes`) are implemented as source transforms rather than
     /// `ModuleType` variants, allowing them to compose with the standard Ecmascript pipeline.
     pub async fn into_effect(
         self,
-        preprocess: ResolvedVc<EcmascriptInputTransforms>,
-        main: ResolvedVc<EcmascriptInputTransforms>,
-        postprocess: ResolvedVc<EcmascriptInputTransforms>,
-        options: ResolvedVc<EcmascriptOptions>,
         environment: Option<ResolvedVc<Environment>>,
         source_map_generation_options: SourceMapGenerationOptions,
         lightningcss_features: turbopack_css::LightningCssFeatureFlags,
@@ -262,23 +275,22 @@ impl ConfiguredModuleType {
             ConfiguredModuleType::Asset => {
                 ModuleRuleEffect::ModuleType(ModuleType::StaticUrlJs { tag: None })
             }
+            // Set a content type instead of selecting a ModuleType so the source is processed
+            // like an ordinary .js/.ts file. Selecting the ModuleType here would end rule
+            // processing before framework rules (e.g. the Server Actions transform) could apply.
             ConfiguredModuleType::Ecmascript => {
-                ModuleRuleEffect::ModuleType(ModuleType::Ecmascript {
-                    preprocess,
-                    main,
-                    postprocess,
-                    options,
-                })
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    ContentTypeSourceTransform::new(rcstr!("text/javascript"))
+                        .to_resolved()
+                        .await?,
+                )]))
             }
             ConfiguredModuleType::Typescript => {
-                ModuleRuleEffect::ModuleType(ModuleType::Typescript {
-                    preprocess,
-                    main,
-                    postprocess,
-                    tsx: false,
-                    analyze_types: false,
-                    options,
-                })
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    ContentTypeSourceTransform::new(rcstr!("application/typescript"))
+                        .to_resolved()
+                        .await?,
+                )]))
             }
             ConfiguredModuleType::Css => ModuleRuleEffect::ModuleType(ModuleType::Css {
                 ty: CssModuleType::Default,

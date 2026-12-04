@@ -45,6 +45,18 @@ const CHANGE_ITEM_GROUPS = {
     'packages/next-env/README.md',
     'packages/next/src/client/components/react-dev-overlay/README.md',
   ],
+  'bundled-docs': [
+    'docs/',
+    'errors/',
+    'packages/next/taskfile',
+    'packages/next/package.json',
+    'packages/next/turbo.json',
+    'test/unit/bundled-docs-',
+    'package.json',
+    'pnpm-lock.yaml',
+    '.github/workflows/build_and_test.yml',
+    'scripts/run-for-change.mjs',
+  ],
   cna: [
     'packages/create-next-app',
     'test/production/create-next-app',
@@ -70,7 +82,9 @@ const CHANGE_ITEM_GROUPS = {
     'packages/next/src/server/lib/native-route.external.ts',
     'packages/next/src/server/lib/start-server.ts',
     'packages/next/src/cli/next-start.ts',
+    // Also matches by prefix: switchyard-go, the route.go suite.
     'test/production/app-dir/switchyard',
+    'test/e2e/app-dir/native-route-go',
   ],
   // Changes confined to these paths cannot affect a webpack build.
   turbopack: [

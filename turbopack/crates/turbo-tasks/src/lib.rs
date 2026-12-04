@@ -13,6 +13,7 @@
 #![feature(mpmc_channel)]
 
 pub mod backend;
+pub mod cached_task_type;
 mod capture_future;
 mod collectibles;
 mod completion;
@@ -85,9 +86,7 @@ pub use crate::{
     collectibles::CollectiblesSource,
     completion::{Completion, Completions},
     display::{ValueToString, ValueToStringRef},
-    dyn_task_inputs::{
-        DynTaskInputs, DynTaskInputsStorage, HeapDynTaskInputsStorage, StackDynTaskInputsStorage,
-    },
+    dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
         ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
         EffectsError, read_strongly_consistent_and_apply_effects,
