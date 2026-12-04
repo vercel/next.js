@@ -20,7 +20,7 @@ Libraries that generate CSS rules while your components render have no styleshee
 
 ### Fonts
 
-A web font starts downloading after the stylesheet that declares it, so text can render in a fallback font first and then swap. The [`next/font`](/docs/app/api-reference/components/font) module makes the swap less visible:
+Without preloading, a web font starts downloading after the stylesheet that declares it, so text can render in a fallback font first and then swap. By default, the [`next/font`](/docs/app/api-reference/components/font) module makes the swap less visible:
 
 - It serves the font files with your other static assets, so the browser doesn't open a connection to another origin.
 - It [preloads](/docs/app/api-reference/components/font#preloading) the font files for the routes that use them.
