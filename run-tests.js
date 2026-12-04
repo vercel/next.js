@@ -206,10 +206,6 @@ const DEFAULT_NUM_RETRIES = 2
 const DEFAULT_CONCURRENCY = 2
 const RESULTS_EXT = `.results.json`
 const isTestJob = !!process.env.NEXT_TEST_JOB
-// Legacy flat `{ [file]: seconds }` map shared by every CI variant. Still read
-// as a fallback, but no longer written: CI runs on older versions of this
-// script keep reading and writing it.
-const KV_TIMINGS_KEY = 'test-timings'
 
 const kvClient =
   process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN
@@ -385,15 +381,14 @@ function computeMaxTimings(variants) {
  * @typedef {{
  *   variants: Record<string, Record<string, unknown>>,
  *   max: Record<string, unknown>,
- *   legacy: Record<string, unknown>,
  * }} TestTimings
  */
 
 /**
- * Normalizes loaded timings data. Accepts the versioned format written by
- * `fetchTestTimings`, as well as a legacy flat `{ [file]: seconds }` map (or
- * the `{}` the workflow writes when no timings could be fetched). The
- * cross-variant `max` is always derived from `variants`, never stored.
+ * Normalizes loaded timings data in the versioned format written by
+ * `fetchTestTimings`. Any other object (e.g. the `{}` the workflow writes when
+ * no timings could be fetched) yields empty timings. The cross-variant `max`
+ * is always derived from `variants`, never stored.
  *
  * @param {unknown} data
  * @returns {TestTimings | null}
@@ -404,7 +399,7 @@ function normalizeTimings(data) {
   }
   const record = /** @type {Record<string, any>} */ (data)
   if (record.version !== 2) {
-    return { variants: {}, max: {}, legacy: record }
+    return { variants: {}, max: {} }
   }
   /** @type {TestTimings['variants']} */
   const variants = {}
@@ -415,23 +410,17 @@ function normalizeTimings(data) {
       variants[variant] = variantTimings
     }
   }
-  return {
-    variants,
-    max: computeMaxTimings(variants),
-    legacy:
-      record.legacy && typeof record.legacy === 'object' ? record.legacy : {},
-  }
+  return { variants, max: computeMaxTimings(variants) }
 }
 
 /**
  * Resolves the recorded duration of a test file for the given variant: the
- * variant's own timing, else the maximum across all variants, else the legacy
- * shared timing (only relevant until any variant has recorded the file).
+ * variant's own timing, else the maximum across all variants.
  *
  * @param {TestTimings | null} testTimings
  * @param {string} variant
  * @param {string} file
- * @returns {{ seconds: number, source: 'variant' | 'max' | 'legacy' } | undefined}
+ * @returns {{ seconds: number, source: 'variant' | 'max' } | undefined}
  */
 function resolveTiming(testTimings, variant, file) {
   if (!testTimings) return undefined
@@ -442,10 +431,6 @@ function resolveTiming(testTimings, variant, file) {
   const fromMax = testTimings.max[file]
   if (isValidTiming(fromMax)) {
     return { seconds: /** @type {number} */ (fromMax), source: 'max' }
-  }
-  const fromLegacy = testTimings.legacy[file]
-  if (isValidTiming(fromLegacy)) {
-    return { seconds: /** @type {number} */ (fromLegacy), source: 'legacy' }
   }
   return undefined
 }
@@ -468,9 +453,8 @@ function toTimingsMap(hash) {
 }
 
 /**
- * Fetches the timings of every variant, plus the legacy shared map as a
- * fallback, in the versioned format consumed by `normalizeTimings`.
- * Returns `null` when no timings are available at all. Also prunes expired
+ * Fetches the timings of every variant in the versioned format consumed by
+ * `normalizeTimings`. Returns `null` when no variant has timings. Also prunes expired
  * variants from the index (see MAINTAIN_VARIANTS_SCRIPT).
  *
  * @param {any} client KV client
@@ -517,27 +501,16 @@ async function fetchTestTimings(client, retry) {
     console.log('Failed to maintain variant timings:', err.message)
   }
 
-  /** @type {Record<string, number>} */
-  let legacy = {}
-  try {
-    legacy = toTimingsMap(
-      await retry(() => client.get(KV_TIMINGS_KEY), 'fetch legacy timings')
-    )
-  } catch (err) {
-    console.log('Failed to fetch legacy timings:', err.message)
-  }
-
-  if (Object.keys(variants).length === 0 && Object.keys(legacy).length === 0) {
+  if (Object.keys(variants).length === 0) {
     console.log('No timing data found in KV store')
     return null
   }
-  return { version: 2, variants, legacy }
+  return { version: 2, variants }
 }
 
 /**
  * Records this run's timings for its variant. Only touches the variant's own
- * keys and the variant index; other variants and the legacy key are left as
- * they are.
+ * keys and the variant index; other variants are left as they are.
  *
  * @param {any} client KV client
  * @param {typeof retryKVOperation} retry
@@ -1086,8 +1059,8 @@ async function main() {
       /** @type {TestFile[][]} */
       const groups = [[]]
       const groupTimes = [0]
-      /** @type {Record<'variant' | 'max' | 'legacy' | 'none', number>} */
-      const timingSources = { variant: 0, max: 0, legacy: 0, none: 0 }
+      /** @type {Record<'variant' | 'max' | 'none', number>} */
+      const timingSources = { variant: 0, max: 0, none: 0 }
 
       for (const test of tests) {
         let smallestGroup = groupTimes[0]
@@ -1113,7 +1086,7 @@ async function main() {
       }
 
       console.log(
-        `Test timings for variant ${timingsVariant}: ${timingSources.variant} from variant, ${timingSources.max} from max across variants, ${timingSources.legacy} from legacy, ${timingSources.none} without timing`
+        `Test timings for variant ${timingsVariant}: ${timingSources.variant} from variant, ${timingSources.max} from max across variants, ${timingSources.none} without timing`
       )
 
       const curGroupIdx = groupPos - 1
