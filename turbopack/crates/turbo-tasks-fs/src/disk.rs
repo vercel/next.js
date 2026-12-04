@@ -157,7 +157,7 @@ pub fn canonicalize_to_rcstr(path: &Path) -> io::Result<RcStr> {
         })
 }
 
-trait ConcurrencyLimitedExt {
+pub(crate) trait ConcurrencyLimitedExt {
     type Output;
     async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output;
 }
@@ -284,11 +284,11 @@ pub(crate) struct DiskFileSystemInner {
     /// Semaphore to limit the maximum number of concurrent file operations.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "create_read_semaphore")]
-    read_semaphore: tokio::sync::Semaphore,
+    pub(crate) read_semaphore: tokio::sync::Semaphore,
     /// Semaphore to limit the maximum number of concurrent file operations.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "create_write_semaphore")]
-    write_semaphore: tokio::sync::Semaphore,
+    pub(crate) write_semaphore: tokio::sync::Semaphore,
 
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     pub(crate) watcher: DiskWatcher,
