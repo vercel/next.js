@@ -13,7 +13,8 @@ use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{
-    DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, FileContent, FileSystemPath,
+    DirectoryContent, DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, FileContent,
+    FileSystemPath,
 };
 use turbopack_go::{
     GoBuildContext, GoBuildOptions, GoBuildOutcome, GoBuildSession, GoBundleResult, GoDeclarations,
@@ -1842,6 +1843,100 @@ async fn go_mod_without_module_path_is_reported() -> Result<()> {
     assert!(format!("{error:?}").contains(&expected), "{error:?}");
     session.stop().await;
     Ok(())
+}
+
+/// A directory listing can be older than the file reads that follow it, for example when a
+/// route folder is renamed between the two reads. Directory selection must treat a listed file
+/// that is gone as removed and leave the stale observation for the consumer to retry. Named
+/// files must still exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directory_selection_treats_a_listed_file_removed_before_its_read_as_removed() -> Result<()>
+{
+    let session = Session::new().await?;
+    let directory = "app/renamed";
+    session
+        .write(
+            &format!("{directory}/go.mod"),
+            "module example.com/renamed\n",
+        )
+        .await?;
+    session
+        .write(&format!("{directory}/route.go"), "package route\n")
+        .await?;
+    session
+        .write(&format!("{directory}/helper.go"), "package route\n")
+        .await?;
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    // Observe the listing while route.go still exists.
+    let listed = root.join(directory)?;
+    session
+        .tt
+        .run_once(async move {
+            listed_directory(listed).read_strongly_consistent().await?;
+            Ok(())
+        })
+        .await?;
+    // Remove the file without invalidating the listing, as if its watcher event had not been
+    // processed yet. Discovery reads route.go for the first time, after it is gone.
+    std::fs::remove_file(session.project.join(directory).join("route.go"))?;
+    let options = session.go_context.options.clone();
+    let (files, outcome) = {
+        let root = root.clone();
+        let options = options.clone();
+        session
+            .tt
+            .run_once(async move {
+                let sources = selected_sources(
+                    root.clone(),
+                    root.join(directory)?,
+                    GoSourceSelection::Directory,
+                    options.clone(),
+                )
+                .resolve()
+                .strongly_consistent()
+                .await?;
+                let files = sources.await?.files.keys().cloned().collect::<Vec<_>>();
+                let outcome = selected_bundle(sources, options, BTreeMap::new())
+                    .read_strongly_consistent()
+                    .await?
+                    .outcome
+                    .clone();
+                anyhow::Ok((files, outcome))
+            })
+            .await?
+    };
+    assert_eq!(files, vec![RcStr::from("helper.go")]);
+    // The stale listing is still recorded, so the build retries rather than compiling it.
+    assert!(matches!(outcome, GoBuildOutcome::Retry), "{outcome:?}");
+
+    let error = session
+        .tt
+        .run_once(async move {
+            selected_sources(
+                root.clone(),
+                root.join(directory)?,
+                GoSourceSelection::Files(vec![rcstr!("route.go")]),
+                options,
+            )
+            .read_strongly_consistent()
+            .await
+        })
+        .await
+        .expect_err("a missing named file must not be selected");
+    assert!(
+        format!("{error:?}").contains("Go source is missing: route.go"),
+        "{error:?}"
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[turbo_tasks::function(operation, root)]
+fn listed_directory(directory: FileSystemPath) -> Vc<DirectoryContent> {
+    directory.read_dir()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
