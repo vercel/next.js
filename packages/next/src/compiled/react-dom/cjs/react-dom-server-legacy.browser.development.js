@@ -4645,7 +4645,7 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
-      this.didWarnForKey = null;
+      this.didWarnForKey = this.requestContext = null;
     }
     function createRequest(
       children,
@@ -4714,7 +4714,7 @@
       request.pingedTasks.push(task);
       1 === request.pingedTasks.length &&
         ((request.flushScheduled = null !== request.destination),
-        performWork(request));
+        runInRequestContext(request, performWork, null));
     }
     function createSuspenseBoundary(
       request,
@@ -8859,23 +8859,36 @@
     }
     function startWork(request) {
       request.flushScheduled = null !== request.destination;
-      performWork(request);
+      runInRequestContext(request, performWork, null);
       10 === request.status && (request.status = 11);
       null === request.trackedPostpones &&
-        safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
+        runInRequestContext(
+          request,
+          enqueueEarlyPreloadsAfterInitialWork,
+          null
+        );
+    }
+    function runInRequestContext(request, callback, arg) {
+      var requestContext = request.requestContext;
+      null !== requestContext
+        ? requestContext(callback, request, arg)
+        : callback(request, arg);
+    }
+    function enqueueEarlyPreloadsAfterInitialWork(request) {
+      safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
     }
     function enqueueFlush(request) {
-      if (
-        !1 === request.flushScheduled &&
+      !1 === request.flushScheduled &&
         0 === request.pingedTasks.length &&
-        null !== request.destination
-      ) {
-        request.flushScheduled = !0;
-        var destination = request.destination;
-        destination
-          ? flushCompletedQueues(request, destination)
-          : (request.flushScheduled = !1);
-      }
+        null !== request.destination &&
+        ((request.flushScheduled = !0),
+        runInRequestContext(request, performScheduledFlush, null));
+    }
+    function performScheduledFlush(request) {
+      var destination = request.destination;
+      destination
+        ? flushCompletedQueues(request, destination)
+        : (request.flushScheduled = !1);
     }
     function startFlowing(request, destination) {
       if (12 === request.status)
@@ -8940,7 +8953,7 @@
         reason.forEach(function (task) {
           return abortTaskDEV(task, request);
         });
-        finishAbort(request, reason);
+        runInRequestContext(request, finishAbort, reason);
       }
     }
     function addToReplayParent(node, parentKeyPath, trackedPostpones) {
@@ -10497,5 +10510,5 @@
         'The server used "renderToString" which does not support Suspense. If you intended for this Suspense boundary to render the fallback content on the server consider throwing an Error somewhere within the Suspense boundary. If you intended to have the server wait for the suspended component please switch to "renderToReadableStream" which supports Suspense on the server'
       );
     };
-    exports.version = "19.3.0-canary-89d7b2b4-20261123";
+    exports.version = "19.3.0-canary-a1612768-20261130";
   })();

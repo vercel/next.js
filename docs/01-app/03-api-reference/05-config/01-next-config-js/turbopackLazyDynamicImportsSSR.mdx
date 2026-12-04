@@ -7,14 +7,14 @@ related:
     - app/api-reference/config/next-config-js/turbopackLazyDynamicImports
 ---
 
-The `experimental.turbopackLazyDynamicImportsSSR` option defers compiling dynamic imports until server rendering first reaches them during `next dev`. It is enabled by default. To disable it, set the option to `false`:
+The `experimental.turbopackLazyDynamicImportsSSR` option defers compiling dynamic imports until server rendering first reaches them during `next dev`.
 
 ```ts filename="next.config.ts" switcher highlight={5}
 import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   experimental: {
-    turbopackLazyDynamicImportsSSR: false,
+    turbopackLazyDynamicImportsSSR: true,
   },
 }
 
@@ -25,7 +25,7 @@ export default nextConfig
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
-    turbopackLazyDynamicImportsSSR: false,
+    turbopackLazyDynamicImportsSSR: true,
   },
 }
 
@@ -62,14 +62,15 @@ export function MaybePreview({ showPreview }) {
 }
 ```
 
+The option also applies to `import()` calls in Server Components, Route Handlers, and Pages Router pages and API Routes. Dynamic imports in [Proxy](/docs/app/api-reference/file-conventions/proxy) and [instrumentation](/docs/app/api-reference/file-conventions/instrumentation) files are compiled at startup.
+
 > **Good to know:**
 >
-> - The option defaults to `true` and only affects the Node.js runtime with Turbopack during `next dev`. It does not change production builds.
+> - The option defaults to `false` and only affects the Node.js runtime with Turbopack during `next dev`. It does not change production builds.
 > - To defer client-side dynamic imports until the browser requests them, use [`turbopackLazyDynamicImports`](/docs/app/api-reference/config/next-config-js/turbopackLazyDynamicImports).
 
 ## Version History
 
 | Version   | Changes                                                                   |
 | --------- | ------------------------------------------------------------------------- |
-| `v16.5.0` | `experimental.turbopackLazyDynamicImportsSSR` is enabled by default.      |
 | `v16.4.0` | `experimental.turbopackLazyDynamicImportsSSR` configuration option added. |

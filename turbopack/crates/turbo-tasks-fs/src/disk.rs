@@ -37,9 +37,9 @@ use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
 #[cfg(windows)]
 use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
-    AnyhowWrapper, DiskFileSystemMap, File, FileContent, FileMeta, FileSystem, FileSystemEntryType,
-    FileSystemPath, FileSystemPathOption, LinkContent, LinkTarget, RawDirectoryContent,
-    RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
+    AnyhowWrapper, ComposedFile, DiskFileSystemMap, File, FileContent, FileMeta, FileSystem,
+    FileSystemEntryType, FileSystemPath, FileSystemPathOption, LinkContent, LinkTarget,
+    RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
     invalidation::Write,
     invalidator_map::InvalidatorMap,
@@ -2122,6 +2122,18 @@ impl FileSystem for DiskFileSystem {
     }
 
     #[turbo_tasks::function(fs)]
+    async fn write_composed(
+        self: ResolvedVc<Self>,
+        fs_path: FileSystemPath,
+        content: ResolvedVc<ComposedFile>,
+    ) -> Result<()> {
+        // Its bytes aren't bound to the path (see `FileSystemPath::write_bound`): written by
+        // publication.
+        let content = content.content().to_resolved().await?;
+        DiskFileSystem::write_file(self, fs_path, content, None).await
+    }
+
+    #[turbo_tasks::function(fs)]
     async fn write_link(
         self: ResolvedVc<Self>,
         fs_path: FileSystemPath,
@@ -3016,6 +3028,249 @@ mod tests {
             anyhow::Ok(())
         })
         .await
+    }
+
+    mod composed_write {
+        use std::fs::read_to_string;
+
+        use anyhow::{Result, bail};
+        use turbo_rcstr::{RcStr, rcstr};
+        use turbo_tasks::{ResolvedVc, State, Vc, read_strongly_consistent_and_apply_effects};
+        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+
+        use super::extract_effects_operation;
+        use crate::{
+            CellRope, CellRopeBuilder, ComposedFile, DiskFileSystem, File, FileContent, FileMeta,
+            FileSystemPath, Permissions, rope::Rope,
+        };
+
+        #[turbo_tasks::value]
+        struct Switch {
+            fail: State<bool>,
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        fn switch_operation() -> Vc<Switch> {
+            Switch {
+                fail: State::new(false),
+            }
+            .cell()
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        fn disk_fs_operation(root: RcStr) -> Vc<DiskFileSystem> {
+            DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+        }
+
+        #[turbo_tasks::function]
+        async fn item(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
+            if *switch.await?.fail.get() {
+                bail!("item {text} failed");
+            }
+            Ok(Rope::from(text.to_string()).cell())
+        }
+
+        /// Composes `a<bc>d<ef>` the way a chunk does: reading each item's task output.
+        #[turbo_tasks::function]
+        async fn compose(switch: ResolvedVc<Switch>) -> Result<Vc<CellRope>> {
+            let mut builder = CellRopeBuilder::default();
+            builder += "a";
+            for (text, separator) in [("bc", "d"), ("ef", "")] {
+                let cell = item(*switch, text.into()).to_resolved().await?;
+                cell.await?;
+                builder.push_cell(cell);
+                builder.push_static_bytes(separator.as_bytes());
+            }
+            Ok(builder.build_cell())
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        async fn write_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            switch: ResolvedVc<Switch>,
+        ) -> Result<()> {
+            let path = FileSystemPath {
+                fs: ResolvedVc::upcast(fs),
+                path: rcstr!("out.js"),
+            };
+            let rope = compose(*switch).to_resolved().await?;
+            path.write_composed(ComposedFile::new(rope, FileMeta::default()).cell())
+                .await?;
+            Ok(())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn writes_composed_bytes_and_surfaces_item_errors() {
+            let scratch = tempfile::tempdir().unwrap();
+            let out = scratch.path().join("out.js");
+            let root: RcStr = scratch.path().to_str().unwrap().into();
+            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+                BackendOptions::default(),
+                noop_backing_storage(),
+            ));
+            tt.run_once(async move {
+                let fs = disk_fs_operation(root)
+                    .resolve()
+                    .strongly_consistent()
+                    .await?;
+                let switch_op = switch_operation();
+                let switch = switch_op.resolve().strongly_consistent().await?;
+
+                read_strongly_consistent_and_apply_effects(
+                    extract_effects_operation(write_operation(fs, switch)),
+                    |e| e,
+                )
+                .await?;
+                assert_eq!(read_to_string(&out).unwrap(), "abcdef");
+
+                // An item error fails the write; the previous file is left untouched (no partial
+                // or stale content is written).
+                switch_op.read_strongly_consistent().await?.fail.set(true);
+                let Err(err) = read_strongly_consistent_and_apply_effects(
+                    extract_effects_operation(write_operation(fs, switch)),
+                    |e| e,
+                )
+                .await
+                else {
+                    panic!("the write must fail when an item fails");
+                };
+                assert!(
+                    format!("{err:?}").contains("item bc failed"),
+                    "unexpected error: {err:?}"
+                );
+                assert_eq!(read_to_string(&out).unwrap(), "abcdef");
+
+                // Once the item recovers, the write succeeds again.
+                switch_op.read_strongly_consistent().await?.fail.set(false);
+                read_strongly_consistent_and_apply_effects(
+                    extract_effects_operation(write_operation(fs, switch)),
+                    |e| e,
+                )
+                .await?;
+                assert_eq!(read_to_string(&out).unwrap(), "abcdef");
+                anyhow::Ok(())
+            })
+            .await
+            .unwrap();
+        }
+
+        #[turbo_tasks::function]
+        fn same_rope() -> Vc<CellRope> {
+            let mut builder = CellRopeBuilder::default();
+            builder += "same";
+            builder.build_cell()
+        }
+
+        /// A meta for a script: executable, written atomically.
+        fn script_meta() -> FileMeta {
+            File::from("")
+                .with_permissions(Permissions::Executable)
+                .with_atomic_write()
+                .meta()
+                .clone()
+        }
+
+        fn meta(executable: bool) -> FileMeta {
+            if executable {
+                script_meta()
+            } else {
+                FileMeta::default()
+            }
+        }
+
+        #[turbo_tasks::value]
+        struct Executable {
+            executable: State<bool>,
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        fn executable_operation() -> Vc<Executable> {
+            Executable {
+                executable: State::new(false),
+            }
+            .cell()
+        }
+
+        /// Writes `same` to `composed.sh` (composed) and `flat.sh` (flat), both with the meta
+        /// `executable` selects.
+        #[turbo_tasks::function(operation, root)]
+        async fn write_with_meta_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            executable: ResolvedVc<Executable>,
+        ) -> Result<()> {
+            let meta = meta(*executable.await?.executable.get());
+            let path = |name: &str| FileSystemPath {
+                fs: ResolvedVc::upcast(fs),
+                path: name.into(),
+            };
+            let rope = same_rope().to_resolved().await?;
+            path("composed.sh")
+                .write_composed(ComposedFile::new(rope, meta.clone()).cell())
+                .await?;
+            path("flat.sh")
+                .write(FileContent::Content(File::from("same").with_meta(meta)).cell())
+                .await?;
+            Ok(())
+        }
+
+        /// A composed write applies its meta like a flat write does, and a meta-only change
+        /// rewrites the file.
+        #[cfg(unix)]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn composed_writes_apply_their_meta() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let scratch = tempfile::tempdir().unwrap();
+            let dir = scratch.path().to_path_buf();
+            let root: RcStr = dir.to_str().unwrap().into();
+            let mode = move |name: &str| {
+                std::fs::metadata(dir.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o111
+            };
+            let dir = scratch.path().to_path_buf();
+            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+                BackendOptions::default(),
+                noop_backing_storage(),
+            ));
+            tt.run_once(async move {
+                let fs = disk_fs_operation(root)
+                    .resolve()
+                    .strongly_consistent()
+                    .await?;
+                let executable_op = executable_operation();
+                let executable = executable_op.resolve().strongly_consistent().await?;
+
+                read_strongly_consistent_and_apply_effects(
+                    extract_effects_operation(write_with_meta_operation(fs, executable)),
+                    |e| e,
+                )
+                .await?;
+                assert_eq!(mode("composed.sh"), mode("flat.sh"));
+                assert_eq!(mode("composed.sh"), 0, "default meta isn't executable");
+
+                executable_op
+                    .read_strongly_consistent()
+                    .await?
+                    .executable
+                    .set(true);
+                read_strongly_consistent_and_apply_effects(
+                    extract_effects_operation(write_with_meta_operation(fs, executable)),
+                    |e| e,
+                )
+                .await?;
+                for name in ["composed.sh", "flat.sh"] {
+                    assert_eq!(read_to_string(dir.join(name)).unwrap(), "same", "{name}");
+                }
+                assert_ne!(mode("composed.sh"), 0, "the meta-only change is applied");
+                assert_eq!(mode("composed.sh"), mode("flat.sh"));
+                anyhow::Ok(())
+            })
+            .await
+            .unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

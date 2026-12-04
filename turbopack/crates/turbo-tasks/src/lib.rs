@@ -13,6 +13,7 @@
 #![feature(mpmc_channel)]
 
 pub mod backend;
+pub mod cached_task_type;
 mod capture_future;
 mod changes;
 mod collectibles;
@@ -90,9 +91,7 @@ pub use crate::{
     collectibles::CollectiblesSource,
     completion::{Completion, Completions},
     display::{ValueToString, ValueToStringRef},
-    dyn_task_inputs::{
-        DynTaskInputs, DynTaskInputsStorage, HeapDynTaskInputsStorage, StackDynTaskInputsStorage,
-    },
+    dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
         ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
         EffectsError, WriteClaim, read_strongly_consistent_and_apply_effects,
@@ -299,8 +298,9 @@ pub use turbo_tasks_macros::value;
 /// - `unsafe impl NonLocalValue for X {}` (unless `contains_unresolved_vcs` is set).
 /// - `impl TaskInput for X` with a field-walking `is_transient`. By default `is_resolved` and
 ///   `resolve_input` use the trait defaults (`true` and a `CloneReady` future — 8 bytes, no
-///   async-fn envelope); when `contains_unresolved_vcs` is set, both are emitted as
-///   field-walking implementations as well.
+///   async-fn envelope) and `MAY_NEED_RESOLVE` is `false`; when `contains_unresolved_vcs` is
+///   set, both are emitted as field-walking implementations as well, and `MAY_NEED_RESOLVE` is
+///   `true`.
 ///
 /// Default form (most types):
 ///

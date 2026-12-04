@@ -27,6 +27,8 @@ mod native_types {
     // Manual impl because `serde_json::Value` doesn't implement `TaskInput`, but `JsonValue` can
     // never contain any `Vc` types.
     impl turbo_tasks::TaskInput for JsonValue {
+        const MAY_NEED_RESOLVE: bool = false;
+
         fn is_transient(&self) -> bool {
             false
         }

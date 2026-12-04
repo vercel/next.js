@@ -90,6 +90,7 @@ fn match_js_extension(enable_mdx_rs: bool) -> RuleCondition {
         RuleCondition::ResourcePathEndsWith(".cjs".to_string()),
         RuleCondition::ContentTypeStartsWith("application/javascript".to_string()),
         RuleCondition::ContentTypeStartsWith("text/javascript".to_string()),
+        RuleCondition::ContentTypeStartsWith("application/typescript".to_string()),
     ];
 
     if enable_mdx_rs {
