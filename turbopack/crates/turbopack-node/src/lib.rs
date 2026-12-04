@@ -24,6 +24,12 @@ mod format;
     all(feature = "process_pool", not(target_family = "wasm")),
     feature = "worker_pool"
 ))]
+mod idle_heap_queue;
+// Only used by the pools, which reap their idle workers.
+#[cfg(any(
+    all(feature = "process_pool", not(target_family = "wasm")),
+    feature = "worker_pool"
+))]
 mod idle_timeout;
 mod pool_stats;
 // The child-process pool needs `tokio::process` and a TCP listener, neither of which exists on

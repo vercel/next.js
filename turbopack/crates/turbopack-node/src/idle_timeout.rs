@@ -2,7 +2,6 @@
 
 use std::{
     cmp::Ordering,
-    collections::BinaryHeap,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -151,24 +150,6 @@ pub(crate) fn extract_expired<T>(
         expired,
         next_expiry,
     }
-}
-
-/// Removes every item of `heap` that has been idle for longer than `options.idle_timeout`, except
-/// for the `options.min_idle` greatest items, which are kept regardless of how long they have been
-/// idle: those are the ones handed out first.
-pub(crate) fn expire_heap<T: Ord>(
-    heap: &mut BinaryHeap<Idle<T>>,
-    options: &NodePoolOptions,
-    now: Instant,
-) -> ExpiredIdle<T> {
-    let kept: Vec<_> = (0..options.min_idle).map_while(|_| heap.pop()).collect();
-    // Neither conversion allocates: the heap is a `Vec` in heap order.
-    let mut items = std::mem::take(heap).into_vec();
-    let expirable = items.len();
-    let expired = extract_expired(&mut items, expirable, options.idle_timeout, now);
-    *heap = BinaryHeap::from(items);
-    heap.extend(kept);
-    expired
 }
 
 #[cfg(test)]

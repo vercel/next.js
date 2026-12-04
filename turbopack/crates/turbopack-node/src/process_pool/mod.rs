@@ -37,15 +37,14 @@ use crate::{
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, NodeJsConnectError, Operation},
     format::FormattingMode,
+    idle_heap_queue::IdleHeapQueue,
     idle_timeout::spawn_idle_reaper,
     pool_stats::{AcquiredPermits, NodeJsPoolStats},
     source_map::apply_source_mapping,
 };
 
-mod heap_queue;
 #[cfg(test)]
 mod tests;
-use heap_queue::IdleHeapQueue;
 
 struct NodeJsPoolProcess {
     child: Option<Child>,
