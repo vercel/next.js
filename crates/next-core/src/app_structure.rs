@@ -12,7 +12,7 @@ use turbo_tasks::{
     TryJoinIterExt, ValueDefault, ValueToStringRef, Vc, debug::ValueDebugFormat, turbobail,
 };
 use turbo_tasks_fs::{DirectoryContent, DirectoryEntry, FileSystemEntryType, FileSystemPath};
-use turbopack_core::issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString};
+use turbopack_core::issue::{Issue, IssueSeverity, IssueStage, Issues, StyledString};
 
 use crate::{
     mode::NextMode,
@@ -182,12 +182,23 @@ impl GlobalMetadata {
     }
 }
 
+/// The issues found while computing the app structure, i.e. the [`DirectoryTree`] and the
+/// [`Entrypoints`].
+///
+/// The tasks that compute them return their issues with their result instead of emitting them.
+/// The entrypoints are read by every route's operation, so emitted issues would be reported for
+/// every route, and kept by the routes that aren't compiled again after the issue is fixed.
+/// [`emit_entrypoints_issues`] emits them.
+type AppStructureIssues = Vec<ResolvedVc<Box<dyn Issue>>>;
+
 #[turbo_tasks::value]
 #[derive(Debug)]
 pub struct DirectoryTree {
     /// key is e.g. "dashboard", "(dashboard)", "@slot"
     pub subdirectories: BTreeMap<RcStr, ResolvedVc<DirectoryTree>>,
     pub modules: AppDirModules,
+    /// The issues of this directory (not of its subdirectories), see [`AppStructureIssues`].
+    issues: AppStructureIssues,
 }
 
 #[turbo_tasks::value]
@@ -354,6 +365,7 @@ async fn get_directory_tree_internal(
         return Ok(DirectoryTree {
             subdirectories: Default::default(),
             modules: AppDirModules::default(),
+            issues: Vec::new(),
         }
         .cell());
     };
@@ -361,6 +373,7 @@ async fn get_directory_tree_internal(
 
     let mut subdirectories = BTreeMap::new();
     let mut modules = AppDirModules::default();
+    let mut issues = AppStructureIssues::new();
 
     let mut metadata_icon = Vec::new();
     let mut metadata_apple = Vec::new();
@@ -400,11 +413,11 @@ async fn get_directory_tree_internal(
                             if let Some(existing) = &modules.route
                                 && (ext == "go" || existing.path.ends_with(".go"))
                             {
-                                DirectoryTreeIssue {
+                                issues.push(ResolvedVc::upcast(DirectoryTreeIssue {
                                     app_dir: dir.clone(),
                                     severity: IssueSeverity::Error,
                                     message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
-                                }.resolved_cell().emit();
+                                }.resolved_cell()));
                             }
                             modules.route = Some(file.clone());
                         },
@@ -484,8 +497,23 @@ async fn get_directory_tree_internal(
     Ok(DirectoryTree {
         subdirectories,
         modules,
+        issues,
     }
     .cell())
+}
+
+/// The issues of `directory_tree` and all its subdirectories.
+///
+/// Only needed for the subdirectories that [`directory_tree_to_entrypoints_internal`] skips,
+/// which adds the issues of the directories it visits itself.
+#[turbo_tasks::function]
+async fn directory_tree_issues(directory_tree: Vc<DirectoryTree>) -> Result<Vc<Issues>> {
+    let directory_tree = directory_tree.await?;
+    let mut issues = directory_tree.issues.clone();
+    for subdirectory in directory_tree.subdirectories.values() {
+        issues.extend(directory_tree_issues(**subdirectory).await?.iter().copied());
+    }
+    Ok(Vc::cell(issues))
 }
 
 #[turbo_tasks::value]
@@ -776,33 +804,35 @@ fn conflict_issue(
     b: &str,
     value_a: &AppPage,
     value_b: &AppPage,
-) {
+) -> ResolvedVc<Box<dyn Issue>> {
     let item_names = if a == b {
         format!("{a}s")
     } else {
         format!("{a} and {b}")
     };
 
-    DirectoryTreeIssue {
-        app_dir,
-        message: StyledString::Text(
-            format!(
-                "Conflicting {} at {}: {a} at {value_a} and {b} at {value_b}",
-                item_names,
-                e.key(),
+    ResolvedVc::upcast(
+        DirectoryTreeIssue {
+            app_dir,
+            message: StyledString::Text(
+                format!(
+                    "Conflicting {} at {}: {a} at {value_a} and {b} at {value_b}",
+                    item_names,
+                    e.key(),
+                )
+                .into(),
             )
-            .into(),
-        )
+            .resolved_cell(),
+            severity: IssueSeverity::Error,
+        }
         .resolved_cell(),
-        severity: IssueSeverity::Error,
-    }
-    .resolved_cell()
-    .emit();
+    )
 }
 
 fn add_app_page(
     app_dir: FileSystemPath,
     result: &mut FxIndexMap<AppPath, Entrypoint>,
+    issues: &mut AppStructureIssues,
     page: AppPage,
     loader_tree: ResolvedVc<AppPageLoaderTree>,
     participating_page_files: Vec<FileSystemPath>,
@@ -821,8 +851,15 @@ fn add_app_page(
         }
     };
 
-    let conflict = |existing_name: &str, existing_page: &AppPage| {
-        conflict_issue(app_dir, &e, "page", existing_name, &page, existing_page);
+    let mut conflict = |existing_name: &str, existing_page: &AppPage| {
+        issues.push(conflict_issue(
+            app_dir.clone(),
+            &e,
+            "page",
+            existing_name,
+            &page,
+            existing_page,
+        ));
     };
 
     let value = e.get();
@@ -877,6 +914,7 @@ fn add_app_page(
 fn add_app_route(
     app_dir: FileSystemPath,
     result: &mut FxIndexMap<AppPath, Entrypoint>,
+    issues: &mut AppStructureIssues,
     entrypoint: Entrypoint,
 ) {
     let page = entrypoint.page().clone();
@@ -888,8 +926,15 @@ fn add_app_route(
         }
     };
 
-    let conflict = |existing_name: &str, existing_page: &AppPage| {
-        conflict_issue(app_dir, &e, "route", existing_name, &page, existing_page);
+    let mut conflict = |existing_name: &str, existing_page: &AppPage| {
+        issues.push(conflict_issue(
+            app_dir.clone(),
+            &e,
+            "route",
+            existing_name,
+            &page,
+            existing_page,
+        ));
     };
 
     let value = e.get();
@@ -919,6 +964,7 @@ fn add_app_route(
 fn add_app_metadata_route(
     app_dir: FileSystemPath,
     result: &mut FxIndexMap<AppPath, Entrypoint>,
+    issues: &mut AppStructureIssues,
     page: AppPage,
     metadata: MetadataItem,
     root_params: ResolvedVc<RootParamVecOption>,
@@ -935,8 +981,15 @@ fn add_app_metadata_route(
         }
     };
 
-    let conflict = |existing_name: &str, existing_page: &AppPage| {
-        conflict_issue(app_dir, &e, "metadata", existing_name, &page, existing_page);
+    let mut conflict = |existing_name: &str, existing_page: &AppPage| {
+        issues.push(conflict_issue(
+            app_dir.clone(),
+            &e,
+            "metadata",
+            existing_name,
+            &page,
+            existing_page,
+        ));
     };
 
     let value = e.get();
@@ -963,15 +1016,22 @@ fn add_app_metadata_route(
     }
 }
 
-#[turbo_tasks::function]
-pub fn get_entrypoints(
+/// The [`Entrypoints`] of an app directory, with the issues found while computing them, see
+/// [`AppStructureIssues`].
+#[turbo_tasks::value]
+struct EntrypointsWithIssues {
+    entrypoints: ResolvedVc<Entrypoints>,
+    issues: AppStructureIssues,
+}
+
+fn entrypoints_with_issues(
     app_dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
     is_global_not_found_enabled: Vc<bool>,
     explicit_parallel_route_children: Vc<bool>,
     strict_route_matching: Vc<bool>,
     next_mode: Vc<NextMode>,
-) -> Vc<Entrypoints> {
+) -> Vc<EntrypointsWithIssues> {
     directory_tree_to_entrypoints(
         app_dir.clone(),
         get_directory_tree(app_dir.clone(), page_extensions),
@@ -983,6 +1043,60 @@ pub fn get_entrypoints(
         Default::default(),
         Default::default(),
     )
+}
+
+/// The entrypoints of an app directory.
+///
+/// This doesn't emit the issues found while computing them, see [`emit_entrypoints_issues`].
+#[turbo_tasks::function]
+pub async fn get_entrypoints(
+    app_dir: FileSystemPath,
+    page_extensions: Vc<Vec<RcStr>>,
+    is_global_not_found_enabled: Vc<bool>,
+    explicit_parallel_route_children: Vc<bool>,
+    strict_route_matching: Vc<bool>,
+    next_mode: Vc<NextMode>,
+) -> Result<Vc<Entrypoints>> {
+    Ok(*entrypoints_with_issues(
+        app_dir,
+        page_extensions,
+        is_global_not_found_enabled,
+        explicit_parallel_route_children,
+        strict_route_matching,
+        next_mode,
+    )
+    .await?
+    .entrypoints)
+}
+
+/// Emits the issues found while computing the [`get_entrypoints`] of an app directory (e.g.
+/// conflicting routes or a missing root layout).
+///
+/// They're not emitted by [`get_entrypoints`], because every route's operation reads the
+/// entrypoints. Emitted there, they would be reported for every route, and kept by the routes that
+/// aren't compiled again after the issue is fixed.
+#[turbo_tasks::function]
+pub async fn emit_entrypoints_issues(
+    app_dir: FileSystemPath,
+    page_extensions: Vc<Vec<RcStr>>,
+    is_global_not_found_enabled: Vc<bool>,
+    explicit_parallel_route_children: Vc<bool>,
+    strict_route_matching: Vc<bool>,
+    next_mode: Vc<NextMode>,
+) -> Result<()> {
+    let entrypoints = entrypoints_with_issues(
+        app_dir,
+        page_extensions,
+        is_global_not_found_enabled,
+        explicit_parallel_route_children,
+        strict_route_matching,
+        next_mode,
+    )
+    .await?;
+    for &issue in &entrypoints.issues {
+        turbo_tasks::emit(issue);
+    }
+    Ok(())
 }
 
 #[turbo_tasks::value(transparent)]
@@ -1012,8 +1126,8 @@ async fn directory_tree_to_entrypoints(
     next_mode: Vc<NextMode>,
     root_layouts: Vc<FileSystemPathVec>,
     root_params: Vc<RootParamVecOption>,
-) -> Result<Vc<Entrypoints>> {
-    let entrypoints = directory_tree_to_entrypoints_internal(
+) -> Result<Vc<EntrypointsWithIssues>> {
+    let entrypoints_with_issues = directory_tree_to_entrypoints_internal(
         app_dir.clone(),
         global_metadata,
         is_global_not_found_enabled,
@@ -1028,13 +1142,18 @@ async fn directory_tree_to_entrypoints(
     );
 
     if !*strict_route_matching.await? {
-        return Ok(entrypoints);
+        return Ok(entrypoints_with_issues);
     }
+    let EntrypointsWithIssues {
+        entrypoints,
+        issues,
+    } = &*entrypoints_with_issues.await?;
+    let mut issues = issues.clone();
 
     let builtin_default = get_next_package(app_dir.clone())
         .await?
         .join("dist/client/components/builtin/default.js")?;
-    let entrypoints_ref = entrypoints.await?;
+    let entrypoints_ref = (*entrypoints).await?;
     let plain_tree = directory_tree.into_plain().await?;
     let mut declared_slots = FxIndexMap::default();
     collect_declared_parallel_route_slots(&plain_tree, &mut declared_slots);
@@ -1103,12 +1222,13 @@ async fn directory_tree_to_entrypoints(
     }
 
     if !incompatible_parallel_route_slots.is_empty() {
-        IncompatibleParallelRouteSlotsIssue {
-            app_dir: app_dir.clone(),
-            routes: incompatible_parallel_route_slots,
-        }
-        .resolved_cell()
-        .emit();
+        issues.push(ResolvedVc::upcast(
+            IncompatibleParallelRouteSlotsIssue {
+                app_dir: app_dir.clone(),
+                routes: incompatible_parallel_route_slots,
+            }
+            .resolved_cell(),
+        ));
     }
 
     // This assertion is intentionally separate from the filtering condition above. It guards
@@ -1163,11 +1283,12 @@ async fn directory_tree_to_entrypoints(
         })
         .collect::<Vec<_>>();
     if !missing_canonical_interception_routes.is_empty() {
-        MissingCanonicalInterceptionRoutesIssue {
-            routes: missing_canonical_interception_routes,
-        }
-        .resolved_cell()
-        .emit();
+        issues.push(ResolvedVc::upcast(
+            MissingCanonicalInterceptionRoutesIssue {
+                routes: missing_canonical_interception_routes,
+            }
+            .resolved_cell(),
+        ));
     }
 
     let mut authored_pages = FxIndexSet::default();
@@ -1189,14 +1310,19 @@ async fn directory_tree_to_entrypoints(
         .filter(|page| !matched_pages.contains(page))
         .collect::<Vec<_>>();
     if !unmatched_pages.is_empty() {
-        UnmatchedAppPagesIssue {
-            app_dir,
-            pages: unmatched_pages,
-        }
-        .resolved_cell()
-        .emit();
+        issues.push(ResolvedVc::upcast(
+            UnmatchedAppPagesIssue {
+                app_dir,
+                pages: unmatched_pages,
+            }
+            .resolved_cell(),
+        ));
     }
-    Ok(Vc::cell(retained_entrypoints.into()))
+    Ok(EntrypointsWithIssues {
+        entrypoints: ResolvedVc::cell(retained_entrypoints.into()),
+        issues,
+    }
+    .cell())
 }
 
 #[turbo_tasks::value]
@@ -1639,6 +1765,7 @@ async fn check_duplicate(
     duplicate: &mut FxHashMap<AppPath, AppPage>,
     loader_tree: &AppPageLoaderTree,
     app_dir: FileSystemPath,
+    issues: &mut AppStructureIssues,
 ) -> Result<()> {
     let page_path = page_path_except_parallel(loader_tree);
 
@@ -1646,20 +1773,26 @@ async fn check_duplicate(
         && let Some(prev) = duplicate.insert(AppPath::from(page_path.clone()), page_path.clone())
         && prev != page_path
     {
-        DuplicateParallelRouteIssue {
-            app_dir: app_dir.clone(),
-            previously_inserted_page: prev.clone(),
-            page: loader_tree.page.clone(),
-        }
-        .resolved_cell()
-        .emit();
+        issues.push(ResolvedVc::upcast(
+            DuplicateParallelRouteIssue {
+                app_dir: app_dir.clone(),
+                previously_inserted_page: prev.clone(),
+                page: loader_tree.page.clone(),
+            }
+            .resolved_cell(),
+        ));
     }
 
     Ok(())
 }
 
-#[turbo_tasks::value(transparent)]
-struct AppPageLoaderTreeOption(Option<ResolvedVc<AppPageLoaderTree>>);
+/// The loader tree of a route, with the issues found while computing it, see
+/// [`AppStructureIssues`].
+#[turbo_tasks::value]
+struct LoaderTreeWithIssues {
+    loader_tree: Option<ResolvedVc<AppPageLoaderTree>>,
+    issues: AppStructureIssues,
+}
 
 /// Creates the loader tree for a specific route (pathname / [AppPath]).
 #[turbo_tasks::function]
@@ -1673,11 +1806,12 @@ async fn directory_tree_to_loader_tree(
     for_app_path: AppPath,
     explicit_parallel_route_children: Vc<bool>,
     strict_route_matching: Vc<bool>,
-) -> Result<Vc<AppPageLoaderTreeOption>> {
+) -> Result<Vc<LoaderTreeWithIssues>> {
     let plain_tree_vc = directory_tree.into_plain();
     let plain_tree = &*plain_tree_vc.await?;
     let strict_route_matching = *strict_route_matching.await?;
     let mut missing_defaults = Vec::new();
+    let mut issues = AppStructureIssues::new();
     let tree = directory_tree_to_loader_tree_internal(
         app_dir.clone(),
         global_metadata,
@@ -1689,6 +1823,7 @@ async fn directory_tree_to_loader_tree(
         AppDirModules::default(),
         Some(&plain_tree.url_tree),
         &mut missing_defaults,
+        &mut issues,
     )
     .await?;
 
@@ -1696,14 +1831,19 @@ async fn directory_tree_to_loader_tree(
     // Preserve the legacy per-tree missing-default diagnostics when strict matching is disabled.
     if !strict_route_matching {
         for (page, slot) in missing_defaults {
-            missing_default_parallel_route_issue(app_dir.clone(), page, slot)
-                .to_resolved()
-                .await?
-                .emit();
+            issues.push(ResolvedVc::upcast(
+                missing_default_parallel_route_issue(app_dir.clone(), page, slot)
+                    .to_resolved()
+                    .await?,
+            ));
         }
     }
 
-    Ok(Vc::cell(tree.map(AppPageLoaderTree::resolved_cell)))
+    Ok(LoaderTreeWithIssues {
+        loader_tree: tree.map(AppPageLoaderTree::resolved_cell),
+        issues,
+    }
+    .cell())
 }
 
 /// Checks the current module if it needs to be updated with the default page.
@@ -1782,6 +1922,7 @@ async fn directory_tree_to_loader_tree_internal(
     mut parent_modules: AppDirModules,
     url_tree: Option<&UrlSegmentTree>,
     missing_defaults: &mut Vec<(AppPage, RcStr)>,
+    issues: &mut AppStructureIssues,
 ) -> Result<Option<AppPageLoaderTree>> {
     let app_path = AppPath::from(app_page.clone());
 
@@ -1938,6 +2079,7 @@ async fn directory_tree_to_loader_tree_internal(
                 parent_modules.clone(),
                 child_url_tree,
                 missing_defaults,
+                issues,
             ))
             .await?
         } else {
@@ -2002,7 +2144,7 @@ async fn directory_tree_to_loader_tree_internal(
             }
 
             if subtree.has_page() {
-                check_duplicate(&mut duplicate, &subtree, app_dir.clone()).await?;
+                check_duplicate(&mut duplicate, &subtree, app_dir.clone(), issues).await?;
             }
 
             if let Some(current_tree) = tree.parallel_routes.get("children") {
@@ -2193,7 +2335,7 @@ async fn directory_tree_to_entrypoints_internal(
     app_page: AppPage,
     root_layouts: ResolvedVc<FileSystemPathVec>,
     root_params: ResolvedVc<RootParamVecOption>,
-) -> Result<Vc<Entrypoints>> {
+) -> Result<Vc<EntrypointsWithIssues>> {
     let span = tracing::info_span!("build layout trees", name = display(&app_page));
     directory_tree_to_entrypoints_internal_untraced(
         app_dir,
@@ -2224,11 +2366,13 @@ async fn directory_tree_to_entrypoints_internal_untraced(
     app_page: AppPage,
     root_layouts: ResolvedVc<FileSystemPathVec>,
     root_params: ResolvedVc<RootParamVecOption>,
-) -> Result<Vc<Entrypoints>> {
+) -> Result<Vc<EntrypointsWithIssues>> {
     let mut result = FxIndexMap::default();
+    let mut issues = AppStructureIssues::new();
 
     let directory_tree_vc = directory_tree;
     let directory_tree = &*directory_tree.await?;
+    issues.extend(directory_tree.issues.iter().copied());
 
     let subdirectories = &directory_tree.subdirectories;
     let modules = &directory_tree.modules;
@@ -2265,17 +2409,21 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
     if let Some(page_path) = &modules.page {
         if root_layouts.await?.is_empty() {
-            MissingRootLayoutIssue {
-                app_dir: app_dir.clone(),
-                page_path: page_path.clone(),
-            }
-            .resolved_cell()
-            .emit();
+            issues.push(ResolvedVc::upcast(
+                MissingRootLayoutIssue {
+                    app_dir: app_dir.clone(),
+                    page_path: page_path.clone(),
+                }
+                .resolved_cell(),
+            ));
         }
 
         let app_path = AppPath::from(app_page.clone());
 
-        let loader_tree = *directory_tree_to_loader_tree(
+        let LoaderTreeWithIssues {
+            loader_tree,
+            issues: loader_tree_issues,
+        } = &*directory_tree_to_loader_tree(
             app_dir.clone(),
             *global_metadata,
             directory_name.clone(),
@@ -2286,6 +2434,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             strict_route_matching,
         )
         .await?;
+        issues.extend(loader_tree_issues.iter().copied());
 
         let loader_tree =
             loader_tree.context("loader tree should be created for a page/default")?;
@@ -2296,6 +2445,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         add_app_page(
             app_dir.clone(),
             &mut result,
+            &mut issues,
             app_page.complete(PageType::Page)?,
             loader_tree,
             participating_page_files.into_iter().collect(),
@@ -2318,7 +2468,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 root_params,
             }
         };
-        add_app_route(app_dir.clone(), &mut result, entrypoint);
+        add_app_route(app_dir.clone(), &mut result, &mut issues, entrypoint);
     }
 
     let Metadata {
@@ -2346,13 +2496,14 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             // failing the whole app.
             Err(AppPageError::SegmentAfterCatchAll { catch_all, .. }) => {
                 let (MetadataItem::Static { path } | MetadataItem::Dynamic { path }) = &meta;
-                NestedInCatchAllSegmentIssue {
-                    path: path.clone(),
-                    catch_all_segment: catch_all.to_string().into(),
-                    metadata_route: Some(format!("{app_page}/{route_name}").into()),
-                }
-                .resolved_cell()
-                .emit();
+                issues.push(ResolvedVc::upcast(
+                    NestedInCatchAllSegmentIssue {
+                        path: path.clone(),
+                        catch_all_segment: catch_all.to_string().into(),
+                        metadata_route: Some(format!("{app_page}/{route_name}").into()),
+                    }
+                    .resolved_cell(),
+                ));
                 continue;
             }
             Err(err) => return Err(err.into()),
@@ -2361,6 +2512,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         add_app_metadata_route(
             app_dir.clone(),
             &mut result,
+            &mut issues,
             normalize_metadata_route(metadata_page)?,
             meta,
             root_params,
@@ -2382,6 +2534,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             add_app_metadata_route(
                 app_dir.clone(),
                 &mut result,
+                &mut issues,
                 normalize_metadata_route(app_page)?,
                 meta.clone(),
                 root_params,
@@ -2524,6 +2677,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             add_app_page(
                 app_dir.clone(),
                 &mut result,
+                &mut issues,
                 app_page,
                 not_found_tree,
                 Vec::new(),
@@ -2575,6 +2729,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             add_app_page(
                 app_dir.clone(),
                 &mut result,
+                &mut issues,
                 app_global_error_page,
                 global_error_tree,
                 Vec::new(),
@@ -2603,26 +2758,30 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                     // directory (once, at the topmost invalid level) if it contains any
                     // entrypoints, and skip it instead of failing the whole app.
                     Err(AppPageError::SegmentAfterCatchAll { catch_all, .. }) => {
+                        // The subdirectory's entrypoints are skipped, so add the issues of its
+                        // directory tree here.
+                        let mut issues = directory_tree_issues(*subdirectory).owned().await?;
                         if *directory_tree_has_entrypoints(*subdirectory).await? {
                             let directory = if app_page.is_root() {
                                 subdir_name.to_string()
                             } else {
                                 format!("{}/{subdir_name}", &app_page.to_string()[1..])
                             };
-                            NestedInCatchAllSegmentIssue {
-                                path: app_dir.join(&directory)?,
-                                catch_all_segment: catch_all.to_string().into(),
-                                metadata_route: None,
-                            }
-                            .resolved_cell()
-                            .emit();
+                            issues.push(ResolvedVc::upcast(
+                                NestedInCatchAllSegmentIssue {
+                                    path: app_dir.join(&directory)?,
+                                    catch_all_segment: catch_all.to_string().into(),
+                                    metadata_route: None,
+                                }
+                                .resolved_cell(),
+                            ));
                         }
-                        return Ok(None);
+                        return Ok((issues, None));
                     }
                     Err(e) => illegal_path = Some(e),
                 }
 
-                let map = directory_tree_to_entrypoints_internal(
+                let child = directory_tree_to_entrypoints_internal(
                     app_dir.clone(),
                     *global_metadata,
                     is_global_not_found_enabled,
@@ -2636,6 +2795,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                     *root_params,
                 )
                 .await?;
+                let map = child.entrypoints.await?;
 
                 if let Some(illegal_path) = illegal_path
                     && !map.is_empty()
@@ -2664,13 +2824,18 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                         }
                     }
                 }
-                Ok(Some((map, loader_trees)))
+                Ok((Vec::new(), Some((child, map, loader_trees))))
             }
         })
         .try_join()
         .await?;
 
-    for (map, loader_trees) in subdirectories.iter().flatten() {
+    for (skipped_issues, entrypoints) in subdirectories {
+        issues.extend(skipped_issues);
+        let Some((child, map, loader_trees)) = entrypoints else {
+            continue;
+        };
+        issues.extend(child.issues.iter().copied());
         let mut i = 0;
         for (_, entrypoint) in map.iter() {
             match entrypoint {
@@ -2681,8 +2846,12 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                     root_params,
                 } => {
                     for page in pages {
-                        let loader_tree = *loader_trees[i].await?;
+                        let LoaderTreeWithIssues {
+                            loader_tree,
+                            issues: loader_tree_issues,
+                        } = &*loader_trees[i].await?;
                         i += 1;
+                        issues.extend(loader_tree_issues.iter().copied());
 
                         let loader_tree = loader_tree
                             .context("loader tree should be created for a page/default")?;
@@ -2695,6 +2864,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                         add_app_page(
                             app_dir.clone(),
                             &mut result,
+                            &mut issues,
                             page.clone(),
                             loader_tree,
                             participating_page_files.into_iter().collect(),
@@ -2703,7 +2873,12 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                     }
                 }
                 entrypoint @ (Entrypoint::AppRoute { .. } | Entrypoint::AppGoRoute { .. }) => {
-                    add_app_route(app_dir.clone(), &mut result, entrypoint.clone());
+                    add_app_route(
+                        app_dir.clone(),
+                        &mut result,
+                        &mut issues,
+                        entrypoint.clone(),
+                    );
                 }
                 Entrypoint::AppMetadata {
                     page,
@@ -2713,6 +2888,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                     add_app_metadata_route(
                         app_dir.clone(),
                         &mut result,
+                        &mut issues,
                         page.clone(),
                         metadata.clone(),
                         *root_params,
@@ -2721,7 +2897,11 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             }
         }
     }
-    Ok(Vc::cell(result.into()))
+    Ok(EntrypointsWithIssues {
+        entrypoints: ResolvedVc::cell(result.into()),
+        issues,
+    }
+    .cell())
 }
 
 /// Returns the global metadata for an app directory.
@@ -2903,6 +3083,7 @@ async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Re
     let DirectoryTree {
         subdirectories,
         modules,
+        issues: _,
     } = &*directory_tree.await?;
     let Metadata {
         icon,
