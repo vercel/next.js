@@ -944,7 +944,12 @@ fn source_path(project: &Path, aliases: &BTreeMap<RcStr, RcStr>, path: &Path) ->
 }
 
 /// Report diagnostics against source files rather than their virtual package paths.
-fn source_diagnostic(message: &str, project: &Path, aliases: &BTreeMap<RcStr, RcStr>) -> String {
+fn source_diagnostic(
+    message: &str,
+    project: &Path,
+    aliases: &BTreeMap<RcStr, RcStr>,
+    overlay: Option<&Path>,
+) -> String {
     let mut message = message.to_owned();
     // Replace longer virtual paths first, so one alias that prefixes another cannot rewrite
     // part of the longer path.
@@ -981,12 +986,16 @@ fn source_diagnostic(message: &str, project: &Path, aliases: &BTreeMap<RcStr, Rc
         .lines()
         .map(|line| {
             if let Some(end) = line.find(".go:") {
-                let name = &line[..end + 3];
+                let name = Path::new(&line[..end + 3]);
+                // Go can resolve relative line directives against the replacement file's
+                // directory instead of reporting them verbatim.
+                let name = overlay
+                    .and_then(|overlay| name.strip_prefix(overlay).ok())
+                    .unwrap_or(name);
                 // Line directives already name the source directory. Unlike `diagnostic`,
                 // this can recognize paths containing spaces without treating prose as a path.
                 if aliases.values().any(|directory| {
-                    !directory.is_empty()
-                        && Path::new(name).starts_with(module_path(Path::new(""), directory))
+                    name.parent() == Some(module_path(Path::new(""), directory).as_path())
                 }) {
                     return format!("{}{}", project.join(name).display(), &line[end + 3..]);
                 }
@@ -1622,7 +1631,7 @@ async fn discover(
         Ok(Some(plan)) => DiscoveryOutcome::Ready(plan),
         Err(_) if go_context.is_cancelled() => DiscoveryOutcome::Cancelled,
         Err(error) => DiscoveryOutcome::Failed(
-            source_diagnostic(&format!("{error:#}"), &project, &aliases).into(),
+            source_diagnostic(&format!("{error:#}"), &project, &aliases, None).into(),
         ),
     };
     Ok(Discovery {
@@ -1730,6 +1739,7 @@ async fn compile(
                 &diagnostic(&report.stderr, &directory),
                 project_path,
                 &plan.aliases,
+                Some(overlay.path()),
             )
             .into(),
         )
@@ -2098,19 +2108,25 @@ mod tests {
             source_diagnostic(
                 "/project/_next_go/app_id/route.go:3: x\n_next_go/proxy/proxy.go:1: y",
                 project,
-                &aliases
+                &aliases,
+                None,
             ),
-            "/project/app/[id]/route.go:3: x\nproxy.go:1: y"
+            format!(
+                "/project/app/[id]/route.go:3: x\n{}:1: y",
+                project.join("proxy.go").display()
+            )
         );
         assert_eq!(
             source_diagnostic(
                 "# example.com/m/_next_go/app_id\n# example.com/m/_next_go/proxy",
                 project,
-                &aliases
+                &aliases,
+                None,
             ),
             "# example.com/m/app/[id]\n# example.com/m"
         );
         let directory = "app/café a 100%";
+        let overlay = Path::new("/tmp/overlay");
         let aliases = BTreeMap::from([(rcstr!("app/_next_go_route"), RcStr::from(directory))]);
         let expected = format!(
             "{}:2:14: undefined: missing",
@@ -2122,20 +2138,28 @@ mod tests {
                 .join("route.go")
                 .display()
                 .to_string(),
+            module_path(overlay, directory)
+                .join("route.go")
+                .display()
+                .to_string(),
             "app/_next_go_route/route.go".to_owned(),
         ] {
             assert_eq!(
                 source_diagnostic(
                     &format!("{name}:2:14: undefined: missing"),
                     project,
-                    &aliases
+                    &aliases,
+                    Some(overlay),
                 )
                 .replace('\\', "/"),
                 expected.replace('\\', "/")
             );
         }
         let message = format!("cannot compile {directory}/route.go: invalid input");
-        assert_eq!(source_diagnostic(&message, project, &aliases), message);
+        assert_eq!(
+            source_diagnostic(&message, project, &aliases, None),
+            message
+        );
     }
 
     #[test]

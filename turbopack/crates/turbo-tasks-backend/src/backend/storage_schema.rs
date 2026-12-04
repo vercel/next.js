@@ -27,7 +27,8 @@ use parking_lot::Mutex;
 use rustc_hash::FxHasher;
 use turbo_tasks::{
     CellId, CellKey, SharedReference, TaskExecutionReason, TaskId, TraitTypeId, ValueTypeId,
-    backend::{CachedTaskTypeArc, CellHash, TransientTaskType},
+    backend::{CellHash, TransientTaskType},
+    cached_task_type::CachedTaskTypeArc,
     event::Event,
     task_storage,
 };
