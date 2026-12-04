@@ -7,6 +7,7 @@ import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
   CHILD_MESSAGE_END,
+  CHILD_MESSAGE_NOTIFY,
   PARENT_MESSAGE_OK,
   PARENT_MESSAGE_CLIENT_ERROR,
   PARENT_MESSAGE_SETUP_ERROR,
@@ -2683,6 +2684,56 @@ describe('createMessageHandler', () => {
 
     handler([CHILD_MESSAGE_INITIALIZE, workerPath, []] as ChildMessage)
     expect(sent).toEqual([[PARENT_MESSAGE_READY]])
+  })
+
+  it('delivers the latest notification only after an async setup() settles', async () => {
+    const workerPath = writeFixture(
+      'notify-async-setup.js',
+      `let ready = false
+       exports.received = []
+       exports.setup = () => new Promise((r) => { exports.finishSetup = () => { ready = true; r() } })
+       exports.onNotify = (payload) => {
+         if (!ready) throw new Error('not set up')
+         exports.received.push(payload)
+       }`
+    )
+    const { sent, handler } = createHandler()
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      handler([CHILD_MESSAGE_INITIALIZE, workerPath, []] as ChildMessage)
+      handler([CHILD_MESSAGE_NOTIFY, 'first'] as ChildMessage)
+      handler([CHILD_MESSAGE_NOTIFY, 'latest'] as ChildMessage)
+      const worker = require(workerPath)
+      expect(worker.received).toEqual([])
+      worker.finishSetup()
+      // Let the setup promise's callbacks run.
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(sent).toEqual([[PARENT_MESSAGE_READY]])
+      expect(worker.received).toEqual(['latest'])
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('logs a rejected async onNotify() instead of leaving it unhandled', async () => {
+    const workerPath = writeFixture(
+      'notify-rejects.js',
+      `exports.onNotify = async () => { throw new Error('notify boom') }`
+    )
+    const { handler } = createHandler()
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      handler([CHILD_MESSAGE_INITIALIZE, workerPath, []] as ChildMessage)
+      handler([CHILD_MESSAGE_NOTIFY, 'x'] as ChildMessage)
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Worker onNotify() threw:',
+        expect.objectContaining({ message: 'notify boom' })
+      )
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })
 

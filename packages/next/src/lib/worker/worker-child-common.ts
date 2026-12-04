@@ -10,6 +10,7 @@ import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
   CHILD_MESSAGE_END,
+  CHILD_MESSAGE_NOTIFY,
   PARENT_MESSAGE_OK,
   PARENT_MESSAGE_CLIENT_ERROR,
   PARENT_MESSAGE_SETUP_ERROR,
@@ -29,7 +30,7 @@ export interface ChildTransport {
  * Create a message listener that handles the parent→child protocol.
  *
  * Call the returned function with each incoming `ChildMessage`. It handles
- * INITIALIZE, CALL, and END internally, using the provided `transport` to
+ * INITIALIZE, CALL, END, and NOTIFY internally, using the provided `transport` to
  * reply.
  *
  * An optional `onInitialize` hook is called after INITIALIZE, before any CALL.
@@ -40,6 +41,21 @@ export function createMessageHandler(
 ): (message: ChildMessage) => void {
   /** The loaded worker module (set during INITIALIZE) */
   let main: any = null
+
+  /**
+   * Whether `setup()` has settled. Until then, NOTIFY payloads are held back
+   * (only the latest one, since they describe current state) so `onNotify()`
+   * never runs against a module that isn't set up yet.
+   */
+  let initialized = false
+  let pendingNotification: { payload: unknown } | null = null
+
+  function markInitialized(): void {
+    initialized = true
+    const pending = pendingNotification
+    pendingNotification = null
+    if (pending) notify(pending.payload)
+  }
 
   function isPromise(value: unknown): value is Promise<unknown> {
     return (
@@ -156,11 +172,13 @@ export function createMessageHandler(
     }
 
     if (!main.setup) {
+      markInitialized()
       transport.send([PARENT_MESSAGE_READY])
       return
     }
 
     if (typeof main.setup !== 'function') {
+      markInitialized()
       reportInitializeError(
         new TypeError(
           `Worker module exports a non-function "setup": ${typeof main.setup}`
@@ -173,8 +191,16 @@ export function createMessageHandler(
       main.setup,
       main,
       setupArgs,
-      () => transport.send([PARENT_MESSAGE_READY]),
-      reportInitializeError
+      () => {
+        markInitialized()
+        transport.send([PARENT_MESSAGE_READY])
+      },
+      (error) => {
+        // The worker keeps serving calls after a setup error, so it should
+        // get notifications too.
+        markInitialized()
+        reportInitializeError(error)
+      }
     )
   }
 
@@ -231,6 +257,30 @@ export function createMessageHandler(
     )
   }
 
+  /**
+   * Hand a NOTIFY payload to the module's `onNotify()` export. Notifications
+   * are fire-and-forget: there's no reply, and a module without `onNotify`
+   * (or one that failed to load) ignores them. A payload that arrives while
+   * `setup()` is still pending is delivered once it settles; if several
+   * arrive, only the latest is. Errors, including a rejected promise, are
+   * logged rather than crashing the worker.
+   */
+  function notify(payload: unknown): void {
+    if (!initialized) {
+      pendingNotification = { payload }
+      return
+    }
+    if (typeof main?.onNotify !== 'function') return
+    const logError = (err: unknown) =>
+      console.error('Worker onNotify() threw:', err)
+    try {
+      const result = main.onNotify(payload)
+      if (isPromise(result)) result.then(undefined, logError)
+    } catch (err) {
+      logError(err)
+    }
+  }
+
   function end(): void {
     if (typeof main?.teardown !== 'function') {
       transport.disconnect()
@@ -260,6 +310,9 @@ export function createMessageHandler(
         break
       case CHILD_MESSAGE_END:
         end()
+        break
+      case CHILD_MESSAGE_NOTIFY:
+        notify(message[1])
         break
       default:
         throw new TypeError(
