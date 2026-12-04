@@ -10,7 +10,6 @@ use turbopack_go::{
 
 /// The SDK ships in the installed `next` package; go.mod maps this path there.
 const SDK_PATH: &str = "nextjs.org/go/proxy";
-const LEGACY_SDK_PATH: &str = "next/go/proxy";
 /// The SDK's package clause, which applies to an import without an explicit name.
 const SDK_PACKAGE: &str = "proxy";
 
@@ -171,21 +170,6 @@ impl<'imports> Reader<'imports> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct GoConfigError {
-    pub message: String,
-    pub source_range: Option<(u32, u32)>,
-}
-
-impl From<String> for GoConfigError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            source_range: None,
-        }
-    }
-}
-
 /// Returns the entry's static configuration as Next.js JSON, or a located error.
 ///
 /// Like `route.ts` segment config, `route.go` declares separate values; only
@@ -196,13 +180,13 @@ pub fn go_entry_config(
     functions: &[RcStr],
     values: &BTreeMap<RcStr, GoDeclaration>,
     proxy: bool,
-) -> Result<Value, GoConfigError> {
+) -> Result<Value, String> {
     let names: &[&str] = if proxy { &["Config"] } else { &["MaxDuration"] };
     if let Some(name) = names
         .iter()
         .find(|name| functions.iter().any(|f| f == *name))
     {
-        return Err(format!("{name} must be a static literal, not a function").into());
+        return Err(format!("{name} must be a static literal, not a function"));
     }
     if proxy {
         let Some(declaration) = values.get("Config") else {
@@ -215,14 +199,6 @@ pub fn go_entry_config(
             value,
             ..
         } = declaration;
-        if let Some(import) = imports.iter().find(|import| import.path == LEGACY_SDK_PATH) {
-            return Err(GoConfigError {
-                message: format!(
-                    "Import `{LEGACY_SDK_PATH}` is no longer supported. Use `{SDK_PATH}` instead."
-                ),
-                source_range: Some((import.start, import.end)),
-            });
-        }
         let reader = Reader { imports };
         return match value {
             Node::Composite {
@@ -235,8 +211,7 @@ pub fn go_entry_config(
             _ => Err(format!(
                 "{pos}: Config must use a static proxy.Config literal"
             )),
-        }
-        .map_err(Into::into);
+        };
     }
     let reader = Reader { imports: &[] };
     let mut config = Map::new();
@@ -254,8 +229,7 @@ pub fn go_entry_config(
             return Err(format!(
                 "{pos}: MaxDuration is a number of seconds; declare it untyped (const MaxDuration \
                  = 30) or with an integer type, not {type_name}"
-            )
-            .into());
+            ));
         }
         config.insert("maxDuration".into(), reader.duration(value)?);
     }
@@ -329,8 +303,8 @@ mod tests {
                             .map(|(name, path)| GoImport {
                                 name: (*name).into(),
                                 path: (*path).into(),
-                                start: 12,
-                                end: 27,
+                                start: 0,
+                                end: 0,
                             })
                             .collect(),
                         value: value.clone(),
@@ -341,14 +315,14 @@ mod tests {
     }
 
     fn route(entries: &[(&str, bool, Node)]) -> Result<Value, String> {
-        go_entry_config(&[], &declarations(entries, &[]), false).map_err(|error| error.message)
+        go_entry_config(&[], &declarations(entries, &[]), false)
     }
 
     /// A route `MaxDuration` declared with an explicit type.
     fn typed_route(type_name: &str, value: Node) -> Result<Value, String> {
         let mut declarations = declarations(&[("MaxDuration", true, value)], &[]);
         declarations.get_mut("MaxDuration").unwrap().type_name = Some(type_name.into());
-        go_entry_config(&[], &declarations, false).map_err(|error| error.message)
+        go_entry_config(&[], &declarations, false)
     }
 
     fn proxy(value: Node, imports: &[(&str, &str)]) -> Result<Value, String> {
@@ -357,7 +331,6 @@ mod tests {
             &declarations(&[("Config", false, value)], imports),
             true,
         )
-        .map_err(|error| error.message)
     }
 
     #[test]
@@ -400,7 +373,6 @@ mod tests {
         assert!(
             go_entry_config(&[RcStr::from("MaxDuration")], &BTreeMap::new(), false)
                 .unwrap_err()
-                .message
                 .contains("not a function")
         );
     }
@@ -479,27 +451,6 @@ mod tests {
     }
 
     #[test]
-    fn suggests_the_new_sdk_import_for_legacy_proxy_config() {
-        let imports = &[("framework", LEGACY_SDK_PATH)];
-        assert_eq!(
-            go_entry_config(
-                &[],
-                &declarations(
-                    &[("Config", false, composite(Some("framework.Config"), &[]))],
-                    imports,
-                ),
-                true,
-            ),
-            Err(GoConfigError {
-                message: "Import `next/go/proxy` is no longer supported. Use \
-                          `nextjs.org/go/proxy` instead."
-                    .into(),
-                source_range: Some((12, 27)),
-            })
-        );
-    }
-
-    #[test]
     fn rejects_invalid_proxy_config() {
         let config = |fields: &[(Option<&str>, Node)]| {
             proxy(composite(Some("framework.Config"), fields), IMPORT).unwrap_err()
@@ -552,13 +503,11 @@ mod tests {
                 true
             )
             .unwrap_err()
-            .message
             .contains("static proxy.Config")
         );
         assert!(
             go_entry_config(&[RcStr::from("Config")], &BTreeMap::new(), true)
                 .unwrap_err()
-                .message
                 .contains("not a function")
         );
     }

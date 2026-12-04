@@ -198,6 +198,7 @@ func analyze() error {
 	packages := map[string]bool{}
 	selectedFunctions := map[string]bool{}
 	selectedPackages := map[string]bool{}
+	selectedImports := map[string][]importSpec{}
 	errors := []string{}
 	for _, name := range names {
 		positions := token.NewFileSet()
@@ -229,6 +230,9 @@ func analyze() error {
 		f := file{positions}
 		imports := []importSpec{}
 		for _, spec := range parsed.Imports {
+			if spec.Path == nil {
+				continue
+			}
 			path, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
 				continue
@@ -242,6 +246,9 @@ func analyze() error {
 				imported.Name = spec.Name.Name
 			}
 			imports = append(imports, imported)
+		}
+		if selected && syntaxValid && len(imports) != 0 {
+			selectedImports[name] = imports
 		}
 		for _, declaration := range parsed.Decls {
 			switch d := declaration.(type) {
@@ -289,11 +296,12 @@ func analyze() error {
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Functions         []string         `json:"functions"`
-		Packages          []string         `json:"packages"`
-		SelectedFunctions []string         `json:"selected_functions"`
-		SelectedPackages  []string         `json:"selected_packages"`
-		Values            map[string]value `json:"values"`
-		SyntaxErrors      []string         `json:"syntax_errors"`
-	}{sorted(functions), sorted(packages), sorted(selectedFunctions), sorted(selectedPackages), values, errors})
+		Functions         []string                `json:"functions"`
+		Packages          []string                `json:"packages"`
+		SelectedFunctions []string                `json:"selected_functions"`
+		SelectedPackages  []string                `json:"selected_packages"`
+		SelectedImports   map[string][]importSpec `json:"selected_imports"`
+		Values            map[string]value        `json:"values"`
+		SyntaxErrors      []string                `json:"syntax_errors"`
+	}{sorted(functions), sorted(packages), sorted(selectedFunctions), sorted(selectedPackages), selectedImports, values, errors})
 }

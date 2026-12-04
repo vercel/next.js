@@ -83,8 +83,8 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
 use turbopack_go::{
-    GoBuildOutcome, GoBuildSession, GoDeclarations, GoSessionPool, GoSourceSelection, GoSourceSet,
-    GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
+    GoBuildOutcome, GoBuildSession, GoDeclarations, GoImport, GoSessionPool, GoSourceSelection,
+    GoSourceSet, GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
     go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
 };
 use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::ResolveOptionsContext};
@@ -92,7 +92,7 @@ use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::Resolv
 use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
-    go_config::{GoConfigError, go_entry_config},
+    go_config::go_entry_config,
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -1220,6 +1220,17 @@ fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> R
     ))
 }
 
+const LEGACY_GO_SDK_IMPORT_MESSAGE: &str =
+    "Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.";
+
+fn legacy_go_sdk_import<'a>(entry: &'a GoDeclarations, file: &str) -> Option<&'a GoImport> {
+    entry
+        .selected_imports
+        .get(file)?
+        .iter()
+        .find(|import| import.path == "next/go/proxy")
+}
+
 /// Adapter routing may skip the proxy entirely. Every native entrypoint must therefore validate
 /// the header fields its proxy conditions depend on, before Go can interpret a different value.
 /// Keep this separate from code generation so a proxy body edit does not rebuild every route.
@@ -1246,8 +1257,11 @@ async fn go_proxy_condition_keys(
             .get_path_to(path)
             .context("Go proxy outside module")?;
         let entry = go_declarations(sources, vec![RcStr::from(name)], session).await?;
-        let config = go_entry_config(&entry.functions, &entry.values, true)
-            .map_err(|error| anyhow::Error::msg(error.message))?;
+        if legacy_go_sdk_import(&entry, name).is_some() {
+            bail!(LEGACY_GO_SDK_IMPORT_MESSAGE);
+        }
+        let config =
+            go_entry_config(&entry.functions, &entry.values, true).map_err(anyhow::Error::msg)?;
         for matcher in config["matcher"].as_array().into_iter().flatten() {
             for kind in ["has", "missing"] {
                 for condition in matcher[kind].as_array().into_iter().flatten() {
@@ -2050,6 +2064,17 @@ async fn analyze_go_package(
     }
     // Helpers compile with the entrypoint, but do not declare its handlers or configuration.
     let analysis = go_declarations(*sources, vec![RcStr::from(handler_name)], session).await?;
+    if let Some(import) = legacy_go_sdk_import(&analysis, handler_name) {
+        return go_package_failure(
+            *project,
+            path,
+            *sources,
+            session,
+            LEGACY_GO_SDK_IMPORT_MESSAGE.into(),
+            Some((import.start, import.end)),
+        )
+        .await;
+    }
     // Next.js owns the program entrypoint. It imports the route directory as an ordinary
     // package, so that directory cannot be a program itself. Only files Go selects count:
     // `//go:build ignore` generators commonly use `package main`.
@@ -2072,29 +2097,15 @@ async fn analyze_go_package(
             .iter()
             .any(|name| name == "Proxy")
     {
-        Err(
-            "proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)"
-                .to_owned()
-                .into(),
-        )
+        Err("proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)".to_owned())
     } else {
         go_entry_config(&analysis.functions, &analysis.values, is_proxy)
     };
     let config = match config {
         Ok(config) => config.into(),
-        Err(GoConfigError {
-            message,
-            source_range,
-        }) => {
-            return go_package_failure(
-                *project,
-                path,
-                *sources,
-                session,
-                message.into(),
-                source_range,
-            )
-            .await;
+        Err(message) => {
+            return go_package_failure(*project, path, *sources, session, message.into(), None)
+                .await;
         }
     };
 
