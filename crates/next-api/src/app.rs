@@ -3045,6 +3045,7 @@ impl Endpoint for GoEndpoint {
     }
     #[turbo_tasks::function]
     fn client_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // There is no client side output, so it never changes.
         Vc::cell(0)
     }
     #[turbo_tasks::function]
@@ -3574,7 +3575,7 @@ impl AppEndpoint {
         let app_entry_chunks = app_entry_chunk_group_ref.assets;
         let app_entry_chunks_ref = app_entry_chunks.await?;
 
-        let mut dynamic_import_hmr_chunk_list = None;
+        let mut server_dynamic_import_hmr_chunk_list = None;
         if runtime == NextRuntime::NodeJs
             && *project
                 .next_config()
@@ -3614,7 +3615,7 @@ impl AppEndpoint {
                 .to_resolved()
                 .await?;
             server_assets.insert(dynamic_import_hmr_chunks);
-            dynamic_import_hmr_chunk_list = Some(dynamic_import_hmr_chunks);
+            server_dynamic_import_hmr_chunk_list = Some(dynamic_import_hmr_chunks);
         }
 
         // these references are important for turbotrace
@@ -3924,7 +3925,7 @@ impl AppEndpoint {
                     rsc_chunk,
                     server_assets,
                     client_assets,
-                    dynamic_import_hmr_chunk_list,
+                    server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
                 }
             }
@@ -4618,7 +4619,7 @@ enum AppEndpointOutput {
         client_assets: ResolvedVc<OutputAssets>,
         /// The server HMR chunk list of the dynamic imports, which lists the chunks of activated
         /// lazily compiled imports. It is in `server_assets`.
-        dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
+        server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
     },
@@ -4663,7 +4664,7 @@ impl AppEndpointOutput {
         Ok(match *self {
             AppEndpointOutput::NodeJs {
                 server_assets,
-                dynamic_import_hmr_chunk_list: Some(chunk_list),
+                server_dynamic_import_hmr_chunk_list: Some(chunk_list),
                 ..
             } => Vc::cell(
                 server_assets

@@ -72,7 +72,7 @@ use turbopack::{
 };
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME,
-    asset::AssetContent,
+    asset::{AssetContent, no_hash_salt},
     chunk::{
         ChunkType, ChunkingContext, EvaluatableAssets, UnusedReferences,
         chunk_id_strategy::{ModuleIdFallback, ModuleIdStrategy},
@@ -3581,7 +3581,6 @@ async fn changed_output_assets(
 /// the same output, e.g. as new cells after the module graph changed.
 #[turbo_tasks::function]
 async fn output_assets_version(assets: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
-    let salt = Vc::cell(RcStr::default());
     let mut versions = assets
         .await?
         .iter()
@@ -3589,7 +3588,7 @@ async fn output_assets_version(assets: Vc<OutputAssets>) -> Result<Vc<FixintU64>
             anyhow::Ok((
                 asset.path().await?.path.clone(),
                 turbopack_core::asset::Asset::content(**asset)
-                    .content_hash(salt, HashAlgorithm::default())
+                    .content_hash(no_hash_salt(), HashAlgorithm::default())
                     .owned()
                     .await?,
             ))

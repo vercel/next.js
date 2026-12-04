@@ -92,18 +92,25 @@ pub trait Endpoint {
     #[turbo_tasks::function]
     fn output(self: Vc<Self>) -> Vc<EndpointOutput>;
     // fn write_to_disk(self: Vc<Self>) -> Vc<EndpointOutputPaths>;
+    /// A version of the endpoint's server side output. Subscribers only check whether it
+    /// changed, so an endpoint without server side output returns a constant.
     #[turbo_tasks::function]
     fn server_changed(self: Vc<Self>) -> Vc<FixintU64>;
+    /// A version of the endpoint's client side output. Subscribers only check whether it
+    /// changed, so an endpoint without client side output returns a constant.
     #[turbo_tasks::function]
     fn client_changed(self: Vc<Self>) -> Vc<FixintU64>;
     /// Server side changes to the output of the lazily compiled dynamic import `key`, which
-    /// [`Endpoint::server_changed`] doesn't include.
+    /// [`Endpoint::server_changed`] doesn't include. `key` is the import's
+    /// [`activation_key`][turbopack_ecmascript::async_chunk::proxy::activation_key], the
+    /// `lazy-compilation-<hash>` part of the path of its manifest chunk.
     #[turbo_tasks::function]
     fn lazy_server_changed(self: Vc<Self>, _key: RcStr) -> Vc<FixintU64> {
         Vc::cell(0)
     }
     /// Client side changes to the output of the lazily compiled dynamic import `key`, which
-    /// [`Endpoint::client_changed`] doesn't include.
+    /// [`Endpoint::client_changed`] doesn't include. `key` is as in
+    /// [`Endpoint::lazy_server_changed`].
     #[turbo_tasks::function]
     fn lazy_client_changed(self: Vc<Self>, _key: RcStr) -> Vc<FixintU64> {
         Vc::cell(0)

@@ -256,6 +256,7 @@ impl Endpoint for InstrumentationEndpoint {
 
     #[turbo_tasks::function]
     fn client_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // There is no client side output, so it never changes.
         Vc::cell(0)
     }
 
