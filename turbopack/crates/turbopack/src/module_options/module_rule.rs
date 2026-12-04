@@ -229,6 +229,22 @@ impl ConfiguredModuleType {
         })
     }
 
+    /// The module type effect to use instead of [`ConfiguredModuleType::into_effect`] when the
+    /// module is referenced from a CSS `url()`, or `None` if it's the same for all references.
+    ///
+    /// A CSS `url()` can only be replaced with the URL of a module that implements `CssEmbed`,
+    /// and the asset module used for other references doesn't implement it.
+    pub fn css_url_effect(&self) -> Option<ModuleRuleEffect> {
+        match self {
+            ConfiguredModuleType::Asset => {
+                Some(ModuleRuleEffect::ModuleType(ModuleType::StaticUrlCss {
+                    tag: None,
+                }))
+            }
+            _ => None,
+        }
+    }
+
     /// Convert this configured module type into module rule effects.
     ///
     /// Some module types (like `Bytes`) are implemented as source transforms rather than

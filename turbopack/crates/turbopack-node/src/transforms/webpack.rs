@@ -555,6 +555,7 @@ impl WebpackLoadersProcessedAsset {
                     EvaluateArg::Vc(ResolvedVc::cell(transform.target.await?.to_string().into())),
                     EvaluateArg::Vc(ResolvedVc::cell(transform.mode.to_string().into())),
                     EvaluateArg::Vc(ResolvedVc::cell(transform.source_maps.into())),
+                    EvaluateArg::SourceMap(self.source),
                 ],
                 additional_invalidation: Completion::immutable().to_resolved().await?,
                 loader_names,

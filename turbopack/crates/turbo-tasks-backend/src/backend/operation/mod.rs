@@ -23,7 +23,7 @@ use turbo_persistence::CacheFileUnreadable;
 use turbo_tasks::{
     CellId, CellKey, DynTaskInputs, FxIndexMap, RawVc, SharedReference, TaskExecutionReason,
     TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypePersistence,
-    backend::CachedTaskTypeArc, macro_helpers::NativeFunction,
+    cached_task_type::CachedTaskTypeArc, macro_helpers::NativeFunction,
 };
 
 #[cfg(any(test, feature = "verify_aggregation_graph"))]
@@ -2740,7 +2740,7 @@ mod task_by_type_tests {
     use tempfile::TempDir;
     use turbo_tasks::{
         TaskId, TurboTasks,
-        backend::{CachedTaskType, CachedTaskTypeArc},
+        cached_task_type::CachedTaskTypeArc,
         macro_helpers::{ArgMeta, NativeFunction, into_task_fn},
     };
 
@@ -2777,11 +2777,7 @@ mod task_by_type_tests {
     }
 
     fn task_type() -> CachedTaskTypeArc {
-        CachedTaskTypeArc::new(CachedTaskType {
-            native_fn: &TEST_FN,
-            this: None,
-            arg: Box::new(ARG),
-        })
+        CachedTaskTypeArc::new(&TEST_FN, None, ARG)
     }
 
     /// A backend whose type index on disk names `candidates` for `test_fn(ARG)`, in order. No

@@ -1402,14 +1402,9 @@ impl<B: Backend + 'static> TurboTasks<B> {
             match registry::get_value_type(cell_id.type_id()).get_trait_method(trait_method) {
                 Some(native_fn) => {
                     if let Some(filter) = native_fn.arg_meta.filter_owned {
-                        let (resolved, mut arg) = (filter)(arg);
-                        return self.dynamic_call(
-                            native_fn,
-                            Some(this),
-                            &mut arg,
-                            resolved,
-                            persistence,
-                        );
+                        return (filter)(arg, &mut |resolved, arg| {
+                            self.dynamic_call(native_fn, Some(this), arg, resolved, persistence)
+                        });
                     } else {
                         return self.dynamic_call(
                             native_fn,
