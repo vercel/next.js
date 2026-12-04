@@ -8,7 +8,6 @@ const nextConfig: NextConfig = {
     cachedNavigations: true,
     optimisticRouting: true,
     prefetchInlining: false,
-    collapseAdapterRoutes: process.env.TEST_COLLAPSE_ADAPTER_ROUTES === 'true',
   },
 }
 
