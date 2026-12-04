@@ -259,19 +259,26 @@ describe('storm run-tests argument parsing and env', () => {
     expect(opts.group).toBe('1/4')
     expect(opts.tests).toEqual(['test/e2e/sample/sample.test.ts'])
 
-    const devEnv = buildEnv(opts, 'dev', { TURBOPACK_BUILD: '1' })
+    const devEnv = buildEnv(opts, 'dev', {
+      NODE_ENV: 'test',
+      TURBOPACK_BUILD: '1',
+    })
     expect(devEnv.NEXT_TEST_MODE).toBe('dev')
     expect(devEnv.IS_TURBOPACK_TEST).toBe('1')
     expect(devEnv.TURBOPACK_DEV).toBe('1')
     expect(devEnv.TURBOPACK_BUILD).toBeUndefined()
 
-    const startEnv = buildEnv(opts, 'start', { TURBOPACK_DEV: '1' })
+    const startEnv = buildEnv(opts, 'start', {
+      NODE_ENV: 'test',
+      TURBOPACK_DEV: '1',
+    })
     expect(startEnv.NEXT_TEST_MODE).toBe('start')
     expect(startEnv.IS_TURBOPACK_TEST).toBe('1')
     expect(startEnv.TURBOPACK_BUILD).toBe('1')
     expect(startEnv.TURBOPACK_DEV).toBeUndefined()
 
     const webpackEnv = buildEnv({ ...opts, bundler: 'webpack' }, 'dev', {
+      NODE_ENV: 'test',
       TURBOPACK_DEV: '1',
     })
     expect(webpackEnv.IS_WEBPACK_TEST).toBe('1')
