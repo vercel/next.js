@@ -2469,7 +2469,9 @@ async fn emit_content(
             .map(async |(file_name, map)| {
                 anyhow::Ok((
                     file_name,
-                    map.generate_source_map(SourceMapType::Full).await?,
+                    map.generate_source_map(SourceMapType::Full)
+                        .as_rope()
+                        .await?,
                 ))
             })
             .try_join()
@@ -2479,10 +2481,7 @@ async fn emit_content(
     };
     let original_source_maps = original_source_maps
         .iter()
-        .filter_map(|(file_name, map)| {
-            map.as_content()
-                .map(|map| (Some(*file_name), map.content()))
-        })
+        .filter_map(|(file_name, map)| map.as_ref().map(|map| (Some(*file_name), map)))
         .collect::<Vec<_>>();
 
     let shallow_source_map = if generate_source_map && source_map_generation_options.shallow {
