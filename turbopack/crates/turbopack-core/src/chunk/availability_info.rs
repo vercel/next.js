@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
@@ -6,7 +6,7 @@ use turbo_tasks::{ResolvedVc, Vc};
 
 use crate::{
     chunk::available_chunk_groups::{
-        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_hash_of,
+        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_of,
     },
     module::{Module, Modules},
     module_graph::{
@@ -54,7 +54,7 @@ impl AvailabilityInfo {
     ) -> Result<Self> {
         // Resolve the key to the chunk group's identity here, in the caller, so the availability
         // tasks are keyed by identity. See `AvailableChunkGroups::new`.
-        let chunk_group = chunk_group_ident_hash_of(module_graph, chunk_group).await?;
+        let chunk_group = chunk_group_ident_of(module_graph, chunk_group).await?;
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -180,12 +180,22 @@ impl AvailabilityInfo {
                 } else {
                     // The set becomes a task input, so pass it by chunk group identity rather than
                     // by index: indices shift when chunk groups are added earlier in the order.
-                    let ident_hashes = module_graph
+                    // Keyed reads, so this only depends on the identities of these members.
+                    let idents = module_graph
                         .chunk_group_info()
-                        .chunk_group_ident_hashes()
+                        .chunk_group_idents()
+                        .keyed_reader()
                         .await?;
-                    let members =
-                        ChunkGroupIdentSet::from_bitset(module_graph, &canonical, &ident_hashes)?;
+                    let members = canonical
+                        .iter()
+                        .map(|index| {
+                            idents.get(&(index as usize)).copied().with_context(|| {
+                                format!("available chunk group {index} is out of range")
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>();
+                    drop(idents);
+                    let members = ChunkGroupIdentSet::from_idents(module_graph, members?);
                     Some(
                         AvailableChunkGroups::from_chunk_groups(members)
                             .to_resolved()

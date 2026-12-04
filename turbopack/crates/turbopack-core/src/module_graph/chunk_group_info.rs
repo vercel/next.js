@@ -8,7 +8,7 @@ use petgraph::{algo::tarjan_scc, graphmap::DiGraphMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_bitset::Bitset;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoSet, ReadRef, ResolvedVc, TryJoinIterExt,
     ValueToString, Vc, debug::ValueDebugFormat, turbofmt,
@@ -18,6 +18,7 @@ use turbo_tasks_hash::Xxh3Hash64Hasher;
 use crate::{
     chunk::ChunkingType,
     emit_collect::CollectingModule,
+    ident::AssetIdent,
     module::{ActivatableModule, Module},
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
 };
@@ -44,56 +45,90 @@ pub struct ModulesInChunkGroups {
 #[turbo_tasks::value(transparent)]
 pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 
-/// Maps a [`chunk_group_ident_hash`] to the index of its chunk group. `u32::MAX` marks a hash
-/// shared by more than one chunk group, which lookups must reject. See
-/// [`ChunkGroupInfo::chunk_group_ident_hash_to_index`].
-#[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdentHashToIndex(FxHashMap<u64, u32>);
-
-/// Maps a [`ChunkGroupKey`] to its [`chunk_group_ident_hash`]. See
-/// [`ChunkGroupInfo::chunk_group_key_to_ident_hash`].
-#[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupKeyToIdentHash(FxHashMap<ChunkGroupKey, u64>);
-
-/// A set of chunk groups of one [`ModuleGraph`], identified by [`chunk_group_ident_hash`] rather
-/// than by index.
+/// The identity of a chunk group, independent of its index in the [`ChunkGroupInfo`].
 ///
-/// Chunk group indices shift whenever a chunk group is added or removed earlier in the
-/// [`ChunkGroupInfo`] order. A task input holding an index [`Bitset`] then gets a new identity
-/// even though the set itself is unchanged, and so does everything derived from it. Task inputs
-/// use this instead and resolve it back to the current indices with
+/// An interned [`AssetIdent`] derived from the chunk group's kind, its entry modules, and for a
+/// merged chunk group its merge tag and the identity of its parent (see [`chunk_group_ident`]).
+/// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; an
+/// identity doesn't, so task inputs that name chunk groups use identities. `AssetIdent`s are
+/// interned by value through `AssetIdent::new_inner`, so two chunk groups have the same identity
+/// exactly when they are the same chunk group: unlike a hash, identities can't collide.
+///
+/// The ordering of identities (by task id) is only stable within one cache, so nothing observable
+/// may depend on it. Output names use [`ChunkGroupInfo::chunk_group_ident_to_name_hash`] instead.
+pub type ChunkGroupIdent = ResolvedVc<AssetIdent>;
+
+/// The [`ChunkGroupIdent`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]. A
+/// keyed `Vec`: read one with `get(&index)`, where `index` is a `usize`.
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ChunkGroupIdents(Vec<ResolvedVc<AssetIdent>>);
+
+/// Maps a [`ChunkGroupIdent`] to the index of its chunk group. See
+/// [`ChunkGroupInfo::chunk_group_ident_to_index`].
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ChunkGroupIdentToIndex(FxHashMap<ResolvedVc<AssetIdent>, u32>);
+
+/// Maps a [`ChunkGroupKey`] to its [`ChunkGroupIdent`]. See
+/// [`ChunkGroupInfo::chunk_group_key_to_ident`].
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ChunkGroupKeyToIdent(FxHashMap<ChunkGroupKey, ResolvedVc<AssetIdent>>);
+
+/// Maps a [`ChunkGroupIdent`] to its [`chunk_group_ident_hash`]. See
+/// [`ChunkGroupInfo::chunk_group_ident_to_name_hash`].
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ChunkGroupIdentToNameHash(FxHashMap<ResolvedVc<AssetIdent>, u64>);
+
+/// Sorts and deduplicates chunk group identities, so equal sets compare equal. The order (by task
+/// id) is only meaningful within one cache.
+pub fn sort_chunk_group_idents(idents: &mut Vec<ChunkGroupIdent>) {
+    idents.sort_by_key(|ident| Vc::into_raw(**ident).try_get_task_id());
+    idents.dedup();
+}
+
+/// A set of chunk groups of one [`ModuleGraph`], identified by [`ChunkGroupIdent`] rather than by
+/// index.
+///
+/// A task input holding an index [`Bitset`] gets a new identity whenever the chunk groups are
+/// renumbered, even though the set itself is unchanged, and so does everything derived from it.
+/// Task inputs use this instead and resolve it to the current indices with
 /// [`ChunkGroupIdentSet::to_bitset`].
 #[turbo_tasks::task_input]
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct ChunkGroupIdentSet {
     module_graph: ResolvedVc<ModuleGraph>,
-    /// Sorted and deduplicated.
-    ident_hashes: Box<[u64]>,
+    /// Sorted and deduplicated, see [`sort_chunk_group_idents`].
+    idents: Box<[ChunkGroupIdent]>,
 }
 
 impl ChunkGroupIdentSet {
-    /// Converts the index set `chunk_groups` of `module_graph`, using that graph's
-    /// [`ChunkGroupInfo::chunk_group_ident_hashes`].
+    pub fn from_idents(
+        module_graph: ResolvedVc<ModuleGraph>,
+        mut idents: Vec<ChunkGroupIdent>,
+    ) -> Self {
+        sort_chunk_group_idents(&mut idents);
+        Self {
+            module_graph,
+            idents: idents.into_boxed_slice(),
+        }
+    }
+
+    /// Converts the index set `chunk_groups` of `module_graph`, given all of that graph's
+    /// [`ChunkGroupInfo::chunk_group_idents`].
     pub fn from_bitset(
         module_graph: ResolvedVc<ModuleGraph>,
         chunk_groups: &Bitset,
-        ident_hashes: &[u64],
+        chunk_group_idents: &[ChunkGroupIdent],
     ) -> Result<Self> {
-        let mut hashes = chunk_groups
+        let idents = chunk_groups
             .iter()
             .map(|index| {
-                ident_hashes
+                chunk_group_idents
                     .get(index as usize)
                     .copied()
                     .with_context(|| format!("chunk group {index} is out of range"))
             })
-            .collect::<Result<Vec<u64>>>()?;
-        hashes.sort_unstable();
-        hashes.dedup();
-        Ok(Self {
-            module_graph,
-            ident_hashes: hashes.into_boxed_slice(),
-        })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::from_idents(module_graph, idents))
     }
 
     pub fn module_graph(&self) -> ResolvedVc<ModuleGraph> {
@@ -101,44 +136,112 @@ impl ChunkGroupIdentSet {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ident_hashes.is_empty()
+        self.idents.is_empty()
     }
 
-    /// The identity hashes, sorted and deduplicated.
-    pub fn ident_hashes(&self) -> &[u64] {
-        &self.ident_hashes
+    /// The identities, sorted and deduplicated.
+    pub fn idents(&self) -> &[ChunkGroupIdent] {
+        &self.idents
     }
 
-    /// The chunk groups as indices into the current [`ChunkGroupInfo`] of the graph.
+    /// The chunk groups as indices into the current [`ChunkGroupInfo`] of the graph. Every member
+    /// must be a chunk group of the graph.
     pub async fn to_bitset(&self) -> Result<Bitset> {
-        ident_hashes_to_bitset(self.module_graph, &self.ident_hashes).await
+        chunk_group_idents_to_bitset(self.module_graph, &self.idents, UnknownChunkGroups::Error)
+            .await
     }
 }
 
-/// Resolves chunk group identity hashes to indices into the current [`ChunkGroupInfo`] of
-/// `module_graph`. Only depends on the entries of the keyed [`ChunkGroupIdentHashToIndex`] that it
+/// What [`chunk_group_idents_to_bitset`] does with an identity that isn't a chunk group of the
+/// graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownChunkGroups {
+    /// Fail. With eventual consistency this is transient: the caller is recomputed once the
+    /// graph is consistent again.
+    Error,
+    /// Leave it out. For availability this is the conservative direction: it can only lead to a
+    /// module being emitted again, never to one being omitted.
+    Skip,
+}
+
+/// Resolves chunk group identities to indices into the current [`ChunkGroupInfo`] of
+/// `module_graph`. Only depends on the entries of the keyed [`ChunkGroupIdentToIndex`] that it
 /// reads.
-pub async fn ident_hashes_to_bitset(
+pub async fn chunk_group_idents_to_bitset(
     module_graph: ResolvedVc<ModuleGraph>,
-    ident_hashes: &[u64],
+    idents: &[ChunkGroupIdent],
+    unknown: UnknownChunkGroups,
 ) -> Result<Bitset> {
     let indices = module_graph
         .chunk_group_info()
-        .chunk_group_ident_hash_to_index()
+        .chunk_group_ident_to_index()
         .keyed_reader()
         .await?;
     let mut chunk_groups = Bitset::new();
-    for hash in ident_hashes {
-        let index = *indices.get(hash).with_context(|| {
-            format!("chunk group with ident hash {hash:#x} is not part of the module graph")
-        })?;
-        if index == u32::MAX {
-            bail!("chunk group ident hash {hash:#x} is ambiguous in the module graph");
+    for ident in idents {
+        match indices.get(ident) {
+            Some(index) => {
+                chunk_groups.insert(*index);
+            }
+            None if unknown == UnknownChunkGroups::Skip => {}
+            None => {
+                drop(indices);
+                bail!(
+                    "chunk group {} is not part of the module graph",
+                    ident.to_string().await?
+                );
+            }
         }
-        chunk_groups.insert(index);
     }
     drop(indices);
     Ok(chunk_groups)
+}
+
+type ChunkGroupEntryModule = ResolvedVc<Box<dyn Module>>;
+
+/// Builds the identity of the chunk group `key`. `parent` is the identity of the parent of a
+/// merged chunk group and must be `None` otherwise.
+///
+/// The identity is based on the path of the first entry module (or of the parent), with the kind
+/// (and merge tag) as modifiers and every entry module (and the parent) as a nested asset, so
+/// different chunk groups always get different idents.
+async fn chunk_group_ident(
+    key: &ChunkGroupKey,
+    parent: Option<ChunkGroupIdent>,
+) -> Result<ChunkGroupIdent> {
+    let (kind, modules, merge_tag): (&str, &[ChunkGroupEntryModule], Option<&RcStr>) = match key {
+        ChunkGroupKey::Entry(entries) => ("entry", entries, None),
+        ChunkGroupKey::Async(module) => ("async", std::slice::from_ref(module), None),
+        ChunkGroupKey::Isolated(module) => ("isolated", std::slice::from_ref(module), None),
+        ChunkGroupKey::IsolatedMerged { merge_tag, .. } => {
+            ("isolated merged", &[], Some(merge_tag))
+        }
+        ChunkGroupKey::Shared(module) => ("shared", std::slice::from_ref(module), None),
+        ChunkGroupKey::SharedMultiple(entries) => ("shared multiple", entries, None),
+        ChunkGroupKey::SharedMerged { merge_tag, .. } => ("shared merged", &[], Some(merge_tag)),
+        ChunkGroupKey::Collected(module) => ("collected", std::slice::from_ref(module), None),
+    };
+    let entries = modules
+        .iter()
+        .map(|module| module.ident().to_resolved())
+        .try_join()
+        .await?;
+    let path = match (entries.first(), parent) {
+        (Some(first), _) => first.await?.path.clone(),
+        (None, Some(parent)) => parent.await?.path.clone(),
+        (None, None) => bail!("a {kind} chunk group needs an entry or a parent"),
+    };
+    let mut ident = AssetIdent::from_path(path).with_modifier(format!("{kind} chunk group").into());
+    if let Some(merge_tag) = merge_tag {
+        ident = ident.with_modifier(merge_tag.clone());
+    }
+    if let Some(parent) = parent {
+        ident = ident.with_asset(rcstr!("parent"), parent);
+    }
+    for entry in entries {
+        ident = ident.with_asset(rcstr!("entry"), entry);
+    }
+    ident.into_vc().to_resolved().await
 }
 
 /// The hash of a [`ChunkGroupKey::ident_str`], i.e. of the identity of one chunk group.
@@ -473,10 +576,10 @@ impl ChunkGroupInfo {
     /// A hash of the identity of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]:
     /// [`chunk_group_ident_hash`] of [`ChunkGroupKey::ident_str`].
     ///
-    /// [`crate::chunk::available_chunk_groups::AvailableChunkGroups::hash`] combines these per
-    /// member, so each chunk group is rendered once per graph, not once for every availability
-    /// that contains it. That keeps hashing a set to one dependency and no string work, however
-    /// large the set is.
+    /// Unlike a [`ChunkGroupIdent`], these hashes are derived from content only, so they are the
+    /// same in every cache. Output names use them, through
+    /// [`ChunkGroupInfo::chunk_group_ident_to_name_hash`]: each chunk group is rendered once per
+    /// graph, not once for every availability that contains it.
     #[turbo_tasks::function]
     pub async fn chunk_group_ident_hashes(&self) -> Result<Vc<ChunkGroupIdentHashes>> {
         let keys = &self.chunk_group_keys;
@@ -488,38 +591,96 @@ impl ChunkGroupInfo {
         Ok(Vc::cell(hashes))
     }
 
-    /// The inverse of [`ChunkGroupInfo::chunk_group_ident_hashes`], in a keyed cell, so resolving
-    /// a few identities back to indices only depends on those entries.
-    ///
-    /// Lets task inputs refer to chunk groups by identity, which survives renumbering, instead of
-    /// by index. A hash shared by two chunk groups maps to `u32::MAX`.
+    /// The [`ChunkGroupIdent`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`].
     #[turbo_tasks::function]
-    pub async fn chunk_group_ident_hash_to_index(
-        self: Vc<Self>,
-    ) -> Result<Vc<ChunkGroupIdentHashToIndex>> {
-        let hashes = self.chunk_group_ident_hashes().await?;
-        let mut map = FxHashMap::with_capacity_and_hasher(hashes.len(), Default::default());
-        for (index, &hash) in hashes.iter().enumerate() {
-            map.entry(hash)
-                .and_modify(|existing| *existing = u32::MAX)
-                .or_insert(index as u32);
+    pub async fn chunk_group_idents(&self) -> Result<Vc<ChunkGroupIdents>> {
+        let keys = &self.chunk_group_keys;
+        // Merged chunk groups need their parent's identity, so they are resolved afterwards.
+        let mut idents =
+            keys.iter()
+                .map(async |key| {
+                    Ok(match key {
+                        ChunkGroupKey::IsolatedMerged { .. }
+                        | ChunkGroupKey::SharedMerged { .. } => None,
+                        key => Some(chunk_group_ident(key, None).await?),
+                    })
+                })
+                .try_join()
+                .await?;
+        // A parent can be merged itself, so repeat until every merged chunk group is resolved.
+        loop {
+            let mut pending = false;
+            let mut progress = false;
+            for (index, key) in keys.iter().enumerate() {
+                if idents[index].is_some() {
+                    continue;
+                }
+                let (ChunkGroupKey::IsolatedMerged { parent, .. }
+                | ChunkGroupKey::SharedMerged { parent, .. }) = key
+                else {
+                    continue;
+                };
+                match idents.get(**parent as usize).copied().flatten() {
+                    Some(parent) => {
+                        idents[index] = Some(chunk_group_ident(key, Some(parent)).await?);
+                        progress = true;
+                    }
+                    None => pending = true,
+                }
+            }
+            if !pending {
+                break;
+            }
+            if !progress {
+                bail!("the parent of a merged chunk group is unknown or merged in a cycle");
+            }
+        }
+        Ok(Vc::cell(idents.into_iter().flatten().collect()))
+    }
+
+    /// The inverse of [`ChunkGroupInfo::chunk_group_idents`], in a keyed cell, so resolving a few
+    /// identities to indices only depends on those entries.
+    #[turbo_tasks::function]
+    pub async fn chunk_group_ident_to_index(self: Vc<Self>) -> Result<Vc<ChunkGroupIdentToIndex>> {
+        let idents = self.chunk_group_idents().await?;
+        let mut map = FxHashMap::with_capacity_and_hasher(idents.len(), Default::default());
+        for (index, &ident) in idents.iter().enumerate() {
+            if map.insert(ident, index as u32).is_some() {
+                bail!(
+                    "two chunk groups have the identity {}",
+                    ident.to_string().await?
+                );
+            }
         }
         Ok(Vc::cell(map))
     }
 
-    /// The [`chunk_group_ident_hash`] of each [`ChunkGroupKey`], in a keyed cell, so turning one
-    /// key into a stable identity only depends on that key's entry.
+    /// The [`ChunkGroupIdent`] of each [`ChunkGroupKey`], in a keyed cell, so turning one key into
+    /// its identity only depends on that key's entry.
     #[turbo_tasks::function]
-    pub async fn chunk_group_key_to_ident_hash(
-        self: Vc<Self>,
-    ) -> Result<Vc<ChunkGroupKeyToIdentHash>> {
-        let hashes = self.chunk_group_ident_hashes().await?;
+    pub async fn chunk_group_key_to_ident(self: Vc<Self>) -> Result<Vc<ChunkGroupKeyToIdent>> {
+        let idents = self.chunk_group_idents().await?;
         let this = self.await?;
         let map = this
             .chunk_group_keys
             .iter()
+            .zip(idents.iter())
+            .map(|(key, &ident)| (key.clone(), ident))
+            .collect();
+        Ok(Vc::cell(map))
+    }
+
+    /// The [`chunk_group_ident_hash`] of each [`ChunkGroupIdent`], in a keyed cell.
+    #[turbo_tasks::function]
+    pub async fn chunk_group_ident_to_name_hash(
+        self: Vc<Self>,
+    ) -> Result<Vc<ChunkGroupIdentToNameHash>> {
+        let idents = self.chunk_group_idents().await?;
+        let hashes = self.chunk_group_ident_hashes().await?;
+        let map = idents
+            .iter()
             .zip(hashes.iter())
-            .map(|(key, &hash)| (key.clone(), hash))
+            .map(|(&ident, &hash)| (ident, hash))
             .collect();
         Ok(Vc::cell(map))
     }
