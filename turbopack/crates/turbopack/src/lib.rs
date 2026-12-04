@@ -30,7 +30,6 @@ use turbopack_core::{
     ident::{AssetIdent, Layer, is_redundant_rename},
     issue::{IssueExt, IssueSource, module::ModuleIssue},
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem, WebpackLoaderItems},
-    modified_source::ModifiedSource,
     module::{Module, ModuleSideEffects},
     node_addon_module::NodeAddonModule,
     output::{ExpandedOutputAssets, OutputAsset},
@@ -51,6 +50,7 @@ use turbopack_core::{
     source::Source,
     source_map::SourceMapGenerationOptions,
     source_transform::SourceTransforms,
+    source_with_turbopack_module_type::SourceWithTurbopackModuleType,
 };
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
@@ -704,67 +704,6 @@ async fn apply_inline_loader(
         .await
 }
 
-/// Returns `true` if `requested` (the effect of a `turbopackModuleType` import attribute) is what
-/// the module rules already do with `source` when it is imported without import attributes, so
-/// that the attribute changes nothing.
-///
-/// This follows the rule processing in [process_default_internal] without creating a module:
-/// - Source transforms that keep the ident (e.g. PostCSS, a loader without `as`) are applied and
-///   rule matching continues.
-/// - A source transform that changes the ident (e.g. a configured `type: 'text'` or `json`)
-///   decides: the attribute is a no-op if its own transform, applied to the same source, results in
-///   the same ident.
-/// - Otherwise the first rule that selects a module type decides.
-///
-/// Rules are not matched again for a renamed source: when a webpack loader rule renames its
-/// output (`rename_as`), the attribute is not a no-op, and the requested module type applies to
-/// the original source without that rule's loaders.
-async fn rules_select_module_type(
-    module_asset_context: Vc<ModuleAssetContext>,
-    options: Vc<ModuleOptions>,
-    source: ResolvedVc<Box<dyn Source>>,
-    module_type: &ConfiguredModuleType,
-    requested: &ModuleRuleEffect,
-) -> Result<bool> {
-    let ident = source.ident().await?;
-    let path = ident.path.clone();
-    let reference_type =
-        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
-    let mut current_source = source;
-    for rule in options.await?.rules.iter() {
-        if rule.matches(source, &path, &reference_type).await? {
-            for effect in rule.effects() {
-                match effect {
-                    ModuleRuleEffect::ModuleType(selected) => {
-                        return Ok(module_type.is_module_type(selected));
-                    }
-                    ModuleRuleEffect::Ignore => return Ok(false),
-                    ModuleRuleEffect::SourceTransforms(transforms) => {
-                        let transformed = transforms
-                            .transform(*current_source, Vc::upcast(module_asset_context))
-                            .to_resolved()
-                            .await?;
-                        let transformed_ident = transformed.ident().await?;
-                        if *transformed_ident != *ident {
-                            let ModuleRuleEffect::SourceTransforms(requested) = requested else {
-                                return Ok(false);
-                            };
-                            let requested_ident = requested
-                                .transform(*current_source, Vc::upcast(module_asset_context))
-                                .ident()
-                                .await?;
-                            return Ok(*requested_ident == *transformed_ident);
-                        }
-                        current_source = transformed;
-                    }
-                    ModuleRuleEffect::ExtendEcmascriptTransforms { .. } => {}
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
 async fn process_default_internal(
     module_asset_context: Vc<ModuleAssetContext>,
     source: ResolvedVc<Box<dyn Source>>,
@@ -824,45 +763,26 @@ async fn process_default_internal(
         // apply the requested module type. Types implemented as source transforms
         // (including ecmascript and typescript) are re-processed below.
         if let Some(type_str) = module_type {
-            let configured = ConfiguredModuleType::parse(type_str)?;
-            let effect = configured
-                .clone()
+            let effect = ConfiguredModuleType::parse(type_str)?
                 .into_effect(
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
                 )
                 .await?;
-            // Skip a module type that the module rules already apply, so the import is processed
-            // like an import without the attribute. Not after an inline loader: its output keeps
-            // the ident of the original file, so it must stay a separate module from an import
-            // of the file without the attributes.
-            let is_noop = loader.is_none()
-                && rules_select_module_type(
-                    module_asset_context,
-                    options,
-                    current_source,
-                    &configured,
-                    &effect,
-                )
-                .await?;
+            // The module differs from the one the module rules create for this file (the rules
+            // aren't applied, e.g. no loaders or PostCSS), so give it its own ident. Otherwise an
+            // import of the same file without the attribute could create a second module with the
+            // same ident.
+            current_source = ResolvedVc::upcast(
+                SourceWithTurbopackModuleType::new(*current_source, type_str.clone())
+                    .to_resolved()
+                    .await?,
+            );
             match effect {
-                _ if is_noop => {}
                 ModuleRuleEffect::ModuleType(module_type) => {
-                    // The module differs from the one the module rules create for this file
-                    // (different type, and no rule transforms such as PostCSS), so give it its
-                    // own ident. Otherwise an import of the same file without the attribute would
-                    // create a second module with the same ident.
-                    let source = ResolvedVc::upcast(
-                        ModifiedSource::new(
-                            *current_source,
-                            format!("turbopackModuleType {type_str}").into(),
-                        )
-                        .to_resolved()
-                        .await?,
-                    );
                     return apply_module_type(
-                        source,
+                        current_source,
                         module_asset_context,
                         module_type.cell(),
                         reference_type,
@@ -881,13 +801,11 @@ async fn process_default_internal(
             }
         }
 
-        // Process the (possibly loaded, renamed or transformed) source like an import without
-        // import attributes: from the beginning, so the new extension is matched by the correct
-        // rules, and with a plain Import reference type, so the attributes aren't applied again
-        // when a rule changes the ident (which would also cause an infinite loop). If the
-        // attributes changed nothing (e.g. a module type that the rules already apply), this
-        // results in the same module as an import without them.
-        {
+        // If the ident changed (e.g., due to rename_as), re-process from the
+        // beginning so the new extension is matched by the correct rules.
+        // Use a plain Import reference type to avoid re-applying the import
+        // attributes in the recursive call (which would cause an infinite loop).
+        if current_source.ident().to_resolved().await? != ident {
             let plain_reference_type =
                 ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
             if let Some(transition) = module_asset_context

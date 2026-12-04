@@ -5,17 +5,16 @@ use turbo_tasks_fs::FileContent;
 
 use crate::{
     asset::{Asset, AssetContent},
-    ident::{AssetIdent, is_redundant_rename},
+    ident::AssetIdent,
     source::Source,
     source_map::{GenerateSourceMap, SourceMapType},
 };
 
 /// A [Source] with the content of another [Source], but with its ident renamed according to a
 /// rename pattern (see [`AssetIdent::rename_as`]), so it is processed as if it had the new file
-/// name. A pattern that only appends an extension the path already has keeps the original ident
-/// (see [`is_redundant_rename`]). Callers should not wrap a source for such a pattern: the wrapper
-/// would have the same ident as the original source, but would be a different source, so modules
-/// created from both would have colliding idents.
+/// name. Callers should not wrap a source for a pattern that keeps the original name (see
+/// [`crate::ident::is_redundant_rename`]): modules created from the wrapper and from the original
+/// source would have colliding idents.
 #[turbo_tasks::value]
 pub struct RenamedSource {
     source: ResolvedVc<Box<dyn Source>>,
@@ -34,11 +33,7 @@ impl RenamedSource {
 impl Source for RenamedSource {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
-        let ident_vc = self.source.ident();
-        let ident = ident_vc.await?;
-        if is_redundant_rename(&self.rename_as, &ident.path.path) {
-            return Ok(ident_vc);
-        }
+        let ident = self.source.ident().await?;
         Ok(ReadRef::into_owned(ident)
             .rename_as(&self.rename_as)
             .into_vc())
