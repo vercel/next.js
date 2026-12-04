@@ -38,7 +38,7 @@ impl<'imports> Reader<'imports> {
         };
         type_name == name
             && self.imports.iter().any(|import| {
-                (import.path == SDK_PATH || import.path == LEGACY_SDK_PATH)
+                import.path == SDK_PATH
                     && if import.name.is_empty() {
                         qualifier == SDK_PACKAGE
                     } else {
@@ -200,6 +200,11 @@ pub fn go_entry_config(
             value,
             ..
         } = declaration;
+        if imports.iter().any(|import| import.path == LEGACY_SDK_PATH) {
+            return Err(format!(
+                "{pos}: Import `{LEGACY_SDK_PATH}` is no longer supported. Use `{SDK_PATH}` instead."
+            ));
+        }
         let reader = Reader { imports };
         return match value {
             Node::Composite {
@@ -441,14 +446,23 @@ mod tests {
                 }],
             }))
         );
-        for sdk_path in [SDK_PATH, LEGACY_SDK_PATH] {
-            let unnamed = &[("", sdk_path)];
-            assert_eq!(
-                proxy(composite(Some("proxy.Config"), &[]), unnamed),
-                Ok(json!({}))
-            );
-        }
+        let unnamed = &[("", "nextjs.org/go/proxy")];
+        assert_eq!(
+            proxy(composite(Some("proxy.Config"), &[]), unnamed),
+            Ok(json!({}))
+        );
         assert_eq!(go_entry_config(&[], &BTreeMap::new(), true), Ok(json!({})));
+    }
+
+    #[test]
+    fn suggests_the_new_sdk_import_for_legacy_proxy_config() {
+        let imports = &[("framework", LEGACY_SDK_PATH)];
+        assert_eq!(
+            proxy(composite(Some("framework.Config"), &[]), imports),
+            Err("p.go:1:5: Import `next/go/proxy` is no longer supported. Use \
+                 `nextjs.org/go/proxy` instead."
+                .into())
+        );
     }
 
     #[test]

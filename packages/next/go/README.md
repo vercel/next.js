@@ -34,12 +34,6 @@ a plain `route.go` needs only the standard library.
 
 ## Module mapping
 
-Existing `next/go/proxy` imports still build through a bundled compatibility shim.
-To use `go mod verify`, update them to `nextjs.org/go/proxy`: Go cannot verify
-requirements on the legacy module path. After the last legacy import is gone,
-run `next dev` or `next build` once to remove the generated legacy mapping from
-`go.mod`, then commit the updated file.
-
 The SDK is the `nextjs.org/go` module shipped inside the installed `next` package.
 Code that imports one of its packages must be in a Go module. Once it does,
 `next dev` and `next build` add a requirement and a directory replacement to its

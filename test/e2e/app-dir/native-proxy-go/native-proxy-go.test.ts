@@ -1172,9 +1172,12 @@ describe('native-proxy-go in src with Go route handlers', () => {
 // This simulates an existing local app with its old generated go.mod committed.
 // @force-gate turbopack && !deploy
 describe('native-proxy-go SDK upgrade', () => {
-  const { next } = nextTestSetup({ files: __dirname, skipStart: true })
+  const { next, isNextDev } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+  })
 
-  it('serves an unchanged proxy.go using the legacy SDK import', async () => {
+  it('points legacy proxy SDK imports to the new module path', async () => {
     const proxy = await next.readFile('proxy.go')
     await next.patchFile(
       'proxy.go',
@@ -1186,13 +1189,11 @@ describe('native-proxy-go SDK upgrade', () => {
       `${goMod.trimEnd()}\n\nrequire next/go v0.0.0\n\nreplace next/go => ./node_modules/next/go\n`
     )
 
-    await next.start()
-    await retry(async () => {
-      const response = await next.fetch('/native-proxy/inspect')
-      expect(response.status).toBe(200)
-      expect(response.headers.get('x-go-proxy')).toBe('yes')
-    })
-    expect((await next.fetch('/')).headers.has('x-go-proxy')).toBe(false)
+    await expectProxyGoError(
+      next,
+      isNextDev,
+      'Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.'
+    )
   }, 240_000)
 })
 
