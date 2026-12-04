@@ -198,12 +198,12 @@ const LIST = [
   '{{.ImportPath}}{{if not .Dir}}{{range .Match}}\n!{{.}}{{end}}{{end}}',
 ]
 
-/** Whether any of the packages, their tests, or their dependencies import the SDK. */
-async function importsSdk(
+/** SDK module paths imported by the packages, their tests, or dependencies. */
+async function importedSdkModules(
   moduleDir: string,
   packages: string[],
   handlers: Set<string>
-): Promise<boolean> {
+): Promise<Set<string>> {
   const patterns: string[] = []
   const byFiles = new Set<string>()
   for (const pkg of packages) {
@@ -244,16 +244,19 @@ async function importsSdk(
       .map((entry) => entry.name)
     if (files.length) outputs.push(await go(pkg, [...LIST, ...files]))
   }
-  return outputs.some((output) =>
-    output.split('\n').some((line) => {
+  const modules = new Set<string>()
+  for (const output of outputs) {
+    for (const line of output.split('\n')) {
       // Test variants are listed as "path [pkg.test]".
       const importPath = line.split(' ')[0]
-      return (
-        importPath === GO_SDK_MODULE ||
-        importPath.startsWith(`${GO_SDK_MODULE}/`)
-      )
-    })
-  )
+      for (const module of [GO_SDK_MODULE, LEGACY_GO_SDK_MODULE]) {
+        if (importPath === module || importPath.startsWith(`${module}/`)) {
+          modules.add(module)
+        }
+      }
+    }
+  }
+  return modules
 }
 
 /** Go requires a ./ or ../ prefix for directory replacements. */
@@ -281,7 +284,9 @@ function hasLegacySdkMapping(
   const target = path.resolve(moduleDir, New.Path)
   if (
     !isInside(rootDir, target) ||
-    !target.split(path.sep).join('/').endsWith('/node_modules/next/go')
+    !/\/node_modules\/next\/go(?:\/legacy)?$/.test(
+      target.split(path.sep).join('/')
+    )
   ) {
     return false
   }
@@ -319,40 +324,66 @@ async function ensureModule(
     path.resolve(moduleDir, replacement.New.Path) === sdkDir &&
     versioned.length === 0
   const required = goMod.Require?.some(({ Path }) => Path === GO_SDK_MODULE)
-  // Only add the requirement when the SDK is imported. `go mod tidy` removes an
-  // unused one, and adding it back on every start would fight it.
-  const require = !required && (await importsSdk(moduleDir, packages, handlers))
-  // Go ignores a replacement for a module that is not required, so leave the
-  // go.mod of a module that does not use the SDK, such as a Go service that
-  // lives in the project directory, untouched.
-  if (!required && !require) return
-  const migrate = hasLegacySdkMapping(goMod, moduleDir, rootDir)
-  if (mapped && !require && !migrate) return
+  const legacyRequired = goMod.Require?.find(
+    ({ Path }) => Path === LEGACY_GO_SDK_MODULE
+  )
+  const legacyReplacements = goMod.Replace?.filter(
+    ({ Old }) => Old.Path === LEGACY_GO_SDK_MODULE
+  )
+  const generatedLegacy = hasLegacySdkMapping(goMod, moduleDir, rootDir)
+  const imports = await importedSdkModules(moduleDir, packages, handlers)
+  const usesLegacy = imports.has(LEGACY_GO_SDK_MODULE)
+  const useShim =
+    usesLegacy &&
+    (generatedLegacy ||
+      (!legacyReplacements?.length &&
+        (!legacyRequired ||
+          legacyRequired.Version === GO_SDK_VERSION ||
+          legacyRequired.Version === GO_TIDY_ZERO_VERSION)))
+  const legacyDir = path.join(sdkDir, 'legacy')
+  const legacyReplacement = legacyReplacements?.[0]
+  const legacyMapped =
+    generatedLegacy &&
+    legacyReplacement !== undefined &&
+    path.resolve(moduleDir, legacyReplacement.New.Path) === legacyDir
 
+  // The shim depends on the canonical SDK. Go ignores replacements in a
+  // dependency's go.mod, so the app must map both paths to distinct directories.
+  const require = !required && (imports.has(GO_SDK_MODULE) || useShim)
+  if (!required && !require) return
+  const migrate = generatedLegacy && !usesLegacy
   const target = replacementPath(moduleDir, sdkDir)
   const args = ['mod', 'edit']
-  // Go rejects two module paths that point to the same directory. Remove the
-  // old mapping in the same edit that installs the new one.
+  const changes: string[] = []
   if (migrate) {
     args.push(
       `-droprequire=${LEGACY_GO_SDK_MODULE}`,
       `-dropreplace=${LEGACY_GO_SDK_MODULE}`
     )
+    changes.push(`removed the old ${LEGACY_GO_SDK_MODULE} mapping`)
   }
-  if (require) args.push(`-require=${GO_SDK_MODULE}@${GO_SDK_VERSION}`)
+  if (useShim && !legacyRequired) {
+    args.push(`-require=${LEGACY_GO_SDK_MODULE}@${GO_SDK_VERSION}`)
+    changes.push(`added "require ${LEGACY_GO_SDK_MODULE} ${GO_SDK_VERSION}"`)
+  }
+  if (useShim && !legacyMapped) {
+    const legacyTarget = replacementPath(moduleDir, legacyDir)
+    args.push(`-replace=${LEGACY_GO_SDK_MODULE}=${legacyTarget}`)
+    changes.push(`mapped ${LEGACY_GO_SDK_MODULE} to ${legacyTarget}`)
+  }
+  if (require) {
+    args.push(`-require=${GO_SDK_MODULE}@${GO_SDK_VERSION}`)
+    changes.push(`added "require ${GO_SDK_MODULE} ${GO_SDK_VERSION}"`)
+  }
   if (!mapped) {
     for (const { Old } of versioned) {
       args.push(`-dropreplace=${GO_SDK_MODULE}@${Old.Version}`)
     }
     args.push(`-replace=${GO_SDK_MODULE}=${target}`)
+    changes.push(`mapped ${GO_SDK_MODULE} to ${target}`)
   }
+  if (args.length === 2) return
   await go(moduleDir, args)
-
-  const changes = [
-    migrate && `removed the old ${LEGACY_GO_SDK_MODULE} mapping`,
-    require && `added "require ${GO_SDK_MODULE} ${GO_SDK_VERSION}"`,
-    !mapped && `mapped ${GO_SDK_MODULE} to ${target}`,
-  ].filter(Boolean)
   Log.info(
     `Updated ${path.join(moduleDir, 'go.mod')} (${changes.join(', ')}) so Go tools resolve the Next.js Go SDK from the installed next package.`
   )
@@ -412,7 +443,8 @@ async function warnImportsWithoutModule(
  *   Go ignores a replacement for a module that is not required.
  * - The requirement is added only when the SDK is imported. Removing an
  *   unused requirement is left to `go mod tidy`.
- * - The generated legacy mapping is removed when the module uses the new SDK.
+ * - Legacy imports resolve through a bundled shim. Once the app stops using
+ *   them, remove the generated legacy mapping when setting up the new SDK.
  * - The directory replacement is kept current while the SDK is required. With
  *   pnpm its path changes when Next.js is upgraded.
  * - Packages that import the SDK outside any module get a warning, since Go

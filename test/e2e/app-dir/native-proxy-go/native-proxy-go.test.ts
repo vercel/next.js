@@ -1169,6 +1169,33 @@ describe('native-proxy-go in src with Go route handlers', () => {
   })
 })
 
+// This simulates an existing local app with its old generated go.mod committed.
+// @force-gate turbopack && !deploy
+describe('native-proxy-go SDK upgrade', () => {
+  const { next } = nextTestSetup({ files: __dirname, skipStart: true })
+
+  it('serves an unchanged proxy.go using the legacy SDK import', async () => {
+    const proxy = await next.readFile('proxy.go')
+    await next.patchFile(
+      'proxy.go',
+      `${proxy.replace('"nextjs.org/go/proxy"', '"next/go/proxy"')}\nvar Config = proxy.Config{Matcher: []proxy.Matcher{{Source: "/native-proxy/:path*"}}}\n`
+    )
+    const goMod = await next.readFile('go.mod')
+    await next.patchFile(
+      'go.mod',
+      `${goMod.trimEnd()}\n\nrequire next/go v0.0.0\n\nreplace next/go => ./node_modules/next/go\n`
+    )
+
+    await next.start()
+    await retry(async () => {
+      const response = await next.fetch('/native-proxy/inspect')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-go-proxy')).toBe('yes')
+    })
+    expect((await next.fetch('/')).headers.has('x-go-proxy')).toBe(false)
+  }, 240_000)
+})
+
 // Standalone output is a self-hosted production build.
 // @force-gate turbopack && start
 describe('native-proxy-go with standalone output', () => {

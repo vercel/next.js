@@ -170,6 +170,54 @@ afterEach(async () => {
     expect(() => build(dir)).not.toThrow()
   })
 
+  it('builds an unchanged legacy import after a pnpm upgrade, then removes the shim after migration', async () => {
+    const root = await temporaryDirectory()
+    const dir = join(root, 'apps/web')
+    const sdkDir = await installNext(root, '16.1.0')
+    const oldProxy = PROXY.replace('nextjs.org/go/proxy', 'next/go/proxy')
+    await write(join(dir, 'proxy.go'), oldProxy)
+    await write(
+      join(dir, 'go.mod'),
+      'module example.com/web\n\ngo 1.24.0\n\nrequire next/go v0.0.0\n\nreplace next/go => ../../node_modules/.pnpm/next@16.0.0/node_modules/next/go\n'
+    )
+
+    await ensureGoSdk({ dir, rootDir: root, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).toContain(
+      'replace next/go => ../../node_modules/.pnpm/next@16.1.0/node_modules/next/go/legacy'
+    )
+    expect(content).toContain(
+      'replace nextjs.org/go => ../../node_modules/.pnpm/next@16.1.0/node_modules/next/go'
+    )
+    expect(await readFile(join(dir, 'proxy.go'), 'utf8')).toBe(oldProxy)
+    expect(() => build(dir)).not.toThrow()
+
+    // Both paths can be used during a partial migration, with the same types.
+    await write(
+      join(dir, 'mixed.go'),
+      `package main
+import (
+  old "next/go/proxy"
+  current "nextjs.org/go/proxy"
+)
+var _ current.Option = old.WithRequestHeaders(nil)
+`
+    )
+    await ensureGoSdk({ dir, rootDir: root, sdkDir })
+    expect(await goMod(dir)).toBe(content)
+    expect(() => build(dir)).not.toThrow()
+
+    await rm(join(dir, 'mixed.go'))
+    await write(join(dir, 'proxy.go'), PROXY)
+    await ensureGoSdk({ dir, rootDir: root, sdkDir })
+    expect(await goMod(dir)).not.toMatch(
+      /^\s*(?:require |replace )?next\/go\s/m
+    )
+    await verifyModule(dir)
+    expect(() => build(dir)).not.toThrow()
+  })
+
   it('replaces the old generated SDK mapping without changing other modules', async () => {
     const dir = await temporaryDirectory()
     const sdkDir = join(dir, 'node_modules/next/go')

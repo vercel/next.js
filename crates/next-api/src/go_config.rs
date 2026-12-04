@@ -10,6 +10,7 @@ use turbopack_go::{
 
 /// The SDK ships in the installed `next` package; go.mod maps this path there.
 const SDK_PATH: &str = "nextjs.org/go/proxy";
+const LEGACY_SDK_PATH: &str = "next/go/proxy";
 /// The SDK's package clause, which applies to an import without an explicit name.
 const SDK_PACKAGE: &str = "proxy";
 
@@ -37,7 +38,7 @@ impl<'imports> Reader<'imports> {
         };
         type_name == name
             && self.imports.iter().any(|import| {
-                import.path == SDK_PATH
+                (import.path == SDK_PATH || import.path == LEGACY_SDK_PATH)
                     && if import.name.is_empty() {
                         qualifier == SDK_PACKAGE
                     } else {
@@ -440,11 +441,13 @@ mod tests {
                 }],
             }))
         );
-        let unnamed = &[("", "nextjs.org/go/proxy")];
-        assert_eq!(
-            proxy(composite(Some("proxy.Config"), &[]), unnamed),
-            Ok(json!({}))
-        );
+        for sdk_path in [SDK_PATH, LEGACY_SDK_PATH] {
+            let unnamed = &[("", sdk_path)];
+            assert_eq!(
+                proxy(composite(Some("proxy.Config"), &[]), unnamed),
+                Ok(json!({}))
+            );
+        }
         assert_eq!(go_entry_config(&[], &BTreeMap::new(), true), Ok(json!({})));
     }
 
