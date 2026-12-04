@@ -56,6 +56,24 @@ describe('getScriptNonceFromHeaders', () => {
     ).toBe('ZW5mb3JjZWQ=')
   })
 
+  it('falls back to the report-only header when Content-Security-Policy has no nonce', () => {
+    expect(
+      getScriptNonceFromHeaders({
+        'content-security-policy': `default-src 'self'; script-src 'self'`,
+        'content-security-policy-report-only': `script-src 'nonce-cmVwb3J0'`,
+      })
+    ).toBe('cmVwb3J0')
+  })
+
+  it('falls back to the report-only header when Content-Security-Policy has only a malformed nonce', () => {
+    expect(
+      getScriptNonceFromHeaders({
+        'content-security-policy': `script-src 'nonce-" onerror="alert(1)'`,
+        'content-security-policy-report-only': `script-src 'nonce-cmVwb3J0'`,
+      })
+    ).toBe('cmVwb3J0')
+  })
+
   it('returns undefined without a CSP header', () => {
     expect(getScriptNonceFromHeaders({})).toBeUndefined()
   })
