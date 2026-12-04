@@ -483,6 +483,11 @@ describe('native route discovery with failing or slow publication callbacks', ()
     }
   )
 
+  // Turbopack dev publishes routes before route types, which call rewrites().
+  // The Webpack watcher runs one scan at a time, so a scan waiting on
+  // rewrites() holds back the scan that adds the page; whether both edits land
+  // in the same scan depends on timing, so the Webpack result isn't stable.
+  // @force-gate turbopack
   it('serves a new route while rewrites() is still running for its route types', async () => {
     await expectPage('/', 'hello world')
     const outputIndex = next.cliOutput.length
