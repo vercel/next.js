@@ -9,9 +9,15 @@ on:
         type: string
 
       retargetTo:
-        description: branch to retarget open pull requests to; must contain the deleted branch's tip (releases/lts/active)
+        description: branch to retarget open pull requests to (releases/lts/active)
         required: true
         type: string
+
+      requireContained:
+        description: only delete the branch if its tip is contained in retargetTo, so no commits are lost
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -28,6 +34,7 @@ jobs:
           ACTOR: ${{ github.triggering_actor }}
           INPUT_BRANCHNAME: ${{ inputs.branchName }}
           INPUT_RETARGETTO: ${{ inputs.retargetTo }}
+          INPUT_REQUIRECONTAINED: ${{ inputs.requireContained }}
         run: |
           set -euo pipefail
           summary="$(
@@ -37,6 +44,7 @@ jobs:
             echo "- Triggered by: \`$ACTOR\`"
             echo "- Branch to delete: \`$INPUT_BRANCHNAME\`"
             echo "- Retarget open pull requests to: \`$INPUT_RETARGETTO\`"
+            echo "- Require tip contained in retargetTo: \`$INPUT_REQUIRECONTAINED\`"
           )"
           echo "$summary"
           echo "$summary" >> "$GITHUB_STEP_SUMMARY"
@@ -66,6 +74,7 @@ jobs:
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
           INPUT_BRANCHNAME: ${{ inputs.branchName }}
           INPUT_RETARGETTO: ${{ inputs.retargetTo }}
+          INPUT_REQUIRECONTAINED: ${{ inputs.requireContained }}
         run: |
           set -euo pipefail
           # The bot token bypasses the branch rulesets, so which branches may
@@ -122,12 +131,18 @@ jobs:
           source_sha="$(branch_sha "$INPUT_BRANCHNAME")"
           target_sha="$(branch_sha "$INPUT_RETARGETTO")"
 
-          # Tip check: every commit on the branch must already be in
-          # retargetTo, so deleting it loses nothing.
-          read -r status ahead_by < <(gh api "repos/vercel/next.js/compare/$target_sha...$source_sha" --jq '(.status // "") + " " + (.ahead_by // "" | tostring)')
-          if [ "$ahead_by" != "0" ] || { [ "$status" != "identical" ] && [ "$status" != "behind" ]; }; then
-            echo "::error::$INPUT_BRANCHNAME ($source_sha) is not contained in $INPUT_RETARGETTO ($target_sha): status '$status', ahead by '$ahead_by'"
-            exit 1
+          # Tip check (on unless requireContained is explicitly false): every
+          # commit on the branch must already be in retargetTo, so deleting it
+          # loses nothing.
+          if [ "$INPUT_REQUIRECONTAINED" = "false" ]; then
+            containment="not checked (requireContained: false)"
+          else
+            read -r status ahead_by < <(gh api "repos/vercel/next.js/compare/$target_sha...$source_sha" --jq '(.status // "") + " " + (.ahead_by // "" | tostring)')
+            if [ "$ahead_by" != "0" ] || { [ "$status" != "identical" ] && [ "$status" != "behind" ]; }; then
+              echo "::error::$INPUT_BRANCHNAME ($source_sha) is not contained in $INPUT_RETARGETTO ($target_sha): status '$status', ahead by '$ahead_by'"
+              exit 1
+            fi
+            containment="contained in \`$INPUT_RETARGETTO\` at \`$target_sha\`"
           fi
 
           # Collect every open pull request before retargeting any, so the
@@ -151,16 +166,17 @@ jobs:
           {
             echo "### Delete Release Branch"
             echo
-            echo "- \`$INPUT_BRANCHNAME\` at \`$source_sha\` is contained in \`$INPUT_RETARGETTO\` at \`$target_sha\`"
+            echo "- \`$INPUT_BRANCHNAME\` at \`$source_sha\`: $containment"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           for pr in "${prs[@]}"; do
             gh api -X PATCH "repos/vercel/next.js/pulls/$pr" -f "base=$INPUT_RETARGETTO" --silent
             echo "- Retargeted #$pr to \`$INPUT_RETARGETTO\`" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-          # Check the tip again right before deleting. The API can't make the
-          # delete conditional on the tip, so this narrows but can't close the
-          # window for a concurrent push.
+          # Check the tip again right before deleting, also when containment
+          # isn't required, so nothing pushed while retargeting is lost. The
+          # API can't make the delete conditional on the tip, so this narrows
+          # but can't close the window for a concurrent push.
           final_sha="$(branch_sha "$INPUT_BRANCHNAME")"
           if [ "$final_sha" != "$source_sha" ]; then
             echo "::error::$INPUT_BRANCHNAME moved from $source_sha to $final_sha while retargeting pull requests; not deleting"
