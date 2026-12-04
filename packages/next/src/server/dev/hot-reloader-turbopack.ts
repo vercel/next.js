@@ -661,12 +661,12 @@ export async function createHotReloaderTurbopack(
   const goSdk = goSdkOptions(projectPath, distDir, nextConfig)
   // The last written state of each Go endpoint: its stable descriptor path, or
   // none when compilation failed, and its issues. Executable hashes are not
-  // needed: an import that starts using next/go produces a compiler issue
+  // needed: an import that starts using nextjs.org/go produces a compiler issue
   // until the SDK requirement is synchronized.
   const goEndpointStates = new Map<EntryKey, string>()
   // Turbopack recompiles a Go endpoint when any of its tracked inputs change,
   // including imported packages outside the route directories that the dev
-  // server's file watcher sees. A source there can start importing next/go,
+  // server's file watcher sees. A source there can start importing nextjs.org/go,
   // which then fails to compile until go.mod requires it. Keep the go.mod
   // mapping current whenever an endpoint's result changes. Endpoints are also
   // written for requests that recompile nothing, so unchanged results are

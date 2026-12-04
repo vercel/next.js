@@ -11,7 +11,7 @@ package proxy
 
 import (
   "net/http"
-  "next/go/proxy"
+  "nextjs.org/go/proxy"
 )
 
 func Proxy(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +24,7 @@ To use it, enable `experimental.goRoutes`, follow the [Go setup](/docs/app/api-r
 
 ## Reference
 
-Import `next/go/proxy` for the Proxy helpers. This import requires a Go module: create one with `go mod init example.com/app` if your project does not have a `go.mod`. `next dev` and `next build` add the `next/go` requirement and a replacement that points to the SDK in your installed `next` package.
+Import `nextjs.org/go/proxy` for the Proxy helpers. This import requires a Go module: create one with `go mod init example.com/app` if your project does not have a `go.mod`. `next dev` and `next build` add the `nextjs.org/go` requirement and a replacement that points to the SDK in your installed `next` package.
 
 | Helper                                      | Behavior                                   |
 | ------------------------------------------- | ------------------------------------------ |
@@ -79,7 +79,7 @@ package proxy
 
 import (
   "net/http"
-  "next/go/proxy"
+  "nextjs.org/go/proxy"
 )
 
 func Proxy(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +101,7 @@ package proxy
 
 import (
   "net/http"
-  "next/go/proxy"
+  "nextjs.org/go/proxy"
 )
 
 func Proxy(w http.ResponseWriter, r *http.Request) {
