@@ -188,6 +188,8 @@ If you're using [Cache Components](/docs/app/api-reference/config/next-config-js
 
 > **Good to know:** The callback tests the same UI you can inspect with **Pause on navigations** in the [Navigation Inspector](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools). When the callback finishes, `instant()` releases the pause, like clicking **Resume**.
 
+An ordinary link click in `next dev` can report [why a navigation blocked](/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks) when [request interception is off](#request-interception-in-development). By contrast, `instant()` assumes a warm cache and pauses dynamic content so the test can inspect the destination’s loading state. Timing a cold navigation requires an ordinary click in a fresh browser context against a production build.
+
 ### Installing the helper
 
 Add the helper to the package that runs your Playwright checks:
