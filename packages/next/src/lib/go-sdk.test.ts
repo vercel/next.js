@@ -170,6 +170,93 @@ afterEach(async () => {
     expect(() => build(dir)).not.toThrow()
   })
 
+  it('replaces the old generated SDK mapping without changing other modules', async () => {
+    const dir = await temporaryDirectory()
+    const sdkDir = join(dir, 'node_modules/next/go')
+    await cp(SDK_SOURCE, sdkDir, { recursive: true })
+    await writeModule(join(dir, 'other'), 'example.com/other')
+    await write(
+      join(dir, 'go.mod'),
+      `module example.com/app
+
+go 1.24.0
+
+require (
+  next/go v0.0.0
+  example.com/other v0.0.0
+)
+
+replace (
+  next/go => ./node_modules/next/go
+  example.com/other => ./other
+)
+`
+    )
+    await write(join(dir, 'proxy.go'), PROXY)
+
+    await ensureGoSdk({ dir, rootDir: dir, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).not.toMatch(/^\s*(?:require |replace )?next\/go\s/m)
+    expect(content).toContain('nextjs.org/go v0.0.0')
+    expect(content).toContain('replace nextjs.org/go => ./node_modules/next/go')
+    expect(content).toContain('example.com/other v0.0.0')
+    expect(content).toContain('replace example.com/other => ./other')
+    await verifyModule(dir)
+    expect(() => build(dir)).not.toThrow()
+  })
+
+  it.each([false, true])(
+    'cleans up a stale pnpm mapping (new SDK already mapped: %s)',
+    async (alreadyMapped) => {
+      const root = await temporaryDirectory()
+      const dir = join(root, 'apps/web')
+      const sdkDir = await installNext(root, '16.1.0')
+      const replacement =
+        'replace nextjs.org/go => ../../node_modules/.pnpm/next@16.1.0/node_modules/next/go'
+      await write(
+        join(dir, 'go.mod'),
+        [
+          'module example.com/web\n\ngo 1.24.0\n',
+          'require next/go v0.0.0-00010101000000-000000000000',
+          'replace next/go => ../../node_modules/.pnpm/next@16.0.0/node_modules/next/go',
+          ...(alreadyMapped
+            ? ['require nextjs.org/go v0.0.0', replacement]
+            : []),
+          '',
+        ].join('\n')
+      )
+      await write(join(dir, 'proxy.go'), PROXY)
+
+      await ensureGoSdk({ dir, rootDir: root, sdkDir })
+
+      const content = await goMod(dir)
+      expect(content).not.toMatch(/^\s*(?:require |replace )?next\/go\s/m)
+      expect(content).toContain(replacement)
+      await verifyModule(dir)
+      expect(() => build(dir)).not.toThrow()
+    }
+  )
+
+  it('does not remove a custom replacement for the old module path', async () => {
+    const dir = await temporaryDirectory()
+    const sdkDir = await installNext(dir, '16.0.0')
+    await writeModule(join(dir, 'custom-sdk'), 'next/go')
+    await write(
+      join(dir, 'go.mod'),
+      'module example.com/app\n\ngo 1.24.0\n\nrequire next/go v0.0.0\n\nreplace next/go => ./custom-sdk\n'
+    )
+    await write(join(dir, 'proxy.go'), PROXY)
+
+    await ensureGoSdk({ dir, rootDir: dir, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).toContain('next/go v0.0.0')
+    expect(content).toContain('replace next/go => ./custom-sdk')
+    expect(content).toContain('nextjs.org/go v0.0.0')
+    expect(() => build(dir)).not.toThrow()
+  })
+
   it('detects imports through local packages', async () => {
     const dir = await temporaryDirectory()
     await writeModule(dir, 'example.com/app')

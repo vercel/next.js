@@ -14,6 +14,8 @@ const GO_SDK_MODULE = 'nextjs.org/go'
 // Go accepts any version for a module replaced by a directory. Use the same one
 // everywhere, so apps and libraries that import the SDK agree.
 const GO_SDK_VERSION = 'v0.0.0'
+const LEGACY_GO_SDK_MODULE = 'next/go'
+const GO_TIDY_ZERO_VERSION = 'v0.0.0-00010101000000-000000000000'
 
 type GoMod = {
   Require?: Array<{ Path: string; Version: string }> | null
@@ -262,8 +264,41 @@ function replacementPath(moduleDir: string, sdkDir: string): string {
     : `./${relative}`
 }
 
+/** Identify the old npm SDK mapping without taking over custom replacements. */
+function hasLegacySdkMapping(
+  goMod: GoMod,
+  moduleDir: string,
+  rootDir: string
+): boolean {
+  const replacements = goMod.Replace?.filter(
+    ({ Old }) => Old.Path === LEGACY_GO_SDK_MODULE
+  )
+  if (replacements?.length !== 1) return false
+  const [{ Old, New }] = replacements
+  if (Old.Version || New.Version || !/^\.\.?\//.test(New.Path)) return false
+
+  // The pnpm target can refer to a previous install that no longer exists.
+  const target = path.resolve(moduleDir, New.Path)
+  if (
+    !isInside(rootDir, target) ||
+    !target.split(path.sep).join('/').endsWith('/node_modules/next/go')
+  ) {
+    return false
+  }
+
+  const requirement = goMod.Require?.find(
+    ({ Path }) => Path === LEGACY_GO_SDK_MODULE
+  )
+  return (
+    !requirement ||
+    requirement.Version === GO_SDK_VERSION ||
+    requirement.Version === GO_TIDY_ZERO_VERSION
+  )
+}
+
 async function ensureModule(
   moduleDir: string,
+  rootDir: string,
   packages: string[],
   sdkDir: string,
   handlers: Set<string>
@@ -291,10 +326,19 @@ async function ensureModule(
   // go.mod of a module that does not use the SDK, such as a Go service that
   // lives in the project directory, untouched.
   if (!required && !require) return
-  if (mapped && !require) return
+  const migrate = hasLegacySdkMapping(goMod, moduleDir, rootDir)
+  if (mapped && !require && !migrate) return
 
   const target = replacementPath(moduleDir, sdkDir)
   const args = ['mod', 'edit']
+  // Go rejects two module paths that point to the same directory. Remove the
+  // old mapping in the same edit that installs the new one.
+  if (migrate) {
+    args.push(
+      `-droprequire=${LEGACY_GO_SDK_MODULE}`,
+      `-dropreplace=${LEGACY_GO_SDK_MODULE}`
+    )
+  }
   if (require) args.push(`-require=${GO_SDK_MODULE}@${GO_SDK_VERSION}`)
   if (!mapped) {
     for (const { Old } of versioned) {
@@ -305,6 +349,7 @@ async function ensureModule(
   await go(moduleDir, args)
 
   const changes = [
+    migrate && `removed the old ${LEGACY_GO_SDK_MODULE} mapping`,
     require && `added "require ${GO_SDK_MODULE} ${GO_SDK_VERSION}"`,
     !mapped && `mapped ${GO_SDK_MODULE} to ${target}`,
   ].filter(Boolean)
@@ -365,8 +410,9 @@ async function warnImportsWithoutModule(
  *
  * - Modules that neither require nor import the SDK are left untouched, because
  *   Go ignores a replacement for a module that is not required.
- * - The requirement is added only when the SDK is imported. It is never
- *   removed; `go mod tidy` does that.
+ * - The requirement is added only when the SDK is imported. Removing an
+ *   unused requirement is left to `go mod tidy`.
+ * - The generated legacy mapping is removed when the module uses the new SDK.
  * - The directory replacement is kept current while the SDK is required. With
  *   pnpm its path changes when Next.js is upgraded.
  * - Packages that import the SDK outside any module get a warning, since Go
@@ -419,7 +465,7 @@ export async function ensureGoSdk(options: GoSdkOptions): Promise<void> {
     }
     for (const [moduleDir, modulePackages] of packagesByModule) {
       try {
-        await ensureModule(moduleDir, modulePackages, sdkDir, handlers)
+        await ensureModule(moduleDir, rootDir, modulePackages, sdkDir, handlers)
       } catch (error) {
         Log.warn(
           `Could not map ${GO_SDK_MODULE} to the installed Next.js in ${path.join(moduleDir, 'go.mod')}: ${error instanceof Error ? error.message : String(error)}`

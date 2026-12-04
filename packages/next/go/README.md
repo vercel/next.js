@@ -55,7 +55,7 @@ replacement, always at the installed Next.js version, without downloads or
   include build-tagged and platform-suffixed siblings so SDK requirements are
   available across targets. Actual routes under `testdata` or `vendor` are
   included without treating unused Go fixture modules as application code.
-  Next.js never removes a requirement. If `go mod tidy` removes one used only
+  Removing unused requirements is left to `go mod tidy`. If it removes one used only
   by a route that Go's wildcard patterns skip, Next.js adds it back when needed.
   During `next dev`, a changed handler result triggers setup; a `go.mod` update
   then makes Turbopack compile it again.
