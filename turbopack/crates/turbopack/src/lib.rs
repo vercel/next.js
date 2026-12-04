@@ -794,12 +794,15 @@ async fn process_default_internal(
         // apply the requested module type. Types implemented as source transforms
         // (including ecmascript and typescript) are re-processed below.
         // A module type that the module rules already select is a no-op: the import is
-        // processed like an import without the attribute.
+        // processed like an import without the attribute. This doesn't apply to loader output,
+        // which keeps the ident of the original file: it must stay a separate module from an
+        // import of the file without the attributes.
         let mut configured_module_type = match module_type {
             Some(type_str) => Some((type_str, ConfiguredModuleType::parse(type_str)?)),
             None => None,
         };
-        if let Some((_, configured)) = &configured_module_type
+        if loader.is_none()
+            && let Some((_, configured)) = &configured_module_type
             && rules_select_module_type(options, current_source, configured).await?
         {
             configured_module_type = None;
