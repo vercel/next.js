@@ -25,6 +25,7 @@ pub mod introspect;
 pub mod issue;
 pub mod json;
 pub mod loader;
+pub mod modified_source;
 pub mod module;
 pub mod module_graph;
 pub mod node_addon_module;

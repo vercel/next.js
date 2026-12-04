@@ -384,6 +384,8 @@ import icon from './icon.svg'
 
 The attributes are applied in order: the loader runs first, then the output is renamed with `turbopackAs`, then `turbopackModuleType` sets the module type. See [Module types](#module-types) for the available values.
 
+A `turbopackModuleType` that the file already has has no effect, for example `css` on a `.css` file. The import then uses the same module as an import without the attribute. A different module type creates a separate module for that import.
+
 Loaders with options pass a JSON-encoded string via `turbopackLoaderOptions`:
 
 ```tsx filename="app/page.tsx"

@@ -30,6 +30,7 @@ use turbopack_core::{
     ident::{AssetIdent, Layer, is_redundant_rename},
     issue::{IssueExt, IssueSource, module::ModuleIssue},
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem, WebpackLoaderItems},
+    modified_source::ModifiedSource,
     module::{Module, ModuleSideEffects},
     node_addon_module::NodeAddonModule,
     output::{ExpandedOutputAssets, OutputAsset},
@@ -703,6 +704,37 @@ async fn apply_inline_loader(
         .await
 }
 
+/// Returns `true` if the module rules select `module_type` for `source` when it is imported
+/// without import attributes, so that requesting it with `turbopackModuleType` changes nothing.
+///
+/// Rules that only apply source transforms (e.g. PostCSS) are skipped, the first rule that selects
+/// a module type decides. This is an approximation: a source transform that renames the source
+/// (e.g. a loader with `as`) can make different rules match.
+async fn rules_select_module_type(
+    options: Vc<ModuleOptions>,
+    source: ResolvedVc<Box<dyn Source>>,
+    module_type: &ConfiguredModuleType,
+) -> Result<bool> {
+    let path = source.ident().await?.path.clone();
+    let reference_type =
+        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
+    for rule in options.await?.rules.iter() {
+        if rule.matches(source, &path, &reference_type).await? {
+            for effect in rule.effects() {
+                match effect {
+                    ModuleRuleEffect::ModuleType(selected) => {
+                        return Ok(module_type.is_module_type(selected));
+                    }
+                    ModuleRuleEffect::Ignore => return Ok(false),
+                    ModuleRuleEffect::SourceTransforms(_)
+                    | ModuleRuleEffect::ExtendEcmascriptTransforms { .. } => {}
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 async fn process_default_internal(
     module_asset_context: Vc<ModuleAssetContext>,
     source: ResolvedVc<Box<dyn Source>>,
@@ -761,8 +793,19 @@ async fn process_default_internal(
         // If turbopackModuleType is specified, skip rule matching and directly
         // apply the requested module type. Types implemented as source transforms
         // (including ecmascript and typescript) are re-processed below.
-        if let Some(type_str) = module_type {
-            let effect = ConfiguredModuleType::parse(type_str)?
+        // A module type that the module rules already select is a no-op: the import is
+        // processed like an import without the attribute.
+        let mut configured_module_type = match module_type {
+            Some(type_str) => Some((type_str, ConfiguredModuleType::parse(type_str)?)),
+            None => None,
+        };
+        if let Some((_, configured)) = &configured_module_type
+            && rules_select_module_type(options, current_source, configured).await?
+        {
+            configured_module_type = None;
+        }
+        if let Some((type_str, configured)) = configured_module_type {
+            let effect = configured
                 .into_effect(
                     None,
                     module_options_context.css.source_map_generation_options,
@@ -771,8 +814,20 @@ async fn process_default_internal(
                 .await?;
             match effect {
                 ModuleRuleEffect::ModuleType(module_type) => {
+                    // The module differs from the one the module rules create for this file
+                    // (different type, and no rule transforms such as PostCSS), so give it its
+                    // own ident. Otherwise an import of the same file without the attribute would
+                    // create a second module with the same ident.
+                    let source = ResolvedVc::upcast(
+                        ModifiedSource::new(
+                            *current_source,
+                            format!("turbopackModuleType {type_str}").into(),
+                        )
+                        .to_resolved()
+                        .await?,
+                    );
                     return apply_module_type(
-                        current_source,
+                        source,
                         module_asset_context,
                         module_type.cell(),
                         reference_type,

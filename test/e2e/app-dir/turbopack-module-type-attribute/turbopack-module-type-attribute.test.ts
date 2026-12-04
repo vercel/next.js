@@ -28,4 +28,23 @@ describe('turbopack-module-type-attribute', () => {
     const $ = await next.render$('/')
     expect($('#raw-txt').text()).toBe('Hello from turbopackModuleType raw\n')
   })
+
+  it('should import an SVG as a URL with turbopackModuleType asset next to a plain import', async () => {
+    const $ = await next.render$('/')
+    const assetSvg = JSON.parse($('#asset-svg').text())
+    expect(typeof assetSvg).toBe('string')
+    expect(assetSvg).toContain('.svg')
+  })
+
+  it('should treat turbopackModuleType css on a .css file as a no-op', async () => {
+    const browser = await next.browser('/same-type')
+    expect(
+      await browser.elementByCss('#module-type-css').getComputedCss('color')
+    ).toBe('rgb(0, 128, 0)')
+  })
+
+  it('should treat turbopackModuleType ecmascript on a .js file as a no-op', async () => {
+    const $ = await next.render$('/same-type')
+    expect($('#module-type-ecmascript').text()).toBe('true')
+  })
 })
