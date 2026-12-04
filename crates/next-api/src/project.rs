@@ -2329,6 +2329,7 @@ impl Project {
     /// doesn't emit:
     /// - the issues of the app directory's structure (e.g. conflicting routes or a missing root
     ///   layout), for the whole app directory
+    /// - an issue for each `route.go` (matching `app_route_filter`) when Go routes aren't enabled
     /// - an issue for each route that both the App Router and the Pages Router match
     ///
     /// They're separate from the entrypoints: the operations that pick single endpoints out of
@@ -2343,6 +2344,10 @@ impl Project {
         if let Some(app_project) = &*self.app_project().await? {
             app_project
                 .emit_entrypoints_issues()
+                .as_side_effect()
+                .await?;
+            app_project
+                .emit_go_route_issues(app_route_filter.clone())
                 .as_side_effect()
                 .await?;
         }

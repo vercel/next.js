@@ -208,6 +208,44 @@ impl AppProject {
         )
     }
 
+    /// Emits an issue for each `route.go` (matching `app_route_filter`, like
+    /// [`Self::routes_with_filter`]) when Go routes aren't enabled.
+    ///
+    /// [`app_entry_point_to_route`] doesn't emit it: the operations that pick single endpoints out
+    /// of the entrypoints connect to it, so the issue would be reported for every route, and kept
+    /// by the routes that aren't compiled again after the `route.go` is removed. Only the
+    /// operations that report the issues of the entrypoints emit it, see
+    /// `Project::emit_entrypoints_issues`. The Go route's endpoint reports it as well when it's
+    /// compiled.
+    #[turbo_tasks::function]
+    pub async fn emit_go_route_issues(
+        self: Vc<Self>,
+        app_route_filter: Option<Vec<RcStr>>,
+    ) -> Result<()> {
+        if *self.project().next_config().go_routes().await? {
+            return Ok(());
+        }
+        for (pathname, entrypoint) in self.app_entrypoints().await?.iter() {
+            let AppEntrypoint::AppGoRoute { path, .. } = entrypoint else {
+                continue;
+            };
+            if app_route_filter.as_ref().is_some_and(|app_routes| {
+                !app_routes
+                    .iter()
+                    .any(|route| route.as_str() == pathname.to_string())
+            }) {
+                continue;
+            }
+            GoRouteIssue {
+                path: path.clone(),
+                message: rcstr!("route.go requires experimental.goRoutes: true"),
+            }
+            .resolved_cell()
+            .emit();
+        }
+        Ok(())
+    }
+
     #[turbo_tasks::function]
     async fn collected_root_params(self: Vc<Self>) -> Result<Vc<CollectedRootParams>> {
         Ok(collect_root_params(self.app_entrypoints()))
@@ -1127,27 +1165,19 @@ pub async fn app_entry_point_to_route(
                 })
                 .collect(),
         ),
-        AppEntrypoint::AppGoRoute { page, path, .. } => {
-            if !*app_project.project().next_config().go_routes().await? {
-                GoRouteIssue {
-                    path: path.clone(),
-                    message: rcstr!("route.go requires experimental.goRoutes: true"),
+        // A `route.go` without Go routes enabled is reported by `AppProject::emit_go_route_issues`
+        // and by the endpoint, not here: this runs while computing the entrypoints.
+        AppEntrypoint::AppGoRoute { page, path, .. } => Route::AppGoRoute {
+            original_name: page.to_string().into(),
+            endpoint: ResolvedVc::upcast(
+                GoEndpoint {
+                    project: app_project.project().to_resolved().await?,
+                    path,
+                    kind: GoEndpointKind::Route { page },
                 }
-                .resolved_cell()
-                .emit();
-            }
-            Route::AppGoRoute {
-                original_name: page.to_string().into(),
-                endpoint: ResolvedVc::upcast(
-                    GoEndpoint {
-                        project: app_project.project().to_resolved().await?,
-                        path,
-                        kind: GoEndpointKind::Route { page },
-                    }
-                    .resolved_cell(),
-                ),
-            }
-        }
+                .resolved_cell(),
+            ),
+        },
         AppEntrypoint::AppRoute { page, path, .. } => Route::AppRoute {
             original_name: page.to_string().into(),
             endpoint: ResolvedVc::upcast(
