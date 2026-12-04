@@ -1,0 +1,51 @@
+.l0 {
+  color: red;
+}
+.l1 {
+  color: red;
+}
+.l2 {
+  color: red;
+}
+.l3 {
+  color: red;
+}
+.l4 {
+  color: red;
+}
+.l5 {
+  color: red;
+}
+.l6 {
+  color: red;
+}
+.l7 {
+  color: red;
+}
+.l8 {
+  color: red;
+}
+.l9 {
+  color: red;
+}
+.l10 {
+  color: red;
+}
+.l11 {
+  color: red;
+}
+.l12 {
+  color: red;
+}
+.l13 {
+  color: red;
+}
+.l14 {
+  color: red;
+}
+.l15 {
+  color: red;
+}
+.all {
+  composes: l0 l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15;
+}

@@ -1,0 +1,22 @@
+/* Local classes that share the same composed local classes. */
+.base {
+  color: red;
+}
+.shared {
+  composes: base;
+}
+.u0 {
+  composes: shared;
+}
+.u1 {
+  composes: shared;
+}
+.u2 {
+  composes: shared;
+}
+.u3 {
+  composes: shared;
+}
+.v {
+  composes: u0 u1 u2 u3;
+}
