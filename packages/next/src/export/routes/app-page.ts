@@ -26,7 +26,10 @@ import type { OpaqueFallbackRouteParams } from '../../server/request/fallback-pa
 import { AfterRunner } from '../../server/after/run-with-after'
 import type { RequestLifecycleOpts } from '../../server/base-server'
 import type { AppSharedContext } from '../../server/app-render/app-render'
-import type { RouteMatch } from '../../server/route-modules/app-page/module'
+import type {
+  AppPageModule,
+  RouteMatch,
+} from '../../server/route-modules/app-page/module'
 import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta'
 import type { MultiFileWriter } from '../../lib/multi-file-writer'
 import {
@@ -54,8 +57,12 @@ async function getMarkdownExport(
   page: string
 ): Promise<MarkdownExport | undefined> {
   if (!renderOpts.experimental.acceptMarkdown) return undefined
-  const loaderTree = (renderOpts as any).ComponentMod?.routeModule?.userland
-    ?.loaderTree
+  // The export worker spreads the loaded components (including
+  // `ComponentMod`) into the render options, but `RenderOpts` doesn't type it.
+  const { ComponentMod } = renderOpts as RenderOpts & {
+    ComponentMod?: Partial<AppPageModule>
+  }
+  const loaderTree = ComponentMod?.routeModule?.userland?.loaderTree
   if (!loaderTree) return undefined
   return getPageMarkdownExport(loaderTree, normalizeAppPath(page))
 }
@@ -265,7 +272,7 @@ export async function exportAppPage(
       const markdown = await resolveMarkdown(
         markdownExport,
         normalizeAppPath(page),
-        (renderOpts as any).params ?? {}
+        renderOpts.params ?? {}
       )
       fileWriter.append(markdownFilepath, markdown)
     }
