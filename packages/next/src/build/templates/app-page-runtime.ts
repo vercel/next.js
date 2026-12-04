@@ -996,7 +996,14 @@ export function createAppPageEntrypoint({
             page: srcPage,
             postponed,
             allowEmptyStaticShell,
-            serveStreamingMetadata,
+            // A prerender writes the shared shell that every user agent is
+            // served. Build-time prerenders always stream metadata, so a
+            // revalidation must do the same even when an HTML-limited bot
+            // triggered it. Otherwise the cached shell lacks the
+            // `Next.MetadataOutlet` Suspense boundary that the RSC payload for
+            // regular browsers still contains, and hydration fails.
+            serveStreamingMetadata:
+              renderOperation === 'prerender' || serveStreamingMetadata,
             supportsDynamicResponse:
               renderOperation === 'render' &&
               (typeof postponed === 'string' ||
