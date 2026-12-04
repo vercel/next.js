@@ -55,7 +55,7 @@ use crate::{
 pub type CssOutput = (ToCssResult, SourceMaps<StructuredSourceMap>);
 
 #[turbo_tasks::value(transparent)]
-struct LightningCssTargets(
+pub struct LightningCssTargets(
     #[turbo_tasks(unsafe_ignore)]
     #[bincode(with_serde)]
     pub Targets,
@@ -67,7 +67,7 @@ struct LightningCssTargets(
 /// config (`experimental.lightningCssFeatures`). They are OR-ed into (or masked
 /// from) the default feature set (`Nesting | MediaRangeSyntax`).
 #[turbo_tasks::function]
-async fn get_lightningcss_browser_targets(
+pub async fn get_lightningcss_browser_targets(
     environment: Option<ResolvedVc<Environment>>,
     handle_nesting: bool,
     feature_flags: LightningCssFeatureFlags,

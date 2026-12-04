@@ -130,8 +130,10 @@ describe('webpack-loader-emit-file', () => {
       if (isNextDev) {
         expect(css).toContain('minify-comment')
       } else {
+        const compact = css.replace(/\s/g, '')
         expect(css).not.toContain('minify-comment')
-        expect(css.replace(/\s/g, '')).toContain('p{color:red}')
+        expect(compact).toContain('p{color:red}')
+        expect(compact).toMatch(/\.fallback\{[^}]*color:red;[^}]*color:oklch\(/)
       }
     }
   })

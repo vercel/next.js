@@ -108,7 +108,7 @@ use turbopack_core::{
     },
     virtual_source::VirtualSource,
 };
-use turbopack_css::minify::minify_css;
+use turbopack_css::{LightningCssTargets, get_lightningcss_browser_targets, minify::minify_css};
 use turbopack_ecmascript::{
     async_chunk::proxy::{activation_key_from_chunk_path, lazy_compilation_state},
     emit_options::EcmascriptEmitOptions,
@@ -3581,6 +3581,20 @@ async fn loader_emitted_output_assets(
         }
         !is_directory
     });
+    let css_targets = if placed
+        .iter()
+        .any(|(path, _, minify, _)| *minify && path.extension() == Some("css"))
+    {
+        let client_environment = project.client_compile_time_info().environment();
+        let feature_flags = *next_config.lightningcss_feature_flags().await?;
+        Some(get_lightningcss_browser_targets(
+            Some(client_environment),
+            true,
+            feature_flags,
+        ))
+    } else {
+        None
+    };
     placed
         .into_iter()
         .map(async |(path, source_maps, minify, file)| {
@@ -3616,8 +3630,14 @@ async fn loader_emitted_output_assets(
                 && minify
                 && (css || !file.minimized)
             {
-                match minify_emitted_file(*file.content, source_map.map(|map| *map), css, mangle)
-                    .await
+                match minify_emitted_file(
+                    *file.content,
+                    source_map.map(|map| *map),
+                    css,
+                    mangle,
+                    css.then_some(css_targets).flatten(),
+                )
+                .await
                 {
                     Ok(minified) => {
                         content = minified.content;
@@ -3718,6 +3738,7 @@ async fn minify_emitted_file(
     source_map: Option<ResolvedVc<FileContent>>,
     css: bool,
     mangle: bool,
+    css_targets: Option<ResolvedVc<LightningCssTargets>>,
 ) -> Result<Vc<MinifiedEmittedFile>> {
     let FileContent::Content(file) = &*content.await? else {
         return Ok(MinifiedEmittedFile {
@@ -3735,7 +3756,11 @@ async fn minify_emitted_file(
     };
     let (code, map) = if css {
         let map = map.as_ref().map(|map| map.to_str()).transpose()?;
-        let (code, map) = minify_css(&file.content().to_str()?, map.as_deref())?;
+        let targets = match css_targets {
+            Some(targets) => *targets.await?,
+            None => Default::default(),
+        };
+        let (code, map) = minify_css(&file.content().to_str()?, map.as_deref(), targets)?;
         (Rope::from(code), map.map(Rope::from))
     } else {
         let has_map = map.is_some();
