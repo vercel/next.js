@@ -371,6 +371,9 @@ import { getRedboxSource, retry, waitFor, waitForRedbox } from 'next-test-utils'
               await browser.elementByCss('#server-import-reload').text()
             ).toBe('server-import-reload-updated')
           })
+          // Only the edit's refetch, so a refresh for the activation that came after the wait
+          // above is caught too.
+          expect(pageRequests).toHaveLength(2)
         }
       )
       expect(documentRequests).toBe(1)
@@ -405,32 +408,36 @@ import { getRedboxSource, retry, waitFor, waitForRedbox } from 'next-test-utils'
       await waitFor(1000)
       expect(pageRequests).toHaveLength(1)
 
-      await next.patchFile(
-        valuePath,
-        `export { value } from './missing-module'\n`,
-        async () => {
-          await waitForRedbox(browser)
-          expect(await getRedboxSource(browser)).toContain(
-            './app/server-import-error/value.ts'
-          )
-          // A refresh would refetch the page into the broken module.
-          await waitFor(1000)
-          expect(pageRequests).toHaveLength(1)
-        }
-      )
+      const originalValue = await next.readFile(valuePath)
+      try {
+        await next.patchFile(
+          valuePath,
+          `export { value } from './missing-module'\n`
+        )
+        await waitForRedbox(browser)
+        expect(await getRedboxSource(browser)).toContain(
+          './app/server-import-error/value.ts'
+        )
+        // A refresh would refetch the page into the broken module.
+        await waitFor(1000)
+        expect(pageRequests).toHaveLength(1)
 
-      await next.patchFile(
-        valuePath,
-        `export const value = 'server-import-error-fixed'\n`,
-        async () => {
-          await retry(async () => {
-            expect(
-              await browser.elementByCss('#server-import-error').text()
-            ).toBe('server-import-error-fixed')
-          })
-        }
-      )
-      expect(documentRequests).toBe(1)
+        await next.patchFile(
+          valuePath,
+          `export const value = 'server-import-error-fixed'\n`
+        )
+        await retry(async () => {
+          expect(
+            await browser.elementByCss('#server-import-error').text()
+          ).toBe('server-import-error-fixed')
+        })
+        // Only the fix's refetch, so a refresh into the broken module that came after the wait
+        // above is caught too.
+        expect(pageRequests).toHaveLength(2)
+        expect(documentRequests).toBe(1)
+      } finally {
+        await next.patchFile(valuePath, originalValue)
+      }
     })
 
     it('updates a Pages page after editing a target that only getServerSideProps imports', async () => {
