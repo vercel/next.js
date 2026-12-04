@@ -198,16 +198,16 @@ function testLocalProxy(
   coldGoBuildTimeout: number
 ) {
   it(
-    'maps next/go to the SDK in the installed next package',
+    'maps nextjs.org/go to the SDK in the installed next package',
     async () => {
-      // proxy.go imports next/go. The fixture's go.mod has neither the
+      // proxy.go imports nextjs.org/go. The fixture's go.mod has neither the
       // requirement nor the replacement: Next.js adds the replacement, and the
       // requirement because the SDK is imported, once the dev server or build
       // has set up the bundler, which happens no later than the first request.
       await next.fetch('/')
       const goMod = await next.readFile('go.mod')
-      expect(goMod).toMatch(/^require next\/go v0\.0\.0$/m)
-      expect(goMod).toMatch(/^replace next\/go => \.\/\S+\/next\/go$/m)
+      expect(goMod).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
+      expect(goMod).toMatch(/^replace nextjs\.org\/go => \.\/\S+\/next\/go$/m)
     },
     coldGoBuildTimeout
   )
@@ -562,6 +562,12 @@ function testLocalProxy(
           pathname: '/_middleware',
           sourcePage: '/proxy',
         })
+        // The instrumentation hook is built for Node.js, not the Go proxy.
+        expect(await next.hasFile('.next/server/instrumentation.js')).toBe(true)
+        expect(output.assets).toEqual({})
+        expect(
+          output.assetsHashes[join('.next', 'server', 'instrumentation.js')]
+        ).toBeUndefined()
         expect(output.config.matchers).toEqual([
           expect.objectContaining({ source: '/:path*' }),
         ])
