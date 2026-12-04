@@ -1,21 +1,27 @@
 use std::{
     process::ExitStatus,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use tokio::sync::{
-    Mutex as AsyncMutex,
-    mpsc::{self, UnboundedReceiver, UnboundedSender},
+use tokio::{
+    sync::{
+        Mutex as AsyncMutex,
+        mpsc::{self, UnboundedReceiver, UnboundedSender},
+    },
+    time::Instant,
 };
 use turbo_rcstr::RcStr;
 
 use crate::{
-    evaluate::Operation, pool_stats::AcquiredPermits, worker_pool::worker_thread,
-    worker_pool_state::PoolState,
+    evaluate::Operation,
+    pool_stats::AcquiredPermits,
+    worker_pool::worker_thread,
+    worker_pool_state::{PoolState, PoolWorker},
 };
 
 /// A bidirectional message channel using unbounded mpsc.
@@ -193,8 +199,12 @@ impl Drop for TaskChannels {
 pub(super) struct WorkerOperation {
     pub(super) worker_options: Arc<WorkerOptions>,
     pub(super) worker_id: u32,
+    /// The time the worker spent in operations before this one.
+    pub(super) invested: Duration,
+    /// When this operation got the worker.
+    pub(super) started: Instant,
     pub(super) state: Arc<PoolState>,
-    pub(super) on_drop: Option<Box<dyn FnOnce(u32) + Send + Sync>>,
+    pub(super) on_drop: Option<Box<dyn FnOnce(PoolWorker) + Send + Sync>>,
     pub(super) _permits: AcquiredPermits,
     /// Pre-allocated channels for this task
     pub(super) channels: TaskChannels,
@@ -203,7 +213,10 @@ pub(super) struct WorkerOperation {
 impl Drop for WorkerOperation {
     fn drop(&mut self) {
         if let Some(on_drop) = self.on_drop.take() {
-            on_drop(self.worker_id);
+            on_drop(PoolWorker {
+                invested: self.invested + self.started.elapsed(),
+                id: self.worker_id,
+            });
         }
         // TaskChannels handles its own cleanup in its Drop impl
     }

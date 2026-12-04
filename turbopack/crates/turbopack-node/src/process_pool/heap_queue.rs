@@ -5,7 +5,7 @@ use tokio::{sync::Notify, time::Instant};
 
 use crate::{
     backend::NodePoolOptions,
-    idle_timeout::{ExpiredIdle, Idle, IdleQueue, extract_expired},
+    idle_timeout::{ExpiredIdle, Idle, IdleQueue, expire_heap},
 };
 
 /// A queue of idle items that hands out the greatest item first.
@@ -63,16 +63,8 @@ impl<T: Ord + Send + 'static> IdleQueue for IdleHeapQueue<T> {
 
     /// Keeps the `min_idle` greatest items, which [`Self::pop`] hands out first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
-        let mut heap = self.heap.lock();
         // `pop` takes items under the same lock, so every item in the heap is free to expire.
-        let kept: Vec<_> = (0..options.min_idle).map_while(|_| heap.pop()).collect();
-        // Neither conversion allocates: the heap is a `Vec` in heap order.
-        let mut items = std::mem::take(&mut *heap).into_vec();
-        let expirable = items.len();
-        let expired = extract_expired(&mut items, expirable, options.idle_timeout, now);
-        *heap = BinaryHeap::from(items);
-        heap.extend(kept);
-        Some(expired)
+        Some(expire_heap(&mut self.heap.lock(), options, now))
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {

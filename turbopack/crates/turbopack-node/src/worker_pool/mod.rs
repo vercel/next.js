@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use tokio::{
     select,
     sync::{Semaphore, oneshot},
-    time::sleep,
+    time::{Instant, sleep},
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, duration_span};
@@ -30,7 +30,7 @@ use crate::{
         },
         worker_thread::create_worker,
     },
-    worker_pool_state::PoolStateOwner,
+    worker_pool_state::{PoolStateOwner, PoolWorker},
 };
 
 mod operation;
@@ -100,12 +100,12 @@ impl WorkerThreadPool {
         )
     }
 
-    async fn acquire_worker(&self) -> Result<(u32, AcquiredPermits)> {
+    async fn acquire_worker(&self) -> Result<(PoolWorker, AcquiredPermits)> {
         let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
 
-        if let Some(worker_id) = self.state.pop_idle() {
+        if let Some(worker) = self.state.pop_idle() {
             return Ok((
-                worker_id,
+                worker,
                 AcquiredPermits::Idle {
                     _concurrency_permit: concurrency_permit,
                 },
@@ -113,9 +113,9 @@ impl WorkerThreadPool {
         }
 
         let (tx, rx) = oneshot::channel();
-        if let Some(worker_id) = self.state.pop_idle_or_wait(tx) {
+        if let Some(worker) = self.state.pop_idle_or_wait(tx) {
             return Ok((
-                worker_id,
+                worker,
                 AcquiredPermits::Idle {
                     _concurrency_permit: concurrency_permit,
                 },
@@ -130,9 +130,9 @@ impl WorkerThreadPool {
         };
 
         select! {
-            worker_id = rx => {
-                let worker_id = worker_id?;
-                Ok((worker_id, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
+            worker = rx => {
+                let worker = worker?;
+                Ok((worker, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
             }
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
@@ -147,7 +147,7 @@ impl WorkerThreadPool {
                 }
 
                 self.bootup_semaphore.add_permits(1);
-                Ok((worker_id, AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
+                Ok((PoolWorker::fresh(worker_id), AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
             }
         }
     }
@@ -211,7 +211,8 @@ impl EvaluateOperation for WorkerThreadPool {
                 panic!("Node.js operation task id overflow")
             }
 
-            let (worker_id, permits) = self.acquire_worker().await?;
+            let (worker, permits) = self.acquire_worker().await?;
+            let worker_id = worker.id;
 
             let state = Arc::clone(&self.state);
             let worker_options_for_drop = worker_options.clone();
@@ -223,10 +224,12 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_options,
                 worker_id,
                 state: state.clone(),
-                on_drop: Some(Box::new(move |worker_id| {
+                invested: worker.invested,
+                started: Instant::now(),
+                on_drop: Some(Box::new(move |worker| {
                     // If the pool was dropped in the meantime, the worker is terminated instead of
                     // being kept idle.
-                    if let Some(worker_id) = state.return_worker(worker_id) {
+                    if let Some(worker_id) = state.return_worker(worker) {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
                 })),

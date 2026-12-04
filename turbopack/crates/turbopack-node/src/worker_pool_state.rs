@@ -4,7 +4,7 @@
 //! Terminating a worker is left to the caller: the functions here only return the ids of the
 //! workers that need to be terminated.
 
-use std::{ops::Deref, sync::Arc};
+use std::{collections::BinaryHeap, ops::Deref, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use tokio::{
@@ -14,20 +14,39 @@ use tokio::{
 
 use crate::{
     backend::NodePoolOptions,
-    idle_timeout::{ExpiredIdle, Idle, IdleQueue, extract_expired, spawn_idle_reaper},
+    idle_timeout::{ExpiredIdle, Idle, IdleQueue, expire_heap, spawn_idle_reaper},
     pool_stats::NodeJsPoolStats,
 };
 
+/// A worker of a worker-thread pool, together with the time it has spent in operations so far.
+///
+/// Ordered by that time first, like the child-process pool orders its processes: the pool hands
+/// out, and keeps when it scales down, the most warmed-up worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PoolWorker {
+    pub(crate) invested: Duration,
+    pub(crate) id: u32,
+}
+
+impl PoolWorker {
+    /// A worker that has just booted.
+    pub(crate) fn fresh(id: u32) -> Self {
+        Self {
+            invested: Duration::ZERO,
+            id,
+        }
+    }
+}
+
 /// The state of one worker-thread pool.
 pub(crate) struct PoolState {
-    /// The ids of the idle workers, from the least to the most recently used. `None` once the
-    /// pool is closed.
-    idle_workers: Mutex<Option<Vec<Idle<u32>>>>,
+    /// The idle workers. `None` once the pool is closed.
+    idle_workers: Mutex<Option<BinaryHeap<Idle<PoolWorker>>>>,
     pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
     /// Operations waiting for a worker to become idle.
     ///
     /// Lock order: `waiters` before `idle_workers`.
-    waiters: Mutex<Vec<oneshot::Sender<u32>>>,
+    waiters: Mutex<Vec<oneshot::Sender<PoolWorker>>>,
     /// See [`IdleQueue::idle_changed`].
     idle_changed: Arc<Notify>,
 }
@@ -36,7 +55,7 @@ impl Default for PoolState {
     /// Creates an open pool without workers.
     fn default() -> Self {
         Self {
-            idle_workers: Mutex::new(Some(Vec::new())),
+            idle_workers: Mutex::new(Some(BinaryHeap::new())),
             stats: Default::default(),
             waiters: Default::default(),
             idle_changed: Default::default(),
@@ -49,15 +68,18 @@ impl PoolState {
         Self::default()
     }
 
-    /// Takes the most recently used idle worker, if there is one.
-    pub(crate) fn pop_idle(&self) -> Option<u32> {
+    /// Takes the idle worker that has spent the most time in operations, if there is one.
+    pub(crate) fn pop_idle(&self) -> Option<PoolWorker> {
         let idle = self.idle_workers.lock().as_mut()?.pop()?;
         Some(idle.item)
     }
 
     /// Takes an idle worker if there is one, or registers `waiter` to receive the next worker
     /// that becomes idle otherwise.
-    pub(crate) fn pop_idle_or_wait(&self, waiter: oneshot::Sender<u32>) -> Option<u32> {
+    pub(crate) fn pop_idle_or_wait(
+        &self,
+        waiter: oneshot::Sender<PoolWorker>,
+    ) -> Option<PoolWorker> {
         let mut waiters = self.waiters.lock();
         if let Some(worker_id) = self.pop_idle() {
             return Some(worker_id);
@@ -70,17 +92,18 @@ impl PoolState {
     ///
     /// Returns the worker id back if the pool is closed: the caller must terminate the worker.
     #[must_use]
-    pub(crate) fn return_worker(&self, worker_id: u32) -> Option<u32> {
+    pub(crate) fn return_worker(&self, mut worker: PoolWorker) -> Option<u32> {
         let mut waiters = self.waiters.lock();
         while let Some(waiter) = waiters.pop() {
             // Fails if the waiting operation was canceled; try the next one then.
-            if waiter.send(worker_id).is_ok() {
-                return None;
+            match waiter.send(worker) {
+                Ok(()) => return None,
+                Err(returned) => worker = returned,
             }
         }
         let mut idle_workers = self.idle_workers.lock();
         if let Some(idle_workers) = idle_workers.as_mut() {
-            idle_workers.push(Idle::now(worker_id));
+            idle_workers.push(Idle::now(worker));
             drop(waiters);
             self.idle_changed.notify_waiters();
             return None;
@@ -88,7 +111,7 @@ impl PoolState {
         drop(idle_workers);
         drop(waiters);
         self.stats.lock().remove_worker();
-        Some(worker_id)
+        Some(worker.id)
     }
 
     /// Closes the pool and returns its idle workers: the caller must terminate them. Workers
@@ -98,35 +121,39 @@ impl PoolState {
         let workers = self.idle_workers.lock().take().unwrap_or_default();
         self.idle_changed.notify_waiters();
         self.stats.lock().remove_workers(workers.len());
-        workers.into_iter().map(|idle| idle.item).collect()
+        workers.into_iter().map(|idle| idle.item.id).collect()
     }
 
+    /// The ids of the idle workers, sorted.
     #[cfg(test)]
     fn idle_workers(&self) -> Vec<u32> {
-        self.idle_workers
+        let mut ids: Vec<u32> = self
+            .idle_workers
             .lock()
             .iter()
             .flatten()
-            .map(|idle| idle.item)
-            .collect()
+            .map(|idle| idle.item.id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 }
 
 impl IdleQueue for PoolState {
     type Item = u32;
 
-    /// Keeps the `min_idle` most recently used workers, which [`PoolState::pop_idle`] hands out
-    /// first.
+    /// Keeps the `min_idle` workers that have spent the most time in operations, which
+    /// [`PoolState::pop_idle`] hands out first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<u32>> {
-        let expired = {
-            let mut idle_workers = self.idle_workers.lock();
-            let idle_workers = idle_workers.as_mut()?;
-            // The most recently used workers are at the end.
-            let expirable = idle_workers.len().saturating_sub(options.min_idle);
-            extract_expired(idle_workers, expirable, options.idle_timeout, now)
-        };
-        self.stats.lock().remove_workers(expired.expired.len());
-        Some(expired)
+        let ExpiredIdle {
+            expired,
+            next_expiry,
+        } = expire_heap(self.idle_workers.lock().as_mut()?, options, now);
+        self.stats.lock().remove_workers(expired.len());
+        Some(ExpiredIdle {
+            expired: expired.into_iter().map(|worker| worker.id).collect(),
+            next_expiry,
+        })
     }
 
     fn idle_changed(&self) -> &Arc<Notify> {
@@ -212,6 +239,18 @@ mod tests {
         workers
     }
 
+    fn w(id: u32) -> PoolWorker {
+        PoolWorker::fresh(id)
+    }
+
+    /// A worker that has spent `invested_ms` in operations.
+    fn worker(id: u32, invested_ms: u64) -> PoolWorker {
+        PoolWorker {
+            invested: Duration::from_millis(invested_ms),
+            id,
+        }
+    }
+
     /// Never expires anything within a test.
     const NO_TIMEOUT: NodePoolOptions = NodePoolOptions {
         idle_timeout: Duration::from_secs(3600),
@@ -233,8 +272,8 @@ mod tests {
     #[test]
     fn default_pool_is_open() {
         let state = PoolState::default();
-        assert_eq!(state.return_worker(5), None);
-        assert_eq!(state.pop_idle(), Some(5));
+        assert_eq!(state.return_worker(w(5)), None);
+        assert_eq!(state.pop_idle(), Some(w(5)));
     }
 
     #[tokio::test]
@@ -242,8 +281,8 @@ mod tests {
         let owner = PoolStateOwner::new(1, record_termination, NO_TIMEOUT);
         let state = Arc::clone(&owner);
 
-        assert_eq!(state.return_worker(10), None);
-        assert_eq!(state.return_worker(11), None);
+        assert_eq!(state.return_worker(w(10)), None);
+        assert_eq!(state.return_worker(w(11)), None);
         assert_eq!(terminated(1), Vec::<u32>::new());
 
         drop(owner);
@@ -258,7 +297,7 @@ mod tests {
 
         drop(owner);
         // An operation that was still running when the pool was dropped returns its worker.
-        assert_eq!(state.return_worker(20), Some(20));
+        assert_eq!(state.return_worker(w(20)), Some(20));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
         assert_eq!(state.pop_idle(), None);
     }
@@ -274,33 +313,65 @@ mod tests {
         assert_eq!(state.pop_idle_or_wait(canceled_tx), None);
         drop(canceled_rx);
 
-        assert_eq!(state.return_worker(30), None);
-        assert_eq!(rx.try_recv(), Ok(30));
+        // The canceled waiter hands the worker back, and its invested time is kept.
+        assert_eq!(state.return_worker(worker(30, 70)), None);
+        assert_eq!(rx.try_recv(), Ok(worker(30, 70)));
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn invested_time_survives_reuse() {
+        let state = PoolState::new();
+        assert_eq!(state.return_worker(worker(1, 40)), None);
+        assert_eq!(state.return_worker(worker(2, 30)), None);
+        // Both workers are reused; worker 2 comes back with more total time than worker 1.
+        let mut reused = state.pop_idle().unwrap();
+        assert_eq!(reused, worker(1, 40));
+        let mut second = state.pop_idle().unwrap();
+        second.invested += Duration::from_millis(20);
+        reused.invested += Duration::from_millis(5);
+        assert_eq!(state.return_worker(second), None);
+        assert_eq!(state.return_worker(reused), None);
+        assert_eq!(state.pop_idle(), Some(worker(2, 50)));
+        assert_eq!(state.pop_idle(), Some(worker(1, 45)));
     }
 
     #[tokio::test]
     async fn drop_does_not_affect_other_pool() {
         let owner_a = PoolStateOwner::new(4, record_termination, NO_TIMEOUT);
         let owner_b = PoolStateOwner::new(5, record_termination, NO_TIMEOUT);
-        assert_eq!(owner_a.return_worker(40), None);
-        assert_eq!(owner_b.return_worker(50), None);
+        assert_eq!(owner_a.return_worker(w(40)), None);
+        assert_eq!(owner_b.return_worker(w(50)), None);
 
         drop(owner_a);
         assert_eq!(terminated(4), vec![40]);
         assert_eq!(terminated(5), Vec::<u32>::new());
-        assert_eq!(owner_b.pop_idle(), Some(50));
+        assert_eq!(owner_b.pop_idle(), Some(w(50)));
     }
 
     #[test]
-    fn expire_keeps_min_idle_most_recently_used() {
+    fn pop_hands_out_the_most_invested_worker_first() {
+        let state = PoolState::new();
+        for worker in [worker(1, 10), worker(2, 30), worker(3, 20)] {
+            assert_eq!(state.return_worker(worker), None);
+        }
+        assert_eq!(state.pop_idle(), Some(worker(2, 30)));
+        assert_eq!(state.pop_idle(), Some(worker(3, 20)));
+        assert_eq!(state.pop_idle(), Some(worker(1, 10)));
+        assert_eq!(state.pop_idle(), None);
+    }
+
+    #[test]
+    fn expire_keeps_min_idle_most_invested() {
         let state = PoolState::new();
         let options = NodePoolOptions {
             idle_timeout: Duration::from_secs(1),
             min_idle: 1,
         };
-        for worker_id in [1, 2, 3] {
-            assert_eq!(state.return_worker(worker_id), None);
+        // Worker 3 is the most recently used one, but it has just booted: worker 1 is the most
+        // warmed up.
+        for worker in [worker(1, 500), worker(2, 100), worker(3, 0)] {
+            assert_eq!(state.return_worker(worker), None);
         }
         let now = Instant::now();
 
@@ -312,20 +383,21 @@ mod tests {
         assert!(next_expiry.is_some());
 
         let ExpiredIdle {
-            expired,
+            mut expired,
             next_expiry,
         } = state
             .expire_idle(&options, now + Duration::from_secs(2))
             .unwrap();
-        assert_eq!(expired, vec![1, 2]);
+        expired.sort_unstable();
+        assert_eq!(expired, vec![2, 3]);
         assert_eq!(next_expiry, None);
-        assert_eq!(state.idle_workers(), vec![3]);
+        assert_eq!(state.pop_idle(), Some(worker(1, 500)));
     }
 
     #[test]
     fn expire_after_close() {
         let state = PoolState::new();
-        assert_eq!(state.return_worker(1), None);
+        assert_eq!(state.return_worker(w(1)), None);
         assert_eq!(state.close(), vec![1]);
         assert!(state.expire_idle(&NO_TIMEOUT, Instant::now()).is_none());
     }
@@ -337,15 +409,16 @@ mod tests {
             idle_timeout: Duration::from_secs(1),
             min_idle: 0,
         };
-        assert_eq!(state.return_worker(1), None);
-        assert_eq!(state.return_worker(2), None);
+        assert_eq!(state.return_worker(w(1)), None);
+        assert_eq!(state.return_worker(w(2)), None);
 
         let ExpiredIdle {
-            expired,
+            mut expired,
             next_expiry,
         } = state
             .expire_idle(&options, Instant::now() + Duration::from_secs(2))
             .unwrap();
+        expired.sort_unstable();
         assert_eq!(expired, vec![1, 2]);
         assert_eq!(next_expiry, None);
         assert_eq!(state.idle_workers(), Vec::<u32>::new());
@@ -358,11 +431,11 @@ mod tests {
             idle_timeout: Duration::from_millis(100),
             min_idle: 0,
         };
-        assert_eq!(state.return_worker(1), None);
+        assert_eq!(state.return_worker(w(1)), None);
         let first_idle = Instant::now();
         std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(state.pop_idle(), Some(1));
-        assert_eq!(state.return_worker(1), None);
+        assert_eq!(state.pop_idle(), Some(w(1)));
+        assert_eq!(state.return_worker(w(1)), None);
 
         let ExpiredIdle {
             expired,
@@ -383,19 +456,19 @@ mod tests {
         };
         let owner = PoolStateOwner::new(6, record_termination, options);
         let state: &Arc<PoolState> = &owner;
-        assert_eq!(state.return_worker(60), None);
-        assert_eq!(state.return_worker(61), None);
+        assert_eq!(state.return_worker(worker(60, 50)), None);
+        assert_eq!(state.return_worker(worker(61, 10)), None);
 
-        // The least recently used worker expires, and `min_idle` keeps the other one.
-        wait_for_terminated(6, vec![60]).await;
+        // The less warmed-up worker expires, and `min_idle` keeps the other one.
+        wait_for_terminated(6, vec![61]).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(terminated(6), vec![60]);
-        assert_eq!(state.idle_workers(), vec![61]);
+        assert_eq!(terminated(6), vec![61]);
+        assert_eq!(state.idle_workers(), vec![60]);
 
         // A worker that is taken out of the pool doesn't expire while it is in use.
-        assert_eq!(state.pop_idle(), Some(61));
+        assert_eq!(state.pop_idle(), Some(worker(60, 50)));
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(terminated(6), vec![60]);
+        assert_eq!(terminated(6), vec![61]);
     }
 
     #[tokio::test]
@@ -406,7 +479,7 @@ mod tests {
         };
         let owner = PoolStateOwner::new(7, record_termination, options);
         let weak = Arc::downgrade(&owner);
-        assert_eq!(owner.return_worker(70), None);
+        assert_eq!(owner.return_worker(w(70)), None);
         drop(owner);
         assert_eq!(terminated(7), vec![70]);
         assert_eq!(weak.strong_count(), 0);
