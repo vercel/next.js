@@ -74,7 +74,6 @@
     "lint-language": "alex . --quiet",
     "prettier-check": "prettier --check .",
     "check-examples": "./scripts/check-examples.sh",
-    "get-test-timings": "node run-tests.js --timings --write-timings -g 1/1",
     "prettier-fix": "prettier --write .",
     "types": "pnpm --filter \"./packages/**\" --stream run types",
     "types:test-lib": "tsc --project test/lib/tsconfig.json",
