@@ -1689,7 +1689,7 @@ async fn compile(
         mut command,
         directory,
         targets,
-        _temp,
+        _temp: overlay_temp,
     } = plan.kind.invocation(
         &go_context,
         project_path,
@@ -1739,7 +1739,7 @@ async fn compile(
                 &diagnostic(&report.stderr, &directory),
                 project_path,
                 &plan.aliases,
-                Some(overlay.path()),
+                Some(overlay_temp.path()),
             )
             .into(),
         )
