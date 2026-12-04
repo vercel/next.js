@@ -8,18 +8,15 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use tokio::{
-    sync::{
-        Mutex as AsyncMutex,
-        mpsc::{self, UnboundedReceiver, UnboundedSender},
-    },
-    time::Instant,
+use tokio::sync::{
+    Mutex as AsyncMutex,
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
-    pool_stats::AcquiredPermits,
+    pool_acquire::OperationPermits,
     worker_pool::worker_thread,
     worker_pool_state::{PoolState, PoolWorker},
 };
@@ -201,20 +198,21 @@ pub(super) struct WorkerOperation {
     pub(super) worker_id: u32,
     /// The time the worker spent in operations before this one.
     pub(super) invested: Duration,
-    /// When this operation got the worker.
-    pub(super) started: Instant,
     pub(super) state: Arc<PoolState>,
     pub(super) on_drop: Option<Box<dyn FnOnce(PoolWorker) + Send + Sync>>,
-    pub(super) _permits: AcquiredPermits,
+    /// Released after the worker is returned to the pool.
+    pub(super) permits: OperationPermits,
     /// Pre-allocated channels for this task
     pub(super) channels: TaskChannels,
 }
 
 impl Drop for WorkerOperation {
     fn drop(&mut self) {
+        // Records the operation in the pool's stats, even if the worker isn't reused.
+        let elapsed = self.permits.finish();
         if let Some(on_drop) = self.on_drop.take() {
             on_drop(PoolWorker {
-                invested: self.invested + self.started.elapsed(),
+                invested: self.invested + elapsed,
                 id: self.worker_id,
             });
         }

@@ -6,13 +6,9 @@ use std::{
     },
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rustc_hash::FxHashMap;
-use tokio::{
-    select,
-    sync::{Semaphore, oneshot},
-    time::{Instant, sleep},
-};
+use tokio::sync::oneshot;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, duration_span};
 use turbo_tasks_fs::FileSystemPath;
@@ -23,7 +19,7 @@ use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
-    pool_stats::AcquiredPermits,
+    pool_acquire::{IdleWorker, OperationPermits, PoolAcquirer},
     worker_pool::{
         operation::{
             TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
@@ -56,9 +52,7 @@ struct WorkerThreadPool {
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     state: PoolStateOwner<Arc<WorkerOptions>>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    concurrency_semaphore: Arc<Semaphore>,
-    #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    bootup_semaphore: Arc<Semaphore>,
+    acquirer: PoolAcquirer,
 }
 
 impl WorkerThreadPool {
@@ -79,20 +73,17 @@ impl WorkerThreadPool {
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
         let state =
             PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
+        let concurrency = if debug { 1 } else { concurrency };
+        let acquirer = PoolAcquirer::new(state.stats.clone(), concurrency);
         EvaluatePool::new(
             Box::new(Self {
                 worker_options,
-                concurrency: (if debug { 1 } else { concurrency }),
+                concurrency,
                 assets_for_source_mapping,
                 assets_root: assets_root.clone(),
                 project_dir: project_dir.clone(),
                 state,
-                concurrency_semaphore: Arc::new(Semaphore::new(if debug {
-                    1
-                } else {
-                    concurrency
-                })),
-                bootup_semaphore: Arc::new(Semaphore::new(1)),
+                acquirer,
             }) as Box<dyn EvaluateOperation>,
             assets_for_source_mapping,
             assets_root,
@@ -100,56 +91,25 @@ impl WorkerThreadPool {
         )
     }
 
-    async fn acquire_worker(&self) -> Result<(PoolWorker, AcquiredPermits)> {
-        let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
-
-        if let Some(worker) = self.state.pop_idle() {
-            return Ok((
-                worker,
-                AcquiredPermits::Idle {
-                    _concurrency_permit: concurrency_permit,
+    async fn acquire_worker(&self) -> Result<(PoolWorker, OperationPermits)> {
+        self.acquirer
+            .acquire(
+                || {
+                    if let Some(worker) = self.state.pop_idle() {
+                        return IdleWorker::Ready(worker);
+                    }
+                    let (tx, rx) = oneshot::channel();
+                    match self.state.pop_idle_or_wait(tx) {
+                        Some(worker) => IdleWorker::Ready(worker),
+                        None => IdleWorker::Wait(async { Ok(rx.await?) }),
+                    }
                 },
-            ));
-        }
-
-        let (tx, rx) = oneshot::channel();
-        if let Some(worker) = self.state.pop_idle_or_wait(tx) {
-            return Ok((
-                worker,
-                AcquiredPermits::Idle {
-                    _concurrency_permit: concurrency_permit,
+                || async {
+                    let worker_id = create_worker(self.worker_options.clone()).await?;
+                    Ok(PoolWorker::fresh(worker_id))
                 },
-            ));
-        }
-
-        let bootup = async {
-            let permit = self.bootup_semaphore.clone().acquire_owned().await;
-            let wait_time = self.state.stats.lock().wait_time_before_bootup();
-            sleep(wait_time).await;
-            permit
-        };
-
-        select! {
-            worker = rx => {
-                let worker = worker?;
-                Ok((worker, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
-            }
-            bootup_permit = bootup => {
-                let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
-                {
-                    self.state.stats.lock().add_booting_worker();
-                }
-                let worker_id = create_worker(self.worker_options.clone()).await?;
-
-                {
-                    let mut stats = self.state.stats.lock();
-                    stats.finished_booting_worker();
-                }
-
-                self.bootup_semaphore.add_permits(1);
-                Ok((PoolWorker::fresh(worker_id), AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
-            }
-        }
+            )
+            .await
     }
 }
 
@@ -225,7 +185,6 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_id,
                 state: state.clone(),
                 invested: worker.invested,
-                started: Instant::now(),
                 on_drop: Some(Box::new(move |worker| {
                     // If the pool was dropped in the meantime, the worker is terminated instead of
                     // being kept idle.
@@ -233,7 +192,7 @@ impl EvaluateOperation for WorkerThreadPool {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
                 })),
-                _permits: permits,
+                permits,
                 channels,
             }
         };

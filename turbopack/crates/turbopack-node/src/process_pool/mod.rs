@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -22,7 +22,6 @@ use tokio::{
     net::{TcpListener, TcpStream},
     process::{Child, ChildStderr, ChildStdout, Command},
     select,
-    sync::Semaphore,
     time::{sleep, timeout},
 };
 use turbo_rcstr::{RcStr, rcstr};
@@ -39,7 +38,8 @@ use crate::{
     format::FormattingMode,
     idle_heap_queue::IdleHeapQueue,
     idle_timeout::spawn_idle_reaper,
-    pool_stats::{AcquiredPermits, NodeJsPoolStats},
+    pool_acquire::{IdleWorker, OperationPermits, PoolAcquirer},
+    pool_stats::NodeJsPoolStats,
     source_map::apply_source_mapping,
 };
 
@@ -607,9 +607,8 @@ struct ProcessArgs {
 }
 
 impl ProcessArgs {
-    async fn create_process(self) -> Result<(NodeJsPoolProcess, Duration)> {
-        let start = Instant::now();
-        let process = NodeJsPoolProcess::new(
+    async fn create_process(self) -> Result<NodeJsPoolProcess> {
+        NodeJsPoolProcess::new(
             &self.cwd,
             &self.env,
             &self.entrypoint,
@@ -620,8 +619,7 @@ impl ProcessArgs {
             self.shared_stderr,
             self.debug,
         )
-        .await?;
-        Ok((process, start.elapsed()))
+        .await
     }
 }
 
@@ -651,13 +649,10 @@ struct ChildProcessPool {
     /// idle processes alive after the pool is dropped. Hand out [`Arc::downgrade`]s instead.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     idle_processes: Arc<IdleProcessQueue>,
-    /// Semaphore to limit the number of concurrent operations in general
+    /// Limits the number of concurrent operations and of booting processes (excluding one-off
+    /// processes), and records them in `stats`.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    concurrency_semaphore: Arc<Semaphore>,
-    /// Semaphore to limit the number of concurrently booting up processes
-    /// (excludes one-off processes)
-    #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    bootup_semaphore: Arc<Semaphore>,
+    acquirer: PoolAcquirer,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
     shared_stdout: SharedOutputSet,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
@@ -725,8 +720,7 @@ impl ChildProcessPool {
             assets_for_source_mapping,
             assets_root,
             project_dir,
-            concurrency_semaphore: Arc::new(Semaphore::new(if debug { 1 } else { concurrency })),
-            bootup_semaphore: Arc::new(Semaphore::new(1)),
+            acquirer: PoolAcquirer::new(stats.clone(), if debug { 1 } else { concurrency }),
             idle_processes,
             shared_stdout: Arc::new(Mutex::new(FxIndexSet::default())),
             shared_stderr: Arc::new(Mutex::new(FxIndexSet::default())),
@@ -805,7 +799,6 @@ impl EvaluateOperation for ChildProcessPool {
                 process: Some(process),
                 permits,
                 idle_processes: Arc::downgrade(&self.idle_processes),
-                start: Instant::now(),
                 stats: self.stats.clone(),
                 allow_process_reuse: true,
             }
@@ -826,74 +819,26 @@ impl EvaluateOperation for ChildProcessPool {
     /// on the bootup semaphore and will resume when the process is ready.
     fn pre_warm(&self) {
         let args = self.process_args();
-        let bootup_semaphore = self.bootup_semaphore.clone();
+        let acquirer = self.acquirer.clone();
         let idle_processes = Arc::downgrade(&self.idle_processes);
-        let stats = self.stats.clone();
 
         tokio::spawn(async move {
-            let Ok(bootup_permit) = bootup_semaphore.clone().acquire_owned().await else {
-                return;
-            };
-            {
-                stats.lock().add_booting_worker();
-            }
-            match args.create_process().await {
-                Ok((process, bootup_time)) => {
-                    {
-                        let mut s = stats.lock();
-                        s.add_bootup_time(bootup_time);
-                        s.finished_booting_worker();
-                    }
-                    drop(bootup_permit);
-                    // If the pool was dropped in the meantime, this kills the process.
-                    return_idle_process(&idle_processes, process);
-                }
-                Err(_e) => {
-                    let mut s = stats.lock();
-                    s.finished_booting_worker();
-                    s.remove_worker();
-                }
+            if let Some(Ok(process)) = acquirer.boot_ahead(args.create_process()).await {
+                // If the pool was dropped in the meantime, this kills the process.
+                return_idle_process(&idle_processes, process);
             }
         });
     }
 }
 
 impl ChildProcessPool {
-    async fn acquire_process(&self) -> Result<(NodeJsPoolProcess, AcquiredPermits)> {
-        {
-            self.stats.lock().add_queued_task();
-        }
-
-        let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
-
-        let bootup = async {
-            let permit = self.bootup_semaphore.clone().acquire_owned().await;
-            let wait_time = self.stats.lock().wait_time_before_bootup();
-            tokio::time::sleep(wait_time).await;
-            permit
-        };
-
-        select! {
-            idle_process = self.idle_processes.pop() => {
-                Ok((idle_process, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
-            },
-            bootup_permit = bootup => {
-                let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
-                {
-                    self.stats.lock().add_booting_worker();
-                }
-                let (process, bootup_time) = self.create_process().await?;
-                // Update the worker count
-                {
-                    let mut stats = self.stats.lock();
-                    stats.add_bootup_time(bootup_time);
-                    stats.finished_booting_worker();
-                }
-                // Increase the allowed booting up processes
-                self.bootup_semaphore.add_permits(1);
-                Ok((process, AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
-            }
-        }
+    async fn acquire_process(&self) -> Result<(NodeJsPoolProcess, OperationPermits)> {
+        self.acquirer
+            .acquire(
+                || IdleWorker::Wait(async { Ok(self.idle_processes.pop().await) }),
+                || self.create_process(),
+            )
+            .await
     }
 
     fn process_args(&self) -> ProcessArgs {
@@ -910,7 +855,7 @@ impl ChildProcessPool {
         }
     }
 
-    async fn create_process(&self) -> Result<(NodeJsPoolProcess, Duration), anyhow::Error> {
+    async fn create_process(&self) -> Result<NodeJsPoolProcess> {
         self.process_args()
             .create_process()
             .await
@@ -920,11 +865,9 @@ impl ChildProcessPool {
 
 struct ChildProcessOperation {
     process: Option<NodeJsPoolProcess>,
-    // This is used for drop
-    #[allow(dead_code)]
-    permits: AcquiredPermits,
+    /// Released after the process is returned to the pool.
+    permits: OperationPermits,
     idle_processes: Weak<IdleProcessQueue>,
-    start: Instant,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     allow_process_reuse: bool,
 }
@@ -1007,20 +950,14 @@ impl ChildProcessOperation {
 
 impl Drop for ChildProcessOperation {
     fn drop(&mut self) {
-        if let Some(mut process) = self.process.take() {
-            let elapsed = self.start.elapsed();
-            {
-                let stats = &mut self.stats.lock();
-                match self.permits {
-                    AcquiredPermits::Idle { .. } => stats.add_warm_process_time(elapsed),
-                    AcquiredPermits::Fresh { .. } => stats.add_cold_process_time(elapsed),
-                }
-            }
-            if self.allow_process_reuse {
-                process.cpu_time_invested += elapsed;
-                // If the pool was dropped in the meantime, this kills the process.
-                return_idle_process(&self.idle_processes, process);
-            }
+        // Records the operation in the pool's stats, even if the process isn't reused.
+        let elapsed = self.permits.finish();
+        if let Some(mut process) = self.process.take()
+            && self.allow_process_reuse
+        {
+            process.cpu_time_invested += elapsed;
+            // If the pool was dropped in the meantime, this kills the process.
+            return_idle_process(&self.idle_processes, process);
         }
     }
 }
