@@ -860,12 +860,10 @@ impl SingleModuleGraph {
                                                     }
                                                     if unused_references_edges.as_ref().is_some_and(
                                                         |edges| {
-                                                            edges.contains_key(
-                                                                &GraphEdgeIndex::new(
-                                                                    graph_idx,
-                                                                    edge.id(),
-                                                                ),
-                                                            )
+                                                            edges.contains(&GraphEdgeIndex::new(
+                                                                graph_idx,
+                                                                edge.id(),
+                                                            ))
                                                         },
                                                     ) {
                                                         return false;
