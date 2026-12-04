@@ -469,6 +469,20 @@ pub(crate) struct ImportMap {
     /// CommonJS imports: stores the "resolved" imports (eg. `const { a } = require("m")`)
     /// and the generic whole-module imports (eg. `const x = require("m")`).
     cjs_imports: CjsImports,
+
+    /// Indices of references created by `import defer * as ns from "m"` declarations
+    /// ([TC39 proposal-defer-import-eval](https://github.com/tc39/proposal-defer-import-eval)).
+    /// The referenced module is loaded with the importer, but only evaluated on first access of a
+    /// property of the namespace. Includes the references re-exporting the namespace
+    /// (`export { ns }`), and also applies when the same module is imported eagerly as well: the
+    /// eager import evaluates it at its own position.
+    deferred_references: FxHashSet<usize>,
+
+    /// For the binding references of a deferred import, the index of the evaluation reference
+    /// of the same declaration. Bindings may be resolved to another module that defines the
+    /// export (when following re-exports), so evaluating the deferred module has to evaluate the
+    /// evaluation reference's target first.
+    deferred_evaluation_references: FxHashMap<usize, usize>,
 }
 
 #[derive(Default, Debug)]
@@ -883,16 +897,20 @@ impl ImportMap {
                             continue;
                         }
                         analyzer.data.has_imports = true;
+                        let first_new_reference = analyzer.data.references.len();
+                        let is_deferred = import.phase == ImportPhase::Defer;
                         let annotations = ImportAnnotations::parse(import.with.as_deref());
                         let internal_symbol = parse_with(import.with.as_deref());
-                        if internal_symbol.is_none() {
-                            analyzer.ensure_reference(
+                        let evaluation_reference = if internal_symbol.is_none() {
+                            Some(analyzer.ensure_reference(
                                 import.span,
                                 import.src.value.clone(),
                                 ImportedSymbol::ModuleEvaluation,
                                 annotations.clone(),
-                            );
-                        }
+                            ))
+                        } else {
+                            None
+                        };
 
                         for s in &import.specifiers {
                             if s.is_type_only() {
@@ -948,6 +966,21 @@ impl ImportMap {
                                 annotations,
                             );
                         }
+                        if is_deferred {
+                            let new_references =
+                                first_new_reference..analyzer.data.references.len();
+                            if let Some(evaluation_reference) = evaluation_reference {
+                                for i in new_references.clone() {
+                                    if i != evaluation_reference {
+                                        analyzer
+                                            .data
+                                            .deferred_evaluation_references
+                                            .insert(i, evaluation_reference);
+                                    }
+                                }
+                            }
+                            analyzer.data.deferred_references.extend(new_references);
+                        }
                     }
                     // We need to call ensure_reference in this loop to ensure that the reference
                     // order of all hoisted imports (be it import or reexport) is correct.
@@ -990,6 +1023,23 @@ impl ImportMap {
         data.import_usage = analyzer.program_decl_usage.compute_import_usage();
 
         data
+    }
+
+    /// Whether the reference at the given index is a deferred import (`import defer * as ns from
+    /// "m"`), see [ImportMap::deferred_references].
+    pub fn is_deferred(&self, esm_reference_index: usize) -> bool {
+        self.deferred_references.contains(&esm_reference_index)
+    }
+
+    /// The index of the evaluation reference belonging to the deferred binding reference at the
+    /// given index, see [ImportMap::deferred_evaluation_references].
+    pub fn deferred_evaluation_reference(&self, esm_reference_index: usize) -> Option<usize> {
+        if !self.is_deferred(esm_reference_index) {
+            return None;
+        }
+        self.deferred_evaluation_references
+            .get(&esm_reference_index)
+            .copied()
     }
 
     pub(crate) fn should_import_all(&self, esm_reference_index: usize) -> bool {
@@ -1287,12 +1337,25 @@ impl Visit for Analyzer<'_> {
                                     import.imported_symbol.clone(),
                                     import.annotations.as_deref().cloned(),
                                 );
+                                let import_index = index;
                                 let index = self.ensure_reference(
                                     export_span,
                                     module_path,
                                     imported_symbol,
                                     annotations,
                                 );
+                                // A re-exported deferred namespace (`import defer * as ns from
+                                // '...'; export { ns }`) stays deferred.
+                                if self.data.deferred_references.contains(&import_index) {
+                                    self.data.deferred_references.insert(index);
+                                    if let Some(&evaluation) =
+                                        self.data.deferred_evaluation_references.get(&import_index)
+                                    {
+                                        self.data
+                                            .deferred_evaluation_references
+                                            .insert(index, evaluation);
+                                    }
+                                }
                                 self.program_decl_usage
                                     .named_reexports
                                     .entry(index)

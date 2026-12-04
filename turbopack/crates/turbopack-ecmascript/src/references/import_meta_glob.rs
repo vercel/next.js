@@ -982,6 +982,8 @@ pub async fn import_meta_glob_reference(
             evaluation_only: false,
             internal_binding: None,
             resolve_override: Some(synthetic_module),
+            deferred: false,
+            deferred_evaluation: None,
         },
     )
     .await
