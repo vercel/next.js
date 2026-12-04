@@ -27,17 +27,18 @@ pub enum TokenType {
     Comment,
 }
 
-/// Language hint for keyword highlighting.
+/// Language hint for syntax highlighting.
 ///
-/// Determines which set of keywords are recognized as `TokenType::Keyword`.
-/// Non-keyword tokens (strings, comments, numbers, etc.) are language-agnostic.
+/// Determines which token rules the tokenizer uses (see [`Language::token_rules`])
+/// and which identifiers are recognized as `TokenType::Keyword`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Language {
     /// JavaScript/TypeScript keywords
     #[default]
     JavaScript,
-    /// CSS keywords (currently empty — CSS has no keyword highlighting)
+    /// CSS (and best-effort SCSS / Sass / Less): at-rules and `!important`
+    /// as keywords, numbers with units, hex colors, strings, block comments
     Css,
     /// Go keywords and predeclared constants
     Go,
@@ -64,16 +65,13 @@ impl Language {
         }
     }
 
-    /// Whether `/` can start a regex literal. Go has no regex literals.
-    fn has_regex_literals(self) -> bool {
-        !matches!(self, Language::Go)
-    }
-
-    /// Whether backticks delimit JS-style template literals with `${...}`
-    /// interpolation. In Go, backticks delimit raw strings with no escapes or
-    /// interpolation.
-    fn has_template_literals(self) -> bool {
-        !matches!(self, Language::Go)
+    /// The tokenizer rules for this language.
+    fn token_rules(self) -> &'static TokenRules {
+        match self {
+            Language::JavaScript => &JS_TOKENS,
+            Language::Css => &CSS_TOKENS,
+            Language::Go => &GO_TOKENS,
+        }
     }
 }
 
@@ -660,18 +658,36 @@ pub fn extract_highlights(
 }
 
 // ---------------------------------------------------------------------------
-// Tokenizer (language-agnostic, js-tokens style)
+// Tokenizer (js-tokens style, with per-language token rules)
 // ---------------------------------------------------------------------------
 
 /// Token kinds recognized by the scanner, used for match dispatch.
+///
+/// Not every language uses every kind: each language's rule table (see
+/// [`Language::token_rules`]) only contains the kinds that exist in it, so
+/// e.g. Go never produces `Template` or `Slash` tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TokenKind {
     String,
+    /// Opening backtick of a JS template literal (the rest is walked by
+    /// `scan_template`)
     Template,
+    /// A complete raw string with no escapes or interpolation, e.g. a Go
+    /// backtick string
+    RawString,
+    /// A token that is always a keyword, regardless of the language's
+    /// keyword set, e.g. a CSS at-rule (`@media`) or `!important`
+    Keyword,
+    /// A CSS `#...` token: a hex color, or an id selector
+    Hash,
     LineComment,
     BlockComment,
     Number,
     Ident,
+    /// An identifier that is never highlighted (e.g. CSS properties,
+    /// selectors and values). Exists so that digits inside it aren't
+    /// highlighted as numbers.
+    PlainIdent,
     Close,
     Brace,
     Postfix,
@@ -679,15 +695,19 @@ enum TokenKind {
     Op,
 }
 
+/// Double- and single-quoted strings (also Go rune literals).
+const STRING_RULE: &str = r#""(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?"#;
+const LINE_COMMENT_RULE: &str = r"//[^\n]*";
+const BLOCK_COMMENT_RULE: &str = r"(?s)/\*.*?\*/";
+
+/// JavaScript / TypeScript token rules.
+///
 /// Each entry pairs a `TokenKind` with its regex pattern. Order matters:
 /// earlier patterns take priority when multiple can match at the same
 /// position (e.g. `//` before `/`). The `PatternID` returned by the
 /// multi-pattern regex indexes directly into this array.
-const TOKEN_RULES: &[(TokenKind, &str)] = &[
-    (
-        TokenKind::String,
-        r#""(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?"#,
-    ),
+const JS_TOKEN_RULES: &[(TokenKind, &str)] = &[
+    (TokenKind::String, STRING_RULE),
     // Match only the opening backtick of a template literal. The rest
     // of the template (quasis, expressions, closing backtick) is handled
     // by `scan_template` which manually walks the content, recursing into
@@ -695,8 +715,8 @@ const TOKEN_RULES: &[(TokenKind, &str)] = &[
     // match across expression boundaries where backticks in nested
     // templates, comments, or strings would confuse it.
     (TokenKind::Template, r"`"),
-    (TokenKind::LineComment, r"//[^\n]*"),
-    (TokenKind::BlockComment, r"(?s)/\*.*?\*/"),
+    (TokenKind::LineComment, LINE_COMMENT_RULE),
+    (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
     (
         TokenKind::Number,
         r"0[xX][\da-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?",
@@ -710,20 +730,79 @@ const TOKEN_RULES: &[(TokenKind, &str)] = &[
     (TokenKind::Op, r"[=+\-*%<>&|^!~?:;,.]"),
 ];
 
-impl TokenKind {
-    fn from_pattern_id(id: PatternID) -> Self {
-        TOKEN_RULES[id.as_usize()].0
-    }
-}
+/// Go token rules.
+///
+/// Differences from JS: backticks delimit raw strings (no escapes, no
+/// interpolation, may span lines), there are no regex literals (so `/` is
+/// never special and punctuation needs no tracking), numbers allow `_`
+/// separators, hex floats and the imaginary `i` suffix, and identifiers
+/// can't contain `$`.
+const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
+    (TokenKind::String, STRING_RULE),
+    (TokenKind::RawString, r"`[^`]*`?"),
+    (TokenKind::LineComment, LINE_COMMENT_RULE),
+    (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
+    (
+        TokenKind::Number,
+        concat!(
+            r"0[xX][\da-fA-F_]*(?:\.[\da-fA-F_]*)?(?:[pP][+-]?[\d_]+)?i?",
+            r"|0[oO][0-7_]+i?|0[bB][01_]+i?",
+            r"|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?i?",
+        ),
+    ),
+    (TokenKind::Ident, r"[A-Za-z_\x80-\xff][\w\x80-\xff]*"),
+];
 
-/// A multi-pattern regex where each pattern corresponds to a `TokenKind`.
+/// CSS token rules (also used best-effort for SCSS / Sass / Less).
+///
+/// - at-rules (`@media`, `@import`, ...) and `!important` are keywords
+/// - numbers include their unit (`10px`, `1.5em`, `50%`)
+/// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
+/// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
+/// - only block comments: `//` is not a comment in CSS, and treating it as one would swallow unquoted
+///   `url(https://...)` values
+const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
+    (TokenKind::String, STRING_RULE),
+    (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
+    (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*|![ \t]*important\b"),
+    (TokenKind::Hash, r"#[\w\-\x80-\xff]+"),
+    (
+        TokenKind::Number,
+        r"(?:\d*\.\d+|\d+)(?:[eE][+-]?\d+)?(?:%|[A-Za-z]+)?",
+    ),
+    (
+        TokenKind::PlainIdent,
+        r"-{0,2}[A-Za-z_\x80-\xff][\w\-\x80-\xff]*",
+    ),
+];
+
+/// A language's token rules compiled into a single multi-pattern regex.
+///
 /// `regex_automata::meta::Regex::new_many()` returns the `PatternID` directly
 /// from a match, avoiding capture-group overhead and linear scanning.
 /// Pattern ordering determines match priority (leftmost-first semantics).
-static TOKEN_RE: LazyLock<MetaRegex> = LazyLock::new(|| {
-    let patterns: Vec<&str> = TOKEN_RULES.iter().map(|(_, p)| *p).collect();
-    MetaRegex::new_many(&patterns).expect("token patterns must compile")
-});
+struct TokenRules {
+    kinds: Box<[TokenKind]>,
+    re: MetaRegex,
+}
+
+impl TokenRules {
+    fn new(rules: &[(TokenKind, &str)]) -> Self {
+        let patterns: Vec<&str> = rules.iter().map(|(_, p)| *p).collect();
+        Self {
+            kinds: rules.iter().map(|(k, _)| *k).collect(),
+            re: MetaRegex::new_many(&patterns).expect("token patterns must compile"),
+        }
+    }
+
+    fn kind(&self, id: PatternID) -> TokenKind {
+        self.kinds[id.as_usize()]
+    }
+}
+
+static JS_TOKENS: LazyLock<TokenRules> = LazyLock::new(|| TokenRules::new(JS_TOKEN_RULES));
+static GO_TOKENS: LazyLock<TokenRules> = LazyLock::new(|| TokenRules::new(GO_TOKEN_RULES));
+static CSS_TOKENS: LazyLock<TokenRules> = LazyLock::new(|| TokenRules::new(CSS_TOKEN_RULES));
 
 /// Regex that matches a regex literal starting at the opening `/`.
 /// Handles character classes `[...]` (where `/` is literal), escape sequences,
@@ -845,8 +924,12 @@ impl Scanner<'_> {
         // disambiguation. A `/` following a value or close bracket is division;
         // following an operator or at start of input it's a regex.
         let mut last_token = LastToken::None;
+        let rules = self.language.token_rules();
 
-        while let Some(m) = TOKEN_RE.search(&Input::new(self.source).range(pos..scan_end)) {
+        while let Some(m) = rules
+            .re
+            .search(&Input::new(self.source).range(pos..scan_end))
+        {
             let start = m.start();
             let raw_end = m.end();
 
@@ -858,21 +941,26 @@ impl Scanner<'_> {
             // Clamp the match end to scan_end
             let end = raw_end.min(scan_end);
 
-            match TokenKind::from_pattern_id(m.pattern()) {
-                TokenKind::String => {
+            match rules.kind(m.pattern()) {
+                TokenKind::String | TokenKind::RawString => {
                     self.add_span(start, end, TokenType::String);
                     last_token = LastToken::Value;
                 }
-                TokenKind::Template if !self.language.has_template_literals() => {
-                    // Raw string (e.g. Go): runs to the next backtick, no
-                    // escapes or interpolation.
-                    let raw_end =
-                        memchr::memchr(b'`', &self.source.as_bytes()[start + 1..scan_end])
-                            .map_or(scan_end, |i| start + 1 + i + 1);
-                    self.add_span(start, raw_end, TokenType::String);
+                TokenKind::Keyword => {
+                    self.add_span(start, end, TokenType::Keyword);
                     last_token = LastToken::Value;
-                    pos = raw_end;
-                    continue;
+                }
+                TokenKind::Hash => {
+                    let digits = &self.source.as_bytes()[start + 1..end];
+                    if matches!(digits.len(), 3 | 4 | 6 | 8)
+                        && digits.iter().all(u8::is_ascii_hexdigit)
+                    {
+                        self.add_span(start, end, TokenType::Number);
+                    }
+                    last_token = LastToken::Value;
+                }
+                TokenKind::PlainIdent => {
+                    last_token = LastToken::Value;
                 }
                 TokenKind::Template => {
                     // The regex only matched the opening backtick. Walk the
@@ -892,8 +980,7 @@ impl Scanner<'_> {
                     last_token = LastToken::PostfixOp;
                 }
                 TokenKind::Slash => {
-                    if self.language.has_regex_literals()
-                        && last_token.slash_means_regex()
+                    if last_token.slash_means_regex()
                         && let Some(re_match) = REGEX_LITERAL_RE.find_at(self.source, start)
                         && re_match.start() == start
                     {
@@ -951,7 +1038,7 @@ impl Scanner<'_> {
 
             assert!(
                 raw_end > pos,
-                "TOKEN_RE produced a zero-width match at byte {pos}"
+                "token regex produced a zero-width match at byte {pos}"
             );
             pos = raw_end;
         }
@@ -1715,6 +1802,122 @@ pub mod tests {
         assert_eq!(Language::from_path("styles.scss"), Language::Css);
         assert_eq!(Language::from_path("app/page.tsx"), Language::JavaScript);
         assert_eq!(Language::from_path("Makefile"), Language::JavaScript);
+    }
+
+    /// All highlighted tokens of a single-line source as `(text, type)` pairs.
+    fn tokens(source: &str, language: Language) -> Vec<(&str, TokenType)> {
+        extract_highlights(&Lines::new(source), 0..usize::MAX, language, None)
+            .into_iter()
+            .flatten()
+            .map(|s| (&source[s.start..s.end], s.token_type))
+            .collect()
+    }
+
+    #[test]
+    fn test_go_numbers() {
+        use TokenType::Number;
+        assert_eq!(
+            tokens(
+                "x := 1_000 + 0x1F + 0b1010 + 0o17 + 1.5e3 + 2i",
+                Language::Go
+            ),
+            vec![
+                ("1_000", Number),
+                ("0x1F", Number),
+                ("0b1010", Number),
+                ("0o17", Number),
+                ("1.5e3", Number),
+                ("2i", Number),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_go_dollar_not_identifier() {
+        // `$` is part of identifiers in JS but not in Go, so `$Foo` in Go is a `$` followed by the
+        // capitalized identifier `Foo`.
+        assert_eq!(
+            tokens("$Foo", JS),
+            vec![] as Vec<(&str, TokenType)>,
+            "JS: `$Foo` is one lowercase-initial identifier"
+        );
+        assert_eq!(
+            tokens("$Foo", Language::Go),
+            vec![("Foo", TokenType::Identifier)]
+        );
+    }
+
+    #[test]
+    fn test_css_tokens() {
+        use TokenType::*;
+        let source = r#"@media (min-width: 768px) { #main h1.Title { color: #fff !important; margin: -1.5em 50% 0; content: "a//b"; } } /* done */"#;
+        assert_eq!(
+            tokens(source, Language::Css),
+            vec![
+                ("@media", Keyword),
+                ("768px", Number),
+                ("#fff", Number),
+                ("!important", Keyword),
+                ("1.5em", Number),
+                ("50%", Number),
+                ("0", Number),
+                ("\"a//b\"", String),
+                ("/* done */", Comment),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_css_no_line_comments_or_js_tokens() {
+        // `//` is not a comment in CSS (it would swallow the rest of an unquoted URL), backticks
+        // are not template literals, and `/` never starts a regex literal.
+        let source = "a { background: url(https://example.com/a.png); grid-area: 1 / 2 / 3; } `x`";
+        let highlights = tokens(source, Language::Css);
+        assert!(
+            highlights.iter().all(|(_, t)| !matches!(
+                t,
+                TokenType::Comment | TokenType::Regex | TokenType::String
+            )),
+            "{highlights:?}"
+        );
+        assert_eq!(
+            highlights,
+            vec![
+                ("1", TokenType::Number),
+                ("2", TokenType::Number),
+                ("3", TokenType::Number),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_css_identifiers_not_highlighted() {
+        // Digits inside identifiers are not numbers, and capitalized identifiers (e.g. in class
+        // names or font families) are not highlighted as in JS.
+        assert_eq!(
+            tokens(
+                ".col-2 h1 { font-family: Arial; --gap-2x: 4px }",
+                Language::Css
+            ),
+            vec![("4px", TokenType::Number)]
+        );
+    }
+
+    #[test]
+    fn test_css_hash_only_hex_colors() {
+        use TokenType::Number;
+        assert_eq!(
+            tokens(
+                "#abc #abcd #aabbcc #aabbccdd #ab #abcde #header #fffg",
+                Language::Css
+            ),
+            vec![
+                ("#abc", Number),
+                ("#abcd", Number),
+                ("#aabbcc", Number),
+                ("#aabbccdd", Number),
+            ]
+        );
     }
 
     // -----------------------------------------------------------------------
