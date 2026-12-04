@@ -1,6 +1,12 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import {
+  classifyJsBuildDiff,
+  classifyJsBuildEntries,
+  parseGitNameStatusZ,
+} from '../../scripts/storm/classify-js-build.mjs'
 import {
   computeStarterInputsHash,
   STARTER_INPUT_FILES,
@@ -21,6 +27,110 @@ function writeFile(root: string, relPath: string, content: string): void {
   fs.mkdirSync(path.dirname(fullPath), { recursive: true })
   fs.writeFileSync(fullPath, content)
 }
+
+function initGitRepo(root: string): {
+  git: (...args: string[]) => string
+  commit: (message: string) => string
+} {
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  const commit = (message: string) => {
+    git('add', '-A')
+    git(
+      '-c',
+      'user.email=storm-test@vercel.invalid',
+      '-c',
+      'user.name=Storm Test',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-qm',
+      message
+    )
+    return git('rev-parse', 'HEAD')
+  }
+  return { git, commit }
+}
+
+describe('storm JS build classifier', () => {
+  it('classifies pure non-JS, non-bundled next src, bundled next src, and full builds', () => {
+    expect(classifyJsBuildEntries([])).toBe('none')
+    expect(
+      classifyJsBuildEntries([
+        { status: 'M', path: 'test/lib/create-next-install.js' },
+        { status: 'M', path: 'crates/next-core/src/lib.rs' },
+        { status: 'M', path: 'scripts/storm/run-tests.mjs' },
+      ])
+    ).toBe('none')
+    expect(
+      classifyJsBuildEntries([
+        { status: 'M', path: 'packages/next/src/cli/next-dev.ts' },
+        { status: 'A', path: 'packages/next/src/telemetry/events/new.ts' },
+      ])
+    ).toBe('next-src-no-bundle')
+    expect(
+      classifyJsBuildEntries([
+        { status: 'M', path: 'packages/next/src/server/next-server.ts' },
+      ])
+    ).toBe('next-src-bundle')
+    expect(
+      classifyJsBuildEntries([
+        { status: 'M', path: 'packages/next/src/server/next-server.ts' },
+        { status: 'M', path: 'docs/01-app/index.mdx' },
+      ])
+    ).toBe('full')
+    expect(
+      classifyJsBuildEntries([
+        { status: 'T', path: 'packages/next/src/cli/next-dev.ts' },
+      ])
+    ).toBe('full')
+  })
+
+  it('rejects malformed NUL-delimited name-status output', () => {
+    expect(() => parseGitNameStatusZ('M\0only-status\0dangling\0')).toThrow()
+  })
+
+  it('triggers a full build when a framework source file is renamed into an ignored directory', () => {
+    const repo = makeTempDir('storm-classify-')
+    try {
+      const { git, commit } = initGitRepo(repo)
+      writeFile(
+        repo,
+        'packages/next/src/sample.ts',
+        'export const sample = 1\n'.repeat(20)
+      )
+      writeFile(repo, 'test/existing.test.ts', 'test("ok", () => {})\n')
+      const base = commit('base')
+
+      git('mv', 'packages/next/src/sample.ts', 'test/sample.ts')
+      commit('move source out of packages/next/src')
+
+      // Even if git config enables copy/rename detection, `--no-renames` must
+      // report the removal under packages/next/src/ and select a full build.
+      git('config', 'diff.renames', 'copies')
+      expect(classifyJsBuildDiff(base, repo)).toBe('full')
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  it('triggers a full build when a file is renamed within packages/next/src/', () => {
+    const repo = makeTempDir('storm-classify-rename-')
+    try {
+      const { git, commit } = initGitRepo(repo)
+      writeFile(repo, 'packages/next/src/cli/old.ts', 'export const a = 1\n')
+      const base = commit('base')
+
+      git('mv', 'packages/next/src/cli/old.ts', 'packages/next/src/cli/new.ts')
+      commit('rename inside next src')
+
+      expect(classifyJsBuildDiff(base, repo)).toBe('full')
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('storm starter cache invalidation', () => {
   function createFakeRepoAndStarter() {
