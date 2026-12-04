@@ -1936,6 +1936,7 @@ async fn directory_selection_treats_a_listed_file_removed_before_its_read_as_rem
 
 #[turbo_tasks::function(operation, root)]
 fn listed_directory(directory: FileSystemPath) -> Vc<DirectoryContent> {
+    // DETERMINISM: The test only primes the cached listing; discovery sorts names in a BTreeMap.
     directory.read_dir()
 }
 
