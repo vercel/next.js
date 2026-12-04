@@ -13,6 +13,7 @@ import { spawn } from 'child_process'
 import { once } from 'events'
 import { request } from 'http'
 import cheerio from 'cheerio'
+import stripAnsi from 'strip-ansi'
 import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
 
 type NextInstance = ReturnType<typeof nextTestSetup>['next']
@@ -1177,7 +1178,7 @@ describe('native-proxy-go SDK upgrade', () => {
     skipStart: true,
   })
 
-  it('points legacy proxy SDK imports to the new module path', async () => {
+  it('highlights the legacy import and points to the new module path', async () => {
     const proxy = await next.readFile('proxy.go')
     await next.patchFile(
       'proxy.go',
@@ -1194,6 +1195,11 @@ describe('native-proxy-go SDK upgrade', () => {
       isNextDev,
       'Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.'
     )
+    if (isNextDev) {
+      // Even though the error is raised during config analysis, its code frame
+      // must point at the import rather than the valid Config declaration.
+      expect(stripAnsi(next.cliOutput)).toMatch(/\|\s*"next\/go\/proxy"/)
+    }
   }, 240_000)
 })
 

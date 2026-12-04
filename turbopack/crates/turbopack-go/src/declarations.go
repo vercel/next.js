@@ -33,6 +33,9 @@ type importSpec struct {
 	// Name is the explicit import name, or empty when the package clause name applies.
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Byte range of the quoted path, unaffected by //line directives.
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type position struct {
@@ -230,7 +233,11 @@ func analyze() error {
 			if err != nil {
 				continue
 			}
-			imported := importSpec{Path: path}
+			imported := importSpec{
+				Path:  path,
+				Start: positions.PositionFor(spec.Path.Pos(), false).Offset,
+				End:   positions.PositionFor(spec.Path.End(), false).Offset,
+			}
 			if spec.Name != nil {
 				imported.Name = spec.Name.Name
 			}

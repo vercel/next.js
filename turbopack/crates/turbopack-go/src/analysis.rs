@@ -75,6 +75,9 @@ pub struct GoDeclaration {
 pub struct GoImport {
     pub name: RcStr,
     pub path: RcStr,
+    /// Half-open byte range of the import's path literal in the declaring file.
+    pub start: u32,
+    pub end: u32,
 }
 
 /// A supported initializer expression. All other Go expressions remain unsupported.

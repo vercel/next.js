@@ -92,7 +92,7 @@ use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::Resolv
 use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
-    go_config::go_entry_config,
+    go_config::{GoConfigError, go_entry_config},
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -1114,6 +1114,7 @@ pub async fn app_entry_point_to_route(
         AppEntrypoint::AppGoRoute { page, path, .. } => {
             if !*app_project.project().next_config().go_routes().await? {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: rcstr!("route.go requires experimental.goRoutes: true"),
                 }
@@ -1245,8 +1246,8 @@ async fn go_proxy_condition_keys(
             .get_path_to(path)
             .context("Go proxy outside module")?;
         let entry = go_declarations(sources, vec![RcStr::from(name)], session).await?;
-        let config =
-            go_entry_config(&entry.functions, &entry.values, true).map_err(anyhow::Error::msg)?;
+        let config = go_entry_config(&entry.functions, &entry.values, true)
+            .map_err(|error| anyhow::Error::msg(error.message))?;
         for matcher in config["matcher"].as_array().into_iter().flatten() {
             for kind in ["has", "missing"] {
                 for condition in matcher[kind].as_array().into_iter().flatten() {
@@ -1542,6 +1543,7 @@ mod go_package_alias_tests {
 struct GoRouteIssue {
     path: FileSystemPath,
     message: RcStr,
+    source: Option<IssueSource>,
 }
 
 #[async_trait]
@@ -1552,6 +1554,9 @@ impl Issue for GoRouteIssue {
     }
     fn severity(&self) -> IssueSeverity {
         IssueSeverity::Error
+    }
+    fn source(&self) -> Option<IssueSource> {
+        self.source
     }
     async fn file_path(&self) -> Result<FileSystemPath> {
         Ok(self.path.clone())
@@ -2059,7 +2064,7 @@ async fn analyze_go_package(
              imports this directory as a package. Rename the package in every .go file in this \
              directory, for example to `package {suggestion}`."
         );
-        return go_package_failure(*project, path, *sources, session, message.into()).await;
+        return go_package_failure(*project, path, *sources, session, message.into(), None).await;
     }
     let config = if is_proxy
         && !analysis
@@ -2067,14 +2072,29 @@ async fn analyze_go_package(
             .iter()
             .any(|name| name == "Proxy")
     {
-        Err("proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)".to_owned())
+        Err(
+            "proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)"
+                .to_owned()
+                .into(),
+        )
     } else {
         go_entry_config(&analysis.functions, &analysis.values, is_proxy)
     };
     let config = match config {
         Ok(config) => config.into(),
-        Err(message) => {
-            return go_package_failure(*project, path, *sources, session, message.into()).await;
+        Err(GoConfigError {
+            message,
+            source_range,
+        }) => {
+            return go_package_failure(
+                *project,
+                path,
+                *sources,
+                session,
+                message.into(),
+                source_range,
+            )
+            .await;
         }
     };
 
@@ -2096,6 +2116,7 @@ async fn go_package_failure(
     sources: Vc<GoSourceSet>,
     session: Vc<GoBuildSession>,
     message: RcStr,
+    source_range: Option<(u32, u32)>,
 ) -> Result<GoPackageAnalysis> {
     // Keep the source inputs with the failure so validation can retry after an edit.
     let result = go_source_failure(sources, session, message).await?;
@@ -2107,9 +2128,16 @@ async fn go_package_failure(
             "Go route inputs changed during analysis of {path}; run the build again"
         );
     } else if let GoBuildOutcome::Failed(message) = &result.outcome {
+        let source = if let Some((start, end)) = source_range {
+            let file = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?);
+            Some(IssueSource::from_byte_offset(file, start, end).await?)
+        } else {
+            None
+        };
         GoRouteIssue {
             path: path.clone(),
             message: message.clone(),
+            source,
         }
         .resolved_cell()
         .emit();
@@ -2536,6 +2564,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             duplicate_alias = true;
             for owner in [other, path] {
                 GoRouteIssue {
+                    source: None,
                     path: owner.clone(),
                     message: format!(
                         "Production builds compile every route.go into one executable, but {} and \
@@ -2565,6 +2594,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         for (file, source) in shims {
             if let Err(error) = insert_go_shim(&mut shim_files, file, source, &package.route_id) {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: error.to_string().into(),
                 }
@@ -2679,6 +2709,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             }
             for path in attributed {
                 GoRouteIssue {
+                    source: None,
                     path,
                     message: message.clone(),
                 }
@@ -2758,6 +2789,7 @@ impl Endpoint for GoEndpoint {
         };
         if !*project.next_config().go_routes().await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message: if is_proxy {
                     rcstr!("proxy.go requires experimental.goRoutes: true")
@@ -2771,6 +2803,7 @@ impl Endpoint for GoEndpoint {
         }
         if is_proxy && let Some(message) = go_proxy_unsupported_reason(*project).await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message,
             }
@@ -2900,6 +2933,7 @@ impl Endpoint for GoEndpoint {
                         emit_go_compiler_issues(&project_root, &module_root, message).await?
                     {
                         GoRouteIssue {
+                            source: None,
                             path: this.path.clone(),
                             message,
                         }
