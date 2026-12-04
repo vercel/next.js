@@ -157,7 +157,7 @@ pub fn canonicalize_to_rcstr(path: &Path) -> io::Result<RcStr> {
         })
 }
 
-trait ConcurrencyLimitedExt {
+pub(crate) trait ConcurrencyLimitedExt {
     type Output;
     async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output;
 }
@@ -284,11 +284,11 @@ pub(crate) struct DiskFileSystemInner {
     /// Semaphore to limit the maximum number of concurrent file operations.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "create_read_semaphore")]
-    read_semaphore: tokio::sync::Semaphore,
+    pub(crate) read_semaphore: tokio::sync::Semaphore,
     /// Semaphore to limit the maximum number of concurrent file operations.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "create_write_semaphore")]
-    write_semaphore: tokio::sync::Semaphore,
+    pub(crate) write_semaphore: tokio::sync::Semaphore,
 
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     pub(crate) watcher: DiskWatcher,
@@ -527,7 +527,7 @@ impl DiskFileSystemInner {
 #[value_to_string(self.inner.name)]
 #[turbo_tasks::value(cell = "new", eq = "manual", evict = "never")]
 pub struct DiskFileSystem {
-    inner: Arc<DiskFileSystemInner>,
+    pub(crate) inner: Arc<DiskFileSystemInner>,
 }
 
 impl DiskFileSystem {
@@ -961,6 +961,180 @@ impl DiskFileSystem {
 impl Debug for DiskFileSystem {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "name: {}, root: {}", self.inner.name, self.inner.root)
+    }
+}
+
+/// Post-capture effect of [`FileSystem::write_link`] (session-only plain struct). Defined at the
+/// module level, so that it can be recognized when inspecting captured effects (see
+/// [`crate::clear`]).
+#[derive(NonLocalValue, Clone)]
+pub(crate) struct CapturedWriteLinkEffect {
+    pub(crate) full_path: Arc<PathBuf>,
+    pub(crate) inner: Arc<DiskFileSystemInner>,
+    content: Option<(Arc<PathBuf>, WriteLinkTargetType)>,
+    content_hash: u128,
+}
+
+#[async_trait]
+impl CapturedEffect for CapturedWriteLinkEffect {
+    fn key(&self) -> Box<[u8]> {
+        self.full_path.as_os_str().as_encoded_bytes().into()
+    }
+
+    fn value_hash(&self) -> u128 {
+        self.content_hash
+    }
+
+    async fn apply(&self) -> Result<(), turbo_tasks::ApplyError> {
+        let body = self
+            .content
+            .as_ref()
+            .map(|content| async || self.apply_inner(content).await.map_err(AnyhowWrapper::from));
+        self.inner
+            .effect_state_storage
+            .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
+            .await
+    }
+}
+
+impl CapturedWriteLinkEffect {
+    async fn apply_inner(
+        &self,
+        target: &(Arc<PathBuf>, WriteLinkTargetType),
+    ) -> anyhow::Result<()> {
+        let full_path = self.full_path.clone();
+
+        let _lock = self.inner.lock_path(full_path.clone()).await;
+
+        let (target, target_type) = target;
+        #[cfg(windows)]
+        let is_directory = matches!(target_type, WriteLinkTargetType::DirectoryOrJunctionPoint);
+        #[cfg(not(windows))]
+        let _ = target_type;
+
+        let old_content = retry_blocking(|| std::fs::read_link(&**full_path))
+            .instrument(tracing::info_span!("read symlink before write", name = ?full_path))
+            .concurrency_limited(&self.inner.read_semaphore)
+            .await
+            .ok();
+        let is_equal = old_content.as_deref() == Some(&**target);
+        #[cfg(windows)]
+        let is_equal = is_equal && is_link_junction_point(&full_path).ok() == Some(is_directory);
+        if is_equal {
+            return Ok(());
+        }
+
+        #[derive(thiserror::Error, Debug)]
+        #[error("{msg}: {source}")]
+        struct SymlinkCreationError {
+            msg: &'static str,
+            #[source]
+            source: io::Error,
+        }
+
+        let mut missing_parent_dir = false;
+        let mut has_old_content = old_content.is_some();
+        let mut try_create_link = || {
+            if missing_parent_dir && let Some(parent) = full_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| SymlinkCreationError {
+                    msg: "failed to create directory",
+                    source: err,
+                })?;
+                missing_parent_dir = false;
+            }
+            if has_old_content {
+                // Remove existing symlink before creating a new one. On Unix,
+                // symlink(2) fails with EEXIST if the link already exists instead
+                // of overwriting it. Windows has similar behavior with junction
+                // points.
+                remove_symbolic_link_dir_helper(&full_path).map_err(|err| {
+                    SymlinkCreationError {
+                        msg: "removal of existing symbolic link or junction point failed",
+                        source: err,
+                    }
+                })?;
+                has_old_content = false;
+            }
+            #[cfg(all(not(windows), not(target_os = "wasi")))]
+            let io_result = std::os::unix::fs::symlink(&**target, &**full_path);
+            #[cfg(target_os = "wasi")]
+            let io_result = std::os::wasi::fs::symlink_path(&**target, &**full_path);
+            #[cfg(windows)]
+            let io_result = if is_directory {
+                std::os::windows::fs::junction_point(&**target, &**full_path)
+            } else {
+                std::os::windows::fs::symlink_file(&**target, &**full_path)
+            };
+            io_result.map_err(|err| {
+                match err.kind() {
+                    ErrorKind::NotFound => {
+                        // create the parent dirs in the next attempt
+                        missing_parent_dir = true;
+                    }
+                    ErrorKind::AlreadyExists => {
+                        // try to remove the symlink on the next attempt
+                        has_old_content = true;
+                    }
+                    _ => {}
+                }
+                SymlinkCreationError {
+                    msg: "creation of a new symbolic link or junction point failed",
+                    source: err,
+                }
+            })
+        };
+        fn can_retry_link(err: &SymlinkCreationError) -> bool {
+            matches!(
+                err.source.kind(),
+                ErrorKind::NotFound | ErrorKind::AlreadyExists
+            ) || can_retry(&err.source)
+        }
+        let err_context = || {
+            #[cfg(not(windows))]
+            let message =
+                format!("failed to create symlink at {full_path:?} pointing to {target:?}");
+            #[cfg(windows)]
+            let message = if is_directory {
+                format!("failed to create junction point at {full_path:?} pointing to {target:?}")
+            } else {
+                format!(
+                    "failed to create symlink at {full_path:?} pointing to \
+                     {target:?}\n\
+                    (Note: creating file symlinks on Windows require developer \
+                     mode or admin permissions: \
+                     https://learn.microsoft.com/en-us/windows/advanced-settings/developer-mode)",
+                )
+            };
+            message
+        };
+        let mut removed_conflicting_entry = false;
+        loop {
+            let result = retry_blocking_custom(&mut try_create_link, can_retry_link)
+                .instrument(tracing::info_span!(
+                    "write symlink",
+                    name = ?full_path,
+                    target = ?target,
+                ))
+                .concurrency_limited(&self.inner.write_semaphore)
+                .await;
+            match result {
+                Ok(()) => break,
+                // An entry of a different type might be in the way, e.g. a directory at the
+                // path, or a file at the path of a parent directory: remove it and try once more.
+                Err(_)
+                    if !removed_conflicting_entry
+                        && remove_conflicting_entry(self.inner.root_path(), &full_path).is_ok() =>
+                {
+                    removed_conflicting_entry = true;
+                }
+                Err(err) => return Err(err).with_context(err_context),
+            }
+        }
+
+        // Invalidate any read tasks tracking this path so they re-read the new content
+        self.inner.invalidate_from_write(&self.full_path);
+
+        Ok(())
     }
 }
 
@@ -1406,168 +1580,6 @@ impl FileSystem for DiskFileSystem {
             }
         }
 
-        // Post-capture effect — session-only plain struct.
-        #[derive(NonLocalValue, Clone)]
-        struct CapturedWriteLinkEffect {
-            full_path: Arc<PathBuf>,
-            inner: Arc<DiskFileSystemInner>,
-            content: Option<(Arc<PathBuf>, WriteLinkTargetType)>,
-            content_hash: u128,
-        }
-
-        #[async_trait]
-        impl CapturedEffect for CapturedWriteLinkEffect {
-            fn key(&self) -> Box<[u8]> {
-                self.full_path.as_os_str().as_encoded_bytes().into()
-            }
-
-            fn value_hash(&self) -> u128 {
-                self.content_hash
-            }
-
-            async fn apply(&self) -> Result<(), turbo_tasks::ApplyError> {
-                let body = self.content.as_ref().map(|content| {
-                    async || self.apply_inner(content).await.map_err(AnyhowWrapper::from)
-                });
-                self.inner
-                    .effect_state_storage
-                    .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
-                    .await
-            }
-        }
-
-        impl CapturedWriteLinkEffect {
-            async fn apply_inner(
-                &self,
-                target: &(Arc<PathBuf>, WriteLinkTargetType),
-            ) -> anyhow::Result<()> {
-                let full_path = self.full_path.clone();
-
-                let _lock = self.inner.lock_path(full_path.clone()).await;
-
-                let (target, target_type) = target;
-                #[cfg(windows)]
-                let is_directory =
-                    matches!(target_type, WriteLinkTargetType::DirectoryOrJunctionPoint);
-                #[cfg(not(windows))]
-                let _ = target_type;
-
-                let old_content = retry_blocking(|| std::fs::read_link(&**full_path))
-                    .instrument(tracing::info_span!("read symlink before write", name = ?full_path))
-                    .concurrency_limited(&self.inner.read_semaphore)
-                    .await
-                    .ok();
-                let is_equal = old_content.as_deref() == Some(&**target);
-                #[cfg(windows)]
-                let is_equal =
-                    is_equal && is_link_junction_point(&full_path).ok() == Some(is_directory);
-                if is_equal {
-                    return Ok(());
-                }
-
-                #[derive(thiserror::Error, Debug)]
-                #[error("{msg}: {source}")]
-                struct SymlinkCreationError {
-                    msg: &'static str,
-                    #[source]
-                    source: io::Error,
-                }
-
-                let mut missing_parent_dir = false;
-                let mut has_old_content = old_content.is_some();
-                let try_create_link = || {
-                    if missing_parent_dir && let Some(parent) = full_path.parent() {
-                        std::fs::create_dir_all(parent).map_err(|err| SymlinkCreationError {
-                            msg: "failed to create directory",
-                            source: err,
-                        })?;
-                        missing_parent_dir = false;
-                    }
-                    if has_old_content {
-                        // Remove existing symlink before creating a new one. On Unix,
-                        // symlink(2) fails with EEXIST if the link already exists instead
-                        // of overwriting it. Windows has similar behavior with junction
-                        // points.
-                        remove_symbolic_link_dir_helper(&full_path).map_err(|err| {
-                            SymlinkCreationError {
-                                msg: "removal of existing symbolic link or junction point failed",
-                                source: err,
-                            }
-                        })?;
-                        has_old_content = false;
-                    }
-                    #[cfg(all(not(windows), not(target_os = "wasi")))]
-                    let io_result = std::os::unix::fs::symlink(&**target, &**full_path);
-                    #[cfg(target_os = "wasi")]
-                    let io_result = std::os::wasi::fs::symlink_path(&**target, &**full_path);
-                    #[cfg(windows)]
-                    let io_result = if is_directory {
-                        std::os::windows::fs::junction_point(&**target, &**full_path)
-                    } else {
-                        std::os::windows::fs::symlink_file(&**target, &**full_path)
-                    };
-                    io_result.map_err(|err| {
-                        match err.kind() {
-                            ErrorKind::NotFound => {
-                                // create the parent dirs in the next attempt
-                                missing_parent_dir = true;
-                            }
-                            ErrorKind::AlreadyExists => {
-                                // try to remove the symlink on the next attempt
-                                has_old_content = true;
-                            }
-                            _ => {}
-                        }
-                        SymlinkCreationError {
-                            msg: "creation of a new symbolic link or junction point failed",
-                            source: err,
-                        }
-                    })
-                };
-                fn can_retry_link(err: &SymlinkCreationError) -> bool {
-                    matches!(
-                        err.source.kind(),
-                        ErrorKind::NotFound | ErrorKind::AlreadyExists
-                    ) || can_retry(&err.source)
-                }
-                let err_context = || {
-                    #[cfg(not(windows))]
-                    let message =
-                        format!("failed to create symlink at {full_path:?} pointing to {target:?}");
-                    #[cfg(windows)]
-                    let message = if is_directory {
-                        format!(
-                            "failed to create junction point at {full_path:?} pointing to \
-                             {target:?}"
-                        )
-                    } else {
-                        format!(
-                            "failed to create symlink at {full_path:?} pointing to \
-                             {target:?}\n\
-                            (Note: creating file symlinks on Windows require developer \
-                             mode or admin permissions: \
-                             https://learn.microsoft.com/en-us/windows/advanced-settings/developer-mode)",
-                        )
-                    };
-                    message
-                };
-                retry_blocking_custom(try_create_link, can_retry_link)
-                    .instrument(tracing::info_span!(
-                        "write symlink",
-                        name = ?full_path,
-                        target = ?target,
-                    ))
-                    .concurrency_limited(&self.inner.write_semaphore)
-                    .await
-                    .with_context(err_context)?;
-
-                // Invalidate any read tasks tracking this path so they re-read the new content
-                self.inner.invalidate_from_write(&self.full_path);
-
-                Ok(())
-            }
-        }
-
         WriteLinkEffect {
             fs: self,
             full_path,
@@ -1865,10 +1877,12 @@ fn write_file(path: &Path, file: &File) -> io::Result<()> {
     write(&mut std::fs::File::create(path)?)
 }
 
+/// Post-capture effect of [`FileSystem::write`] and [`FileSystem::write_composed`] (session-only
+/// plain struct). It can be recognized when inspecting captured effects (see [`crate::clear`]).
 #[derive(NonLocalValue, Clone)]
-struct CapturedWriteEffect {
-    full_path: Arc<PathBuf>,
-    inner: Arc<DiskFileSystemInner>,
+pub(crate) struct CapturedWriteEffect {
+    pub(crate) full_path: Arc<PathBuf>,
+    pub(crate) inner: Arc<DiskFileSystemInner>,
     content: Option<ReadRef<PersistedFileContent>>,
     content_hash: u128,
 }
@@ -1923,9 +1937,14 @@ impl CapturedWriteEffect {
                     name = ?full_path,
                 ))
                 .concurrency_limited(&self.inner.read_semaphore)
-                .await?;
-            if compare == FileComparison::Equal {
-                return Ok(());
+                .await;
+            match compare {
+                Ok(FileComparison::Equal) => return Ok(()),
+                Ok(_) => {}
+                // Reading fails when an entry of a different type is in the way (e.g. a file at
+                // the path of a parent directory). The write below replaces it, or reports the
+                // error if it fails as well.
+                Err(_) => {}
             }
         }
 
@@ -1935,7 +1954,7 @@ impl CapturedWriteEffect {
 
                 let mut missing_parent_dir = false;
                 let created_dirs = &self.inner.created_dirs;
-                let do_write = || {
+                let mut do_write = || {
                     if missing_parent_dir && let Some(parent) = full_path.parent() {
                         created_dirs.create_dir_all(parent)?;
                         missing_parent_dir = false;
@@ -1972,11 +1991,30 @@ impl CapturedWriteEffect {
                 fn can_retry_write(err: &io::Error) -> bool {
                     err.kind() == ErrorKind::NotFound || can_retry(err)
                 }
-                retry_blocking_custom(do_write, can_retry_write)
-                    .instrument(tracing::info_span!("write file", name = ?full_path))
-                    .concurrency_limited(&self.inner.write_semaphore)
-                    .await
-                    .with_context(|| format!("failed to write to {full_path:?}"))?;
+                let mut removed_conflicting_entry = false;
+                loop {
+                    let result = retry_blocking_custom(&mut do_write, can_retry_write)
+                        .instrument(tracing::info_span!("write file", name = ?full_path))
+                        .concurrency_limited(&self.inner.write_semaphore)
+                        .await;
+                    match result {
+                        Ok(()) => break,
+                        // An entry of a different type might be in the way, e.g. a directory
+                        // at the path, or a file at the path of a parent directory: remove it
+                        // and try once more.
+                        Err(_)
+                            if !removed_conflicting_entry
+                                && remove_conflicting_entry(self.inner.root_path(), full_path)
+                                    .is_ok() =>
+                        {
+                            removed_conflicting_entry = true;
+                        }
+                        Err(err) => {
+                            return Err(err)
+                                .with_context(|| format!("failed to write to {full_path:?}"));
+                        }
+                    }
+                }
             }
             PersistedFileContent::NotFound => {
                 retry_blocking(|| std::fs::remove_file(&**full_path))
@@ -1998,6 +2036,83 @@ impl CapturedWriteEffect {
         self.inner.invalidate_from_write(&self.full_path);
 
         Ok(())
+    }
+}
+
+/// Removes the entry that prevents writing a file or a link at `path`, e.g. because a previous
+/// session wrote a directory where a file is written now, or the other way around:
+///
+/// - The first ancestor of `path` (below `root`) that exists, but is not a directory: a file, or a
+///   link that doesn't point to a directory.
+/// - Otherwise a directory or a link at `path` itself.
+///
+/// Links are removed, never followed. When an ancestor is a link to a directory, nothing is
+/// removed: it doesn't prevent the write, and the entries below it might be outside of `root`.
+/// Nothing is removed when `path` is not below `root`.
+///
+/// Concurrent writes of other paths below the same ancestor might replace the same entry, so an
+/// entry that has been replaced by a directory in the meantime is not an error.
+///
+/// This is only called after a write failed, so it doesn't cost anything for successful writes.
+/// The write is attempted again afterwards, even when nothing was removed, as a concurrent write
+/// might have replaced the entry.
+fn remove_conflicting_entry(root: &Path, path: &Path) -> io::Result<()> {
+    if path == root || !path.starts_with(root) {
+        return Ok(());
+    }
+    let mut ancestors = path
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| *ancestor != root && ancestor.starts_with(root))
+        .collect::<Vec<_>>();
+    // Top-down: an entry below a file doesn't exist.
+    ancestors.reverse();
+    for ancestor in ancestors {
+        match std::fs::symlink_metadata(ancestor) {
+            // Nothing below exists, so there is nothing in the way.
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+            // Checked first: on Windows, junction points are reported as directories too.
+            Ok(meta) if meta.is_symlink() => {
+                if std::fs::metadata(ancestor).is_ok_and(|meta| meta.is_dir()) {
+                    return Ok(());
+                }
+                return remove_unless_replaced_by_dir(ancestor, remove_symbolic_link_dir_helper);
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return remove_unless_replaced_by_dir(ancestor, |path| std::fs::remove_file(path));
+            }
+        }
+    }
+    match std::fs::symlink_metadata(path) {
+        // Checked first: on Windows, junction points are reported as directories too.
+        Ok(meta) if meta.is_symlink() => remove_symbolic_link_dir_helper(path),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path).or_else(ignore_not_found),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Removes the file or link at `path` with `remove`. It is not an error if it doesn't exist
+/// anymore, or has been replaced by a directory, e.g. by a concurrent write that removed it, too.
+fn remove_unless_replaced_by_dir(
+    path: &Path,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    remove(path).or_else(|err| match std::fs::symlink_metadata(path) {
+        Err(stat_err) if stat_err.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(meta) if meta.is_dir() && !meta.is_symlink() => Ok(()),
+        _ => Err(err),
+    })
+}
+
+fn ignore_not_found(err: io::Error) -> io::Result<()> {
+    if err.kind() == ErrorKind::NotFound {
+        Ok(())
+    } else {
+        Err(err)
     }
 }
 
@@ -2720,6 +2835,249 @@ mod tests {
                 assert!(!fs.inner.created_dirs.contains(&root.join("out")));
                 Ok(())
             });
+        }
+    }
+
+    /// Writes replace entries of a different type that are in the way, e.g. left behind by a
+    /// previous session that wrote a directory where a file is written now.
+    #[cfg(test)]
+    mod conflicting_entry_tests {
+        use std::{
+            fs::{create_dir_all, read_to_string, write},
+            path::Path,
+        };
+
+        use turbo_rcstr::{RcStr, rcstr};
+        use turbo_tasks::{
+            Effects, ResolvedVc, Vc, read_strongly_consistent_and_apply_effects, take_effects,
+        };
+        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+
+        use crate::{
+            DiskFileSystem, File, FileContent, FileSystem, WriteLinkContent, WriteLinkTargetType,
+        };
+
+        #[turbo_tasks::function(operation, root)]
+        fn disk_file_system_operation(root: RcStr) -> Vc<DiskFileSystem> {
+            DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+        }
+
+        /// Writes `contents` to `path`, or a link to `link_target` at `path`.
+        #[turbo_tasks::function(operation, root)]
+        async fn write_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            path: RcStr,
+            contents: RcStr,
+            link_target: Option<RcStr>,
+        ) -> anyhow::Result<()> {
+            let root = fs.root().owned().await?;
+            let path = root.join(&path)?;
+            if let Some(link_target) = link_target {
+                fs.write_link(
+                    path,
+                    WriteLinkContent {
+                        target: root.join(&link_target)?,
+                        target_type: WriteLinkTargetType::DirectoryOrJunctionPoint,
+                    }
+                    .cell(),
+                )
+                .await?;
+            } else {
+                path.write(
+                    FileContent::Content(File::from_bytes(contents.to_string().into_bytes()))
+                        .cell(),
+                )
+                .await?;
+            }
+            Ok(())
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        async fn write_effects_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            path: RcStr,
+            contents: RcStr,
+            link_target: Option<RcStr>,
+        ) -> anyhow::Result<Vc<Effects>> {
+            let write_op = write_operation(fs, path, contents, link_target);
+            write_op.read_strongly_consistent().await?;
+            Ok(take_effects(write_op).await?.cell())
+        }
+
+        async fn apply(
+            fs: ResolvedVc<DiskFileSystem>,
+            path: &str,
+            contents: &str,
+            link_target: Option<&str>,
+        ) -> anyhow::Result<()> {
+            read_strongly_consistent_and_apply_effects(
+                write_effects_operation(
+                    fs,
+                    RcStr::from(path),
+                    RcStr::from(contents),
+                    link_target.map(RcStr::from),
+                ),
+                |e| e,
+            )
+            .await?;
+            Ok(())
+        }
+
+        /// Runs `test` with a [`DiskFileSystem`] for a new temporary directory.
+        macro_rules! run {
+            (async |$fs:ident, $root:ident| $body:block) => {{
+                let scratch = tempfile::tempdir().unwrap();
+                let root_buf = scratch.path().to_owned();
+                let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+                    BackendOptions::default(),
+                    noop_backing_storage(),
+                ));
+                tt.run_once(async move {
+                    let $root: &Path = &root_buf;
+                    let $fs = disk_file_system_operation(RcStr::from($root.to_str().unwrap()))
+                        .resolve()
+                        .strongly_consistent()
+                        .await?;
+                    $body
+                })
+                .await
+                .unwrap();
+            }};
+        }
+
+        /// A directory (with content) at the path of a written file is replaced by the file.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn replaces_directory_with_file() {
+            run!(async |fs, root| {
+                create_dir_all(root.join("out/page/nested"))?;
+                write(root.join("out/page/nested/old.txt"), "old")?;
+
+                apply(fs, "out/page", "file", None).await?;
+                assert_eq!(read_to_string(root.join("out/page"))?, "file");
+                Ok(())
+            });
+        }
+
+        /// A file at the path of an ancestor directory of a written file is replaced by the
+        /// directory.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn replaces_file_with_directory() {
+            run!(async |fs, root| {
+                create_dir_all(root.join("out"))?;
+                write(root.join("out/page"), "old")?;
+
+                apply(fs, "out/page/nested/file.txt", "file", None).await?;
+                assert_eq!(
+                    read_to_string(root.join("out/page/nested/file.txt"))?,
+                    "file"
+                );
+                Ok(())
+            });
+        }
+
+        /// A directory (with content) at the path of a written link is replaced by the link,
+        /// and a file at the path of an ancestor directory of a written link is replaced by the
+        /// directory.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn replaces_entries_with_link() {
+            run!(async |fs, root| {
+                create_dir_all(root.join("target"))?;
+                write(root.join("target/data.txt"), "data")?;
+                create_dir_all(root.join("out/link/nested"))?;
+                write(root.join("out/link/nested/old.txt"), "old")?;
+                write(root.join("out/file"), "old")?;
+
+                apply(fs, "out/link", "", Some("target")).await?;
+                apply(fs, "out/file/link", "", Some("target")).await?;
+                for link in ["out/link", "out/file/link"] {
+                    assert_eq!(read_to_string(root.join(link).join("data.txt"))?, "data");
+                    #[cfg(not(windows))]
+                    assert!(std::fs::read_link(root.join(link)).is_ok());
+                }
+                // The link target is not touched.
+                assert_eq!(read_to_string(root.join("target/data.txt"))?, "data");
+                Ok(())
+            });
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        async fn write_many_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            paths: Vec<RcStr>,
+        ) -> anyhow::Result<()> {
+            let root = fs.root().owned().await?;
+            for path in paths {
+                root.join(&path)?
+                    .write(FileContent::Content(File::from_bytes(path.as_bytes().to_vec())).cell())
+                    .await?;
+            }
+            Ok(())
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        async fn write_many_effects_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            paths: Vec<RcStr>,
+        ) -> anyhow::Result<Vc<Effects>> {
+            let write_op = write_many_operation(fs, paths);
+            write_op.read_strongly_consistent().await?;
+            Ok(take_effects(write_op).await?.cell())
+        }
+
+        /// Concurrent writes below the same file, which they all replace by a directory.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn concurrently_replaces_file_with_directory() {
+            run!(async |fs, root| {
+                create_dir_all(root.join("out"))?;
+                write(root.join("out/page"), "old")?;
+
+                let paths = (0..64)
+                    .map(|i| RcStr::from(format!("out/page/{}/file{i}.txt", i % 4)))
+                    .collect::<Vec<_>>();
+                read_strongly_consistent_and_apply_effects(
+                    write_many_effects_operation(fs, paths.clone()),
+                    |e| e,
+                )
+                .await?;
+                for path in paths {
+                    assert_eq!(read_to_string(root.join(&*path))?, &*path);
+                }
+                Ok(())
+            });
+        }
+
+        /// A failing write of the root itself never removes the root.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn does_not_remove_the_root() {
+            run!(async |fs, root| {
+                write(root.join("data.txt"), "data")?;
+
+                assert!(apply(fs, "", "file", None).await.is_err());
+                assert_eq!(read_to_string(root.join("data.txt"))?, "data");
+                Ok(())
+            });
+        }
+
+        /// Nothing is removed through a link to a directory, which might be outside of the root.
+        #[cfg(unix)]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn does_not_remove_entries_through_links() {
+            let outside = tempfile::tempdir().unwrap();
+            let outside_path = outside.path().to_owned();
+            create_dir_all(outside_path.join("page/nested")).unwrap();
+            write(outside_path.join("page/nested/data.txt"), "data").unwrap();
+            let link_target = outside_path.clone();
+            run!(async |fs, root| {
+                create_dir_all(root.join("out"))?;
+                std::os::unix::fs::symlink(&link_target, root.join("out/link"))?;
+
+                assert!(apply(fs, "out/link/page", "file", None).await.is_err());
+                Ok(())
+            });
+            assert_eq!(
+                read_to_string(outside_path.join("page/nested/data.txt")).unwrap(),
+                "data"
+            );
         }
     }
 
