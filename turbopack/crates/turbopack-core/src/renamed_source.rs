@@ -13,7 +13,9 @@ use crate::{
 /// A [Source] with the content of another [Source], but with its ident renamed according to a
 /// rename pattern (see [`AssetIdent::rename_as`]), so it is processed as if it had the new file
 /// name. A pattern that only appends an extension the path already has keeps the original ident
-/// (see [`is_redundant_rename`]).
+/// (see [`is_redundant_rename`]). Callers should not wrap a source for such a pattern: the wrapper
+/// would have the same ident as the original source, but would be a different source, so modules
+/// created from both would have colliding idents.
 #[turbo_tasks::value]
 pub struct RenamedSource {
     source: ResolvedVc<Box<dyn Source>>,

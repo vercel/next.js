@@ -27,7 +27,7 @@ use turbopack_core::{
     asset::Asset,
     compile_time_info::CompileTimeInfo,
     context::{AssetContext, ProcessResult},
-    ident::{AssetIdent, Layer},
+    ident::{AssetIdent, Layer, is_redundant_rename},
     issue::{IssueExt, IssueSource, module::ModuleIssue},
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem, WebpackLoaderItems},
     module::{Module, ModuleSideEffects},
@@ -746,7 +746,11 @@ async fn process_default_internal(
                 rename_as.clone(),
             )
             .await?;
-        } else if let Some(rename_as) = rename_as {
+        } else if let Some(rename_as) = rename_as
+            // A redundant rename keeps the original ident. Wrapping the source anyway would
+            // create a second module with the same ident as an import without the attribute.
+            && !is_redundant_rename(rename_as, &path_ref.path)
+        {
             current_source = ResolvedVc::upcast(
                 RenamedSource::new(*current_source, rename_as.clone())
                     .to_resolved()

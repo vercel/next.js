@@ -79,6 +79,7 @@ describe('turbopack-import-assertions-use', () => {
     it('should keep a CSS module a CSS module with turbopackAs *.css', async () => {
       const $ = await next.render$('/as-css-module')
       expect($('#as-css-module').text()).toBe('string')
+      expect($('#as-css-module-same').text()).toBe('true')
     })
   })
 })
