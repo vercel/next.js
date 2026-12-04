@@ -1,6 +1,6 @@
 {
   "name": "@turbopack/nft",
-  "version": "16.6.0-canary.3",
+  "version": "16.6.0-canary.4",
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
