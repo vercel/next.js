@@ -36,7 +36,7 @@ use turbo_tasks::{
     TRANSIENT_TASK_BIT, TaskExecutionReason, TaskId, TaskPersistence, TaskPriority, TraitTypeId,
     TurboTasks, TurboTasksCallApi, TurboTasksPanic, ValueTypeId,
     backend::{
-        Backend, CellContent, CellHash, TaskCollectiblesMap, TaskExecutionSpec, TransientTaskType,
+        Backend, CellContent, CellHash, TaskExecutionSpec, TransientTaskType,
         TurboTaskContextError, TurboTaskLocalContextError, TurboTasksError,
         TurboTasksExecutionError, TurboTasksExecutionErrorMessage, TypedCellContent,
         VerificationMode,
@@ -3699,69 +3699,6 @@ impl TurboTasksBackend {
                 collectible_type,
                 cell,
             },
-            1,
-            self.execute_context(turbo_tasks),
-        );
-    }
-
-    fn unemit_collectible(
-        &self,
-        collectible_type: TraitTypeId,
-        collectible: RawVc,
-        count: u32,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        self.assert_valid_collectible(task_id, collectible);
-
-        let Some((collectible_task, cell)) = collectible.as_task_cell() else {
-            panic!("Collectibles need to be resolved");
-        };
-        let cell = CellRef {
-            task: collectible_task,
-            cell,
-        };
-        operation::UpdateCollectibleOperation::run(
-            task_id,
-            CollectibleRef {
-                collectible_type,
-                cell,
-            },
-            -(i32::try_from(count).unwrap()),
-            self.execute_context(turbo_tasks),
-        );
-    }
-
-    fn unemit_collectibles(
-        &self,
-        collectible_type: TraitTypeId,
-        collectibles: &TaskCollectiblesMap,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        let updates: SmallVec<[_; 1]> = collectibles
-            .iter()
-            .filter(|&(_, &count)| count > 0)
-            .map(|(&collectible, &count)| {
-                self.assert_valid_collectible(task_id, collectible);
-                let Some((collectible_task, cell)) = collectible.as_task_cell() else {
-                    panic!("Collectibles need to be resolved");
-                };
-                (
-                    CollectibleRef {
-                        collectible_type,
-                        cell: CellRef {
-                            task: collectible_task,
-                            cell,
-                        },
-                    },
-                    -count,
-                )
-            })
-            .collect();
-        operation::UpdateCollectibleOperation::run_batch(
-            task_id,
-            updates,
             self.execute_context(turbo_tasks),
         );
     }
@@ -4321,27 +4258,6 @@ impl Backend for TurboTasksBackend {
         turbo_tasks: &TurboTasks<Self>,
     ) {
         self.emit_collectible(collectible_type, collectible, task_id, turbo_tasks)
-    }
-
-    fn unemit_collectible(
-        &self,
-        collectible_type: TraitTypeId,
-        collectible: RawVc,
-        count: u32,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<Self>,
-    ) {
-        self.unemit_collectible(collectible_type, collectible, count, task_id, turbo_tasks)
-    }
-
-    fn unemit_collectibles(
-        &self,
-        collectible_type: TraitTypeId,
-        collectibles: &TaskCollectiblesMap,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<Self>,
-    ) {
-        self.unemit_collectibles(collectible_type, collectibles, task_id, turbo_tasks)
     }
 
     fn update_task_cell(
