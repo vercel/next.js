@@ -173,6 +173,12 @@ Examples:
 
 The font [`display`](https://developer.mozilla.org/docs/Web/CSS/@font-face/font-display) with possible string [values](https://developer.mozilla.org/docs/Web/CSS/@font-face/font-display#values) of `'auto'`, `'block'`, `'swap'`, `'fallback'` or `'optional'` with default value of `'swap'`.
 
+<AppOnly>
+
+With `'swap'`, text renders in the fallback font until the web font loads. See [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration#fonts) for how the font options affect a flash of unstyled text (FOUT).
+
+</AppOnly>
+
 Used in `next/font/google` and `next/font/local`
 
 - Optional

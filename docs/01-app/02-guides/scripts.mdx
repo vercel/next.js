@@ -257,6 +257,12 @@ Or by using the `dangerouslySetInnerHTML` property:
 
 > **Warning**: An `id` property must be assigned for inline scripts in order for Next.js to track and optimize the script.
 
+<AppOnly>
+
+> **Good to know**: To run an inline script before the browser paints, such as one that applies a saved theme, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration#themes).
+
+</AppOnly>
+
 ### Executing Additional Code
 
 Event handlers can be used with the Script component to execute additional code after a certain event occurs:
