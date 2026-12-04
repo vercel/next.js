@@ -704,20 +704,29 @@ async fn apply_inline_loader(
         .await
 }
 
-/// Returns `true` if the module rules select `module_type` for `source` when it is imported
-/// without import attributes, so that requesting it with `turbopackModuleType` changes nothing.
+/// Returns `true` if `requested` (the effect of a `turbopackModuleType` import attribute) is what
+/// the module rules already do with `source` when it is imported without import attributes, so
+/// that the attribute changes nothing.
 ///
-/// Rules that only apply source transforms (e.g. PostCSS) are skipped, the first rule that selects
-/// a module type decides. This is an approximation: a source transform that renames the source
-/// (e.g. a loader with `as`) can make different rules match.
+/// This follows the rule processing in [process_default_internal] without creating a module:
+/// - Source transforms that keep the ident (e.g. PostCSS, a loader without `as`) are applied and
+///   rule matching continues.
+/// - A source transform that changes the ident (e.g. a configured `type: 'text'`, `json`, or a
+///   loader with `as`) decides: the attribute is a no-op if its own transform, applied to the same
+///   source, results in the same ident.
+/// - Otherwise the first rule that selects a module type decides.
 async fn rules_select_module_type(
+    module_asset_context: Vc<ModuleAssetContext>,
     options: Vc<ModuleOptions>,
     source: ResolvedVc<Box<dyn Source>>,
     module_type: &ConfiguredModuleType,
+    requested: &ModuleRuleEffect,
 ) -> Result<bool> {
-    let path = source.ident().await?.path.clone();
+    let ident = source.ident().await?;
+    let path = ident.path.clone();
     let reference_type =
         ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
+    let mut current_source = source;
     for rule in options.await?.rules.iter() {
         if rule.matches(source, &path, &reference_type).await? {
             for effect in rule.effects() {
@@ -726,8 +735,25 @@ async fn rules_select_module_type(
                         return Ok(module_type.is_module_type(selected));
                     }
                     ModuleRuleEffect::Ignore => return Ok(false),
-                    ModuleRuleEffect::SourceTransforms(_)
-                    | ModuleRuleEffect::ExtendEcmascriptTransforms { .. } => {}
+                    ModuleRuleEffect::SourceTransforms(transforms) => {
+                        let transformed = transforms
+                            .transform(*current_source, Vc::upcast(module_asset_context))
+                            .to_resolved()
+                            .await?;
+                        let transformed_ident = transformed.ident().await?;
+                        if *transformed_ident != *ident {
+                            let ModuleRuleEffect::SourceTransforms(requested) = requested else {
+                                return Ok(false);
+                            };
+                            let requested_ident = requested
+                                .transform(*current_source, Vc::upcast(module_asset_context))
+                                .ident()
+                                .await?;
+                            return Ok(*requested_ident == *transformed_ident);
+                        }
+                        current_source = transformed;
+                    }
+                    ModuleRuleEffect::ExtendEcmascriptTransforms { .. } => {}
                 }
             }
         }
@@ -793,29 +819,31 @@ async fn process_default_internal(
         // If turbopackModuleType is specified, skip rule matching and directly
         // apply the requested module type. Types implemented as source transforms
         // (including ecmascript and typescript) are re-processed below.
-        // A module type that the module rules already select is a no-op: the import is
-        // processed like an import without the attribute. This doesn't apply to loader output,
-        // which keeps the ident of the original file: it must stay a separate module from an
-        // import of the file without the attributes.
-        let mut configured_module_type = match module_type {
-            Some(type_str) => Some((type_str, ConfiguredModuleType::parse(type_str)?)),
-            None => None,
-        };
-        if loader.is_none()
-            && let Some((_, configured)) = &configured_module_type
-            && rules_select_module_type(options, current_source, configured).await?
-        {
-            configured_module_type = None;
-        }
-        if let Some((type_str, configured)) = configured_module_type {
+        if let Some(type_str) = module_type {
+            let configured = ConfiguredModuleType::parse(type_str)?;
             let effect = configured
+                .clone()
                 .into_effect(
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
                 )
                 .await?;
+            // Skip a module type that the module rules already apply, so the import is processed
+            // like an import without the attribute. Not after an inline loader: its output keeps
+            // the ident of the original file, so it must stay a separate module from an import
+            // of the file without the attributes.
+            let is_noop = loader.is_none()
+                && rules_select_module_type(
+                    module_asset_context,
+                    options,
+                    current_source,
+                    &configured,
+                    &effect,
+                )
+                .await?;
             match effect {
+                _ if is_noop => {}
                 ModuleRuleEffect::ModuleType(module_type) => {
                     // The module differs from the one the module rules create for this file
                     // (different type, and no rule transforms such as PostCSS), so give it its
@@ -849,11 +877,13 @@ async fn process_default_internal(
             }
         }
 
-        // If the ident changed (e.g., due to rename_as), re-process from the
-        // beginning so the new extension is matched by the correct rules.
-        // Use a plain Import reference type to avoid re-applying the import
-        // attributes in the recursive call (which would cause an infinite loop).
-        if current_source.ident().to_resolved().await? != ident {
+        // Process the (possibly loaded, renamed or transformed) source like an import without
+        // import attributes: from the beginning, so the new extension is matched by the correct
+        // rules, and with a plain Import reference type, so the attributes aren't applied again
+        // when a rule changes the ident (which would also cause an infinite loop). If the
+        // attributes changed nothing (e.g. a module type that the rules already apply), this
+        // results in the same module as an import without them.
+        {
             let plain_reference_type =
                 ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
             if let Some(transition) = module_asset_context

@@ -37,14 +37,42 @@ describe('turbopack-module-type-attribute', () => {
   })
 
   it('should treat turbopackModuleType css on a .css file as a no-op', async () => {
-    const browser = await next.browser('/same-type')
+    const browser = await next.browser('/same-type-css')
     expect(
       await browser.elementByCss('#module-type-css').getComputedCss('color')
     ).toBe('rgb(0, 128, 0)')
   })
 
   it('should treat turbopackModuleType ecmascript on a .js file as a no-op', async () => {
-    const $ = await next.render$('/same-type')
+    const $ = await next.render$('/same-type-js')
     expect($('#module-type-ecmascript').text()).toBe('true')
+  })
+
+  it('should override a configured type with turbopackModuleType', async () => {
+    const $ = await next.render$('/configured-raw')
+    expect($('#configured-raw').text()).toContain(
+      "export default 'value from the parsed module'"
+    )
+    expect($('#configured-raw-override').text()).toBe(
+      'value from the parsed module'
+    )
+  })
+
+  it('should treat turbopackModuleType as a no-op when it matches the configured type', async () => {
+    const $ = await next.render$('/configured-text')
+    expect($('#configured-text').text()).toBe(
+      'Value is: replaced by the loader\n'
+    )
+    expect($('#configured-text-same').text()).toBe(
+      'Value is: replaced by the loader\n'
+    )
+  })
+
+  it('should keep the turbopackLoader output separate from a plain import with turbopackModuleType', async () => {
+    const $ = await next.render$('/loader-and-type')
+    expect($('#loader-and-type').text()).toBe(
+      'Value is: replaced by the loader'
+    )
+    expect($('#loader-and-type-original').text()).toBe('Value is: PLACEHOLDER')
   })
 })
