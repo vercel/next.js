@@ -153,9 +153,13 @@ const PREWARM_E2E: RunnerStep = {
     'mkdir -p "$NEXT_TEST_DIR"',
     "TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'",
     'time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream',
-    "TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
-    'time node scripts/storm/prewarm-e2e.mjs',
-    `du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`
+    'if [ -f scripts/storm/prewarm-e2e.mjs ]; then',
+    "  TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
+    '  time node scripts/storm/prewarm-e2e.mjs',
+    `  du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`,
+    'else',
+    "  echo '[storm-prewarm] scripts/storm/prewarm-e2e.mjs not present at snapshot base; skipping starter prewarm'",
+    'fi'
   ),
 }
 
@@ -178,7 +182,7 @@ const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
   script: script(
     'STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
-    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
+    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
     ...NATIVE_BUILD.map((line) => `  ${line}`),
     'else',
     "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",

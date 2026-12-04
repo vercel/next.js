@@ -157,9 +157,7 @@ class TestProfile {
   }
 }
 
-// Do not rename or format. sync-react script relies on this line.
-// prettier-ignore
-const nextjsReactPeerVersion = "19.3.1";
+const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
 
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
