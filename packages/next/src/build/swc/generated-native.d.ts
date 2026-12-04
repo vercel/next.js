@@ -262,7 +262,7 @@ export interface NapiCodeFrameOptions {
   highlightCode?: boolean
   /** Optional message to display with the code frame */
   message?: string
-  /** Language hint for keyword highlighting: "javascript" (default) or "css" */
+  /** Language hint for keyword highlighting: "javascript" (default), "css", or "go" */
   language?: string
 }
 
