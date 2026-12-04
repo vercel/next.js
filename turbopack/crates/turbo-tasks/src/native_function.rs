@@ -201,9 +201,10 @@ fn resolve_functor_impl<'a, T: DynTaskInputs + TaskInput>(
 /// ([`TaskInput::MAY_NEED_RESOLVE`] is `false`), whose `resolve_input` is therefore a plain clone.
 /// It is still reached when only the `this` receiver of a method call needs resolution, so it has
 /// to clone the arguments.
-fn clone_resolve_functor_impl<T: DynTaskInputs + TaskInput>(
-    value: &dyn DynTaskInputs,
-) -> ResolveFuture<'_> {
+fn clone_resolve_functor_impl<'a, T: DynTaskInputs + TaskInput>(
+    value: &'a dyn DynTaskInputs,
+    call: ResolvedArgsCallback<'a>,
+) -> ResolveFuture<'a> {
     let value = downcast_args_ref::<T>(value);
     debug_assert!(
         value.is_resolved(),
@@ -211,9 +212,9 @@ fn clone_resolve_functor_impl<T: DynTaskInputs + TaskInput>(
         std::any::type_name::<T>(),
     );
     let value = value.clone();
-    Box::pin(std::future::ready(Ok(
-        Box::new(value) as Box<dyn DynTaskInputs>
-    )))
+    Box::pin(std::future::ready(Ok(call(
+        &mut StackDynTaskInputsStorage::new(value),
+    ))))
 }
 
 #[cfg(debug_assertions)]
