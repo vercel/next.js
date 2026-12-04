@@ -676,8 +676,11 @@ enum TokenKind {
     /// backtick string
     RawString,
     /// A token that is always a keyword, regardless of the language's
-    /// keyword set, e.g. a CSS at-rule (`@media`) or `!important`
+    /// keyword set, e.g. a CSS at-rule (`@media`)
     Keyword,
+    /// A CSS `!` followed by an identifier: a keyword only if the identifier
+    /// is `important` (ASCII case-insensitive)
+    Important,
     /// A CSS `#...` token: a hex color, or an id selector
     Hash,
     LineComment,
@@ -764,7 +767,8 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (TokenKind::String, STRING_RULE),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
-    (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*|![ \t]*important\b"),
+    (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
+    (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
     (TokenKind::Hash, r"#[\w\-\x80-\xff]+"),
     (
         TokenKind::Number,
@@ -948,6 +952,13 @@ impl Scanner<'_> {
                 }
                 TokenKind::Keyword => {
                     self.add_span(start, end, TokenType::Keyword);
+                    last_token = LastToken::Value;
+                }
+                TokenKind::Important => {
+                    let ident = self.source[start + 1..end].trim_start_matches([' ', '\t']);
+                    if ident.eq_ignore_ascii_case("important") {
+                        self.add_span(start, end, TokenType::Keyword);
+                    }
                     last_token = LastToken::Value;
                 }
                 TokenKind::Hash => {
@@ -1900,6 +1911,19 @@ pub mod tests {
                 Language::Css
             ),
             vec![("4px", TokenType::Number)]
+        );
+    }
+
+    #[test]
+    fn test_css_important() {
+        use TokenType::Keyword;
+        assert_eq!(
+            tokens(
+                "a: b !IMPORTANT; c: d ! Important; e: f !important-note; g: h !importantly; i: j \
+                 !",
+                Language::Css
+            ),
+            vec![("!IMPORTANT", Keyword), ("! Important", Keyword)]
         );
     }
 
