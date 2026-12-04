@@ -333,6 +333,30 @@ describe('request insights', () => {
     )
   })
 
+  it('keeps a cold compile before the request span in request timing', () => {
+    process.env.__NEXT_DEV_SERVER = 'true'
+    startRequestInsight({ requestId: 'req_cold_compile' })
+
+    recordSpan({
+      name: 'compile-path',
+      requestId: 'req_cold_compile',
+      startTime: 100,
+      durationMs: 40,
+      attributes: { 'next.span_type': 'compile-path' },
+    })
+    recordSpan({
+      name: 'GET /dashboard',
+      requestId: 'req_cold_compile',
+      startTime: 140,
+      durationMs: 30,
+      attributes: { 'next.span_type': 'BaseServer.handleRequest' },
+    })
+
+    expect(getRequestInsightsSnapshot().requests[0]).toEqual(
+      expect.objectContaining({ startTime: 100, durationMs: 70 })
+    )
+  })
+
   it.each([false, true])(
     'includes both Proxy and page passes in request timing (reverse delivery: %s)',
     (reverse) => {

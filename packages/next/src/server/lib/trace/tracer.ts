@@ -74,6 +74,7 @@ type TracerSpanOptions = Omit<SpanOptions, 'attributes'> & {
   spanName?: string
   attributes?: Partial<Record<AttributeNames, AttributeValue | undefined>>
   hideSpan?: boolean
+  localOnly?: boolean
 }
 
 interface NextTracer {
@@ -399,6 +400,7 @@ class NextTracerImpl implements NextTracer {
         ? parentSpan
         : undefined
     const shouldDelegateSpan =
+      !options.localOnly &&
       !localSpanSinkActive &&
       !isolatedParentSpan &&
       (NextVanillaSpanAllowlist.has(type) ||
@@ -422,23 +424,29 @@ class NextTracerImpl implements NextTracer {
     // from outside of nextjs to ensure that we can provide the same level
     // of telemetry when using a custom server
     const existingRootSpanId = spanContext.getValue(rootSpanIdKey)
+    const exported = tracingEnabled && shouldDelegateSpan
+    // Local-only spans must not displace the request root, even without OTel.
     const isRootSpan =
-      typeof existingRootSpanId !== 'number' ||
-      !rootSpanAttributesStore.has(existingRootSpanId)
+      shouldDelegateSpan &&
+      (typeof existingRootSpanId !== 'number' ||
+        !rootSpanAttributesStore.has(existingRootSpanId))
 
     const spanId = getSpanId()
+    const rootSpanContext = shouldDelegateSpan
+      ? spanContext.setValue(rootSpanIdKey, spanId)
+      : spanContext
 
     options.attributes = {
       ...getNextSpanAttributes(type, spanName),
       ...options.attributes,
     }
 
-    return context.with(spanContext.setValue(rootSpanIdKey, spanId), () =>
+    return context.with(rootSpanContext, () =>
       this.runWithActiveSpan(
         spanName,
         options,
         spanContext,
-        tracingEnabled && shouldDelegateSpan,
+        exported,
         localSpanRecordingEnabled,
         parentSpan,
         isolatedParentSpan !== undefined || localSpanSinkActive,

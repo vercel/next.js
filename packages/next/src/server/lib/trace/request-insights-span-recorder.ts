@@ -1,14 +1,29 @@
+import type { Span } from 'next/dist/compiled/@opentelemetry/api'
 import type { LocalSpanDelivery } from './local-span-recorder'
 import {
   SPAN_STATUS_ERROR,
   cleanSpanStoreAttributes,
   getSpanStoreLinks,
+  normalizeTraceAttributes,
 } from './span-attributes'
-import { captureLocalSpanRecorder, type SpanStoreRecord } from './span-store'
+import { startRequestInsight } from './request-insights'
+import {
+  captureLocalSpanRecorder,
+  isLocalSpanSinkActive,
+  isRequestInsightsEnabled,
+  type SpanStoreRecord,
+} from './span-store'
 import type { OpenTelemetryReadableSpan } from './request-insights-otel'
 import { getTimestamp, hrTimeToMilliseconds } from './utils'
 
 export type RequestIdentity = ReturnType<typeof getCurrentRequestIdentity>
+type ActivityInsight = {
+  identity: RequestIdentity
+  rootSpanId: string | undefined
+  started: boolean
+}
+const activityInsights = new WeakMap<Span, ActivityInsight>()
+
 function applyRequestIdentity(
   record: SpanStoreRecord,
   identity: RequestIdentity
@@ -18,6 +33,7 @@ function applyRequestIdentity(
   record.requestInsightSource = identity.requestInsightSource
   record.requestInsightProxyStatus = identity.requestInsightProxyStatus
   record.htmlRequestId = identity.htmlRequestId
+  record.route ??= identity.route
   record.url ??= identity.url
 }
 
@@ -73,6 +89,57 @@ export function captureOpenTelemetrySpanRecorder():
   }
 }
 
+export function captureInsightSpanRecorder(
+  span: Span,
+  parent: Span | undefined,
+  name: string,
+  type: string
+): LocalSpanDelivery {
+  const identity = getCurrentRequestIdentity()
+  let insight = parent?.isRecording() ? activityInsights.get(parent) : undefined
+  if (identity.requestId) {
+    insight = { identity, rootSpanId: undefined, started: true }
+  } else if (!insight) {
+    const requestId = span.spanContext().spanId
+    insight = {
+      identity: {
+        requestId,
+        requestInsightSource: 'background',
+        htmlRequestId: requestId,
+        route: name,
+      },
+      rootSpanId: span.spanContext().spanId,
+      started: false,
+    }
+  }
+  activityInsights.set(span, insight)
+  const scoped = isLocalSpanSinkActive()
+  const deliver = captureLocalSpanRecorder()
+  return (recording, end) => {
+    if (!scoped && !insight.started && isRequestInsightsEnabled()) {
+      startRequestInsight({
+        requestId: insight.identity.requestId,
+        source: 'background',
+        route: insight.identity.route,
+      })
+      insight.started = true
+    }
+    const record = recording.toSpanStoreRecord(
+      end,
+      normalizeTraceAttributes(recording.attributes)
+    )
+    applyRequestIdentity(record, insight.identity)
+    record.requestInsightRoot = record.spanId === insight.rootSpanId
+    record.attributes = {
+      ...record.attributes,
+      'next.span_category': 'nextjs',
+      'next.span_type': type,
+      'next.span_name': name,
+    }
+    deliver([record])
+  }
+}
+
 export function getCurrentRequestIdentity(): Pick<
   SpanStoreRecord,
   | 'requestId'
@@ -80,6 +147,7 @@ export function getCurrentRequestIdentity(): Pick<
   | 'requestInsightSource'
   | 'requestInsightProxyStatus'
   | 'htmlRequestId'
+  | 'route'
   | 'url'
 > {
   // Required lazily: these modules create AsyncLocalStorage on load, which

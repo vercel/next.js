@@ -2,6 +2,8 @@
  * @jest-environment node
  */
 
+import { createTraceSpan } from '../../../trace/trace'
+
 import type {
   Context,
   ContextManager,
@@ -23,11 +25,14 @@ import {
   isLocalSpanRecordingEnabled,
   runWithLocalSpanSink,
   setSpanRecorderForTest,
+  setLocalSpanExporter,
   type SpanStoreRecord,
 } from './span-store'
 import {
-  registerLocalSpanRecorder,
+  type LocalSpanOptions,
+  getActiveLocalSpan,
   traceLocalSpan,
+  registerLocalSpanRecorder,
 } from './local-span-recorder'
 import {
   AppRouteRouteModuleSpan,
@@ -36,9 +41,18 @@ import {
   InstrumentationSpan,
   LoadComponentsSpan,
   NextNodeServerSpan,
+  NextServerSpan,
   NodeSpan,
   RouteModuleSpan,
+  RouterSpan,
 } from './constants'
+import {
+  clearRequestInsightsForTest,
+  getRequestInsightsSnapshot,
+  registerRequestInsightsExporter,
+  startRequestInsight,
+} from './request-insights'
+import { runWithRequestInsightsIdentity } from './request-insights-identity'
 import {
   BubbledError,
   recordSpanError,
@@ -50,6 +64,7 @@ import {
 
 const customContextKey = createContextKey('next.tracer.test.custom-context')
 const originalDevServer = process.env.__NEXT_DEV_SERVER
+const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalOtelVerbose = process.env.NEXT_OTEL_VERBOSE
 const spanRecords: SpanStoreRecord[] = []
 
@@ -65,6 +80,27 @@ function sdkSpan(spanId = '0123456789abcdef') {
     spanId,
     traceFlags: 1,
   })
+}
+
+function installRecordingOtelProvider() {
+  context.setGlobalContextManager(new TestContextManager())
+  const delegateSpan = Object.assign(sdkSpan(), { isRecording: () => true })
+  const startSpan = jest.fn((_name: string) => delegateSpan)
+  trace.setGlobalTracerProvider({
+    getTracer() {
+      return {
+        startSpan,
+        startActiveSpan(...args: unknown[]) {
+          const callback = args.at(-1) as (span: typeof delegateSpan) => unknown
+          return context.with(
+            trace.setSpan(context.active(), delegateSpan),
+            () => callback(delegateSpan)
+          )
+        },
+      }
+    },
+  })
+  return startSpan
 }
 
 const getter: TextMapGetter<Record<string, string | undefined>> = {
@@ -459,6 +495,63 @@ describe('local span recording', () => {
       RouteModuleSpan.loadManifests,
       InstrumentationSpan.loadModule,
     ])
+  })
+
+  it('keeps the OTel request span as the root across local-only spans', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    const startSpan = installRecordingOtelProvider()
+
+    // A dev request's spans. Request Insights records all of them, but only
+    // `handleRequest` is exported.
+    const rootAttributes = getTracer().trace(
+      NextServerSpan.getRequestHandler,
+      () =>
+        getTracer().trace(
+          RouterSpan.invokeRender,
+          { spanName: 'route to render' },
+          () =>
+            getTracer().trace(BaseServerSpan.handleRequest, () => {
+              getTracer().trace(BaseServerSpan.render, () =>
+                getTracer().setRootSpanAttribute('next.route', '/page')
+              )
+              return getTracer().getRootSpanAttributes()
+            })
+        )
+    )
+
+    expect(startSpan.mock.calls.map(([name]) => name)).toEqual([
+      BaseServerSpan.handleRequest,
+    ])
+    expect(rootAttributes?.get('next.span_type')).toBe(
+      BaseServerSpan.handleRequest
+    )
+    expect(rootAttributes?.get('next.route')).toBe('/page')
+    const [routerSpan] = getSpanRecords({ name: 'route to render' })
+    const [requestSpan] = getSpanRecords({
+      name: BaseServerSpan.handleRequest,
+    })
+    expect(requestSpan?.parentSpanId).toBe(routerSpan?.spanId)
+    expect(getSpanRecords({ name: BaseServerSpan.render })).toHaveLength(1)
+  })
+
+  it('keeps request root attributes without an OTel provider', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    context.setGlobalContextManager(new TestContextManager())
+
+    const rootAttributes = getTracer().trace(
+      RouterSpan.invokeRender,
+      { spanName: 'route to render', localOnly: true },
+      () =>
+        getTracer().trace(BaseServerSpan.handleRequest, () => {
+          getTracer().setRootSpanAttribute('next.route', '/page')
+          return getTracer().getRootSpanAttributes()
+        })
+    )
+
+    expect(rootAttributes?.get('next.span_type')).toBe(
+      BaseServerSpan.handleRequest
+    )
+    expect(rootAttributes?.get('next.route')).toBe('/page')
   })
 
   it('does not record or export hidden spans', () => {
@@ -1187,6 +1280,77 @@ describe('local span recording', () => {
         }
       }
     })
+  })
+})
+
+describe('background request insights', () => {
+  function startBackground(
+    name: string,
+    options: Omit<LocalSpanOptions, 'name'> = {}
+  ) {
+    return createTraceSpan({
+      name,
+      recordToInsights: true,
+      parent: getActiveLocalSpan(),
+      ...options,
+    })
+  }
+
+  beforeEach(() => {
+    context.disable()
+    process.env.__NEXT_DEV_SERVER = '1'
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    registerLocalSpanRecorder()
+    registerRequestInsightsExporter()
+    clearRequestInsightsForTest()
+  })
+
+  afterEach(() => {
+    context.disable()
+    if (originalRequestInsights === undefined)
+      delete process.env.__NEXT_REQUEST_INSIGHTS
+    else process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
+    if (originalDevServer === undefined) delete process.env.__NEXT_DEV_SERVER
+    else process.env.__NEXT_DEV_SERVER = originalDevServer
+    clearRequestInsightsForTest()
+    setLocalSpanExporter(undefined)
+  })
+
+  it('keeps concurrent compilation and late completion on the originating request', async () => {
+    const identities = ['first', 'second'].map((requestId) => ({
+      requestId,
+      htmlRequestId: requestId,
+      url: `/${requestId}`,
+    }))
+    for (const identity of identities) startRequestInsight(identity)
+    const spans = await Promise.all(
+      identities.map((identity) =>
+        runWithRequestInsightsIdentity(identity, async () => {
+          await Promise.resolve()
+          return startBackground(identity.url, {
+            attributes: { 'next.span_type': 'compile-path' },
+          })
+        })
+      )
+    )
+    runWithRequestInsightsIdentity(identities[1], () => spans[0].end())
+    runWithRequestInsightsIdentity(identities[0], () => spans[1].end())
+    const { requests } = getRequestInsightsSnapshot()
+    expect(requests).toHaveLength(2)
+    for (const identity of identities) {
+      const request = requests.find(
+        (entry) => entry.requestId === identity.requestId
+      )!
+      expect(request.kind).toBe('request')
+      expect(request.spans).toHaveLength(1)
+      expect(request.spans[0].name).toBe(identity.url)
+    }
+  })
+
+  it('keeps request insights disabled unless opted in', () => {
+    delete process.env.__NEXT_REQUEST_INSIGHTS
+    startBackground('compile-path').end()
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
   })
 })
 
