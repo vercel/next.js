@@ -347,6 +347,65 @@ func TestDatesItsOwnErrorAnswerAfterAnInformationalResponse(t *testing.T) {
 	}
 }
 
+func TestClosesAnHTTP10ConnectionAfterTheResponse(t *testing.T) {
+	addr, _ := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "2")
+		io.WriteString(w, "ok")
+	})
+	for _, request := range []string{
+		"GET / HTTP/1.0\r\nHost: shop.example.com\r\nConnection: keep-alive\r\n\r\n",
+		"GET / HTTP/1.0\r\nHost: shop.example.com\r\n\r\n",
+	} {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, request); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		raw, err := io.ReadAll(conn) // returns once the connection closes
+		if err != nil {
+			t.Fatalf("%q: %v", request, err)
+		}
+		res, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Header.Get("Connection"); got != "close" {
+			t.Errorf("%q: Connection = %q, want close", request, got)
+		}
+	}
+}
+
+// The proxy clears the response headers after passing on a 1xx response;
+// the final response must still close an HTTP/1.0 client's connection.
+func TestClosesAnHTTP10ConnectionAfterAnInformationalResponse(t *testing.T) {
+	addr, _ := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</style.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		w.Header().Set("Content-Length", "2")
+		io.WriteString(w, "ok")
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET / HTTP/1.0\r\nHost: shop.example.com\r\nConnection: keep-alive\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	raw, err := io.ReadAll(conn) // returns once the connection closes
+	if err != nil {
+		t.Fatalf("connection not closed: %v (got %q)", err, raw)
+	}
+	_, final, _ := strings.Cut(string(raw), "\r\n\r\n") // after the 103
+	if !strings.HasPrefix(final, "HTTP/1.0 200 OK\r\n") || !strings.Contains(final, "\r\nConnection: close\r\n") {
+		t.Errorf("final response %q, want a 200 with Connection: close", final)
+	}
+}
+
 func TestForwardsAResponseBeforeTheUploadFinishes(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
