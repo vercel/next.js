@@ -764,16 +764,18 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
 /// - `//` line comments (SCSS / Sass / Less). Like the Sass and Less tokenizers, an unquoted `url(...)`
 ///   is consumed as a single token first, so the `//` in `url(https://...)` is not a comment. Plain
-///   CSS has no `//` comments, but outside of `url()` it can't appear in valid CSS.
+///   CSS has no `//` comments; since the rules are shared best-effort, a `//` elsewhere in plain CSS
+///   (e.g. in a custom property value like `--x: http://a`) is still highlighted as a comment.
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (TokenKind::String, STRING_RULE),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
     (TokenKind::LineComment, LINE_COMMENT_RULE),
-    // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside. Quoted URLs are
-    // matched as `url` + a string instead. Not highlighted (like other values).
+    // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside, optionally padded
+    // with whitespace (including newlines). Quoted URLs are matched as `url` + a string instead.
+    // Not highlighted (like other values).
     (
         TokenKind::PlainIdent,
-        r#"(?i:url)\([ \t]*(?:[^)'"\s\\]|\\.)+[ \t]*\)"#,
+        r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+\s*\)"#,
     ),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
     (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
@@ -1950,6 +1952,21 @@ pub mod tests {
         assert_eq!(
             per_line,
             vec![vec![(0..13, Comment)], vec![], vec![(7..10, String)]]
+        );
+        // An unquoted URL padded with newlines is still one URL token.
+        let lines = extract_highlights(
+            &Lines::new("a { b: url(\nhttp://x/y\n); c: 1px }"),
+            0..usize::MAX,
+            Language::Css,
+            None,
+        );
+        let per_line: Vec<Vec<_>> = lines
+            .iter()
+            .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
+            .collect();
+        assert_eq!(
+            per_line,
+            vec![vec![], vec![], vec![(6..9, TokenType::Number)]]
         );
     }
 
