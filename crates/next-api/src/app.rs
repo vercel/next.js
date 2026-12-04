@@ -10,7 +10,7 @@ use next_core::{
     app_structure::{
         AppPageLoaderTree, CollectedRootParams, Entrypoint as AppEntrypoint,
         Entrypoints as AppEntrypoints, FileSystemPathVec, MetadataItem, collect_root_params,
-        get_entrypoints,
+        emit_entrypoints_issues as emit_app_entrypoints_issues, get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
     next_app::{
@@ -183,6 +183,22 @@ impl AppProject {
     fn app_entrypoints(&self) -> Vc<AppEntrypoints> {
         let conf = self.project.next_config();
         get_entrypoints(
+            self.app_dir.clone(),
+            conf.page_extensions(),
+            conf.is_global_not_found_enabled(),
+            conf.explicit_parallel_route_children(),
+            conf.strict_route_matching(),
+            self.project.next_mode(),
+        )
+    }
+
+    /// Emits the issues of the app directory's structure, which [`Self::app_entrypoints`]
+    /// doesn't emit, see [`emit_app_entrypoints_issues`]. Every App Router route and the
+    /// operations that report the issues of the entrypoints emit them.
+    #[turbo_tasks::function]
+    pub fn emit_entrypoints_issues(&self) -> Vc<()> {
+        let conf = self.project.next_config();
+        emit_app_entrypoints_issues(
             self.app_dir.clone(),
             conf.page_extensions(),
             conf.is_global_not_found_enabled(),
@@ -4238,6 +4254,15 @@ impl Endpoint for AppEndpoint {
         };
 
         async move {
+            // An App Router route depends on the structure of the whole app directory (e.g. its
+            // module contexts depend on the root params of all routes), so it reports the issues
+            // of that structure. The entrypoints don't emit them, because every route's operation,
+            // including the Pages Router ones, reads the entrypoints.
+            this.app_project
+                .emit_entrypoints_issues()
+                .as_side_effect()
+                .await?;
+
             let output = self.output();
             let project = this.app_project.project();
             let node_root = project.node_root().owned().await?;

@@ -1172,7 +1172,7 @@ struct EntrypointsWithIssues {
 async fn get_entrypoints_with_issues_operation(
     container: ResolvedVc<ProjectContainer>,
 ) -> Result<Vc<EntrypointsWithIssues>> {
-    let entrypoints_operation = entrypoints_operation_with_route_conflicts(container);
+    let entrypoints_operation = entrypoints_operation_with_issues(container);
     let filter = container.project().issue_filter().await?;
     // Computing the entrypoints doesn't build module graphs, so there are no import traces.
     let (entrypoints, issues, effects) =
@@ -1185,15 +1185,15 @@ async fn get_entrypoints_with_issues_operation(
     .cell())
 }
 
-/// [`EntrypointsOperation::new`] for the project's entrypoints, with the issues of conflicting
-/// routes, which the entrypoints don't emit (see `Project::emit_route_conflict_issues`).
+/// [`EntrypointsOperation::new`] for the project's entrypoints, with the issues of the
+/// entrypoints, which the entrypoints don't emit (see `Project::emit_entrypoints_issues`).
 #[turbo_tasks::function(operation, root)]
-async fn entrypoints_operation_with_route_conflicts(
+async fn entrypoints_operation_with_issues(
     container: ResolvedVc<ProjectContainer>,
 ) -> Result<Vc<EntrypointsOperation>> {
     container
         .project()
-        .emit_route_conflict_issues(/* app_route_filter= */ None)
+        .emit_entrypoints_issues(/* app_route_filter= */ None)
         .as_side_effect()
         .await?;
     Ok(EntrypointsOperation::new(project_container_entrypoints_operation(container)).connect())
@@ -1769,14 +1769,14 @@ pub async fn all_entrypoints_write_to_disk_operation(
     let output_assets_operation = output_assets_operation(project, app_dir_only, write_phase);
     let result = async {
         output_assets_operation.connect().await?;
-        // The entrypoints don't emit these, see `Project::emit_route_conflict_issues`. For the
+        // The entrypoints don't emit these, see `Project::emit_entrypoints_issues`. For the
         // routes of this phase, like `output_assets_operation`.
         let next_project = project.project();
         let deferred_entries = next_project.deferred_entries().owned().await?;
         let app_route_filter =
             app_route_filter_for_write_phase(next_project, write_phase, &deferred_entries).await?;
         next_project
-            .emit_route_conflict_issues(app_route_filter)
+            .emit_entrypoints_issues(app_route_filter)
             .as_side_effect()
             .await?;
         Ok(project.entrypoints())

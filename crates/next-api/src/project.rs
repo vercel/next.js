@@ -2325,17 +2325,27 @@ impl Project {
         Ok(ProjectFeatureUsageSummary { features }.cell())
     }
 
-    /// Emits an issue for each route of [`Self::entrypoints_with_app_route_filter`] that both the
-    /// App Router and the Pages Router match.
+    /// Emits the issues of the entrypoints, which [`Self::entrypoints_with_app_route_filter`]
+    /// doesn't emit:
+    /// - the issues of the app directory's structure (e.g. conflicting routes or a missing root
+    ///   layout), for the whole app directory
+    /// - an issue for each route that both the App Router and the Pages Router match
     ///
-    /// This is separate from the entrypoints: the operations that pick single endpoints out of the
-    /// entrypoints (see `EntrypointsOperation`) connect to them, so issues emitted there would be
-    /// reported for every route, not just the conflicting ones.
+    /// They're separate from the entrypoints: the operations that pick single endpoints out of
+    /// the entrypoints (see `EntrypointsOperation`) connect to them, so issues emitted there would
+    /// be reported for every route, and kept by the routes that aren't compiled again after the
+    /// issue is fixed.
     #[turbo_tasks::function]
-    pub async fn emit_route_conflict_issues(
+    pub async fn emit_entrypoints_issues(
         self: Vc<Self>,
         app_route_filter: Option<Vec<RcStr>>,
     ) -> Result<()> {
+        if let Some(app_project) = &*self.app_project().await? {
+            app_project
+                .emit_entrypoints_issues()
+                .as_side_effect()
+                .await?;
+        }
         let entrypoints = self
             .entrypoints_with_app_route_filter(app_route_filter)
             .await?;
@@ -2370,7 +2380,7 @@ impl Project {
     ///
     /// This must not emit issues: the per-route operations of `EntrypointsOperation` connect to
     /// the entrypoints (to keep them alive), so its issues would be reported for every route. See
-    /// [`Self::emit_route_conflict_issues`].
+    /// [`Self::emit_entrypoints_issues`].
     #[turbo_tasks::function]
     pub async fn entrypoints(self: Vc<Self>) -> Result<Vc<Entrypoints>> {
         Ok(self.entrypoints_with_app_route_filter(None))
@@ -2421,7 +2431,7 @@ impl Project {
 
             match routes.entry(pathname.clone()) {
                 Entry::Occupied(mut entry) => {
-                    // The issue is emitted by `emit_route_conflict_issues`.
+                    // The issue is emitted by `emit_entrypoints_issues`.
                     *entry.get_mut() = Route::Conflict;
                 }
                 Entry::Vacant(entry) => {
