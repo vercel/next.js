@@ -190,6 +190,7 @@ export function NextLogo({
   return (
     <div
       data-next-badge-root
+      data-right-edge={state.devToolsPosition.endsWith('right') || undefined}
       style={
         {
           '--size': `${SIZE}px`,
@@ -235,10 +236,6 @@ export function NextLogo({
             white-space: nowrap;
           }
 
-          [data-next-badge] [data-draggable='true'] {
-            cursor: grab;
-          }
-
           .devtools-indicator-tooltip {
             width: max-content;
             max-width: min(320px, calc(100vw - 32px));
@@ -246,7 +243,10 @@ export function NextLogo({
 
           /* The tray. Always dark; the chips inside carry the color. */
           [data-next-badge] {
-            width: var(--size);
+            /* Measure the contents; the tray adds the same inset on both ends. */
+            box-sizing: content-box;
+            width: var(--mark-size);
+            padding: 0 var(--size-2);
             height: var(--size);
             display: flex;
             align-items: center;
@@ -259,12 +259,16 @@ export function NextLogo({
             backdrop-filter: blur(48px);
             border-radius: var(--rounded-full);
             user-select: none;
-            cursor: pointer;
             overflow: hidden;
             will-change: width;
             /* No scale bump on new diagnostics: the count rolling in is the
                signal, and the badge keeps a steady size. */
             transition: width var(--duration-long) var(--timing);
+
+            &[data-draggable],
+            &[data-draggable] button {
+              cursor: grab;
+            }
 
             &:has([data-next-mark]:focus-visible) {
               outline: var(--focus-ring);
@@ -273,14 +277,10 @@ export function NextLogo({
 
             > div {
               display: flex;
+              flex: none;
+              flex-direction: inherit;
               align-items: center;
               gap: var(--size-4);
-            }
-
-            /* Everything inside the tray sits 2px from its edge, so the N,
-               the chips and the control are concentric with the tray. */
-            &[data-error-expanded='true'] > div {
-              padding-right: var(--size-2);
             }
 
             &[data-error-expanded='true'] [data-next-mark] {
@@ -311,7 +311,6 @@ export function NextLogo({
             flex: none;
             width: var(--mark-size);
             height: var(--mark-size);
-            margin: 0 var(--size-2);
             display: flex;
             align-items: center;
             justify-content: center;
@@ -334,10 +333,6 @@ export function NextLogo({
               width: var(--size-40);
               height: var(--size-40);
             }
-          }
-
-          [data-next-badge][data-error-expanded='true'] [data-next-mark] {
-            margin-right: 0;
           }
 
           /* Issues and Insights: separate colored buttons. */
@@ -384,12 +379,6 @@ export function NextLogo({
             }
           }
 
-          /* Status and cache text aren't buttons. */
-          [data-cache-label],
-          [data-indicator-status] {
-            cursor: default;
-          }
-
           /* Cache state after a load: plain text, not a button. */
           [data-cache-label] {
             display: flex;
@@ -410,13 +399,10 @@ export function NextLogo({
             background: var(--color-cache);
           }
 
-          /* The trailing control is its own small circle, like a smaller N. */
           [data-issues-collapse] {
             flex: none;
-            width: var(--size-24);
-            height: var(--size-24);
-            /* 6px from the badge edge on every side, like the chips are 2px. */
-            margin-right: var(--size-4);
+            width: var(--mark-size);
+            height: var(--mark-size);
             display: flex;
             align-items: center;
             justify-content: center;
@@ -468,6 +454,22 @@ export function NextLogo({
             box-shadow: 0 0 0 1.5px #fff;
             pointer-events: none;
             z-index: 1;
+          }
+
+          [data-next-badge-root][data-right-edge] {
+            /* Anchor the measured row to the same edge as the animated tray. */
+            [data-next-badge] {
+              flex-direction: row-reverse;
+            }
+
+            [data-collapse-chevron] {
+              rotate: 180deg;
+            }
+
+            [data-collapsed-count] {
+              left: auto;
+              right: calc(var(--size) - var(--size-12));
+            }
           }
 
           [data-issues-count-animation] {
@@ -539,6 +541,7 @@ export function NextLogo({
       </span>
       <div
         data-next-badge
+        data-draggable={canDrag || undefined}
         data-error={hasError && !insightsOnly}
         data-insights-only={insightsOnly}
         data-error-expanded={isExpanded}
@@ -578,7 +581,6 @@ export function NextLogo({
                   : `${isMenuOpen ? 'Close' : 'Open'} Next.js Dev Tools`
               }
               aria-describedby={canDrag ? moveDescriptionId : undefined}
-              data-draggable={canDrag}
               data-nextjs-dev-tools-button
               {...buttonProps}
             >

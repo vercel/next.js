@@ -3157,6 +3157,17 @@ impl VisitAstPath for Analyzer<'_, '_> {
         if node.is_type_only {
             return;
         }
+        // Exporting an imported binding is not a read of it: it is handled as a reexport with its
+        // own reference (see `visit_named_export` in `analyzer::imports`).
+        if let ModuleExportName::Ident(local) = &node.orig
+            && self
+                .eval_context
+                .imports
+                .get_binding(&local.to_id())
+                .is_some()
+        {
+            return;
+        }
         node.visit_children_with_ast_path(self, ast_path);
     }
 

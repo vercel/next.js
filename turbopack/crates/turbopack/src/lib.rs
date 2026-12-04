@@ -53,7 +53,6 @@ use turbopack_core::{
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
-    EcmascriptOptions,
     async_chunk::proxy::LazyCompilationProxyModule,
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
     references::external_module::{
@@ -72,7 +71,7 @@ use crate::{
     evaluate_context::{config_tracing_module_context, node_evaluate_asset_context},
     module_options::{
         CssOptionsContext, CustomModuleType, EcmascriptOptionsContext, TypescriptTransformOptions,
-        package_import_map_from_context, package_import_map_from_import_mapping,
+        webpack_loader_import_map,
     },
     transition::{Transition, TransitionOptions},
 };
@@ -676,17 +675,15 @@ async fn process_default_internal(
             .source_map_generation_options
             .full;
 
-        // Determine the import map for loader-runner
-        let loader_runner_package = webpack_loaders_options.loader_runner_package;
-
-        let import_map = if let Some(loader_runner_package) = loader_runner_package {
-            package_import_map_from_import_mapping(rcstr!("loader-runner"), *loader_runner_package)
-        } else {
-            package_import_map_from_context(
-                rcstr!("loader-runner"),
-                execution_context_value.project_path.clone(),
-            )
-        };
+        let import_map = webpack_loader_import_map(
+            webpack_loaders_options
+                .loader_runner_package
+                .map(|mapping| *mapping),
+            webpack_loaders_options
+                .schema_utils_package
+                .map(|mapping| *mapping),
+            Some(execution_context_value.project_path.clone()),
+        );
 
         let evaluate_context = node_evaluate_asset_context(
             *execution_context,
@@ -728,17 +725,11 @@ async fn process_default_internal(
             .await?;
 
         // If turbopackModuleType is specified, skip rule matching and directly
-        // apply the requested module type with empty transforms (loader output
-        // is already processed).
+        // apply the requested module type. Types implemented as source transforms
+        // (including ecmascript and typescript) are re-processed below.
         if let Some(type_str) = module_type {
-            let empty_transforms = EcmascriptInputTransforms::empty().to_resolved().await?;
-            let default_options = EcmascriptOptions::default().resolved_cell();
             let effect = ConfiguredModuleType::parse(type_str)?
                 .into_effect(
-                    empty_transforms,
-                    empty_transforms,
-                    empty_transforms,
-                    default_options,
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),

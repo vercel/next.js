@@ -22,6 +22,10 @@ const BUILD_LOGS_INITIAL_RETRY_DELAY_MS = 2_000
 const BUILD_LOGS_MAX_RETRY_DELAY_MS = 10_000
 const BUILD_LOGS_INSPECT_TIMEOUT_MS = 30_000
 const BUILD_LOGS_MAX_POLL_MS = 180_000
+// Failed builds are expected by many tests, so cap how long their logs are
+// polled for if the end of the build never shows up. See
+// `fetchFailedBuildLogs`.
+const FAILED_BUILD_LOGS_MAX_POLL_MS = 60_000
 // Headroom left before the setup hook's jest timeout so the harness can fail
 // with its own diagnostic instead of an opaque hook timeout.
 const SETUP_HOOK_MARGIN_MS = 20_000
@@ -67,6 +71,47 @@ function hasBuildLogLines(output: string): boolean {
       const trimmed = line.trim()
       return trimmed !== '' && !VERCEL_CLI_OWN_LINE.test(trimmed)
     })
+}
+
+// The deploy CLI's final error for a failed build script, e.g.
+// `Error: Command "pnpm run build" exited with 1`.
+const BUILD_COMMAND_FAILED_ERROR = /^Error: (Command ".+" exited with \d+)\s*$/
+
+/**
+ * The build-script failure the deploy CLI reported, if any. In the build logs
+ * seen so far, the remote build's own last build-log line reports the same
+ * failure as `Error: [BUILD_UTILS_SPAWN_1] Command "pnpm run build" exited with
+ * 1`. This is a heuristic end-of-build marker: it is not proven that every
+ * earlier line is available once it is.
+ */
+function getBuildCommandFailure(output: string): string | undefined {
+  let failure: string | undefined
+  for (const line of stripAnsi(output).split('\n')) {
+    const match = BUILD_COMMAND_FAILED_ERROR.exec(line.trim())
+    if (match) failure = match[1]
+  }
+  return failure
+}
+
+/**
+ * Whether the logs contain the remote build's own report of the build-script
+ * failure, `Error: [BUILD_UTILS_SPAWN_<n>] <failure>`, as a whole line. Other
+ * mentions of the failure, such as the CLI's own `Error: <failure>` line, do
+ * not count.
+ */
+function hasBuildCommandFailureLine(output: string, failure: string): boolean {
+  const escaped = failure.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const line = new RegExp(`^Error: \\[BUILD_UTILS_SPAWN_\\d+\\] ${escaped}$`)
+  return stripInspectTimestamps(stripAnsi(output))
+    .split('\n')
+    .some((candidate) => line.test(candidate.trim()))
+}
+
+function stripInspectTimestamps(output: string): string {
+  return output.replace(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z {2}/gm,
+    ''
+  )
 }
 
 /**
@@ -356,10 +401,141 @@ export class NextDeployInstance extends NextInstance {
     // can hang. Re-query with backoff and a per-call timeout until all markers
     // appear, within a deadline that leaves headroom before the setup hook's
     // jest timeout. The first attempt always runs.
+    const poll = await this.pollBuildLogs(
+      url,
+      vercelEnv,
+      vercelFlags,
+      deployStartedAt,
+      hasAllBuildLogMarkers,
+      [0],
+      BUILD_LOGS_MAX_POLL_MS
+    )
+    if (poll.complete) {
+      require('console').log(
+        `Found build log markers for ${url} on attempt ${poll.attempt} after ${poll.elapsedMs}ms`
+      )
+      return poll.output
+    }
+
+    // The markers never appeared within the deadline. Keep the best transcript
+    // for callers that catch start(), and say why it can't be parsed.
+    const { output, attempt, failure } = poll
+    this._cliOutput = output
+    const missingMarkers = BUILD_LOG_MARKERS.filter(
+      (marker) => !hasBuildLogMarker(output, marker)
+    )
+    const reason = !hasBuildLogLines(output)
+      ? '`vercel inspect --logs` returned no build-log lines, only its own output; the build logs are likely not available from Vercel yet'
+      : missingMarkers.length > 0
+        ? `the build logs are missing the ${missingMarkers.join(', ')} marker(s)`
+        : 'the vercel inspect call that printed the markers did not succeed'
+    throw new Error(
+      `Failed to get buildId from logs of ${url} after ${attempt} attempt(s) in ${poll.elapsedMs}ms: ${reason}.` +
+        (failure ? `\nThe last vercel inspect call ${failure}` : '') +
+        `\n${output}`
+    )
+  }
+
+  /**
+   * Fetches the build logs of a failed deployment. The deployment can report
+   * its build failure before the last build-log lines, which carry the
+   * diagnostics tests assert on, are available to `vercel inspect --logs`.
+   * When the deploy CLI reported a failed build script, re-query until the
+   * remote build's own report of that failure appears, for at most
+   * `FAILED_BUILD_LOGS_MAX_POLL_MS` and within the setup budget. Otherwise
+   * fetch once. Either way the result is one transcript, never a merge.
+   */
+  private async fetchFailedBuildLogs(
+    deployOutput: string,
+    vercelEnv: NodeJS.ProcessEnv,
+    vercelFlags: string[],
+    deployStartedAt: number
+  ): Promise<string> {
+    const buildFailure = getBuildCommandFailure(deployOutput)
+    if (buildFailure === undefined) {
+      const logs = await execa(
+        'vercel',
+        ['inspect', '--logs', this._url, ...vercelFlags],
+        {
+          env: vercelEnv,
+          reject: false,
+          timeout: BUILD_LOGS_INSPECT_TIMEOUT_MS,
+        }
+      )
+      if (logs.timedOut) {
+        throw new Error(
+          `Failed to get build output logs: vercel inspect timed out after ${BUILD_LOGS_INSPECT_TIMEOUT_MS}ms`
+        )
+      }
+      // inspect exits 1 for a failed deployment even when logs are returned.
+      if (logs.exitCode !== 0 && logs.exitCode !== 1) {
+        throw new Error(`Failed to get build output logs: ${logs.stderr}`)
+      }
+      return stripInspectTimestamps(logs.stdout + logs.stderr)
+    }
+
+    const poll = await this.pollBuildLogs(
+      this._url,
+      vercelEnv,
+      vercelFlags,
+      deployStartedAt,
+      (output) => hasBuildCommandFailureLine(output, buildFailure),
+      // inspect exits 1 for a failed deployment even when logs are returned.
+      [0, 1],
+      FAILED_BUILD_LOGS_MAX_POLL_MS
+    )
+    const output = stripInspectTimestamps(poll.output)
+    if (poll.complete) {
+      require('console').log(
+        `Found the end of the failed build logs for ${this._url} on attempt ${poll.attempt} after ${poll.elapsedMs}ms`
+      )
+      return output
+    }
+    if (poll.successfulOutput === undefined) {
+      throw new Error(
+        `Failed to get build output logs: vercel inspect ${poll.failure}`
+      )
+    }
+    require('console').log(
+      `The failed build logs for ${this._url} were still incomplete after ${poll.attempt} attempt(s) in ${poll.elapsedMs}ms: no build-log line reports \`${buildFailure}\`. Assertions on build diagnostics may fail because of this, not because the diagnostics are missing.` +
+        (poll.failure ? `\nThe last vercel inspect call ${poll.failure}` : '')
+    )
+    // Only a successful call's output can be a transcript; a failed call's
+    // output may be just its error message.
+    return stripInspectTimestamps(poll.successfulOutput)
+  }
+
+  /**
+   * Re-runs `vercel inspect --logs` with backoff and a per-call timeout until
+   * `isComplete` accepts its output, within a deadline that leaves headroom
+   * before the setup hook's jest timeout. The first attempt always runs, even
+   * when the deadline has already passed (bounded by the per-call timeout).
+   * Without a complete transcript, `output` is the most recent one that
+   * contained build-log lines, and `successfulOutput` the most recent output
+   * of a successful call (preferring one with build-log lines).
+   */
+  private async pollBuildLogs(
+    url: string,
+    vercelEnv: NodeJS.ProcessEnv,
+    vercelFlags: string[],
+    deployStartedAt: number,
+    isComplete: (output: string) => boolean,
+    successExitCodes: number[],
+    maxPollMs: number
+  ): Promise<{
+    output: string
+    complete: boolean
+    attempt: number
+    elapsedMs: number
+    failure: string | undefined
+    // The latest output of a successful inspect call, preferring one with
+    // build-log lines. Undefined when no call succeeded.
+    successfulOutput: string | undefined
+  }> {
     const pollStartedAt = Date.now()
     const deadline = Math.min(
       deployStartedAt + getSetupHookTimeoutMs() - SETUP_HOOK_MARGIN_MS,
-      pollStartedAt + BUILD_LOGS_MAX_POLL_MS
+      pollStartedAt + maxPollMs
     )
     let retryDelayMs = BUILD_LOGS_INITIAL_RETRY_DELAY_MS
     // The most recent transcript that contained build-log lines. A later
@@ -367,6 +543,9 @@ export class NextDeployInstance extends NextInstance {
     let transcript = ''
     let lastOutput = ''
     let failure: string | undefined
+    // Latest successful output with build-log lines, and latest of any kind.
+    let successfulTranscript: string | undefined
+    let lastSuccessfulOutput: string | undefined
     let attempt = 0
 
     for (;;) {
@@ -388,7 +567,10 @@ export class NextDeployInstance extends NextInstance {
         lastOutput = buildLogs.stdout + buildLogs.stderr
         if (buildLogs.timedOut) {
           failure = `timed out after ${timeout}ms`
-        } else if (buildLogs.exitCode !== 0) {
+        } else if (
+          buildLogs.exitCode === undefined ||
+          !successExitCodes.includes(buildLogs.exitCode)
+        ) {
           failure = `exited with ${buildLogs.exitCode}: ${buildLogs.stderr}`
         }
       } catch (error) {
@@ -396,11 +578,19 @@ export class NextDeployInstance extends NextInstance {
         failure = `failed: ${error}`
       }
 
-      if (failure === undefined && hasAllBuildLogMarkers(lastOutput)) {
-        require('console').log(
-          `Found build log markers for ${url} on attempt ${attempt} after ${Date.now() - pollStartedAt}ms`
-        )
-        return lastOutput
+      if (failure === undefined) {
+        lastSuccessfulOutput = lastOutput
+        if (hasBuildLogLines(lastOutput)) successfulTranscript = lastOutput
+      }
+      if (failure === undefined && isComplete(lastOutput)) {
+        return {
+          output: lastOutput,
+          complete: true,
+          attempt,
+          elapsedMs: Date.now() - pollStartedAt,
+          failure,
+          successfulOutput: lastOutput,
+        }
       }
       if (hasBuildLogLines(lastOutput)) {
         transcript = lastOutput
@@ -411,7 +601,7 @@ export class NextDeployInstance extends NextInstance {
         break
       }
       require('console').log(
-        `Build log markers not yet available for ${url} (attempt ${attempt}${failure ? `, vercel inspect ${failure}` : ''}). Retrying in ${retryDelayMs}ms...`
+        `Build logs for ${url} not yet complete (attempt ${attempt}${failure ? `, vercel inspect ${failure}` : ''}). Retrying in ${retryDelayMs}ms...`
       )
       await setTimeout(retryDelayMs)
       retryDelayMs = Math.min(retryDelayMs * 2, BUILD_LOGS_MAX_RETRY_DELAY_MS)
@@ -421,23 +611,14 @@ export class NextDeployInstance extends NextInstance {
       }
     }
 
-    // The markers never appeared within the deadline. Keep the best transcript
-    // for callers that catch start(), and say why it can't be parsed.
-    const output = transcript || lastOutput
-    this._cliOutput = output
-    const missingMarkers = BUILD_LOG_MARKERS.filter(
-      (marker) => !hasBuildLogMarker(output, marker)
-    )
-    const reason = !hasBuildLogLines(output)
-      ? '`vercel inspect --logs` returned no build-log lines, only its own output; the build logs are likely not available from Vercel yet'
-      : missingMarkers.length > 0
-        ? `the build logs are missing the ${missingMarkers.join(', ')} marker(s)`
-        : 'the vercel inspect call that printed the markers did not succeed'
-    throw new Error(
-      `Failed to get buildId from logs of ${url} after ${attempt} attempt(s) in ${Date.now() - pollStartedAt}ms: ${reason}.` +
-        (failure ? `\nThe last vercel inspect call ${failure}` : '') +
-        `\n${output}`
-    )
+    return {
+      output: transcript || lastOutput,
+      complete: false,
+      attempt,
+      elapsedMs: Date.now() - pollStartedAt,
+      failure,
+      successfulOutput: successfulTranscript ?? lastSuccessfulOutput,
+    }
   }
 
   public async setup(parentSpan: Span) {
@@ -799,21 +980,13 @@ export class NextDeployInstance extends NextInstance {
     if (deployRes.exitCode !== 0) {
       await this.throwDeploymentError(
         deployRes,
-        async () => {
-          const logs = await execa(
-            'vercel',
-            ['inspect', '--logs', this._url, ...vercelFlags],
-            { env: vercelEnv, reject: false }
-          )
-          // inspect exits 1 for a failed deployment even when logs are returned.
-          if (logs.exitCode !== 0 && logs.exitCode !== 1) {
-            throw new Error(`Failed to get build output logs: ${logs.stderr}`)
-          }
-          return (logs.stdout + logs.stderr).replace(
-            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z {2}/gm,
-            ''
-          )
-        },
+        () =>
+          this.fetchFailedBuildLogs(
+            `${deployRes.stdout}\n${deployRes.stderr}`,
+            vercelEnv,
+            vercelFlags,
+            deployStartedAt
+          ),
         'Failed to deploy project'
       )
     }
