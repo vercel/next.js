@@ -222,7 +222,7 @@ The components are rendered recursively in nested routes, meaning the components
 
 In the `app` directory, nested folders define route structure. Each folder represents a route segment that is mapped to a corresponding segment in a URL path.
 
-A folder alone does not create a public URL. Add a `page.js` to serve a page or a `route.js` to define a Route Handler at that segment.
+However, even though route structure is defined through folders, a route is **not publicly accessible** until a `page.js` or `route.js` file is added to a route segment.
 
 <Image
   alt="A diagram showing how a route is not publicly accessible until a page.js or route.js file is added to a route segment."
@@ -232,7 +232,7 @@ A folder alone does not create a public URL. Add a `page.js` to serve a page or 
   height="444"
 />
 
-For these routes, only the **content returned** by `page.js` or `route.js` is sent to the client.
+And, even when a route is made publicly accessible, only the **content returned** by `page.js` or `route.js` is sent to the client.
 
 <Image
   alt="A diagram showing how page.js and route.js files make routes publicly accessible."
@@ -242,7 +242,7 @@ For these routes, only the **content returned** by `page.js` or `route.js` is se
   height="687"
 />
 
-You can colocate project files inside route segments in the `app` directory. [Metadata file conventions](/docs/app/api-reference/file-conventions/metadata) also create routes: for example, `app/components/icon.tsx` serves `/components/icon` even if the folder has no page. To keep it as a shared component, rename it to `icons.tsx` or move it to a [private folder](#private-folders) such as `app/_components/`.
+This means that **project files** can be **safely colocated** inside route segments in the `app` directory without accidentally being routable.
 
 <Image
   alt="A diagram showing colocated project files are not routable even when a segment contains a page.js or route.js file."
