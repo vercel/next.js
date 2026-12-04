@@ -7,6 +7,8 @@ import {
 } from '../../scripts/storm/prewarm-e2e.mjs'
 import {
   applyPrewarmedStarter,
+  buildEnv,
+  parseArgs,
   toRepoRelativePath,
 } from '../../scripts/storm/run-tests.mjs'
 import { buildStormInvocation } from '../../scripts/storm/test.mjs'
@@ -177,5 +179,103 @@ describe('storm host path forwarding', () => {
     } finally {
       fs.rmSync(repoRoot, { recursive: true, force: true })
     }
+  })
+
+  it('forwards repeated --mode flags and Storm options via yargs', () => {
+    const repoRoot = makeTempDir('storm-flags-')
+    try {
+      const testRel = 'test/e2e/sample/sample.test.ts'
+      writeFile(repoRoot, testRel, 'test("ok", () => {})\n')
+
+      const multiMode = buildStormInvocation(
+        [
+          '--sandboxes',
+          '4',
+          '-p',
+          'my-project',
+          '--show-failures=false',
+          '--require-snapshot',
+          '--mode',
+          'dev',
+          '--mode',
+          'start',
+          '--experimental',
+          testRel,
+        ],
+        repoRoot
+      )
+      expect(multiMode.finalArgs).toEqual([
+        'exec',
+        '--sandboxes',
+        '4',
+        '--project',
+        'my-project',
+        '--show-failures=false',
+        '--require-snapshot',
+        '--',
+        'node',
+        'scripts/storm/run-tests.mjs',
+        '--group',
+        '{sandbox+1}/{sandboxes}',
+        '--mode',
+        'dev',
+        '--mode',
+        'start',
+        '--experimental',
+        testRel,
+      ])
+
+      expect(() =>
+        buildStormInvocation(['--unknown-flag', testRel], repoRoot)
+      ).toThrow(/Unknown argument/)
+
+      expect(() =>
+        buildStormInvocation(['--mode', 'deploy', testRel], repoRoot)
+      ).toThrow(/Invalid --mode "deploy"/)
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('storm run-tests argument parsing and env', () => {
+  it('parses repeated --mode flags, deduplicates them, and sets mode/bundler env per mode', () => {
+    const opts = parseArgs([
+      '--mode',
+      'dev',
+      '--mode',
+      'start',
+      '--mode',
+      'dev',
+      '--bundler',
+      'turbo',
+      '-g',
+      '1/4',
+      'test/e2e/sample/sample.test.ts',
+    ])
+
+    expect(opts.modes).toEqual(['dev', 'start'])
+    expect(opts.bundler).toBe('turbo')
+    expect(opts.group).toBe('1/4')
+    expect(opts.tests).toEqual(['test/e2e/sample/sample.test.ts'])
+
+    const devEnv = buildEnv(opts, 'dev', { TURBOPACK_BUILD: '1' })
+    expect(devEnv.NEXT_TEST_MODE).toBe('dev')
+    expect(devEnv.IS_TURBOPACK_TEST).toBe('1')
+    expect(devEnv.TURBOPACK_DEV).toBe('1')
+    expect(devEnv.TURBOPACK_BUILD).toBeUndefined()
+
+    const startEnv = buildEnv(opts, 'start', { TURBOPACK_DEV: '1' })
+    expect(startEnv.NEXT_TEST_MODE).toBe('start')
+    expect(startEnv.IS_TURBOPACK_TEST).toBe('1')
+    expect(startEnv.TURBOPACK_BUILD).toBe('1')
+    expect(startEnv.TURBOPACK_DEV).toBeUndefined()
+
+    const webpackEnv = buildEnv({ ...opts, bundler: 'webpack' }, 'dev', {
+      TURBOPACK_DEV: '1',
+    })
+    expect(webpackEnv.IS_WEBPACK_TEST).toBe('1')
+    expect(webpackEnv.IS_TURBOPACK_TEST).toBeUndefined()
+    expect(webpackEnv.TURBOPACK_DEV).toBeUndefined()
   })
 })

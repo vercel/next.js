@@ -38,7 +38,10 @@ const dedent = (
     const indent = /^[ \t]*$/.test(linePrefix) ? linePrefix : ''
     result += values[i].replace(/\n/g, `\n${indent}`) + strings.raw[i + 1]
   }
-  const lines = result.replace(/^\n/, '').replace(/\n[ \t]*$/, '').split('\n')
+  const lines = result
+    .replace(/^\n/, '')
+    .replace(/\n[ \t]*$/, '')
+    .split('\n')
   const minIndent = lines.reduce((min, line) => {
     if (line.trim().length === 0) return min
     const leading = line.match(/^[ \t]*/)?.[0].length ?? 0
@@ -59,8 +62,11 @@ const script = (
 ): string => `set -euo pipefail\n${dedent(strings, ...values)}`
 
 // Verify toolchains baked into the VCR image against the base commit's `package.json` and `rust-toolchain.toml`.
-// When the VCR image already holds the exact versions, this step finishes in ~1s. If `canary` bumps pnpm or
-// `rust-toolchain.toml` before the VCR image ARG is updated, this step installs only the delta automatically.
+// Storm's `image: { kind: 'dockerfile' }` hashes static files (no generated Dockerfiles or build args).
+// `rust-toolchain.toml` is already in `image.files`, so Rust bumps rebuild the VCR image automatically;
+// `package.json` is intentionally omitted from `image.files` because unrelated edits would invalidate the full
+// VCR image. When the image already holds the exact versions, this step finishes in ~1s; otherwise it installs
+// only the delta (e.g. a `packageManager` pnpm bump or a snapshot built at an older base commit).
 const TOOLCHAIN_SYNC_SCRIPT = String.raw`
 const fs = require('node:fs')
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
@@ -269,9 +275,8 @@ export default defineConfig({
     sandboxes: { max: 32 },
     // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
     timeout: '90m',
-    // CI `test turbopack dev` env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
+    // Shared test env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
     env: {
-      TURBOPACK_DEV: '1',
       __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',
       RUST_BACKTRACE: '1',
       NEXT_TELEMETRY_DISABLED: '1',

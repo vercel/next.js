@@ -50,7 +50,7 @@ You have latitude to invoke either the Next.js wrapper (`pnpm test-storm`) or `p
 - **Next.js test wrapper (`pnpm test-storm`):**
   - Always scope runs with explicit test file/directory paths, `--test-pattern`, or `--type` and a bounded `--sandboxes <N>` count rather than running blanket suite-wide runs by default.
   - Use `--plan-only` to verify sandbox fan-out before launching large runs.
-  - Common flags: `--mode <dev|start>`, `--bundler <turbo|webpack|rspack>`, `--experimental`, `--show-output`, `--show-failures`, `--keep-sandbox <dur>`.
+  - Common flags: `--mode <dev|start>` (repeatable, e.g. `--mode dev --mode start` to run both in one sandbox build), `--bundler <turbo|webpack|rspack>`, `--experimental`, `--show-output`, `--show-failures`, `--keep-sandbox <dur>`.
   - Examples:
     ```sh
     pnpm test-storm --plan-only --sandboxes 4 --test-pattern "^test/e2e/filesystem-cache/"

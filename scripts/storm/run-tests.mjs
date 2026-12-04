@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs as parseNodeArgs } from 'node:util'
 import { computeStarterInputsHash, STARTER_MANIFEST } from './prewarm-e2e.mjs'
 
 const cjsRequire = createRequire(import.meta.url)
@@ -108,59 +109,60 @@ export function resolveTestTargets(targets, repoRoot = process.cwd()) {
   return resolved
 }
 
-function readValue(argv, index, flag) {
-  const value = argv[index]
-  if (value === undefined) {
-    console.error(`Missing value for ${flag}`)
-    process.exit(2)
-  }
-  return value
-}
+export const VALID_MODES = ['dev', 'start']
+export const VALID_BUNDLERS = ['turbo', 'webpack', 'rspack']
 
-function parseArgs(argv) {
-  const opts = {
-    mode: 'dev',
-    bundler: 'turbo',
-    type: undefined,
-    testPattern: undefined,
-    group: undefined,
-    experimental: false,
-    tests: [],
+export function normalizeModes(rawModes) {
+  if (!rawModes || rawModes.length === 0) {
+    return ['dev']
   }
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    if (arg === '--mode') opts.mode = readValue(argv, ++i, arg)
-    else if (arg === '--bundler') opts.bundler = readValue(argv, ++i, arg)
-    else if (arg === '--type') opts.type = readValue(argv, ++i, arg)
-    else if (arg === '--test-pattern')
-      opts.testPattern = readValue(argv, ++i, arg)
-    else if (arg === '--group' || arg === '-g')
-      opts.group = readValue(argv, ++i, arg)
-    else if (arg === '--experimental') opts.experimental = true
-    else if (arg === '--') {
-      opts.tests.push(...argv.slice(i + 1))
-      break
-    } else if (arg.startsWith('-')) {
-      console.error(`Unknown option: ${arg}`)
-      process.exit(2)
-    } else {
-      opts.tests.push(arg)
+  const modes = []
+  for (const entry of rawModes) {
+    for (const mode of entry.split(',')) {
+      if (!VALID_MODES.includes(mode)) {
+        throw new Error(`Invalid --mode "${mode}" (expected "dev" or "start")`)
+      }
+      if (!modes.includes(mode)) {
+        modes.push(mode)
+      }
     }
   }
+  return modes
+}
 
-  if (!['dev', 'start'].includes(opts.mode)) {
-    console.error(`Invalid --mode "${opts.mode}" (expected "dev" or "start")`)
-    process.exit(2)
-  }
-  if (!['turbo', 'webpack', 'rspack'].includes(opts.bundler)) {
-    console.error(
-      `Invalid --bundler "${opts.bundler}" (expected "turbo", "webpack", or "rspack")`
+export function parseArgs(argv) {
+  const { values, positionals } = parseNodeArgs({
+    args: argv,
+    options: {
+      mode: { type: 'string', multiple: true },
+      bundler: { type: 'string', default: 'turbo' },
+      type: { type: 'string' },
+      'test-pattern': { type: 'string' },
+      group: { type: 'string', short: 'g' },
+      experimental: { type: 'boolean', default: false },
+    },
+    allowPositionals: true,
+    strict: true,
+  })
+
+  const modes = normalizeModes(values.mode)
+
+  if (!VALID_BUNDLERS.includes(values.bundler)) {
+    throw new Error(
+      `Invalid --bundler "${values.bundler}" (expected "turbo", "webpack", or "rspack")`
     )
-    process.exit(2)
   }
 
-  return opts
+  return {
+    modes,
+    bundler: values.bundler,
+    type: values.type,
+    testPattern: values['test-pattern'],
+    group: values.group,
+    experimental: values.experimental,
+    tests: positionals,
+  }
 }
 
 function logHostInfo() {
@@ -175,10 +177,10 @@ function logHostInfo() {
   }
 }
 
-function buildEnv(opts) {
-  const env = { ...process.env }
+export function buildEnv(opts, mode = opts.modes[0], baseEnv = process.env) {
+  const env = { ...baseEnv }
 
-  env.NEXT_TEST_MODE = opts.mode
+  env.NEXT_TEST_MODE = mode
   env.HEADLESS = 'true'
 
   // Clear conflicting bundler vars before setting the requested bundler.
@@ -191,8 +193,8 @@ function buildEnv(opts) {
 
   if (opts.bundler === 'turbo') {
     env.IS_TURBOPACK_TEST = '1'
-    if (opts.mode === 'dev') env.TURBOPACK_DEV = '1'
-    if (opts.mode === 'start') env.TURBOPACK_BUILD = '1'
+    if (mode === 'dev') env.TURBOPACK_DEV = '1'
+    if (mode === 'start') env.TURBOPACK_BUILD = '1'
   } else if (opts.bundler === 'webpack') {
     env.IS_WEBPACK_TEST = '1'
   } else if (opts.bundler === 'rspack') {
@@ -288,9 +290,10 @@ export function applyPrewarmedStarter(
 }
 
 function main() {
-  const opts = parseArgs(process.argv.slice(2))
+  let opts
   let resolvedTests = []
   try {
+    opts = parseArgs(process.argv.slice(2))
     if (opts.tests.length > 0) {
       resolvedTests = resolveTestTargets(opts.tests, process.cwd())
     }
@@ -300,11 +303,6 @@ function main() {
   }
 
   logHostInfo()
-  const env = buildEnv(opts)
-  if (env.NEXT_TEST_DIR) {
-    fs.mkdirSync(env.NEXT_TEST_DIR, { recursive: true })
-  }
-  const reusedStarter = applyPrewarmedStarter(opts, env)
 
   const runArgs = ['run-tests.js']
   if (opts.testPattern) {
@@ -319,19 +317,32 @@ function main() {
     runArgs.push(...resolvedTests)
   }
 
-  console.log(
-    `[storm-run-tests] mode=${opts.mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''}${opts.group ? `, group=${opts.group}` : ''}${resolvedTests.length > 0 ? `, explicitFiles=${resolvedTests.length}` : ''}${reusedStarter ? ', starter=snapshot' : ''}`
-  )
+  let exitCode = 0
+  for (const mode of opts.modes) {
+    const env = buildEnv(opts, mode)
+    if (env.NEXT_TEST_DIR) {
+      fs.mkdirSync(env.NEXT_TEST_DIR, { recursive: true })
+    }
+    const reusedStarter = applyPrewarmedStarter(opts, env)
 
-  const res = spawnSync(process.execPath, runArgs, {
-    env,
-    stdio: 'inherit',
-  })
+    console.log(
+      `[storm-run-tests] mode=${mode}, bundler=${opts.bundler}${opts.experimental ? ', experimental' : ''}${opts.group ? `, group=${opts.group}` : ''}${resolvedTests.length > 0 ? `, explicitFiles=${resolvedTests.length}` : ''}${reusedStarter ? ', starter=snapshot' : ''}`
+    )
 
-  if (res.signal) {
-    process.kill(process.pid, res.signal)
+    const res = spawnSync(process.execPath, runArgs, {
+      env,
+      stdio: 'inherit',
+    })
+
+    if (res.signal) {
+      process.kill(process.pid, res.signal)
+    }
+    if ((res.status ?? 1) !== 0 && exitCode === 0) {
+      exitCode = res.status ?? 1
+    }
   }
-  process.exit(res.status ?? 1)
+
+  process.exit(exitCode)
 }
 
 function isMainModule() {

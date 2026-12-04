@@ -1,6 +1,4 @@
 // Shared default dependency versions for isolated Next.js test installs.
-// Consumed by `run-tests.js`, `test/lib/next-modes/base.ts`, and
-// `scripts/storm/{prewarm-e2e,run-tests}.mjs`.
 
 // Do not rename or format. sync-react script relies on this line.
 // prettier-ignore
