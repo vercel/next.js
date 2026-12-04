@@ -605,7 +605,7 @@ To keep LCP fast:
 
 When a Suspense fallback is replaced by the resolved content, the browser reflows the page. If the fallback and the resolved content are different sizes, the surrounding layout shifts. To minimize CLS:
 
-- Design skeleton fallbacks that **match the dimensions** of the content they represent. A skeleton with the same height and width as the final card grid prevents shifts.
+- Match the fallback to the content at each breakpoint. If cards stack on small screens, their placeholders should stack too.
 - Use fixed or min-height containers around Suspense boundaries so the space is reserved before content arrives.
 
 You can [measure layout shifts with Playwright](/docs/app/guides/testing/playwright#measuring-layout-shifts) at different viewport sizes.

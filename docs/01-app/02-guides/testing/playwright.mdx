@@ -151,6 +151,23 @@ Run `npm run build` and `npm run start`, then run `npx playwright test` in anoth
 
 > **Good to know**: Alternatively, you can use the [`webServer`](https://playwright.dev/docs/test-webserver/) feature to let Playwright start the development server and wait until it's fully available.
 
+#### Testing different viewport sizes
+
+Use [Playwright projects](https://playwright.dev/docs/test-projects) to run the same test at different viewport sizes. Choose sizes that exercise different layouts, such as a single column on a phone and a grid on desktop. Add a project for each size to your existing configuration:
+
+```ts filename="playwright.config.ts"
+import { defineConfig } from '@playwright/test'
+
+export default defineConfig({
+  projects: [
+    { name: 'narrow', use: { viewport: { width: 360, height: 800 } } },
+    { name: 'wide', use: { viewport: { width: 1366, height: 768 } } },
+  ],
+})
+```
+
+Run `npx playwright test --project=narrow --project=wide` to run each test at both sizes.
+
 #### Testing standalone output
 
 With `output: 'standalone'`, run `npm run build` and [copy the static assets into the standalone folder](/docs/app/api-reference/config/next-config-js/output#running-standalone-output). Then run `npx playwright test` with this configuration to test the generated server:
@@ -184,7 +201,7 @@ You can learn more about Playwright and Continuous Integration from these resour
 
 The experimental `readLayoutShifts(page)` helper from `@next/playwright` returns the layout shifts a browser has recorded in the current document. It works in development and production without enabling Cache Components.
 
-With `@next/playwright` installed as a development dependency, the following test attaches a layout shift report to the Playwright test result. Run it at the [viewport sizes](https://playwright.dev/docs/emulation#viewport) where your layout changes.
+With `@next/playwright` installed as a development dependency, the following test attaches a layout shift report to the Playwright test result. Run it at the [viewport sizes](#testing-different-viewport-sizes) where your layout changes.
 
 ```ts filename="e2e/products.test.ts"
 import { expect, test } from '@playwright/test'
