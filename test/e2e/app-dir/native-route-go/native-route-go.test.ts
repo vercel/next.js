@@ -3,9 +3,12 @@ import {
   fetchViaHTTP,
   fetchViaRawHttp,
   findPort,
+  getRedboxSource,
   initNextServerScript,
   killApp,
   retry,
+  waitForNoRedbox,
+  waitForRedbox,
 } from 'next-test-utils'
 import { request, type IncomingMessage } from 'http'
 import { once } from 'events'
@@ -730,6 +733,37 @@ func GET(w http.ResponseWriter, r *http.Request) {
       await retry(async () => {
         expect((await data()).id).toBe('example')
       })
+    })
+    it('shows a Go syntax error at the source location and clears it after a fix', async () => {
+      await data()
+      const browser = await next.browser('/')
+      const source = await next.readFile(route)
+      const invalidLine = 'var brokenGoRoute = )'
+      const lines = source.trimEnd().split('\n')
+      const line = lines.length + 2
+      const column = invalidLine.indexOf(')') + 1
+      const outputStart = next.cliOutput.length
+
+      await next.patchFile(
+        route,
+        `${lines.join('\n')}\n\n${invalidLine}\n`,
+        async () => {
+          expect((await next.fetch('/native/error')).status).toBe(500)
+          await waitForRedbox(browser)
+          const frame = await getRedboxSource(browser)
+          expect(frame).toContain(`${route} (${line}:${column})`)
+          expect(frame).toContain('Go compiler error: syntax error')
+          expect(frame).toContain(`> ${line} | ${invalidLine}`)
+          expect(stripAnsi(next.cliOutput.slice(outputStart))).toContain(
+            `${route}:${line}:${column}`
+          )
+        }
+      )
+
+      await retry(async () => {
+        expect((await data()).id).toBe('example')
+      })
+      await waitForNoRedbox(browser)
     })
     it('rejects package main and recovers after the package is renamed', async () => {
       const path = 'app/package-main/route.go'
@@ -1901,6 +1935,55 @@ describe('native route diagnostics', () => {
     // The deployment harness also lacks a Go adapter; see README.md.
     skipDeployment: true,
   })
+  it('reports each Go type error once with its own source frame in a build', async () => {
+    const routes = await Promise.all(
+      [
+        ['app/(group)/native/[id]/route.go', 'missingNativeValue'],
+        ['app/adapter-special/café a 100%/route.go', 'missingAdapterValue'],
+      ].map(async ([file, name]) => {
+        const source = await next.readFile(file)
+        const invalidLine = `var _ = "préfix" + ${name}`
+        return {
+          file,
+          name,
+          source,
+          invalidLine,
+          line: source.trimEnd().split('\n').length + 2,
+          column: Buffer.byteLength(invalidLine.split(name)[0]) + 1,
+        }
+      })
+    )
+    try {
+      for (const { file, source, invalidLine } of routes) {
+        await next.patchFile(file, `${source.trimEnd()}\n\n${invalidLine}\n`)
+      }
+      const result = await next.runCommand(['build', '--turbopack'], {
+        env: {
+          IS_WEBPACK_TEST: '',
+          IS_TURBOPACK_TEST: '1',
+          NEXT_RSPACK: '',
+          NEXT_TEST_USE_RSPACK: '',
+        },
+      })
+      expect(result.exitCode).not.toBe(0)
+      const output = stripAnsi(result.cliOutput)
+      for (const { file, name, invalidLine, line, column } of routes) {
+        const title = `Go compiler error: undefined: ${name}`
+        expect(output.split(title)).toHaveLength(2)
+        expect(output).toContain(`${file}:${line}:${column}\nError: ${title}`)
+        expect(output).toMatch(
+          `> ${line} | ${invalidLine}\n${' '.repeat(String(line).length + 3)}|${' '.repeat(invalidLine.indexOf(name) + 1)}^`
+        )
+      }
+      expect(output).not.toContain('# example.com/native-route')
+      expect(output).not.toContain('turbopack-go-overlay-')
+    } finally {
+      for (const { file, source } of routes) {
+        await next.patchFile(file, source)
+      }
+    }
+  }, 240_000)
+
   it('reports Go routes without the experiment before invoking the compiler', async () => {
     const config = await next.readFile('next.config.ts')
     await next.patchFile(
