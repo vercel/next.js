@@ -169,12 +169,14 @@ pub async fn get_client_resolve_options_context(
             .await?;
     let concurrent_router_queue = *next_config.enable_concurrent_router_queue().await?;
     let native_rsc_runtime = *next_config.enable_native_rsc_runtime().await?;
+    let go_routes = *next_config.go_routes().await?;
     let next_client_resolved_map = get_next_client_resolved_map(
         project_path.clone(),
         *mode.await?,
         expose_testing_api,
         concurrent_router_queue,
         native_rsc_runtime,
+        go_routes,
     )
     .await?
     .to_resolved()

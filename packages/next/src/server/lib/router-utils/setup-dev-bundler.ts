@@ -209,7 +209,10 @@ async function verifyTypeScript(opts: SetupOpts) {
     tsconfigPath: opts.nextConfig.typescript.tsconfigPath,
     typedRoutes: Boolean(opts.nextConfig.typedRoutes),
     disableStaticImages: opts.nextConfig.images.disableStaticImages,
-    nativeRscRuntime: Boolean(opts.nextConfig.experimental.nativeRscRuntime),
+    nativeRscRuntime: Boolean(
+      opts.nextConfig.experimental.nativeRscRuntime ||
+        opts.nextConfig.experimental.goRoutes
+    ),
     hasAppDir: !!opts.appDir,
     hasPagesDir: !!opts.pagesDir,
     appDir: opts.appDir,

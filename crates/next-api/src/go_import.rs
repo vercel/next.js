@@ -557,11 +557,14 @@ impl OutputAsset for GoLibraryAsset {
             .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
             .await?;
         let name = format!("go-{}-{hash}{}", module.package, module.extension);
+        // Emit under a single canonical server/chunks/ path rather than chunk_root_path()
+        // (which differs between App Route `server/chunks/` and App RSC `server/chunks/ssr/`),
+        // so every layer loads the exact same shared library path once per process.
         Ok(self
             .chunking_context
-            .chunk_root_path()
+            .output_root()
             .await?
-            .join(&name)?
+            .join(&format!("server/chunks/{name}"))?
             .cell())
     }
 }

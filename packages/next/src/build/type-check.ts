@@ -142,7 +142,9 @@ export async function startTypeChecking({
         config.typescript.tsconfigPath,
         Boolean(config.typedRoutes),
         config.images.disableStaticImages,
-        Boolean(config.experimental.nativeRscRuntime),
+        Boolean(
+          config.experimental.nativeRscRuntime || config.experimental.goRoutes
+        ),
         cacheDir,
         config.experimental.workerThreads,
         !!appDir,

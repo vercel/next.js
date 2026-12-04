@@ -240,20 +240,27 @@ func next_call_async(id C.uint32_t, args *C.uint8_t, argsLen C.size_t, callID C.
 		*out, *outLen = nil, 0
 		return statusABIMismatch
 	}
+	// Copy args synchronously before returning so the host buffer can be freed,
+	// then decode and invoke inside the goroutine so large payloads don't block
+	// Node's event loop.
 	in := bytes.Clone(unsafe.Slice((*byte)(unsafe.Pointer(args)), argsLen))
-	var c call
-	defer func() {
-		if r := recover(); r != nil {
-			status = panicked(c.name, r).write(out, outLen)
-		}
-	}()
-	if failed := prepare(&c, id, in, true); failed != nil {
-		return failed.write(out, outLen)
-	}
 	go func() {
-		// Never cancelled, for now.
-		c.arguments[0] = reflect.ValueOf(context.Background())
-		o := invoke(c)
+		var c call
+		var o outcome
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					o = panicked(c.name, r)
+				}
+			}()
+			if failed := prepare(&c, id, in, true); failed != nil {
+				o = *failed
+				return
+			}
+			// Never cancelled, for now.
+			c.arguments[0] = reflect.ValueOf(context.Background())
+			o = invoke(c)
+		}()
 		p, n := alloc(o.bytes)
 		C.next_host_complete(host, callID, o.status, p, n)
 	}()

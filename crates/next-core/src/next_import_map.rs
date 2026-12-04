@@ -588,6 +588,7 @@ pub async fn get_next_client_resolved_map(
     expose_testing_api: bool,
     concurrent_router_queue: bool,
     native_rsc_runtime: bool,
+    go_routes: bool,
 ) -> Result<Vc<ResolvedMap>> {
     // In the browser bundle, swap every module that has a `.browser` sibling (see
     // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
@@ -672,9 +673,9 @@ pub async fn get_next_client_resolved_map(
         ));
     }
 
-    // With the native RSC runtime enabled, client components can't import Go.
-    if native_rsc_runtime {
-        glob_mappings.push(go_import_mapping().await?);
+    // With Go imports enabled, client components can't import Go.
+    if native_rsc_runtime || go_routes {
+        glob_mappings.push(go_import_mapping(go_routes).await?);
     }
 
     Ok(ResolvedMap {
@@ -683,19 +684,31 @@ pub async fn get_next_client_resolved_map(
     .cell())
 }
 
-/// The resolved map of a server or edge context, if it has one: only with the native RSC runtime
-/// enabled, and outside the runtime's layer. Pages on the runtime are the only ones that can import
-/// Go: their layer's module rule handles `.go` files instead.
+/// The resolved map of a server or edge context, if it has one: rejects `.go` imports from
+/// contexts that don't support them. With `experimental.goRoutes`, Node.js App Router RSC and
+/// Route Handler layers can import `.go` files; with only `experimental.nativeRscRuntime`, only
+/// pages on the native RSC runtime can.
 pub async fn get_next_server_resolved_map(
     ty: ServerContextType,
+    runtime: NextRuntime,
     native_rsc_runtime: bool,
+    go_routes: bool,
 ) -> Result<Option<ResolvedVc<ResolvedMap>>> {
-    if !native_rsc_runtime || matches!(ty, ServerContextType::NativeRscRuntime { .. }) {
+    if !native_rsc_runtime && !go_routes {
+        return Ok(None);
+    }
+    let allowed = runtime == NextRuntime::NodeJs
+        && match ty {
+            ServerContextType::NativeRscRuntime { .. } => true,
+            ServerContextType::AppRSC { .. } | ServerContextType::AppRoute { .. } => go_routes,
+            _ => false,
+        };
+    if allowed {
         return Ok(None);
     }
     Ok(Some(
         ResolvedMap {
-            by_glob: vec![go_import_mapping().await?],
+            by_glob: vec![go_import_mapping(go_routes).await?],
         }
         .resolved_cell(),
     ))
@@ -704,11 +717,30 @@ pub async fn get_next_server_resolved_map(
 /// Maps every `.go` file an import resolves to, to an error. Any `.go` file of a Go package
 /// imports the whole package. It's matched by the resolved path because the request is usually
 /// relative (`./greet/greet.go`), and an import map only matches relative requests by prefix.
-async fn go_import_mapping() -> Result<(
+async fn go_import_mapping(
+    go_routes: bool,
+) -> Result<(
     Option<FileSystemPath>,
     ResolvedVc<Glob>,
     ResolvedVc<ImportMapping>,
 )> {
+    let (title, description) = if go_routes {
+        (
+            rcstr!("Go can only be imported in Node.js Server Components and Route Handlers"),
+            rcstr!(
+                "Client Components, Edge runtime routes, and Pages Router routes can't import a \
+                 `.go` file."
+            ),
+        )
+    } else {
+        (
+            rcstr!("Go can only be imported by pages on the native RSC runtime"),
+            rcstr!(
+                "Only a page that sets `export const experimental_nativeRscRuntime = true`, and \
+                 the Server Components it imports, can import a `.go` file."
+            ),
+        )
+    };
     Ok((
         None,
         Glob::new(rcstr!("**/*.go"), GlobOptions::default())
@@ -716,17 +748,8 @@ async fn go_import_mapping() -> Result<(
             .await?,
         ImportMapping::Error(ResolvedVc::upcast(
             InvalidImportIssue {
-                title: StyledString::Text(rcstr!(
-                    "Go can only be imported by pages on the native RSC runtime"
-                ))
-                .resolved_cell(),
-                description: Some(
-                    StyledString::Text(rcstr!(
-                        "Only a page that sets `export const experimental_nativeRscRuntime = \
-                         true`, and the Server Components it imports, can import a `.go` file."
-                    ))
-                    .resolved_cell(),
-                ),
+                title: StyledString::Text(title).resolved_cell(),
+                description: Some(StyledString::Text(description).resolved_cell()),
             }
             .resolved_cell(),
         ))

@@ -245,7 +245,7 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let mut options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.rsc_ty().owned().await?,
@@ -257,7 +257,18 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        )
+        .owned()
+        .await?;
+        if *project.next_config().go_routes().await? {
+            options.module_rules.push(ModuleRule::new(
+                RuleCondition::ResourcePathEndsWith(".go".to_string()),
+                vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
+                    ResolvedVc::upcast(GoImportModuleType::new(project).to_resolved().await?),
+                ))],
+            ));
+        }
+        Ok(options.cell())
     }
 
     /// The RSC options, plus the module rule that makes a `.go` file a Go import.
@@ -312,7 +323,7 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let mut options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.route_ty().owned().await?,
@@ -324,7 +335,18 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        )
+        .owned()
+        .await?;
+        if *project.next_config().go_routes().await? {
+            options.module_rules.push(ModuleRule::new(
+                RuleCondition::ResourcePathEndsWith(".go".to_string()),
+                vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
+                    ResolvedVc::upcast(GoImportModuleType::new(project).to_resolved().await?),
+                ))],
+            ));
+        }
+        Ok(options.cell())
     }
 
     #[turbo_tasks::function]
@@ -3229,8 +3251,14 @@ impl AppEndpoint {
 
         // The native RSC runtime has no client components or CSS yet, so a page on it with any
         // client reference is a build error.
+        let is_native_rsc_runtime = matches!(&this.ty, AppEndpointType::Page { .. })
+            && if let AppEndpointType::Page { loader_tree, .. } = &this.ty {
+                *self.is_native_rsc_runtime_page(**loader_tree).await?
+            } else {
+                false
+            };
         if let AppEndpointType::Page { loader_tree, .. } = &this.ty
-            && *self.is_native_rsc_runtime_page(**loader_tree).await?
+            && is_native_rsc_runtime
         {
             report_app_page_native_rsc_runtime_client_references(
                 *client_references,
@@ -3238,7 +3266,8 @@ impl AppEndpoint {
                 this.page.clone(),
             )
             .await?;
-            // Go imports exist only on the runtime, so its pages check the whole app for them.
+        }
+        if is_native_rsc_runtime || *project.next_config().go_routes().await? {
             report_multiple_go_packages(*project.whole_app_module_graphs().await?.full)
                 .as_side_effect()
                 .await?;

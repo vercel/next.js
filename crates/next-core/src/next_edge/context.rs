@@ -143,7 +143,9 @@ pub async fn get_edge_resolve_options_context(
         fallback_import_map: Some(next_edge_fallback_import_map),
         resolved_map: get_next_server_resolved_map(
             ty.clone(),
+            NextRuntime::Edge,
             *next_config.enable_native_rsc_runtime().await?,
+            *next_config.go_routes().await?,
         )
         .await?,
         module: true,
