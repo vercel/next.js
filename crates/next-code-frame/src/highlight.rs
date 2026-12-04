@@ -29,8 +29,8 @@ pub enum TokenType {
 
 /// Language hint for syntax highlighting.
 ///
-/// Determines which token rules the tokenizer uses (see [`Language::token_rules`])
-/// and which identifiers are recognized as `TokenType::Keyword`.
+/// Determines which language-specific token rules the tokenizer uses and
+/// which identifiers are recognized as `TokenType::Keyword`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Language {
