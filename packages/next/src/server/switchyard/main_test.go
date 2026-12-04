@@ -1050,6 +1050,32 @@ func TestClosesARequestWhoseBodyNeverFinishes(t *testing.T) {
 	}
 }
 
+// The request timeout also closes the connection to Node, a moment before
+// the read that hit it ends the upload; that close must not count as Node
+// dropping the request. Repeated, as which comes first varies.
+func TestAnswers408EveryTimeAnUploadHitsTheRequestTimeout(t *testing.T) {
+	addr, seen := startServedProxy(t, 100*time.Millisecond)
+	for i := 0; i < 30; i++ {
+		for len(seen) > 0 {
+			<-seen // the stand-in for Node blocks once its record is full
+		}
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: shop.example.com\r\nContent-Length: 10\r\n\r\nx")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		answer, err := io.ReadAll(conn)
+		conn.Close()
+		if err != nil {
+			t.Fatalf("run %d: connection not closed: %v", i, err)
+		}
+		if !strings.HasPrefix(string(answer), "HTTP/1.1 408 Request Timeout\r\n") {
+			t.Fatalf("run %d: answered %q, want 408 Request Timeout", i, answer)
+		}
+	}
+}
+
 // Response bodies go through pooled buffers; concurrent responses larger than
 // one buffer must each arrive whole and unmixed.
 func TestKeepsConcurrentLargeBodiesIntact(t *testing.T) {
