@@ -187,7 +187,7 @@ struct ListTraversalAncestor {
     last_child_position: Option<usize>,
     /// The execution context of the module: modules referenced by non-hoisted references start a
     /// new context, as they might be executed at a later point.
-    context: u32,
+    execution_context: u32,
 }
 
 /// The state of the traversal collecting the execution traces of a chunk group.
@@ -196,7 +196,7 @@ struct ListTraversal {
     /// stands for the chunk group itself.
     ancestors: Vec<ListTraversalAncestor>,
     /// The last execution context that was created.
-    next_context: u32,
+    next_execution_context: u32,
 }
 
 impl Default for ListTraversal {
@@ -205,9 +205,9 @@ impl Default for ListTraversal {
             ancestors: vec![ListTraversalAncestor {
                 bitmap: None,
                 last_child_position: None,
-                context: 0,
+                execution_context: 0,
             }],
-            next_context: 0,
+            next_execution_context: 0,
         }
     }
 }
@@ -530,21 +530,24 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                     // `require()` or `import defer`) is not necessarily executed
                                     // at this position, but at some later point: it starts a new
                                     // execution context.
-                                    let context = if parent_info.is_some_and(|(_, r)| {
+                                    let execution_context = if parent_info.is_some_and(|(_, r)| {
                                         matches!(
                                             r.chunking_type,
                                             ChunkingType::Parallel { hoisted: false, .. }
                                         )
                                     }) {
-                                        traversal.next_context += 1;
-                                        traversal.next_context
+                                        traversal.next_execution_context += 1;
+                                        traversal.next_execution_context
                                     } else {
-                                        traversal.ancestors.last().map_or(0, |a| a.context)
+                                        traversal
+                                            .ancestors
+                                            .last()
+                                            .map_or(0, |a| a.execution_context)
                                     };
                                     traversal.ancestors.push(ListTraversalAncestor {
                                         bitmap: Some(bitmap_id(node)?),
                                         last_child_position: None,
-                                        context,
+                                        execution_context,
                                     });
                                     Ok(GraphTraversalAction::Continue)
                                 } else {
@@ -554,11 +557,11 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                             |parent_info, node, traversal| {
                                 let module = node;
                                 let bitmap = bitmap_id(module)?;
-                                let context = traversal
+                                let execution_context = traversal
                                     .ancestors
                                     .pop()
                                     .context("every visited module has an ancestor entry")?
-                                    .context;
+                                    .execution_context;
                                 let module_position = position;
                                 position += 1;
 
@@ -579,8 +582,9 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                     // right position). Otherwise, executing the list would
                                     // execute the module too early.
                                     let can_append = |list_idx: usize| {
-                                        let (last_position, last_context) = list_last[list_idx];
-                                        last_context == context
+                                        let (last_position, last_execution_context) =
+                                            list_last[list_idx];
+                                        last_execution_context == execution_context
                                             && traversal.ancestors.iter().all(|ancestor| {
                                                 ancestor.bitmap == Some(bitmap)
                                                     || ancestor
@@ -593,7 +597,8 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                             let list_idx = *e.get();
                                             let list = &mut lists[list_idx];
                                             list.push(mergeable_module);
-                                            list_last[list_idx] = (module_position, context);
+                                            list_last[list_idx] =
+                                                (module_position, execution_context);
                                             lists_reverse_indices
                                                 .entry(mergeable_module)
                                                 .or_default()
@@ -615,7 +620,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                                 }
                                             }
                                             lists.push(vec![mergeable_module]);
-                                            list_last.push((module_position, context));
+                                            list_last.push((module_position, execution_context));
                                             lists_reverse_indices
                                                 .entry(mergeable_module)
                                                 .or_default()
