@@ -10,8 +10,8 @@ use tracing::Instrument;
 use turbo_bitset::Bitset;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoSet, ReadRef, ResolvedVc, TryJoinIterExt,
-    ValueToString, Vc, debug::ValueDebugFormat, turbofmt,
+    CellId, FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoSet, RawVc, ReadRef, ResolvedVc,
+    TaskId, TryJoinIterExt, ValueToString, Vc, VcValueType, debug::ValueDebugFormat, turbofmt,
 };
 use turbo_tasks_hash::Xxh3Hash64Hasher;
 
@@ -54,34 +54,69 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 /// interned by value through `AssetIdent::new_inner`, so two chunk groups have the same identity
 /// exactly when they are the same chunk group: unlike a hash, identities can't collide.
 ///
+/// Stored as the task id of that `AssetIdent::new_inner` task, 4 bytes instead of the 8 of a
+/// [`ResolvedVc`]. This relies on every `AssetIdent` cell being the only cell of an
+/// `AssetIdent::new_inner` task, which [`ChunkGroupIdent::from_asset_ident`] checks.
+///
 /// The ordering of identities (by task id) is only stable within one cache, so nothing observable
 /// may depend on it. Output names use [`ChunkGroupInfo::chunk_group_ident_to_name_hash`] instead.
-pub type ChunkGroupIdent = ResolvedVc<AssetIdent>;
+#[turbo_tasks::task_input]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct ChunkGroupIdent(TaskId);
+
+impl ChunkGroupIdent {
+    /// The cell an `AssetIdent::new_inner` task stores its ident in.
+    fn cell_id() -> CellId {
+        CellId::new(<AssetIdent as VcValueType>::get_value_type_id(), 0)
+    }
+
+    /// Errors when `ident` is not the only cell of its task, which would make the task id
+    /// ambiguous.
+    pub fn from_asset_ident(ident: ResolvedVc<AssetIdent>) -> Result<Self> {
+        match Vc::into_raw(*ident).as_task_cell() {
+            Some((task, cell)) if cell == Self::cell_id() => {
+                // The `TaskInput` of a `TaskId` doesn't report transience, so a transient ident
+                // would make a persistent task depend on a transient one. Chunk group idents are
+                // created by `ChunkGroupInfo::chunk_group_idents`, a persistent task.
+                debug_assert!(
+                    !task.is_transient(),
+                    "chunk group idents must be persistent"
+                );
+                Ok(Self(task))
+            }
+            _ => bail!("an AssetIdent must be the only cell of its task, got {ident:?}"),
+        }
+    }
+
+    pub fn asset_ident(self) -> Result<ResolvedVc<AssetIdent>> {
+        ResolvedVc::try_from(RawVc::task_cell(self.0, Self::cell_id()))
+    }
+}
 
 /// The [`ChunkGroupIdent`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]. A
 /// keyed `Vec`: read one with `get(&index)`, where `index` is a `usize`.
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdents(Vec<ResolvedVc<AssetIdent>>);
+pub struct ChunkGroupIdents(Vec<ChunkGroupIdent>);
 
 /// Maps a [`ChunkGroupIdent`] to the index of its chunk group. See
 /// [`ChunkGroupInfo::chunk_group_ident_to_index`].
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdentToIndex(FxHashMap<ResolvedVc<AssetIdent>, u32>);
+pub struct ChunkGroupIdentToIndex(FxHashMap<ChunkGroupIdent, u32>);
 
 /// Maps a [`ChunkGroupKey`] to its [`ChunkGroupIdent`]. See
 /// [`ChunkGroupInfo::chunk_group_key_to_ident`].
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupKeyToIdent(FxHashMap<ChunkGroupKey, ResolvedVc<AssetIdent>>);
+pub struct ChunkGroupKeyToIdent(FxHashMap<ChunkGroupKey, ChunkGroupIdent>);
 
 /// Maps a [`ChunkGroupIdent`] to its [`chunk_group_ident_hash`]. See
 /// [`ChunkGroupInfo::chunk_group_ident_to_name_hash`].
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdentToNameHash(FxHashMap<ResolvedVc<AssetIdent>, u64>);
+pub struct ChunkGroupIdentToNameHash(FxHashMap<ChunkGroupIdent, u64>);
 
 /// Sorts and deduplicates chunk group identities, so equal sets compare equal. The order (by task
 /// id) is only meaningful within one cache.
 pub fn sort_chunk_group_idents(idents: &mut Vec<ChunkGroupIdent>) {
-    idents.sort_by_key(|ident| Vc::into_raw(**ident).try_get_task_id());
+    idents.sort_unstable();
     idents.dedup();
 }
 
@@ -188,7 +223,7 @@ pub async fn chunk_group_idents_to_bitset(
                 drop(indices);
                 bail!(
                     "chunk group {} is not part of the module graph",
-                    ident.to_string().await?
+                    ident.asset_ident()?.to_string().await?
                 );
             }
         }
@@ -228,7 +263,7 @@ async fn chunk_group_ident(
         .await?;
     let path = match (entries.first(), parent) {
         (Some(first), _) => first.await?.path.clone(),
-        (None, Some(parent)) => parent.await?.path.clone(),
+        (None, Some(parent)) => parent.asset_ident()?.await?.path.clone(),
         (None, None) => bail!("a {kind} chunk group needs an entry or a parent"),
     };
     let mut ident = AssetIdent::from_path(path).with_modifier(format!("{kind} chunk group").into());
@@ -236,12 +271,12 @@ async fn chunk_group_ident(
         ident = ident.with_modifier(merge_tag.clone());
     }
     if let Some(parent) = parent {
-        ident = ident.with_asset(rcstr!("parent"), parent);
+        ident = ident.with_asset(rcstr!("parent"), parent.asset_ident()?);
     }
     for entry in entries {
         ident = ident.with_asset(rcstr!("entry"), entry);
     }
-    ident.into_vc().to_resolved().await
+    ChunkGroupIdent::from_asset_ident(ident.into_vc().to_resolved().await?)
 }
 
 /// The hash of a [`ChunkGroupKey::ident_str`], i.e. of the identity of one chunk group.
@@ -648,7 +683,7 @@ impl ChunkGroupInfo {
             if map.insert(ident, index as u32).is_some() {
                 bail!(
                     "two chunk groups have the identity {}",
-                    ident.to_string().await?
+                    ident.asset_ident()?.to_string().await?
                 );
             }
         }
