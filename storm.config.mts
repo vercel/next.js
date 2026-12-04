@@ -225,8 +225,9 @@ const RUN_BUILD: RunnerStep = {
     else
       echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'
     fi
-    # Invalidate the pre-built starter manifest if anything outside known test/Rust-only paths changed.
-    if [ -n "$(git diff --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/')" ]; then
+    # Rust source edits rebuild the native binary in place; the starter loads it from that directory.
+    # Keep other files under crates/ and turbopack/ eligible to invalidate the starter: they can contain JS inputs.
+    if [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/' ':(exclude,glob)crates/**/*.rs' ':(exclude,glob)turbopack/**/*.rs')" ]; then
       rm -f "${STORM_STARTER_MANIFEST}"
     fi
     ${NEXT_BUILD}
