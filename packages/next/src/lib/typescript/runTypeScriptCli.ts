@@ -3,9 +3,19 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 import spawn from 'next/dist/compiled/cross-spawn'
+import semver from 'next/dist/compiled/semver'
 
 import { bold } from '../picocolors'
 import { resolveFrom } from '../resolve-from'
+
+/**
+ * Whether `tsc` accepts `--runExternalCode`. TypeScript 7.1 added the flag;
+ * earlier versions refuse to start when they see it.
+ */
+export function supportsRunExternalCode(typescriptVersion: string): boolean {
+  // `7.1.0-0` sorts before every 7.1 prerelease, so betas and nightlies count.
+  return semver.gte(typescriptVersion, '7.1.0-0')
+}
 
 export interface TypeScriptPackageInfo {
   packageJsonPath: string
@@ -234,15 +244,24 @@ export async function getTypeScriptConfigurationCli({
   baseDir,
   tsConfigPath,
   tscPath,
+  typescriptVersion,
 }: {
   baseDir: string
   tsConfigPath: string
   tscPath: string
+  typescriptVersion: string
 }): Promise<{ compilerOptions: Record<string, any> }> {
+  const args = ['--showConfig', '--project', tsConfigPath, '--pretty', 'false']
+  // From TypeScript 7.1, a tsconfig that lists content mappers is a config
+  // error without this flag, even for `--showConfig`, which doesn't run them.
+  if (supportsRunExternalCode(typescriptVersion)) {
+    args.push('--runExternalCode')
+  }
+
   const result = await runTypeScriptCli({
     cwd: baseDir,
     tscPath,
-    args: ['--showConfig', '--project', tsConfigPath, '--pretty', 'false'],
+    args,
     captureOutput: true,
   })
 

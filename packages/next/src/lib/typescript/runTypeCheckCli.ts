@@ -1,21 +1,12 @@
 import path from 'node:path'
 
-import semver from 'next/dist/compiled/semver'
 import { CompileError } from '../compile-error'
 import type { TypeCheckResult } from './runTypeCheck'
 import {
   getTypeScriptConfigurationCli,
   runTypeScriptCli,
+  supportsRunExternalCode,
 } from './runTypeScriptCli'
-
-/**
- * Whether `tsc` accepts `--runExternalCode`. TypeScript 7.1 added the flag;
- * earlier versions refuse to start when they see it.
- */
-export function supportsRunExternalCode(typescriptVersion: string): boolean {
-  // `7.1.0-0` sorts before every 7.1 prerelease, so betas and nightlies count.
-  return semver.gte(typescriptVersion, '7.1.0-0')
-}
 
 export async function runTypeCheckCli({
   baseDir,
@@ -40,6 +31,7 @@ export async function runTypeCheckCli({
     baseDir,
     tsConfigPath,
     tscPath,
+    typescriptVersion,
   })
   const incremental = Boolean(
     configuration.compilerOptions.incremental ||
