@@ -4148,7 +4148,6 @@ async fn handle_free_var_reference(
                             internal_binding: None,
                             resolve_override: None,
                             deferred: false,
-                            deferred_namespace: false,
                             deferred_evaluation: None,
                         },
                     )

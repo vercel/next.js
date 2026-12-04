@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="7f53c04b-df8e-18ca-d944-1873ebab21a8")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="01db7edc-0d6c-00b3-7c8d-23f6cb807dca")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -536,8 +536,7 @@ const DEFERRED_NAMESPACE_TAG = 'Deferred Module';
  * Returns the namespace object of a deferred import, which evaluates the module on first access
  * of one of its properties. `then` is never exposed, so awaiting it doesn't evaluate the module.
  *
- * @param deferred a function created by `importDefer`, or a function returning the namespace of
- *   an already evaluated module
+ * @param deferred a function created by `importDefer`
  * @param exports the export names of the module, when they are statically known. Otherwise a
  *   `Proxy` is used.
  * @param key identifies the module (its id, or the request of an external). The namespace object
@@ -624,14 +623,15 @@ const DEFERRED_NAMESPACE_TAG = 'Deferred Module';
 contextPrototype.N = deferNamespace;
 /**
  * Creates the import function passed to async loaders for `import.defer()`. The loader passes
- * `isAsync` for async modules, which are evaluated eagerly.
+ * `isAsync` for async modules, which are evaluated eagerly and resolve to their ordinary
+ * namespace object (like `import()`).
  *
  * @param exports the statically known export names of the module, if any
  */ function createImportDeferNamespace(context, exports) {
     return (id, isAsync)=>{
         if (isAsync) {
             // The promise of an async module resolves to its namespace
-            return Promise.resolve(esmImport.call(context, id)).then((namespace)=>deferNamespace(()=>namespace, exports, id));
+            return esmImport.call(context, id);
         }
         return deferNamespace(importDefer.call(context, id), exports, id);
     };
@@ -2850,5 +2850,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=7f53c04b-df8e-18ca-d944-1873ebab21a8
+//# debugId=01db7edc-0d6c-00b3-7c8d-23f6cb807dca
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

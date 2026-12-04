@@ -741,8 +741,7 @@ var DEFERRED_NAMESPACE_TAG = 'Deferred Module';
  * Returns the namespace object of a deferred import, which evaluates the module on first access
  * of one of its properties. `then` is never exposed, so awaiting it doesn't evaluate the module.
  *
- * @param deferred a function created by `importDefer`, or a function returning the namespace of
- *   an already evaluated module
+ * @param deferred a function created by `importDefer`
  * @param exports the export names of the module, when they are statically known. Otherwise a
  *   `Proxy` is used.
  * @param key identifies the module (its id, or the request of an external). The namespace object
@@ -855,18 +854,15 @@ var DEFERRED_NAMESPACE_TAG = 'Deferred Module';
 contextPrototype.N = deferNamespace;
 /**
  * Creates the import function passed to async loaders for `import.defer()`. The loader passes
- * `isAsync` for async modules, which are evaluated eagerly.
+ * `isAsync` for async modules, which are evaluated eagerly and resolve to their ordinary
+ * namespace object (like `import()`).
  *
  * @param exports the statically known export names of the module, if any
  */ function createImportDeferNamespace(context, exports) {
     return function(id, isAsync) {
         if (isAsync) {
             // The promise of an async module resolves to its namespace
-            return Promise.resolve(esmImport.call(context, id)).then(function(namespace) {
-                return deferNamespace(function() {
-                    return namespace;
-                }, exports, id);
-            });
+            return esmImport.call(context, id);
         }
         return deferNamespace(importDefer.call(context, id), exports, id);
     };

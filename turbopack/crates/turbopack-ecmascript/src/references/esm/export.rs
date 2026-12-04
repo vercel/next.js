@@ -313,13 +313,13 @@ async fn handle_declared_export(
 }
 
 /// Whether the reference was created by a deferred import (`import defer * as ns from '...'`),
-/// see [`EsmAssetReference::is_deferred_namespace`].
+/// see [`EsmAssetReference::is_deferred_import`].
 pub(crate) async fn is_deferred_reference(
     reference: ResolvedVc<Box<dyn ModuleReference>>,
 ) -> Result<bool> {
     Ok(
         if let Some(reference) = ResolvedVc::try_downcast_type::<EsmAssetReference>(reference) {
-            reference.await?.is_deferred_namespace()
+            reference.await?.is_deferred_import()
         } else {
             false
         },

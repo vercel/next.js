@@ -36,20 +36,25 @@ it('should share Proxy namespaces of CommonJS modules', async () => {
   expect(await import.defer('./cjs.cjs')).toBe(cjsNs)
 })
 
-it('should return a deferred namespace for async modules', async () => {
+it('should use the ordinary namespace for async modules', async () => {
+  // Async modules are evaluated eagerly. Unlike the proposal, their namespace is the ordinary
+  // namespace object, not a separate deferred namespace object.
   // prettier-ignore
   const dynamicNs = await import.defer('./async-target.js')
   expect(dynamicNs).toBe(asyncNs)
-  expect(dynamicNs).not.toBe(await import('./async-target.js'))
+  expect(dynamicNs).toBe(await import('./async-target.js'))
   expect(asyncNs.value).toBe('async-value')
 })
 
-it('should create a deferred namespace distinct from the ordinary namespace', async () => {
-  expect(eagerDeferred).not.toBe(eager)
+it('should use the ordinary namespace for modules that are also imported eagerly', () => {
+  expect(eagerDeferred).toBe(eager)
   expect(eagerDeferred.value).toBe('eager-value')
-  expect(Object.prototype.toString.call(eagerDeferred)).toBe(
+  expect(Object.prototype.toString.call(eagerDeferred)).toBe('[object Module]')
+})
+
+it('should create a deferred namespace distinct from the ordinary namespace', async () => {
+  expect(Object.prototype.toString.call(staticNs)).toBe(
     '[object Deferred Module]'
   )
-  // prettier-ignore
-  expect(await import.defer('./eager-target.js')).toBe(eagerDeferred)
+  expect(staticNs).not.toBe(await import('./target.js'))
 })

@@ -215,8 +215,8 @@ impl SinglePatternMapping {
     }
     /// Like [`SinglePatternMapping::create_import`], but for `import.defer(...)`: the promise
     /// resolves to a deferred namespace, which evaluates the module on first access. Async
-    /// modules are evaluated eagerly instead. `targets` describes the possible target modules (see
-    /// [`DeferTargets`]).
+    /// modules are evaluated eagerly instead, and resolve to their ordinary namespace object (like
+    /// `import()`). `targets` describes the possible target modules (see [`DeferTargets`]).
     ///
     /// ESM externals are async modules, so they are always evaluated eagerly.
     pub fn create_import_defer(&self, key_expr: Cow<'_, Expr>, targets: &DeferTargets) -> Expr {
@@ -250,7 +250,7 @@ impl SinglePatternMapping {
                     args: vec![ExprOrSpread {
                         spread: None,
                         expr: quote_expr!(
-                            "() => $turbopack_require($flag) ? Promise.resolve($turbopack_import($id)).then((ns) => $turbopack_defer_namespace(() => ns, $exports, $id)) : $turbopack_defer_namespace($turbopack_import_defer($id), $exports, $id)",
+                            "() => $turbopack_require($flag) ? $turbopack_import($id) : $turbopack_defer_namespace($turbopack_import_defer($id), $exports, $id)",
                             turbopack_require: Expr = TURBOPACK_REQUIRE.into(),
                             flag: Expr = module_id_to_lit(async_flag),
                             turbopack_import: Expr = TURBOPACK_IMPORT.into(),

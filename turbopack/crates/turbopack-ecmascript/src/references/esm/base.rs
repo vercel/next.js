@@ -113,7 +113,7 @@ pub enum ReferencedAssetIdent {
 #[derive(Clone, Debug)]
 pub struct DeferredImport {
     /// The name of the variable holding the function that evaluates the module and returns its
-    /// namespace. Unused when `eager`.
+    /// namespace.
     pub namespace_ident: String,
     /// A module that has to be evaluated before the imported module, as the namespace import was
     /// resolved through re-exports of this module (which might have side effects).
@@ -122,10 +122,6 @@ pub struct DeferredImport {
     /// the deferred namespace object (with getters) when the namespace is used as a value. With
     /// `None`, a `Proxy` is used instead.
     pub namespace_exports: Option<Arc<[RcStr]>>,
-    /// The evaluation is not actually deferred (the module is async, or also imported eagerly):
-    /// the module is imported like a regular import, but the namespace is still a deferred
-    /// namespace object when used as a value.
-    pub eager: bool,
     /// Identifies the module for the runtime, which creates one deferred namespace object per
     /// module. Only set when the namespace is used as a value.
     pub key: Option<DeferredNamespaceKey>,
@@ -250,15 +246,10 @@ impl ReferencedAssetIdent {
                 ..
             } => Some((import_source.into_namespace_ident(), ctxt)),
             ReferencedAssetIdent::Module {
-                import_source,
                 ctxt,
                 deferred: Some(deferred),
                 ..
-            } => Some(if deferred.eager {
-                (import_source.into_namespace_ident(), ctxt)
-            } else {
-                (deferred.namespace_ident, ctxt)
-            }),
+            } => Some((deferred.namespace_ident, ctxt)),
             ReferencedAssetIdent::LocalBinding { .. } => None,
         }
     }
@@ -282,25 +273,6 @@ impl ReferencedAssetIdent {
         }
     }
 
-    /// Removes the deferred marker of an ident whose evaluation isn't deferred (see
-    /// [`DeferredImport::eager`]): the module is imported like a regular import.
-    fn without_eager_deferred(self) -> Self {
-        match self {
-            ReferencedAssetIdent::Module {
-                ctxt,
-                export,
-                import_source,
-                deferred: Some(DeferredImport { eager: true, .. }),
-            } => ReferencedAssetIdent::Module {
-                ctxt,
-                export,
-                import_source,
-                deferred: None,
-            },
-            ident => ident,
-        }
-    }
-
     pub fn as_expr_individual(&self, span: Span) -> Either<Ident, MemberExpr> {
         match self {
             ReferencedAssetIdent::LocalBinding {
@@ -314,9 +286,7 @@ impl ReferencedAssetIdent {
                 import_source,
                 deferred,
             } => {
-                let (namespace_ident, namespace_expr) = if let Some(deferred) = deferred
-                    && !deferred.eager
-                {
+                let (namespace_ident, namespace_expr) = if let Some(deferred) = deferred {
                     let namespace_ident = deferred.namespace_ident.as_str();
                     // `__TURBOPACK__deferred__module__...()` evaluates the module (once) and
                     // returns the namespace.
@@ -369,30 +339,18 @@ impl ReferencedAssetIdent {
         if let ReferencedAssetIdent::Module {
             ctxt,
             export: None,
-            import_source,
             deferred: Some(deferred),
+            ..
         } = self
         {
             // The namespace of a deferred import is used as a value: create (or reuse) the
             // deferred namespace object of the module, which evaluates the module on first access
             // to one of its properties.
-            let deferred_fn = if deferred.eager {
-                // The module was already evaluated, only the namespace object is deferred.
-                quote!(
-                    "() => $namespace" as Expr,
-                    namespace = Ident::new(
-                        import_source.namespace_ident().into(),
-                        DUMMY_SP,
-                        ctxt.unwrap_or_default(),
-                    ),
-                )
-            } else {
-                Expr::Ident(Ident::new(
-                    deferred.namespace_ident.as_str().into(),
-                    DUMMY_SP,
-                    ctxt.unwrap_or_default(),
-                ))
-            };
+            let deferred_fn = Expr::Ident(Ident::new(
+                deferred.namespace_ident.as_str().into(),
+                DUMMY_SP,
+                ctxt.unwrap_or_default(),
+            ));
             let exports = match &deferred.namespace_exports {
                 Some(exports) => Expr::Array(ArrayLit {
                     span: DUMMY_SP,
@@ -689,10 +647,6 @@ pub struct EsmAssetReference {
     /// loaded with the importer, but only evaluated on first access to the namespace (unless it's
     /// an async module).
     pub deferred: bool,
-    /// Created by an `import defer` declaration, even when the evaluation isn't deferred (because
-    /// the module is also imported eagerly). The namespace is a deferred namespace object when
-    /// used as a value.
-    pub deferred_namespace: bool,
     /// For the binding references of a deferred import: the evaluation reference of the same
     /// declaration, whose target has to be evaluated first.
     pub deferred_evaluation: Option<ResolvedVc<EsmAssetReference>>,
@@ -723,8 +677,6 @@ pub struct EsmAssetReferenceOptions {
     pub resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
     /// See [`EsmAssetReference::deferred`].
     pub deferred: bool,
-    /// See [`EsmAssetReference::deferred_namespace`].
-    pub deferred_namespace: bool,
     /// See [`EsmAssetReference::deferred_evaluation`].
     pub deferred_evaluation: Option<ResolvedVc<EsmAssetReference>>,
 }
@@ -842,7 +794,6 @@ impl EsmAssetReference {
             internal_binding,
             resolve_override,
             deferred,
-            deferred_namespace,
             deferred_evaluation,
         } = options;
 
@@ -868,7 +819,6 @@ impl EsmAssetReference {
             module_fragments_enabled,
             is_pure_import,
             deferred,
-            deferred_namespace,
             deferred_evaluation,
             extras: EsmReferenceExtras::new(
                 annotations.as_ref(),
@@ -925,7 +875,6 @@ impl EsmAssetReference {
             module_fragments_enabled: self.module_fragments_enabled,
             is_pure_import: self.is_pure_import,
             deferred: self.deferred,
-            deferred_namespace: self.deferred_namespace,
             deferred_evaluation: self.deferred_evaluation,
             extras: self.extras.clone(),
         }
@@ -942,12 +891,6 @@ impl EsmAssetReference {
     /// references) don't support deferred imports, they are evaluated eagerly.
     pub fn is_deferred_import(&self) -> bool {
         self.deferred && !self.module_fragments_enabled
-    }
-
-    /// Whether the namespace of this reference is a deferred namespace object when used as a
-    /// value (see [`EsmAssetReference::deferred_namespace`]).
-    pub fn is_deferred_namespace(&self) -> bool {
-        (self.deferred || self.deferred_namespace) && !self.module_fragments_enabled
     }
 
     /// Whether the evaluation of the referenced module is actually deferred until the namespace
@@ -996,20 +939,19 @@ impl EsmAssetReference {
         let ident = referenced_asset
             .get_ident(chunking_context, export, scope_hoisting_context)
             .await?;
-        if !self.is_deferred_namespace() {
+        if !self
+            .is_effectively_deferred(referenced_asset, async_module_info)
+            .await?
+        {
+            // An `import defer` whose evaluation isn't deferred is handled like a regular import.
+            // Unlike the proposal, its namespace is the ordinary namespace object of the module,
+            // not a separate deferred namespace object.
             return Ok(ident);
         }
         if is_then {
             // A deferred namespace never exposes `then` (so that awaiting it doesn't evaluate the
             // module): `ns.then` is `undefined`.
             return Ok(None);
-        }
-        let eager = !self
-            .is_effectively_deferred(referenced_asset, async_module_info)
-            .await?;
-        if eager && !is_namespace {
-            // A property access on an evaluated module is a regular access
-            return Ok(ident);
         }
         let Some(ident) = ident else {
             return Ok(None);
@@ -1033,8 +975,7 @@ impl EsmAssetReference {
         // When the import was resolved to another module (by following re-exports), the
         // directly imported module has to be evaluated first, as it might have side effects.
         // (Side effect free modules resolve to `ReferencedAsset::None` here.)
-        let evaluate_first = if !eager
-            && let Some(evaluation) = self.deferred_evaluation
+        let evaluate_first = if let Some(evaluation) = self.deferred_evaluation
             && let ReferencedAsset::Some(evaluated) = evaluation.get_referenced_asset().await?
             && !matches!(import_source, ImportSource::Module { asset, .. } if *asset == evaluated)
         {
@@ -1047,7 +988,6 @@ impl EsmAssetReference {
             namespace_ident,
             evaluate_first,
             namespace_exports,
-            eager,
             key,
         })))
     }
@@ -1354,10 +1294,7 @@ impl EsmAssetReference {
                                     scope_hoisting_context,
                                     async_module_info,
                                 )
-                                .await?
-                                // An eagerly evaluated `import defer` is imported like a regular
-                                // import
-                                .map(ReferencedAssetIdent::without_eager_deferred);
+                                .await?;
                             // `referenced_asset` must not be used past this point: the ident
                             // carries everything about the import
                             // target (see `ImportSource`) — notably,

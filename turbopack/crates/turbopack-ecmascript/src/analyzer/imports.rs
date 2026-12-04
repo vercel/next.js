@@ -480,10 +480,6 @@ pub(crate) struct ImportMap {
     /// evaluate it anyway.
     deferred_references: FxHashSet<usize>,
 
-    /// Indices of all references created by `import defer` declarations, including those whose
-    /// evaluation isn't deferred (see [ImportMap::deferred_references]). Their namespace is still
-    /// a deferred namespace object when used as a value.
-    deferred_namespace_references: FxHashSet<usize>,
     /// For the binding references of a deferred import, the index of the evaluation reference
     /// of the same declaration. Bindings may be resolved to another module that defines the
     /// export (when following re-exports), so evaluating the deferred module has to evaluate the
@@ -1050,7 +1046,6 @@ impl ImportMap {
             .copied()
             .filter(|&i| !eagerly_imported_paths.contains(&data.references[i].module_path))
             .collect();
-        data.deferred_namespace_references = deferred_candidates;
 
         data
     }
@@ -1059,13 +1054,6 @@ impl ImportMap {
     /// "m"`), see [ImportMap::deferred_references].
     pub fn is_deferred(&self, esm_reference_index: usize) -> bool {
         self.deferred_references.contains(&esm_reference_index)
-    }
-
-    /// Whether the reference at the given index was created by an `import defer` declaration,
-    /// even when its evaluation isn't deferred, see [ImportMap::deferred_namespace_references].
-    pub fn is_deferred_namespace(&self, esm_reference_index: usize) -> bool {
-        self.deferred_namespace_references
-            .contains(&esm_reference_index)
     }
 
     /// The index of the evaluation reference belonging to the deferred binding reference at the
