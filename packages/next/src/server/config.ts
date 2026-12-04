@@ -58,6 +58,7 @@ import { interopDefault } from '../lib/interop-default'
 import { djb2Hash } from '../shared/lib/hash'
 import type { NextAdapter } from '../build/adapter/build-complete'
 import { HardDeprecatedConfigError } from '../shared/lib/errors/hard-deprecated-config-error'
+import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
 import { NextInstanceErrorState } from './mcp/tools/next-instance-error-state'
 import { Bundler } from '../lib/bundler'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
@@ -532,6 +533,13 @@ function assignDefaultsAndValidate(
   // ensure correct default is set for api-resolver revalidate handling
   if (!result.experimental.trustHostHeader && ciEnvironment.hasNextSupport) {
     result.experimental.trustHostHeader = true
+  }
+
+  // Seed new git worktrees' Turbopack cache by default on canary to get
+  // dogfooding before it is enabled for stable releases. An explicit value
+  // always wins.
+  if (result.experimental.turbopackSeedCacheFromWorktree === undefined) {
+    result.experimental.turbopackSeedCacheFromWorktree = !isStableBuild()
   }
 
   // Normalize the user-facing `turbopackMemoryEviction` (`false | 'full' |
