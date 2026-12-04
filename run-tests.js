@@ -1010,19 +1010,23 @@ async function main() {
     try {
       prevTimings = JSON.parse(await fsp.readFile(timingsFile, 'utf8'))
       console.log('Loaded test timings from disk successfully')
-    } catch (_) {
+    } catch (err) {
       if (options.requireTimings) {
         console.error(
           'ERROR: --require-timings is set but test-timings.json could not be loaded from disk:',
-          _
+          err
         )
         await cleanUpAndExit(1)
         return
       }
-      console.error(
-        'Failed to load test timings from disk. Proceeding to fetch from KV store. Original error: ',
-        _
-      )
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+        console.log('No test-timings.json on disk, fetching timings from KV')
+      } else {
+        console.error(
+          'Failed to load test timings from disk. Proceeding to fetch from KV store. Original error: ',
+          err
+        )
+      }
     }
 
     if (!prevTimings && !options.requireTimings) {
