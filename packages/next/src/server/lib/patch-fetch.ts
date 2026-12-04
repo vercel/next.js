@@ -199,10 +199,9 @@ function trackFetchMetric(
       recordRequestInsightFetch(
         {
           requestId: requestInsightsRequestId,
-          kind: requestInsightsIdentity?.kind,
+          parentRequestId: requestInsightsIdentity?.parentRequestId,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
-          route: workStore.route,
         },
         {
           url: metric.url,

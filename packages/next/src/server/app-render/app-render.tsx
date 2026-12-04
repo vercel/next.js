@@ -5126,8 +5126,8 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
-    kind: 'instant-insights' as const,
+    requestId: await generateRenderRequestId(ctx.url.href),
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
