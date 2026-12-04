@@ -184,7 +184,7 @@ You can learn more about Playwright and Continuous Integration from these resour
 
 The experimental `readLayoutShifts(page)` helper from `@next/playwright` returns the layout shifts a browser has recorded in the current document. It works in development and production without enabling Cache Components.
 
-With `@next/playwright` installed as a development dependency, the following test attaches a layout shift report to the Playwright test result. The product link appears when the list replaces its loading state.
+With `@next/playwright` installed as a development dependency, the following test attaches a layout shift report to the Playwright test result. Run it at the [viewport sizes](https://playwright.dev/docs/emulation#viewport) where your layout changes.
 
 ```ts filename="e2e/products.test.ts"
 import { expect, test } from '@playwright/test'
