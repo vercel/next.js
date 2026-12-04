@@ -1082,6 +1082,19 @@ export async function createHotReloaderTurbopack(
     payload.issues = []
     pendingBuilding.flush()
 
+    if (
+      process.env.__NEXT_TEST_MODE &&
+      process.env.NEXT_TEST_LOG_HMR &&
+      payload.type === 'partial'
+    ) {
+      console.log(
+        '[hmr-test] turbopack-update ' +
+          JSON.stringify(payload.instruction, (key, value) =>
+            key === 'merged' ? undefined : value
+          )
+      )
+    }
+
     for (const client of [
       ...clientsWithoutHtmlRequestId,
       ...clientsByHtmlRequestId.values(),
