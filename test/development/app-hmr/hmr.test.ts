@@ -1,5 +1,13 @@
 import { FileRef, nextTestSetup, Playwright } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import {
+  getRedboxDescription,
+  getRedboxHeader,
+  openRedbox,
+  retry,
+  waitFor,
+  waitForNoRedbox,
+  waitForRedbox,
+} from 'next-test-utils'
 import path from 'path'
 
 const envFile = '.env.development.local'
@@ -8,6 +16,45 @@ describe(`app-dir-hmr`, () => {
   const { next, isTurbopack } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
     patchFileDelay: 1000,
+  })
+
+  it('clears a repaired route build error and still reports console errors', async () => {
+    const file = 'app/hmr-route-error/route.js'
+    const source = await next.readFile(file)
+    try {
+      const response = await next.fetch('/hmr-route-error')
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('valid')
+      const browser = await next.browser('/')
+      await next.patchFile(file, 'export function GET( {')
+      expect(
+        await browser.eval(async () => (await fetch('/hmr-route-error')).status)
+      ).toBe(500)
+      await waitForRedbox(browser)
+      expect(await getRedboxHeader(browser)).toContain('Build Error')
+      await retry(async () => {
+        expect(
+          (await browser.log()).some(
+            ({ source, message }) =>
+              source === 'error' && message.includes('route.js')
+          )
+        ).toBe(true)
+      })
+
+      await next.patchFile(file, source)
+      await retry(async () => {
+        expect(await next.render('/hmr-route-error')).toBe('valid')
+      })
+      await waitForNoRedbox(browser)
+      await browser.eval(() => console.error('ordinary console error'))
+      await openRedbox(browser)
+      expect(await getRedboxHeader(browser)).toContain('Console Error')
+      expect(await getRedboxDescription(browser)).toContain(
+        'ordinary console error'
+      )
+    } finally {
+      await next.patchFile(file, source)
+    }
   })
 
   describe('filesystem changes', () => {
