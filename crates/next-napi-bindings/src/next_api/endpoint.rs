@@ -300,7 +300,30 @@ async fn subscribe_issues_and_diags_operation(
 async fn endpoint_client_changed_with_issues_operation(
     endpoint_op: OperationVc<OptionEndpoint>,
 ) -> Result<Vc<FixintU64>> {
-    let changed_op = endpoint_client_changed_operation(endpoint_op);
+    changed_or_error_issue(endpoint_client_changed_operation(endpoint_op), endpoint_op).await
+}
+
+/// [`endpoint_lazy_changed_operation`] with the error handling of
+/// [`endpoint_client_changed_with_issues_operation`]. The lazy import's output depends on the same
+/// endpoint output, so it fails with the same transient errors.
+#[turbo_tasks::function(operation, root)]
+async fn endpoint_lazy_changed_with_issues_operation(
+    endpoint_op: OperationVc<OptionEndpoint>,
+    server: bool,
+    key: RcStr,
+) -> Result<Vc<FixintU64>> {
+    changed_or_error_issue(
+        endpoint_lazy_changed_operation(endpoint_op, server, key),
+        endpoint_op,
+    )
+    .await
+}
+
+/// Reads `changed_op`, turning an error that comes with an error Issue into a change.
+async fn changed_or_error_issue(
+    changed_op: OperationVc<FixintU64>,
+    endpoint_op: OperationVc<OptionEndpoint>,
+) -> Result<Vc<FixintU64>> {
     // Collectibles are only stable after a strongly consistent read of their source.
     let err = match changed_op.resolve().strongly_consistent().await {
         Ok(changed) => return Ok(*changed),
@@ -334,9 +357,11 @@ pub fn endpoint_lazy_changed_subscribe(
         move || {
             let key = key.clone();
             async move {
-                Ok(*endpoint_lazy_changed_operation(endpoint_op, server, key)
-                    .read_strongly_consistent()
-                    .await?)
+                Ok(
+                    *endpoint_lazy_changed_with_issues_operation(endpoint_op, server, key)
+                        .read_strongly_consistent()
+                        .await?,
+                )
             }
             .instrument(tracing::info_span!("lazy changes subscription"))
         },
