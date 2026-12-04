@@ -27,9 +27,36 @@ import {
   type ToolchainStep,
 } from '@cnc-tools/storm/config'
 
+/** Dedent a raw template string while preserving indentation of multiline interpolations. */
+const dedent = (
+  strings: TemplateStringsArray,
+  ...values: readonly string[]
+): string => {
+  let result = strings.raw[0] ?? ''
+  for (let i = 0; i < values.length; i++) {
+    const linePrefix = result.slice(result.lastIndexOf('\n') + 1)
+    const indent = /^[ \t]*$/.test(linePrefix) ? linePrefix : ''
+    result += values[i].replace(/\n/g, `\n${indent}`) + strings.raw[i + 1]
+  }
+  const lines = result.replace(/^\n/, '').replace(/\n[ \t]*$/, '').split('\n')
+  const minIndent = lines.reduce((min, line) => {
+    if (line.trim().length === 0) return min
+    const leading = line.match(/^[ \t]*/)?.[0].length ?? 0
+    return Math.min(min, leading)
+  }, Infinity)
+  if (!Number.isFinite(minIndent) || minIndent === 0) {
+    return lines.join('\n')
+  }
+  return lines
+    .map((line) => (line.trim().length === 0 ? '' : line.slice(minIndent)))
+    .join('\n')
+}
+
 /** A step's script: it stops at the first failure. storm runs a step with a login shell in the repository's root. */
-const script = (...lines: readonly string[]): string =>
-  ['set -euo pipefail', ...lines].join('\n')
+const script = (
+  strings: TemplateStringsArray,
+  ...values: readonly string[]
+): string => `set -euo pipefail\n${dedent(strings, ...values)}`
 
 // Verify toolchains baked into the VCR image against the base commit's `package.json` and `rust-toolchain.toml`.
 // When the VCR image already holds the exact versions, this step finishes in ~1s. If `canary` bumps pnpm or
@@ -58,38 +85,41 @@ process.stdout.write([pnpm, rustChannel, rustComponents].join(' ') + '\n')
 const VERIFY_TOOLCHAINS: ToolchainStep = {
   label: 'Verifying toolchains (from VCR image)',
   baseFiles: ['package.json', 'rust-toolchain.toml'],
-  script: script(
-    'export PATH="$HOME/.local/bin:$PATH"',
-    `STORM_VERSIONS="$(node - <<'STORM_VERSIONS_EOF'\n${TOOLCHAIN_SYNC_SCRIPT}\nSTORM_VERSIONS_EOF\n)"`,
-    'read -r STORM_PNPM_VERSION STORM_RUST_CHANNEL STORM_RUST_COMPONENTS <<< "$STORM_VERSIONS"',
-    'if [ "$(pnpm --version 2>/dev/null || true)" != "$STORM_PNPM_VERSION" ]; then',
-    '  corepack enable --install-directory "$HOME/.local/bin" pnpm',
-    '  corepack install -g "pnpm@$STORM_PNPM_VERSION"',
-    '  hash -r',
-    'fi',
-    'if ! rustc +"$STORM_RUST_CHANNEL" --version >/dev/null 2>&1; then',
-    '  if [ -n "$STORM_RUST_COMPONENTS" ]; then',
-    '    rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal --component "$STORM_RUST_COMPONENTS"',
-    '  else',
-    '    rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal',
-    '  fi',
-    'fi',
-    'node --version',
-    'pnpm --version',
-    'rustc +"$STORM_RUST_CHANNEL" --version',
-    'sccache --version',
-    'cargo nextest --version',
-    'go version',
-    'git --version',
-    'napi --help | sed -n 1p'
-  ),
+  script: script`
+    export PATH="$HOME/.local/bin:$PATH"
+    STORM_VERSIONS="$(node - <<'STORM_VERSIONS_EOF'
+    ${TOOLCHAIN_SYNC_SCRIPT}
+    STORM_VERSIONS_EOF
+    )"
+    read -r STORM_PNPM_VERSION STORM_RUST_CHANNEL STORM_RUST_COMPONENTS <<< "$STORM_VERSIONS"
+    if [ "$(pnpm --version 2>/dev/null || true)" != "$STORM_PNPM_VERSION" ]; then
+      corepack enable --install-directory "$HOME/.local/bin" pnpm
+      corepack install -g "pnpm@$STORM_PNPM_VERSION"
+      hash -r
+    fi
+    if ! rustc +"$STORM_RUST_CHANNEL" --version >/dev/null 2>&1; then
+      if [ -n "$STORM_RUST_COMPONENTS" ]; then
+        rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal --component "$STORM_RUST_COMPONENTS"
+      else
+        rustup toolchain install "$STORM_RUST_CHANNEL" --profile minimal
+      fi
+    fi
+    node --version
+    pnpm --version
+    rustc +"$STORM_RUST_CHANNEL" --version
+    sccache --version
+    cargo nextest --version
+    go version
+    git --version
+    napi --help | sed -n 1p
+  `,
 }
 
 // Skip the published `@next/swc-*` postinstall download so tests always load the native binary built from source.
-const INSTALL_SCRIPT = script(
-  'export NEXT_SKIP_NATIVE_POSTINSTALL=1',
-  'pnpm install --frozen-lockfile'
-)
+const INSTALL_SCRIPT = script`
+  export NEXT_SKIP_NATIVE_POSTINSTALL=1
+  pnpm install --frozen-lockfile
+`
 
 const SNAPSHOT_INSTALL: RunnerStep = {
   label: 'Installing dependencies (pnpm install)',
@@ -114,18 +144,18 @@ const RUN_INSTALL: InstallStep = {
 // instead of the workspace's `@napi-rs/cli` 3.7.2 (which does not run on Node 20.9.0).
 // Cargo `target/` and `sccache` remain inside the snapshot so unchanged workspace crates are reused.
 const NATIVE_SCRIPT = `node -p 'require("./package.json").scripts["build-native-release-with-assertions"]'`
-const NATIVE_BUILD = [
-  "TIMEFORMAT='The native build took %R seconds'",
-  `time (cd packages/next-swc && native="$(${NATIVE_SCRIPT})" && echo "$native" && eval "$native")`,
-  'if command -v sccache >/dev/null 2>&1; then sccache --show-stats | grep -E "Compile requests|Cache hits|Cache misses|Non-cacheable" || true; fi',
-]
+const NATIVE_BUILD = dedent`
+  TIMEFORMAT='The native build took %R seconds'
+  time (cd packages/next-swc && native="$(${NATIVE_SCRIPT})" && echo "$native" && eval "$native")
+  if command -v sccache >/dev/null 2>&1; then sccache --show-stats | grep -E "Compile requests|Cache hits|Cache misses|Non-cacheable" || true; fi
+`
 const NATIVE: RunnerStep = {
   label: 'Building the native bindings (release-with-assertions)',
-  script: script(
-    ...NATIVE_BUILD,
-    'du -sh target packages/next-swc/native/*.node',
-    'df -h /'
-  ),
+  script: script`
+    ${NATIVE_BUILD}
+    du -sh target packages/next-swc/native/*.node
+    df -h /
+  `,
 }
 
 // Persistent temp/cache paths baked into the snapshot under `$HOME/.cache/storm-next/`.
@@ -139,39 +169,39 @@ const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
 // across unrelated workspace packages (root `package.json` depends on `next: workspace:*`).
 const NEXT_TSBUILDINFO = '$HOME/.cache/storm-next/next-build.tsbuildinfo'
 const NEXT_INCREMENTAL_TYPES_CMD = `pnpm exec tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --incremental --tsBuildInfoFile "${NEXT_TSBUILDINFO}" --declarationDir dist`
-const NEXT_BUILD = [
-  'export NEXT_TELEMETRY_DISABLED=1',
-  "pnpm build --filter='!@turbopack/nft'",
-]
+const NEXT_BUILD = dedent`
+  export NEXT_TELEMETRY_DISABLED=1
+  pnpm build --filter='!@turbopack/nft'
+`
 const BUILD: RunnerStep = {
   label: 'Building Next.js (pnpm build) and warming TS buildinfo',
-  script: script(
-    ...NEXT_BUILD,
-    `mkdir -p "$(dirname "${NEXT_TSBUILDINFO}")"`,
-    "TIMEFORMAT='Warming next incremental tsbuildinfo took %R seconds'",
-    `time (cd packages/next && ${NEXT_INCREMENTAL_TYPES_CMD})`,
-    `ls -lh "${NEXT_TSBUILDINFO}"`
-  ),
+  script: script`
+    ${NEXT_BUILD}
+    mkdir -p "$(dirname "${NEXT_TSBUILDINFO}")"
+    TIMEFORMAT='Warming next incremental tsbuildinfo took %R seconds'
+    time (cd packages/next && ${NEXT_INCREMENTAL_TYPES_CMD})
+    ls -lh "${NEXT_TSBUILDINFO}"
+  `,
 }
 
 // Pre-pack isolated test tarballs, pre-build the shared `NEXT_TEST_STARTER` install, and warm
 // pnpm's content-addressable store + `NEXT_TEST_DIR` metadata cache for common fixture deps.
 const PREWARM_E2E: RunnerStep = {
   label: 'Pre-warming isolated e2e tarballs, starter install, and pnpm cache',
-  script: script(
-    'export NEXT_TELEMETRY_DISABLED=1',
-    `export NEXT_TEST_DIR="${STORM_TEST_TMP_DIR}"`,
-    'mkdir -p "$NEXT_TEST_DIR"',
-    "TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'",
-    'time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream',
-    'if [ -f scripts/storm/prewarm-e2e.mjs ]; then',
-    "  TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'",
-    '  time node scripts/storm/prewarm-e2e.mjs',
-    `  du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"`,
-    'else',
-    "  echo '[storm-prewarm] scripts/storm/prewarm-e2e.mjs not present at snapshot base; skipping starter prewarm'",
-    'fi'
-  ),
+  script: script`
+    export NEXT_TELEMETRY_DISABLED=1
+    export NEXT_TEST_DIR="${STORM_TEST_TMP_DIR}"
+    mkdir -p "$NEXT_TEST_DIR"
+    TIMEFORMAT='Pre-warming pack-for-isolated-tests took %R seconds'
+    time pnpm turbo run pack-for-isolated-tests --output-logs new-only --ui stream
+    if [ -f scripts/storm/prewarm-e2e.mjs ]; then
+      TIMEFORMAT='Pre-warming e2e starter and pnpm cache took %R seconds'
+      time node scripts/storm/prewarm-e2e.mjs
+      du -sh "$HOME/.cache/storm-next/starter" "${STORM_TEST_TMP_DIR}"
+    else
+      echo '[storm-prewarm] scripts/storm/prewarm-e2e.mjs not present at snapshot base; skipping starter prewarm'
+    fi
+  `,
 }
 
 // Paths that affect `next-napi-bindings` (workspace Rust crates, cargo/toolchain config, and
@@ -194,62 +224,62 @@ const NATIVE_BUILD_PATHS = [
 // `tsc` in parallel without wiping `dist/` or rebuilding unrelated workspace packages.
 const RUN_BUILD: RunnerStep = {
   label: 'Building changed native bindings and Next.js',
-  script: script(
-    'export STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"',
-    'NATIVE_PID=""',
-    `if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then`,
-    '  (',
-    ...NATIVE_BUILD.map((line) => `    ${line}`),
-    '  ) &',
-    '  NATIVE_PID=$!',
-    'else',
-    "  echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'",
-    'fi',
-    'export NEXT_TELEMETRY_DISABLED=1',
-    'JS_BUILD_MODE="$(node scripts/storm/classify-js-build.mjs "$STORM_SNAPSHOT_ROOT")"',
-    'if [ "$JS_BUILD_MODE" != "none" ]; then',
-    `  rm -f "${STORM_STARTER_MANIFEST}"`,
-    'fi',
-    'BUILD_STATUS=0',
-    'if [ "$JS_BUILD_MODE" = "none" ] && [ -d packages/next/dist ]; then',
-    "  echo '[storm-build] No JS workspace inputs changed since snapshot base; reusing snapshot JS build'",
-    `elif { [ "$JS_BUILD_MODE" = "next-src-bundle" ] || [ "$JS_BUILD_MODE" = "next-src-no-bundle" ]; } && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then`,
-    '  if [ "$JS_BUILD_MODE" = "next-src-bundle" ]; then',
-    '    NEXT_TASK="compile"',
-    "    echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'",
-    '  else',
-    '    NEXT_TASK="next_compile"',
-    "    echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'",
-    '  fi',
-    '  (cd packages/next && pnpm exec taskr precompile) || BUILD_STATUS=$?',
-    '  if [ "$BUILD_STATUS" -eq 0 ]; then',
-    '    (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &',
-    '    COMPILE_PID=$!',
-    `    (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &`,
-    '    TYPES_PID=$!',
-    '    wait "$COMPILE_PID" || BUILD_STATUS=$?',
-    '    wait "$TYPES_PID" || BUILD_STATUS=$?',
-    '  fi',
-    'else',
-    "  pnpm build --filter='!@turbopack/nft' || BUILD_STATUS=$?",
-    'fi',
-    'if [ -n "$NATIVE_PID" ]; then',
-    '  wait "$NATIVE_PID" || BUILD_STATUS=$?',
-    'fi',
-    'exit "$BUILD_STATUS"'
-  ),
+  script: script`
+    export STORM_SNAPSHOT_ROOT="$(git rev-list --max-parents=0 HEAD)"
+    NATIVE_PID=""
+    if ! compgen -G 'packages/next-swc/native/*.node' >/dev/null || [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- ${NATIVE_BUILD_PATHS})" ]; then
+      (
+        ${NATIVE_BUILD}
+      ) &
+      NATIVE_PID=$!
+    else
+      echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'
+    fi
+    export NEXT_TELEMETRY_DISABLED=1
+    JS_BUILD_MODE="$(node scripts/storm/classify-js-build.mjs "$STORM_SNAPSHOT_ROOT")"
+    if [ "$JS_BUILD_MODE" != "none" ]; then
+      rm -f "${STORM_STARTER_MANIFEST}"
+    fi
+    BUILD_STATUS=0
+    if [ "$JS_BUILD_MODE" = "none" ] && [ -d packages/next/dist ]; then
+      echo '[storm-build] No JS workspace inputs changed since snapshot base; reusing snapshot JS build'
+    elif { [ "$JS_BUILD_MODE" = "next-src-bundle" ] || [ "$JS_BUILD_MODE" = "next-src-no-bundle" ]; } && [ -d packages/next/dist ] && [ -f "${NEXT_TSBUILDINFO}" ]; then
+      if [ "$JS_BUILD_MODE" = "next-src-bundle" ]; then
+        NEXT_TASK="compile"
+        echo '[storm-build] Fast path: only packages/next/src/ changed; running next compile + incremental tsc in parallel'
+      else
+        NEXT_TASK="next_compile"
+        echo '[storm-build] Fast path: only non-runtime packages/next/src/ subtrees changed; skipping next_bundle'
+      fi
+      (cd packages/next && pnpm exec taskr precompile) || BUILD_STATUS=$?
+      if [ "$BUILD_STATUS" -eq 0 ]; then
+        (cd packages/next && TIMEFORMAT="[storm-build] next $NEXT_TASK finished in %Rs" && time pnpm exec taskr "$NEXT_TASK") &
+        COMPILE_PID=$!
+        (cd packages/next && TIMEFORMAT='[storm-build] next incremental tsc finished in %Rs' && time ${NEXT_INCREMENTAL_TYPES_CMD}) &
+        TYPES_PID=$!
+        wait "$COMPILE_PID" || BUILD_STATUS=$?
+        wait "$TYPES_PID" || BUILD_STATUS=$?
+      fi
+    else
+      pnpm build --filter='!@turbopack/nft' || BUILD_STATUS=$?
+    fi
+    if [ -n "$NATIVE_PID" ]; then
+      wait "$NATIVE_PID" || BUILD_STATUS=$?
+    fi
+    exit "$BUILD_STATUS"
+  `,
 }
 
 // Playwright's install command is a <1s no-op when the VCR image already holds the repo's exact Chromium
 // headless shell revision, and automatically downloads the new revision if Playwright is bumped before the image.
 const VERIFY_CHROMIUM: RunnerStep = {
   label: 'Verifying Chromium headless shell',
-  script: script(
-    'pnpm playwright install --only-shell chromium',
-    'shell="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"',
-    '"$shell" --version',
-    'if ldd "$shell" | grep "not found"; then echo "Chromium lacks the libraries above" >&2; exit 1; fi'
-  ),
+  script: script`
+    pnpm playwright install --only-shell chromium
+    shell="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"
+    "$shell" --version
+    if ldd "$shell" | grep "not found"; then echo "Chromium lacks the libraries above" >&2; exit 1; fi
+  `,
 }
 
 export default defineConfig({
