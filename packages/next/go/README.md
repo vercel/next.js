@@ -79,16 +79,6 @@ replacement, always at the installed Next.js version, without downloads or
   not change the `go` line, and Go does not raise it in `-mod=readonly` builds, so
   raise an older `go` line to at least 1.21.
 
-### Migrating from `next/go`
-
-Change imports from `next/go/...` to `nextjs.org/go/...` (including in Go
-libraries you maintain), and remove the old `next/go` requirement and
-replacement from your `go.mod`. Run `next dev` or `next build` to add the new
-mapping, then commit the import and `go.mod` changes before redeploying. A
-stale `next/go` requirement can cause `go mod verify` to fail before the hosted
-build reaches `next build`. The installed SDK directory is still `go/` inside
-the `next` npm package.
-
 Other requirements and `go.sum` are left to Go. SDK discovery is offline: private
 module and VCS settings from the shell or a user Go environment file do not enable
 fetches. Explicit Go toolchain and cache locations are preserved. Versioned

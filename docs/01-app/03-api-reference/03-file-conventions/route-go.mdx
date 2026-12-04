@@ -50,8 +50,6 @@ Install Go 1.24 or newer on `PATH`, or set `TURBOPACK_GO` to its executable path
 
 To import SDK packages such as `nextjs.org/go/proxy`, your project needs a Go module. Create one with `go mod init example.com/app` if needed, using `go 1.21` or newer in `go.mod`. `next dev` and `next build` add the `nextjs.org/go` requirement and a local replacement pointing to the SDK in your installed `next` package. Commit the updated `go.mod`.
 
-If you're upgrading from a version that used `next/go`, change your imports to `nextjs.org/go/...` and remove the old `next/go` requirement and replacement from `go.mod`. Run `next dev` or `next build` to add the new mapping, then commit those changes before redeploying. A stale `next/go` requirement can fail `go mod verify` before `next build` runs. The SDK's directory inside the `next` package hasn't changed.
-
 Both commands refresh the replacement when the installed SDK moves, including after pnpm upgrades, and log any changes. This can update a committed `go.mod` during CI builds.
 
 ## Reference
