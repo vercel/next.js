@@ -18,6 +18,32 @@
         ),
     ),
     (
+        "dyn",
+        Member(
+            5,
+            Member(
+                3,
+                FreeVar(
+                    "process",
+                ),
+                Constant(
+                    Str(
+                        Atom(
+                            "argv",
+                        ),
+                    ),
+                ),
+            ),
+            Constant(
+                Num(
+                    ConstantNumber(
+                        2.0,
+                    ),
+                ),
+            ),
+        ),
+    ),
+    (
         "p1",
         Call(
             3,
@@ -162,6 +188,40 @@
                 ),
             ),
         ),
+    ),
+    (
+        "suffix",
+        Alternatives {
+            total_nodes: 5,
+            values: [
+                Constant(
+                    Str(
+                        Atom(
+                            "",
+                        ),
+                    ),
+                ),
+                Concat(
+                    3,
+                    [
+                        Constant(
+                            Str(
+                                Atom(
+                                    "/",
+                                ),
+                            ),
+                        ),
+                        Variable(
+                            (
+                                "dyn",
+                                #2,
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+            logical_property: None,
+        },
     ),
     (
         "z1_joined",
@@ -364,6 +424,74 @@
                         Atom(
                             "foo",
                         ),
+                    ),
+                ),
+            ],
+        ),
+    ),
+    (
+        "z6_joined",
+        MemberCall(
+            5,
+            Variable(
+                (
+                    "path",
+                    #2,
+                ),
+            ),
+            Constant(
+                Str(
+                    Atom(
+                        "join",
+                    ),
+                ),
+            ),
+            [
+                Constant(
+                    Str(
+                        Atom(
+                            "foo",
+                        ),
+                    ),
+                ),
+                Variable(
+                    (
+                        "dyn",
+                        #2,
+                    ),
+                ),
+            ],
+        ),
+    ),
+    (
+        "z7_joined",
+        MemberCall(
+            5,
+            Variable(
+                (
+                    "path",
+                    #2,
+                ),
+            ),
+            Constant(
+                Str(
+                    Atom(
+                        "join",
+                    ),
+                ),
+            ),
+            [
+                Constant(
+                    Str(
+                        Atom(
+                            "foo/data.json",
+                        ),
+                    ),
+                ),
+                Variable(
+                    (
+                        "suffix",
+                        #2,
                     ),
                 ),
             ],
