@@ -267,6 +267,13 @@ export interface SetIncrementalResponseCacheHandlerContext {
   cacheControl?: CacheControl
 
   /**
+   * When the render that produced this entry started, on the monotonic clock
+   * (`performance.timeOrigin + performance.now()`). Tags invalidated after
+   * this time must still expire the entry, even if it's stored later.
+   */
+  renderStartedAt?: number
+
+  /**
    * True if the route is enabled for PPR.
    */
   isRoutePPREnabled?: boolean
