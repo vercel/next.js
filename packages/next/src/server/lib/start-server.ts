@@ -480,6 +480,7 @@ export async function startServer(
       process.env.PORT = port + ''
 
       process.env.__NEXT_PRIVATE_ORIGIN = publicServer ? privateAppUrl : appUrl
+      if (isDev) process.env.__NEXT_DEV_BROWSER_ORIGIN = appUrl
 
       // Set experimental HTTPS flag for metadata resolution
       if (selfSignedCertificate) {

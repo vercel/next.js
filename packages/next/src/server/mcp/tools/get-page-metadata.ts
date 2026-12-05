@@ -49,9 +49,9 @@ export function registerGetPageMetadataTool(
         }
 
         const responses = await createBrowserRequest<SegmentTrieData>(
-          HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_PAGE_METADATA,
+          { type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_PAGE_METADATA },
           sendHmrMessage,
-          getActiveConnectionCount,
+          connectionCount,
           DEFAULT_BROWSER_REQUEST_TIMEOUT_MS
         )
 
