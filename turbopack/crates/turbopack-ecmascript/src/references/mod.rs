@@ -2272,7 +2272,13 @@ where
                         &**member_prop
                     && meta_prop.as_str() == "url"
                 {
-                    let pat = js_value_to_pattern(url);
+                    let (Some(pat), dropped_directory_alternative) =
+                        filter_directory_url_value(url)
+                    else {
+                        // Directory URLs resolve at runtime; `url_resolve` would fail or match a
+                        // sibling index file.
+                        return Ok(());
+                    };
                     if !pat.has_constant_parts() {
                         let (args, hints) = explain_args(args);
                         handler.span_warn_with_code(
@@ -2294,6 +2300,12 @@ where
                     } else {
                         ResolveErrorMode::Error
                     };
+                    // Avoid rewriting to a single static asset when a directory branch was dropped.
+                    let url_link_context = if dropped_directory_alternative {
+                        ValueLinkContext::InAlternative
+                    } else {
+                        link_context
+                    };
                     analysis.add_reference_code_gen(
                         UrlAssetReference::new(
                             origin,
@@ -2304,7 +2316,7 @@ where
                             url_rewrite_behavior.unwrap_or(UrlRewriteBehavior::Relative),
                         ),
                         analysis.intern_path(ast_path),
-                        link_context,
+                        url_link_context,
                     );
                 }
                 return Ok(());
@@ -4814,4 +4826,167 @@ fn is_invoking_node_process_eval(args: &[JsValue<'_>]) -> bool {
     }
 
     false
+}
+
+fn has_url_scheme(specifier: &str) -> bool {
+    let Some((scheme, _)) = specifier.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// Whether a relative URL specifier resolves to a directory rather than an asset file.
+fn is_directory_url_specifier(specifier: &str) -> bool {
+    if specifier.starts_with("//") || has_url_scheme(specifier) {
+        return false;
+    }
+    let path = match specifier.find(['?', '#']) {
+        Some(pos) => &specifier[..pos],
+        None => specifier,
+    };
+    matches!(path, "." | "..")
+        || path.ends_with('/')
+        || path.ends_with("/.")
+        || path.ends_with("/..")
+}
+
+fn is_directory_url_pattern(pat: &Pattern) -> bool {
+    match pat {
+        Pattern::Constant(specifier) => is_directory_url_specifier(specifier),
+        Pattern::Concatenation(parts) => {
+            let Some(Pattern::Constant(first)) = parts.first() else {
+                return false;
+            };
+            if first.is_empty() || first.starts_with("//") || has_url_scheme(first) {
+                return false;
+            }
+            // Scan before `?`/`#`, rejecting `:` before the first `/` (e.g. `http${s}://...`).
+            let mut last_path_constant: Option<&str> = None;
+            let mut saw_dynamic = false;
+            let mut saw_slash = false;
+            for part in parts {
+                match part {
+                    Pattern::Constant(s) => {
+                        let (path_part, hit_query_or_hash) = match s.find(['?', '#']) {
+                            Some(pos) => (&s[..pos], true),
+                            None => (s.as_str(), false),
+                        };
+                        if !saw_slash {
+                            let slash_pos = path_part.find('/');
+                            if let Some(colon_pos) = path_part.find(':')
+                                && slash_pos.is_none_or(|slash| colon_pos < slash)
+                            {
+                                return false;
+                            }
+                            if slash_pos.is_some() {
+                                saw_slash = true;
+                            }
+                        }
+                        if !path_part.is_empty() {
+                            last_path_constant = Some(path_part);
+                        }
+                        if hit_query_or_hash {
+                            break;
+                        }
+                    }
+                    Pattern::Dynamic | Pattern::DynamicNoSlash => {
+                        saw_dynamic = true;
+                        last_path_constant = None;
+                    }
+                    Pattern::Alternatives(_) | Pattern::Concatenation(_) => {
+                        return false;
+                    }
+                }
+            }
+            let Some(tail) = last_path_constant else {
+                return false;
+            };
+            if saw_dynamic {
+                // Require a slash-delimited suffix after dynamic parts (`./${name}.` may be a
+                // file).
+                tail.ends_with('/') || tail.ends_with("/.") || tail.ends_with("/..")
+            } else {
+                matches!(tail, "." | "..")
+                    || tail.ends_with('/')
+                    || tail.ends_with("/.")
+                    || tail.ends_with("/..")
+            }
+        }
+        Pattern::Dynamic | Pattern::DynamicNoSlash => false,
+        Pattern::Alternatives(alts) => {
+            !alts.is_empty() && alts.iter().all(is_directory_url_pattern)
+        }
+    }
+}
+
+fn filter_directory_url_specifiers(mut pat: Pattern) -> (Option<Pattern>, bool) {
+    pat.normalize();
+    match pat {
+        Pattern::Alternatives(alts) => {
+            let original_len = alts.len();
+            let mut remaining: Vec<Pattern> = alts
+                .into_iter()
+                .filter(|alt| !is_directory_url_pattern(alt))
+                .collect();
+            let removed_any = remaining.len() != original_len;
+            let remaining_pat = match remaining.len() {
+                0 => None,
+                1 => remaining.pop(),
+                _ => Some(Pattern::Alternatives(remaining)),
+            };
+            (remaining_pat, removed_any)
+        }
+        pat if is_directory_url_pattern(&pat) => (None, true),
+        pat => (Some(pat), false),
+    }
+}
+
+/// Converts `value` to a [`Pattern`], stripping directory URL branches across alternatives and
+/// ternaries. Preserves `js_value_to_pattern` behavior when no directory branch is present.
+fn filter_directory_url_value(value: &JsValue<'_>) -> (Option<Pattern>, bool) {
+    match value {
+        JsValue::Tenary(_, _, cons, alt) => {
+            let (cons_pat, cons_removed) = filter_directory_url_value(cons);
+            let (alt_pat, alt_removed) = filter_directory_url_value(alt);
+            if !cons_removed && !alt_removed {
+                return (Some(js_value_to_pattern(value)), false);
+            }
+            match (cons_pat, alt_pat) {
+                (None, None) => (None, true),
+                (Some(pat), None) | (None, Some(pat)) => (Some(pat), true),
+                (Some(cons_pat), Some(alt_pat)) => {
+                    let mut pat = Pattern::Alternatives(vec![cons_pat, alt_pat]);
+                    pat.normalize();
+                    (Some(pat), true)
+                }
+            }
+        }
+        JsValue::Alternatives { values, .. } => {
+            if values.is_empty() {
+                return (Some(js_value_to_pattern(value)), false);
+            }
+            let mut remaining = Vec::with_capacity(values.len());
+            let mut removed_any = false;
+            for item in values {
+                let (item_pat, item_removed) = filter_directory_url_value(item);
+                removed_any |= item_removed;
+                if let Some(pat) = item_pat {
+                    remaining.push(pat);
+                }
+            }
+            let remaining_pat = match remaining.len() {
+                0 => None,
+                1 => remaining.pop(),
+                _ => {
+                    let mut pat = Pattern::Alternatives(remaining);
+                    pat.normalize();
+                    Some(pat)
+                }
+            };
+            (remaining_pat, removed_any)
+        }
+        _ => filter_directory_url_specifiers(js_value_to_pattern(value)),
+    }
 }
