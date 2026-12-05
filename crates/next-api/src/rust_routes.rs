@@ -31,7 +31,10 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets},
     virtual_output::VirtualOutputAsset,
 };
-use turbopack_rust::{CargoBuildContext, CargoBuildOutcome, CargoBundleResult, cargo_bundle};
+use turbopack_rust::{
+    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult,
+    cargo_bundle_in_session,
+};
 
 use crate::{
     app::{create_app_paths_manifest, is_adapter_build},
@@ -263,7 +266,10 @@ fn descriptor_target(host: &str) -> Result<(&'static str, &'static str)> {
 
 #[derive(Default)]
 struct PoolState {
-    contexts: HashMap<Option<RcStr>, CargoBuildContext>,
+    /// The probe of each toolchain, so `cargo -V` and `rustc -vV` run once per process.
+    probes: HashMap<Option<RcStr>, CargoBuildContext>,
+    /// The context of every resident session handed out, to cancel on shutdown.
+    contexts: HashMap<(RcStr, Option<RcStr>), CargoBuildContext>,
     closed: bool,
 }
 
@@ -292,17 +298,33 @@ impl RustSessionPool {
         .resolved_cell()
     }
 
-    /// The session for `cargo` (a path, a name on `PATH`, or `None` for `cargo` on `PATH`).
-    async fn context(&self, cargo: Option<RcStr>) -> Result<CargoBuildContext> {
+    /// Call from a session-dependent task. Probe lazily, then retain the resident session's
+    /// actual cancellation handle, including after persistent task restoration. `cargo` is a
+    /// path, a name on `PATH`, or `None` for `cargo` on `PATH`.
+    async fn session(
+        &self,
+        scope: RcStr,
+        cargo: Option<RcStr>,
+    ) -> Result<ResolvedVc<CargoBuildSession>> {
         let mut state = self.state.lock().await;
         ensure!(!state.closed, "the Rust compiler session has shut down");
-        if let Some(context) = state.contexts.get(&cargo) {
-            return Ok(context.clone());
-        }
-        let context =
-            CargoBuildContext::host(cargo.as_ref().map(|cargo| Path::new(cargo.as_str()))).await?;
-        state.contexts.insert(cargo, context.clone());
-        Ok(context)
+        let probed = match state.probes.get(&cargo) {
+            Some(probed) => probed.clone(),
+            None => {
+                let probed =
+                    CargoBuildContext::host(cargo.as_ref().map(|cargo| Path::new(cargo.as_str())))
+                        .await?;
+                state.probes.insert(cargo.clone(), probed.clone());
+                probed
+            }
+        };
+        let session = CargoBuildSession::persistent(scope.clone(), &probed)
+            .to_resolved()
+            .await?;
+        state
+            .contexts
+            .insert((scope, cargo), session.await?.context.clone());
+        Ok(session)
     }
 
     /// Kill running builds and refuse new ones.
@@ -315,6 +337,30 @@ impl RustSessionPool {
         state.contexts.clear();
         Ok(())
     }
+}
+
+/// What the pool made of a request for a session: a toolchain that cannot run is a message for
+/// the route files, not a failed task.
+#[turbo_tasks::value(shared)]
+enum RustSession {
+    Ready(ResolvedVc<CargoBuildSession>),
+    Unavailable(RcStr),
+}
+
+/// The session for `cargo` in the project owning `scope`. Session dependent: the probe and the
+/// cancellation handle belong to this process, and a build restored from an earlier session has
+/// not been validated against the toolchain or the sources.
+#[turbo_tasks::function(session_dependent)]
+async fn managed_session(
+    scope: RcStr,
+    owner: ResolvedVc<RustSessionPool>,
+    cargo: Option<RcStr>,
+) -> Result<Vc<RustSession>> {
+    Ok(match owner.await?.session(scope, cargo).await {
+        Ok(session) => RustSession::Ready(session),
+        Err(error) => RustSession::Unavailable(format!("{error:#}").into()),
+    }
+    .cell())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -439,10 +485,7 @@ async fn rust_route_files(project: ResolvedVc<Project>) -> Result<Vec<RouteFile>
 /// Compile every App Router `route.rs` into one executable. Each route endpoint reads this
 /// task, so cargo runs once, and every route's output references the same executable. Issues
 /// are attributed to the route files.
-///
-/// Session dependent: the cargo session and its target directory belong to this process, and a
-/// build restored from an earlier session has not been validated against the sources.
-#[turbo_tasks::function(session_dependent)]
+#[turbo_tasks::function]
 async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoutesBundle>> {
     let files = rust_route_files(project).await?;
     // An endpoint can outlive the app directory or the last route.rs.
@@ -517,29 +560,6 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
         }
     };
 
-    let owner = project
-        .await?
-        .rust_sessions
-        .context("route.rs compilation is not enabled")?;
-    let cargo = std::env::var("TURBOPACK_CARGO")
-        .ok()
-        .filter(|cargo| !cargo.is_empty())
-        .map(RcStr::from);
-    let context = match owner.await?.context(cargo).await {
-        Ok(context) => context,
-        Err(error) => {
-            report(
-                format!(
-                    "Unable to run cargo: {error:#}\n\nroute.rs needs a Rust toolchain. Install \
-                     one (https://rustup.rs), or set the TURBOPACK_CARGO environment variable to \
-                     the path of the cargo executable."
-                )
-                .into(),
-            );
-            return Ok(failed_bundle(entries, None));
-        }
-    };
-
     let project_path = project.project_path().owned().await?;
     let next_package = match get_next_package(project_path).await {
         Ok(package) => package,
@@ -554,6 +574,34 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
     ) else {
         report(rcstr!("route.rs compilation requires a disk filesystem"));
         return Ok(failed_bundle(entries, None));
+    };
+
+    let crate_directory: RcStr = crate_directory
+        .to_str()
+        .context("the route.rs build directory is not valid UTF-8")?
+        .into();
+
+    let owner = project
+        .await?
+        .rust_sessions
+        .context("route.rs compilation is not enabled")?;
+    let cargo = std::env::var("TURBOPACK_CARGO")
+        .ok()
+        .filter(|cargo| !cargo.is_empty())
+        .map(RcStr::from);
+    let session = match &*managed_session(crate_directory.clone(), *owner, cargo).await? {
+        RustSession::Ready(session) => *session,
+        RustSession::Unavailable(message) => {
+            report(
+                format!(
+                    "Unable to run cargo: {message}\n\nroute.rs needs a Rust toolchain. Install \
+                     one (https://rustup.rs), or set the TURBOPACK_CARGO environment variable to \
+                     the path of the cargo executable."
+                )
+                .into(),
+            );
+            return Ok(failed_bundle(entries, None));
+        }
     };
 
     let base_path = project.next_config().base_path().await?;
@@ -593,19 +641,15 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
         .collect()
     };
 
-    let host = context.toolchain.host.clone();
-    let result = cargo_bundle(
+    let host = session.await?.context.toolchain.host.clone();
+    let result = cargo_bundle_in_session(
         project.project_root_path().owned().await?,
         sources,
-        crate_directory
-            .to_str()
-            .context("the route.rs build directory is not valid UTF-8")?
-            .into(),
+        crate_directory,
         generated,
         rcstr!(CRATE_NAME),
-        context,
+        *session,
     )
-    .connect()
     .await?;
 
     let content = match &result.outcome {
