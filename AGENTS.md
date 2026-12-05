@@ -167,10 +167,17 @@ pnpm new-test --args false my-util unit
   `packages/next/src/lib/<module>.test.ts` beside
   `packages/next/src/lib/<module>.ts`. Use this for helpers that can be
   imported straight from source and don't need bundled Next.js (pure
-  functions, filesystem/Git layout helpers, parsers). Generate with
-  `pnpm new-test --args false <module> unit`, then `git mv` the file next to
-  its source and import with a relative path
-  (`import { fn } from './<module>'`), not from `next/dist/...`. Run with
+  functions, filesystem/Git layout helpers, parsers). Generate the test, move
+  the (still untracked) file next to its source with a plain `mv`, and import
+  with a relative path (`import { fn } from './<module>'`), not from
+  `next/dist/...`:
+
+  ```bash
+  pnpm new-test --args false <module> unit
+  mv test/unit/<module>.test.ts packages/next/src/lib/<module>.test.ts
+  ```
+
+  Run with
   `pnpm exec jest packages/next/src/lib/<module>.test.ts`. Jest transforms the
   source directly, so edits don't need a rebuild or watch build (the Jest
   config itself loads `next/jest` from `dist`, so a bootstrapped checkout
@@ -179,6 +186,7 @@ pnpm new-test --args false my-util unit
   files; `tsconfig.build.json` and the taskfile exclude them from `dist`).
   Jest only finds tests under the `roots` in `jest.config.js`
   (`packages/next/src/`, `packages/font/src/`, ...).
+
 - **`test/unit/` tests** are for cases that need bundled Next.js: compiled
   `next/dist/...` output, precompiled/vendored modules, or the package as
   consumers resolve it. Keep the generated `test/unit/<name>.test.ts` there.
