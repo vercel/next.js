@@ -526,6 +526,8 @@ export interface DeprecatedConfig {
 export interface ExperimentalConfig {
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
+  /** Enable native Rust route handlers (`route.rs`). Requires Turbopack. */
+  rustRoutes?: boolean
   /**
    * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
    * `next dev` manages upgrade instructions in AGENTS.md using this policy.
@@ -2759,6 +2761,7 @@ export interface NextConfigRuntime {
   experimental: Pick<
     NextConfigComplete['experimental'],
     | 'goRoutes'
+    | 'rustRoutes'
     | 'taint'
     | 'agentFeedback'
     | 'serverActions'
@@ -2888,6 +2891,7 @@ export function getNextConfigRuntime(
     externalBrowserRuntime: ex.externalBrowserRuntime,
 
     goRoutes: ex.goRoutes,
+    rustRoutes: ex.rustRoutes,
     trustHostHeader: ex.trustHostHeader,
     isExperimentalCompile: ex.isExperimentalCompile,
   } satisfies Requiredish<NextConfigRuntime['experimental']>

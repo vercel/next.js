@@ -1,5 +1,6 @@
 import type { RouteTypesManifest } from './route-types-utils'
 import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
+import { isNativeRoute } from '../find-page-file'
 
 function generateRouteTypes(routesManifest: RouteTypesManifest): string {
   const appRoutes = Object.keys(routesManifest.appRoutes).sort()
@@ -529,7 +530,8 @@ export function generateValidatorFile(
   )
   const appRouteHandlerValidations = generateValidations(
     Array.from(routesManifest.appRouteHandlers)
-      .filter((filePath) => !filePath.endsWith('route.go'))
+      // Native handlers are not TypeScript modules to validate.
+      .filter((filePath) => !isNativeRoute(filePath))
       .sort(),
     'RouteHandlerConfig',
     routesManifest.filePathToRoute
@@ -778,7 +780,8 @@ export function generateValidatorFileStrict(
   )
   const appRouteHandlerValidations = generateValidations(
     Array.from(routesManifest.appRouteHandlers)
-      .filter((filePath) => !filePath.endsWith('route.go'))
+      // Native handlers are not TypeScript modules to validate.
+      .filter((filePath) => !isNativeRoute(filePath))
       .sort(),
     'RouteHandlerConfig',
     routesManifest.filePathToRoute

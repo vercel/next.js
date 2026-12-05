@@ -980,6 +980,9 @@ pub struct NapiRoute {
 
     pub has_action_manifest: Option<bool>,
 
+    /// The language of a native route (`go` or `rust`)
+    pub language: Option<&'static str>,
+
     // Different representations of the endpoint
     pub endpoint: Option<External<ExternalEndpoint>>,
     pub html_endpoint: Option<External<ExternalEndpoint>>,
@@ -1031,13 +1034,15 @@ impl NapiRoute {
                 ),
                 ..Default::default()
             },
-            RouteOperation::AppGoRoute {
+            RouteOperation::AppNativeRoute {
                 original_name,
+                language,
                 endpoint,
             } => NapiRoute {
                 pathname,
                 original_name: Some(original_name),
-                r#type: "app-route-go",
+                r#type: "app-route-native",
+                language: Some(language.name()),
                 endpoint: convert_endpoint(endpoint),
                 has_action_manifest: Some(false),
                 ..Default::default()
@@ -1320,7 +1325,7 @@ fn compute_deferred_phase_build_paths(
                     non_deferred_app.insert(app_debug_path);
                 }
             }
-            Route::AppRoute { original_name, .. } | Route::AppGoRoute { original_name, .. } => {
+            Route::AppRoute { original_name, .. } | Route::AppNativeRoute { original_name, .. } => {
                 let app_debug_path = to_app_debug_path(route_key.as_str(), "route");
                 if is_deferred_app_route(route_key.as_str(), deferred_entries) {
                     deferred_app.insert(app_debug_path);

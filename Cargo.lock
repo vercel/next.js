@@ -4209,6 +4209,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "swc_core",
+ "syn 2.0.104",
  "tempfile",
  "tokio",
  "tracing",
@@ -4230,6 +4231,7 @@ dependencies = [
  "turbopack-node",
  "turbopack-nodejs",
  "turbopack-resolve",
+ "turbopack-rust",
  "turbopack-wasm",
  "urlencoding",
  "vergen",
@@ -10152,6 +10154,26 @@ dependencies = [
  "turbo-tasks",
  "turbo-tasks-fs",
  "turbopack-core",
+]
+
+[[package]]
+name = "turbopack-rust"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "libc",
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "turbo-rcstr",
+ "turbo-tasks",
+ "turbo-tasks-backend",
+ "turbo-tasks-fs",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

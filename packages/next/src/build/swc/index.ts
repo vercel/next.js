@@ -28,6 +28,7 @@ import type {
   Endpoint,
   HmrChunkNames,
   Lockfile,
+  NativeRouteLanguage,
   PartialProjectOptions,
   Project,
   ProjectOptions,
@@ -549,8 +550,15 @@ function bindingToApi(
         }[]
       }
     | {
-        type: 'app-route' | 'app-route-go'
+        type: 'app-route'
         originalName: string
+        hasActionManifest: boolean
+        endpoint: NapiEndpoint
+      }
+    | {
+        type: 'app-route-native'
+        originalName: string
+        language: NativeRouteLanguage
         hasActionManifest: boolean
         endpoint: NapiEndpoint
       }
@@ -1273,10 +1281,18 @@ function bindingToApi(
           }
           break
         case 'app-route':
-        case 'app-route-go':
           route = {
-            type: nativeRoute.type,
+            type: 'app-route',
             originalName: nativeRoute.originalName,
+            hasActionManifest: nativeRoute.hasActionManifest,
+            endpoint: new EndpointImpl(nativeRoute.endpoint),
+          }
+          break
+        case 'app-route-native':
+          route = {
+            type: 'app-route-native',
+            originalName: nativeRoute.originalName,
+            language: nativeRoute.language,
             hasActionManifest: nativeRoute.hasActionManifest,
             endpoint: new EndpointImpl(nativeRoute.endpoint),
           }

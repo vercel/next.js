@@ -9,8 +9,8 @@ use bincode::{Decode, Encode};
 use next_core::{
     app_structure::{
         AppPageLoaderTree, CollectedRootParams, Entrypoint as AppEntrypoint,
-        Entrypoints as AppEntrypoints, FileSystemPathVec, MetadataItem, collect_root_params,
-        get_entrypoints,
+        Entrypoints as AppEntrypoints, FileSystemPathVec, MetadataItem, NativeLanguage,
+        collect_root_params, get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
     next_app::{
@@ -105,8 +105,9 @@ use crate::{
     route::{
         AnalyzeChunkGroup, AnalyzeChunkGroups, AnalyzeClientEntries, AnalyzeClientReference,
         AppPageRoute, Endpoint, EndpointOutput, EndpointOutputPaths, FirstLoadChunks, ModuleGraphs,
-        Route, Routes,
+        NativeBuild, Route, Routes,
     },
+    rust_routes::{RustEndpoint, emit_flag_off_issue},
     server_actions::{build_server_actions_loader, create_server_actions_manifest},
     service_worker::service_worker_output_assets,
     sri_manifest::get_sri_manifest_asset,
@@ -180,7 +181,7 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
-    fn app_entrypoints(&self) -> Vc<AppEntrypoints> {
+    pub(crate) fn app_entrypoints(&self) -> Vc<AppEntrypoints> {
         let conf = self.project.next_config();
         get_entrypoints(
             self.app_dir.clone(),
@@ -873,9 +874,14 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
-    pub async fn has_go_routes(self: Vc<Self>) -> Result<Vc<bool>> {
+    pub async fn has_native_routes(self: Vc<Self>, language: NativeLanguage) -> Result<Vc<bool>> {
         Ok(Vc::cell(self.app_entrypoints().await?.values().any(
-            |entry| matches!(entry, AppEntrypoint::AppGoRoute { .. }),
+            |entry| {
+                matches!(
+                    entry,
+                    AppEntrypoint::AppNativeRoute { language: found, .. } if *found == language
+                )
+            },
         )))
     }
 
@@ -1111,26 +1117,51 @@ pub async fn app_entry_point_to_route(
                 })
                 .collect(),
         ),
-        AppEntrypoint::AppGoRoute { page, path, .. } => {
-            if !*app_project.project().next_config().go_routes().await? {
-                GoRouteIssue {
-                    source: None,
-                    path: path.clone(),
-                    message: rcstr!("route.go requires experimental.goRoutes: true"),
-                }
-                .resolved_cell()
-                .emit();
-            }
-            Route::AppGoRoute {
-                original_name: page.to_string().into(),
-                endpoint: ResolvedVc::upcast(
-                    GoEndpoint {
-                        project: app_project.project().to_resolved().await?,
-                        path,
-                        kind: GoEndpointKind::Route { page },
+        AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language,
+            ..
+        } => {
+            let project = app_project.project().to_resolved().await?;
+            let endpoint = match language {
+                NativeLanguage::Go => {
+                    if !*project.next_config().go_routes().await? {
+                        GoRouteIssue {
+                            source: None,
+                            path: path.clone(),
+                            message: rcstr!("route.go requires experimental.goRoutes: true"),
+                        }
+                        .resolved_cell()
+                        .emit();
                     }
-                    .resolved_cell(),
-                ),
+                    ResolvedVc::upcast(
+                        GoEndpoint {
+                            project,
+                            path,
+                            kind: GoEndpointKind::Route { page: page.clone() },
+                        }
+                        .resolved_cell(),
+                    )
+                }
+                NativeLanguage::Rust => {
+                    if !*project.next_config().rust_routes().await? {
+                        emit_flag_off_issue(&path);
+                    }
+                    ResolvedVc::upcast(
+                        RustEndpoint {
+                            project,
+                            path,
+                            page: page.clone(),
+                        }
+                        .resolved_cell(),
+                    )
+                }
+            };
+            Route::AppNativeRoute {
+                original_name: page.to_string().into(),
+                language,
+                endpoint,
             }
         }
         AppEntrypoint::AppRoute { page, path, .. } => Route::AppRoute {
@@ -1337,7 +1368,7 @@ async fn pages_directory_has_routes(directory: Vc<PagesDirectoryStructure>) -> R
     Ok(false)
 }
 
-async fn is_adapter_build(project: ResolvedVc<Project>) -> Result<bool> {
+pub(crate) async fn is_adapter_build(project: ResolvedVc<Project>) -> Result<bool> {
     Ok(project.next_mode().await?.is_production()
         && *project.next_config().is_using_adapter().await?)
 }
@@ -2351,7 +2382,13 @@ async fn go_dev_route_warnings(
     };
     let mut routes = vec![];
     for entrypoint in app_project.app_entrypoints().await?.values() {
-        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+        if let AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language: NativeLanguage::Go,
+            ..
+        } = entrypoint
+        {
             routes.push((AppPath::from(page.clone()).to_string(), path.clone()));
         }
     }
@@ -2425,7 +2462,13 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     };
     let mut routes = vec![];
     for entrypoint in app_project.app_entrypoints().await?.values() {
-        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+        if let AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language: NativeLanguage::Go,
+            ..
+        } = entrypoint
+        {
             routes.push((page.clone(), path.clone()));
         }
     }
@@ -2792,7 +2835,7 @@ impl Endpoint for GoEndpoint {
                     project,
                     output_assets: OutputAssets::empty().to_resolved().await?,
                     output_paths: self.output_paths().to_resolved().await?,
-                    native_build: build,
+                    native_build: build.map(NativeBuild::Go),
                     first_load_chunks: None,
                 }
                 .cell(),
@@ -3071,7 +3114,7 @@ impl Endpoint for GoEndpoint {
             project,
             output_assets: Vc::<OutputAssets>::cell(assets).to_resolved().await?,
             output_paths: self.output_paths().to_resolved().await?,
-            native_build: Some(result),
+            native_build: Some(NativeBuild::Go(result)),
             first_load_chunks: None,
         }
         .cell())
@@ -4225,7 +4268,7 @@ impl AppEndpoint {
     }
 }
 
-async fn create_app_paths_manifest(
+pub(crate) async fn create_app_paths_manifest(
     node_root: FileSystemPath,
     original_name: &str,
     filename: RcStr,
