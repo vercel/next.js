@@ -2944,9 +2944,9 @@ mod task_by_type_tests {
         (tt, tempdir)
     }
 
-    /// Batched restores populate `task_cache`, except under GC. A GC job restores a batch and
-    /// then collects its tasks one by one, while a peer job may already be collecting a restored
-    /// task (which removes its mapping). A later insert would map a type to a deleted task.
+    /// Batched restores populate `task_cache`, except under GC. A GC job prefetches dependencies
+    /// that a peer job may collect after their locks are released (which removes their mappings).
+    /// A later insert would map a type to a deleted task.
     #[tokio::test(flavor = "multi_thread")]
     async fn gc_batch_restore_does_not_populate_task_cache() {
         let ids = [persistent(1), persistent(2)];
