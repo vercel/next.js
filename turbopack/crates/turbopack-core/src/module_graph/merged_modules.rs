@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::hash_map::Entry,
+    collections::{VecDeque, hash_map::Entry},
     hash::{BuildHasher, Hash},
 };
 
@@ -177,6 +177,54 @@ where
     // Positions are unique, so stability doesn't change the result.
     all.sort_by_key(|(pos, _, _)| *pos);
     all.into_iter().map(|(_, key, set)| (key, set)).collect()
+}
+
+/// A module currently being visited while collecting the execution traces of a chunk group.
+struct ListTraversalAncestor {
+    /// The merge bitmap id of the module, `None` for the root of the traversal.
+    bitmap: Option<u32>,
+    /// The number of modules visited in post order when this module was entered.
+    enter_position: usize,
+    /// The post order position of the last child visited so far.
+    last_child_position: Option<usize>,
+}
+
+/// The state of the traversal collecting the execution traces of a chunk group.
+#[derive(Default)]
+struct ListTraversal {
+    /// The modules currently being visited, the ancestors of the current module. The first entry
+    /// stands for the root of the traversal.
+    ancestors: Vec<ListTraversalAncestor>,
+    /// The number of modules visited in post order so far.
+    position: usize,
+    /// The execution context of the current traversal. The modules referenced by non-hoisted
+    /// references are traversed separately, each in a new execution context, as they might be
+    /// executed at a later point.
+    execution_context: u32,
+    /// The modules referenced by non-hoisted references, traversed after the current traversal.
+    non_hoisted_references: VecDeque<ResolvedVc<Box<dyn Module>>>,
+    /// Non-hoisted references (module, parent) between modules with the same bitmap.
+    #[allow(clippy::type_complexity)]
+    same_bitmap_non_hoisted_references:
+        Vec<(ResolvedVc<Box<dyn Module>>, ResolvedVc<Box<dyn Module>>)>,
+    /// This is necessary to have the correct order with cycles: a `a -> b -> a` graph would
+    /// otherwise be visited as `b->a`, `a->b`, leading to the list `a, b` which is not execution
+    /// order.
+    visited: FxHashSet<ResolvedVc<Box<dyn Module>>>,
+}
+
+impl ListTraversal {
+    /// Starts a new traversal (of the chunk group entries, or of a module referenced by a
+    /// non-hoisted reference) in a new execution context.
+    fn start(&mut self) {
+        self.execution_context += 1;
+        self.ancestors.clear();
+        self.ancestors.push(ListTraversalAncestor {
+            bitmap: None,
+            enter_position: self.position,
+            last_child_position: None,
+        });
+    }
 }
 
 /// Determine which modules can be merged together:
@@ -462,7 +510,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     let first_chunk_group_idx = chunk.peek().unwrap().0;
 
                     for (chunk_group_idx, chunk_group) in chunk {
-                        let mut lists = vec![];
+                        let mut lists: Vec<Vec<ResolvedVc<Box<dyn MergeableModule>>>> = vec![];
 
                         // A partition of all modules in the chunk into several execution traces
                         // (orderings), stored in the top-level lists and referenced here by
@@ -474,26 +522,61 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                 Default::default(),
                             );
 
-                        // This is necessary to have the correct order with cycles: a `a -> b -> a`
-                        // graph would otherwise be visited as `b->a`, `a->b`,
-                        // leading to the list `a, b` which is not execution order.
-                        let mut visited = FxHashSet::default();
+                        // The position (in post order, i.e. execution order) and the execution
+                        // context of the last module of each list.
+                        let mut list_last: Vec<(usize, u32)> = vec![];
+                        let mut traversal = ListTraversal::default();
 
-                        module_graph.traverse_edges_dfs(
-                            chunk_group.entries(),
-                            &mut (),
-                            |parent_info, node, _| {
-                                if parent_info.is_none_or(|(_, r)| r.chunking_type.is_parallel())
-                                    && visited.insert(node)
+                        let mut visit_preorder =
+                            |parent_info: Option<(ResolvedVc<Box<dyn Module>>, &RefData)>,
+                             node,
+                             traversal: &mut ListTraversal| {
+                                if parent_info.is_some_and(|(_, r)| !r.chunking_type.is_parallel())
+                                    || traversal.visited.contains(&node)
                                 {
-                                    Ok(GraphTraversalAction::Continue)
-                                } else {
-                                    Ok(GraphTraversalAction::Exclude)
+                                    return Ok(GraphTraversalAction::Exclude);
                                 }
-                            },
-                            |parent_info, node, _| {
+                                if let Some((parent, r)) = parent_info
+                                    && matches!(
+                                        r.chunking_type,
+                                        ChunkingType::Parallel { hoisted: false, .. }
+                                    )
+                                {
+                                    // A module referenced by a non-hoisted reference (e.g.
+                                    // `require()` or `import defer`) is not necessarily executed
+                                    // at this position, but at some later point. It is traversed
+                                    // later, so that modules that are also executed eagerly are
+                                    // visited at their eager position.
+                                    if bitmap_id(parent)? == bitmap_id(node)? {
+                                        traversal
+                                            .same_bitmap_non_hoisted_references
+                                            .push((node, parent));
+                                    }
+                                    traversal.non_hoisted_references.push_back(node);
+                                    return Ok(GraphTraversalAction::Exclude);
+                                }
+                                traversal.visited.insert(node);
+                                traversal.ancestors.push(ListTraversalAncestor {
+                                    bitmap: Some(bitmap_id(node)?),
+                                    enter_position: traversal.position,
+                                    last_child_position: None,
+                                });
+                                Ok(GraphTraversalAction::Continue)
+                            };
+                        let mut visit_postorder =
+                            |parent_info: Option<(ResolvedVc<Box<dyn Module>>, &RefData)>,
+                             node,
+                             traversal: &mut ListTraversal| {
                                 let module = node;
                                 let bitmap = bitmap_id(module)?;
+                                let execution_context = traversal.execution_context;
+                                let enter_position = traversal
+                                    .ancestors
+                                    .pop()
+                                    .context("every visited module has an ancestor entry")?
+                                    .enter_position;
+                                let module_position = traversal.position;
+                                traversal.position += 1;
 
                                 if mergeable.contains(&module) {
                                     let mergeable_module =
@@ -503,25 +586,50 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                         .context(
                                             "found mergeable module which is not a MergeableModule",
                                         )?;
-                                    match chunk_lists.entry(bitmap) {
-                                        Entry::Vacant(e) => {
-                                            // New list, insert the module
-                                            let idx = lists.len();
-                                            e.insert(idx);
-                                            lists.push(vec![mergeable_module]);
-                                            lists_reverse_indices
-                                                .entry(mergeable_module)
-                                                .or_default()
-                                                .insert(ListOccurrence {
-                                                    chunk_group: chunk_group_idx,
-                                                    list: idx,
-                                                    entry: 0,
-                                                });
+                                    // A list is executed as a whole. The module can only be
+                                    // appended to the list if it is executed in the same
+                                    // execution context as the last module of the list, and
+                                    // every module executed since then is executed by the module
+                                    // itself (its subtree) or imported by a module with the same
+                                    // bitmap (which will be part of the list and import it at the
+                                    // right position). Otherwise, executing the list would
+                                    // execute the module too early.
+                                    let can_append = |list_idx: usize| {
+                                        let (last_position, last_execution_context) =
+                                            list_last[list_idx];
+                                        if last_execution_context != execution_context {
+                                            return false;
                                         }
-                                        Entry::Occupied(e) => {
+                                        // The previously visited children of an ancestor were
+                                        // all visited before the next module on the path to the
+                                        // current module was entered. So once that module was
+                                        // entered right after the last module of the list (or
+                                        // before it), the remaining ancestors don't need to be
+                                        // checked. This keeps the check cheap for the common case
+                                        // of a list growing along a chain of imports.
+                                        let mut entered = enter_position;
+                                        for ancestor in traversal.ancestors.iter().rev() {
+                                            if entered <= last_position + 1 {
+                                                return true;
+                                            }
+                                            if ancestor.bitmap != Some(bitmap)
+                                                && ancestor
+                                                    .last_child_position
+                                                    .is_some_and(|c| c > last_position)
+                                            {
+                                                return false;
+                                            }
+                                            entered = ancestor.enter_position;
+                                        }
+                                        true
+                                    };
+                                    match chunk_lists.entry(bitmap) {
+                                        Entry::Occupied(e) if can_append(*e.get()) => {
                                             let list_idx = *e.get();
                                             let list = &mut lists[list_idx];
                                             list.push(mergeable_module);
+                                            list_last[list_idx] =
+                                                (module_position, execution_context);
                                             lists_reverse_indices
                                                 .entry(mergeable_module)
                                                 .or_default()
@@ -531,7 +639,33 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                                     entry: list.len() - 1,
                                                 });
                                         }
+                                        e => {
+                                            // New list, insert the module
+                                            let idx = lists.len();
+                                            match e {
+                                                Entry::Occupied(mut e) => {
+                                                    e.insert(idx);
+                                                }
+                                                Entry::Vacant(e) => {
+                                                    e.insert(idx);
+                                                }
+                                            }
+                                            lists.push(vec![mergeable_module]);
+                                            list_last.push((module_position, execution_context));
+                                            lists_reverse_indices
+                                                .entry(mergeable_module)
+                                                .or_default()
+                                                .insert(ListOccurrence {
+                                                    chunk_group: chunk_group_idx,
+                                                    list: idx,
+                                                    entry: 0,
+                                                });
+                                        }
                                     }
+                                }
+
+                                if let Some(parent) = traversal.ancestors.last_mut() {
+                                    parent.last_child_position = Some(module_position);
                                 }
 
                                 if let Some((parent, _)) = parent_info {
@@ -545,10 +679,37 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                     }
                                 }
                                 Ok(())
-                            },
+                            };
+
+                        traversal.start();
+                        module_graph.traverse_edges_dfs(
+                            chunk_group.entries(),
+                            &mut traversal,
+                            &mut visit_preorder,
+                            &mut visit_postorder,
                             false,
                             false,
                         )?;
+                        while let Some(module) = traversal.non_hoisted_references.pop_front() {
+                            if traversal.visited.contains(&module) {
+                                continue;
+                            }
+                            traversal.start();
+                            module_graph.traverse_edges_dfs(
+                                [module],
+                                &mut traversal,
+                                &mut visit_preorder,
+                                &mut visit_postorder,
+                                false,
+                                false,
+                            )?;
+                        }
+                        for (module, parent) in traversal.same_bitmap_non_hoisted_references {
+                            intra_group_references_rev
+                                .entry(module)
+                                .or_default()
+                                .insert(parent);
+                        }
 
                         list_lists.push(lists);
                     }
@@ -809,6 +970,27 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
 
         // Dedupe the lists
         let lists = lists.into_iter().flatten().collect::<FxHashSet<_>>();
+
+        // Modules with the same bitmap can end up in different lists when a list was split up
+        // while collecting the execution traces (to keep the execution order). A reference between
+        // such lists crosses a merge group boundary, so the referenced module needs to be exposed.
+        {
+            let list_of_module = lists
+                .iter()
+                .enumerate()
+                .flat_map(|(i, list)| list.iter().map(move |&m| (ResolvedVc::upcast(m), i)))
+                .collect::<FxHashMap<ResolvedVc<Box<dyn Module>>, usize>>();
+            for (parent, children) in &intra_group_references {
+                let parent_list = list_of_module.get(parent);
+                for child in children {
+                    if let Some(child_list) = list_of_module.get(child)
+                        && parent_list != Some(child_list)
+                    {
+                        exposed_modules_imported.insert(*child);
+                    }
+                }
+            }
+        }
 
         drop(inner_span);
         let inner_span = tracing::info_span!("merging");
