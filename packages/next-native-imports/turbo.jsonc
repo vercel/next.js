@@ -12,6 +12,16 @@
         "native.d.ts",
       ],
     },
+    // What the release's native matrix builds (build_and_deploy.yml), next to next-swc's
+    // binary, for the platforms in package.json's `napi.targets`.
+    "build-native-release": {
+      "dependsOn": ["@next/swc#rust-fingerprint"],
+      "inputs": ["../../target/.rust-fingerprint"],
+      "outputs": [
+        "../../packages/next/native/next-native-imports.*.node",
+        "native.d.ts",
+      ],
+    },
     // What CI's test jobs build (build_reusable.yml), next to next-swc's binary.
     "build-native-release-with-assertions": {
       "dependsOn": ["@next/swc#rust-fingerprint"],

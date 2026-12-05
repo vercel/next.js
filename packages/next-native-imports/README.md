@@ -2,7 +2,7 @@
 
 The Node addon behind native imports on the native RSC runtime (experimental): a page on the runtime imports a Go package, the build compiles it into a C shared library, and this addon loads the library and calls its functions. Nothing in `next` calls it yet.
 
-This package only builds the addon; it isn't published. The build writes the binary for the current platform into `packages/next/native/` (ignored by git), which nothing loads yet. The platforms are this package's `napi.targets`.
+This package only builds the addon; it isn't published. The binaries ship inside `next`, in `packages/next/native/` (ignored by git), and `next`'s `server/lib/native-imports-addon.external.ts` loads the one for the host. The platforms are this package's `napi.targets`.
 
 It's small on purpose, apart from `@next/swc`: `next start` and a deployed function load it, and they don't load `@next/swc`.
 

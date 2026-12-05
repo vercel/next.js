@@ -140,6 +140,16 @@ cd packages/next-swc
 npm run "$BUILD_TASK" -- --target "$TARGET"
 llvm-strip -x native/next-swc.*.node
 
+# The native imports addon ships in `next` for gnu only (packages/next-native-imports'
+# `napi.targets`; test/unit/native-imports-addon-platforms.test.ts checks this).
+if [ "$ABI" = "gnu" ]; then
+  (
+    cd ../next-native-imports
+    npm run "$BUILD_TASK" -- --target "$TARGET"
+    llvm-strip -x ../next/native/next-native-imports.*.node
+  )
+fi
+
 # Show sccache stats if available
 if command -v sccache &>/dev/null; then
   echo "--- sccache stats ---"
@@ -150,14 +160,20 @@ fi
 echo "--- Dynamic libraries ---"
 readelf -d native/next-swc.*.node | grep NEEDED
 
+glibc_symbols_by_version() {
+  objdump -T "$1" \
+    | grep 'GLIBC_' \
+    | sed 's/.*\(GLIBC_[^ ]*\) \+/\1 /' \
+    | sort -t. -k2,2n -k3,3n \
+    | awk '{vers[$1] = vers[$1] ? vers[$1] ", " $2 : $2} END {for (v in vers) print v ": " vers[v]}' \
+    | sort -t. -k2,2n -k3,3n
+}
+
 case "$ABI" in
   gnu)
     echo "--- GLIBC symbols by version ---"
-    objdump -T native/next-swc.*.node \
-      | grep 'GLIBC_' \
-      | sed 's/.*\(GLIBC_[^ ]*\) \+/\1 /' \
-      | sort -t. -k2,2n -k3,3n \
-      | awk '{vers[$1] = vers[$1] ? vers[$1] ", " $2 : $2} END {for (v in vers) print v ": " vers[v]}' \
-      | sort -t. -k2,2n -k3,3n
+    glibc_symbols_by_version native/next-swc.*.node
+    echo "--- GLIBC symbols by version (native imports addon) ---"
+    glibc_symbols_by_version ../next/native/next-native-imports.*.node
     ;;
 esac
