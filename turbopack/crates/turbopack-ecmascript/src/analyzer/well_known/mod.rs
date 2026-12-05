@@ -358,20 +358,125 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
     // joined parts to avoid allocating a third vec.
     let mut result = segments;
     result.push(first);
-    for part in iter {
+    // When all dynamic parts after the last static part are empty at runtime,
+    // `path.join` returns only the parts up to that static part, which may name a
+    // file. This is the number of those parts, if that can happen.
+    let mut empty_tail_len = None;
+    for mut part in iter {
         let is_str = part.as_str().is_some();
-        if last_is_str && is_str {
+        let may_be_empty = may_be_empty(&part);
+        if !is_str {
+            // `path.join` treats a leading `/` of a later part like a separator, so
+            // drop it to avoid `dir//x`. (Constant parts were already split at `/`.)
+            strip_leading_slash(arena, &mut part, false);
+        }
+        // A lone `""` stands for both an empty first argument (`path.join('', x)` is
+        // relative) and the root (`path.join('/', x)` is absolute).
+        let after_root_or_empty = matches!(&*result, [only] if only.as_str() == Some(""));
+        if last_is_str && (is_str || !after_root_or_empty) {
+            // A static part is always followed by a separator. Making it optional
+            // before a dynamic part would let `dir<x>` also match sibling paths that
+            // merely share the prefix, like `dir-other/file`.
+            if !is_str {
+                empty_tail_len = may_be_empty.then_some(result.len());
+            }
             result.push(rcstr!("/").into());
+            result.push(part);
         } else {
+            // A dynamic part may be empty at runtime, in which case `path.join`
+            // drops the separator after it.
+            if !may_be_empty {
+                empty_tail_len = None;
+            }
             result.push(JsValue::alternatives(BumpVec::from_iter_in(
                 arena,
                 [rcstr!("/").into(), rcstr!("").into()],
             )));
+            result.push(part);
         }
-        result.push(part);
         last_is_str = is_str;
     }
-    JsValue::concat(BumpVec::from_iter_in(arena, result))
+    let joined = JsValue::concat(BumpVec::from_iter_in(
+        arena,
+        result.iter().map(|p| p.clone_in(arena)),
+    ));
+    match empty_tail_len {
+        Some(len) => JsValue::alternatives(BumpVec::from_iter_in(
+            arena,
+            [
+                joined,
+                JsValue::concat(BumpVec::from_iter_in(arena, result.drain(..len))),
+            ],
+        )),
+        None => joined,
+    }
+}
+
+/// Whether a `path.join` argument may be an empty string at runtime.
+fn may_be_empty(part: &JsValue<'_>) -> bool {
+    part.as_str().is_none_or(str::is_empty)
+        && part.is_truthy() != Some(true)
+        && part.is_empty_string() != Some(false)
+}
+
+/// Removes leading `/`s from a dynamic `path.join` argument, including from each
+/// of its alternatives. With `optional`, the value may also be preceded by a
+/// non-empty string (e.g. `x` in `` `${x}/file` ``), so the `/`s are kept as
+/// an alternative. Returns whether anything was changed.
+fn strip_leading_slash<'a>(arena: &'a Bump, part: &mut JsValue<'a>, optional: bool) -> bool {
+    let stripped = match part {
+        JsValue::Concat(_, parts) => {
+            let mut optional = optional;
+            let mut stripped = false;
+            for part in parts.iter_mut() {
+                let empty = part.is_empty_string();
+                let may_be_empty = may_be_empty(part);
+                stripped |= strip_leading_slash(arena, part, optional);
+                if !may_be_empty {
+                    break;
+                }
+                // The following parts may also start the value, e.g. when `x` is
+                // empty in `` `${x}/file` ``.
+                optional |= empty != Some(true);
+            }
+            stripped
+        }
+        JsValue::Alternatives {
+            values,
+            logical_property,
+            ..
+        } => {
+            let mut stripped = false;
+            for value in values.iter_mut() {
+                stripped |= strip_leading_slash(arena, value, optional);
+            }
+            if stripped {
+                // E.g. `'/'` is truthy, but `''` is not.
+                *logical_property = None;
+            }
+            stripped
+        }
+        _ => {
+            if let Some(rest) = part
+                .as_str()
+                .and_then(|s| s.starts_with('/').then(|| s.trim_start_matches('/')))
+                .map(JsValue::from)
+            {
+                *part = if optional {
+                    JsValue::alternatives(BumpVec::from_iter_in(arena, [take(part), rest]))
+                } else {
+                    rest
+                };
+                return true;
+            }
+            false
+        }
+    };
+    if stripped {
+        part.update_total_nodes();
+        part.normalize_shallow(arena);
+    }
+    stripped
 }
 
 fn path_resolve<'a>(
@@ -1338,7 +1443,10 @@ mod tests {
     use bumpalo::Bump;
 
     use super::path_join;
-    use crate::analyzer::{BumpVec, JsValue};
+    use crate::{
+        analyzer::{BumpVec, JsValue},
+        utils::js_value_to_pattern,
+    };
 
     /// Renders the result of [`path_join`] into a single `String`.
     ///
@@ -1513,5 +1621,80 @@ mod tests {
             ],
         );
         assert_eq!(render(&path_join(&arena, args)), "foo/dynamic/..");
+    }
+
+    /// Checks which paths the pattern of `path.join` with dynamic segments
+    /// matches. In `segments`, `*` is an unknown value, `pre*post` a template like
+    /// `` `pre${x}post` ``, and `a|b` an alternative of `a` and `b` (each of which
+    /// can be a template too).
+    #[test]
+    fn path_join_dynamic_patterns() {
+        fn value<'a>(arena: &'a Bump, segment: &str) -> JsValue<'a> {
+            let unknown = || JsValue::unknown_empty(false, "dynamic".into());
+            match segment {
+                "*" => unknown(),
+                s if s.contains('|') => JsValue::alternatives(BumpVec::from_iter_in(
+                    arena,
+                    s.split('|').map(|s| value(arena, s)),
+                )),
+                s if let Some((pre, post)) = s.split_once('*') => {
+                    let mut value = JsValue::concat(BumpVec::from_iter_in(
+                        arena,
+                        [JsValue::from(pre), unknown(), JsValue::from(post)],
+                    ));
+                    value.normalize_shallow(arena);
+                    value
+                }
+                s => JsValue::from(s),
+            }
+        }
+        fn matches(segments: &[&str], path: &str) -> bool {
+            let arena = Bump::new();
+            let args = BumpVec::from_iter_in(&arena, segments.iter().map(|s| value(&arena, s)));
+            js_value_to_pattern(&path_join(&arena, args)).is_match(path)
+        }
+
+        // A dynamic segment after a static one is joined with a `/`, so siblings
+        // that share the prefix are not matched.
+        assert!(matches(&["/dir", "*"], "/dir/file.json"));
+        assert!(!matches(&["/dir", "*"], "/dir-other/file.json"));
+        assert!(!matches(&["/dir", "*", "a"], "/dir-x/a"));
+        // An empty dynamic segment is dropped together with its separator, and
+        // the prefix may be a file.
+        assert!(matches(&["/dir/data.json", "*"], "/dir/data.json"));
+        assert!(matches(&["/dir", "*", "a"], "/dir/a"));
+        assert!(matches(&["/dir", "*", "*"], "/dir"));
+        assert!(matches(&["/dir", "*", "a", "*"], "/dir/x/a"));
+        assert!(matches(&["/dir/data.json", "/*|"], "/dir/data.json"));
+        // A segment known to be non-empty is never dropped.
+        assert!(!matches(&["/dir", "a|b"], "/dir"));
+        // A leading `/` of a dynamic segment doesn't double the separator.
+        assert!(matches(&["/dir", "/*"], "/dir/x"));
+        assert!(matches(&["/dir", "/*|other.json"], "/dir/x"));
+        assert!(matches(&["/dir", "/*|other.json"], "/dir/other.json"));
+        assert!(matches(&["/dir", "*", "/*"], "/dir/file"));
+        assert!(matches(&["/dir", "*", "/*"], "/dir/a/file"));
+        assert!(!matches(&["/dir", "*", "/*"], "/dir-other/file"));
+        // A `/` after a template part that may be empty may also start the value.
+        assert!(matches(&["/dir", "*/x"], "/dir/x"));
+        assert!(matches(&["/dir", "*/x"], "/dir/a/x"));
+        assert!(!matches(&["/dir", "*/x"], "/dir-a/x"));
+        assert!(matches(&["/dir", "//*"], "/dir/x"));
+        // `` path.join('/dir', `${cond ? '' : 'a'}/x`) ``
+        let arena = Bump::new();
+        let part = JsValue::concat(BumpVec::from_iter_in(
+            &arena,
+            [value(&arena, "|a"), JsValue::from("/x")],
+        ));
+        let args = BumpVec::from_iter_in(&arena, [JsValue::from("/dir"), part]);
+        let pattern = js_value_to_pattern(&path_join(&arena, args));
+        assert!(pattern.is_match("/dir/x"));
+        assert!(pattern.is_match("/dir/a/x"));
+        // `path.join('', x)` is relative, `path.join('/', x)` absolute.
+        assert!(matches(&["", "*"], "file.json"));
+        assert!(matches(&["/", "*", "file.json"], "/x/file.json"));
+        // After a dynamic segment the separator stays optional.
+        assert!(matches(&["*", "file.json"], "file.json"));
+        assert!(matches(&["*", "file.json"], "dir/file.json"));
     }
 }
