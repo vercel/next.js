@@ -2,7 +2,7 @@ import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { load } from 'js-yaml'
 import { join } from 'path'
-import { resolveNextTgzFilename, run, useTempDir } from './utils'
+import { pnpmTestEnv, resolveNextTgzFilename, run, useTempDir } from './utils'
 
 const testPkgPaths = [
   ['next', '/packed/next.tgz'],
@@ -184,7 +184,7 @@ describe('create-next-app ESLint configuration', () => {
           cwd,
           env: {
             NEXT_TEST_PKG_PATHS: JSON.stringify(testPkgPaths),
-            npm_config_user_agent: 'pnpm/9.15.9 npm/? node/v24.14.1',
+            ...pnpmTestEnv(cwd, '9.15.9'),
           },
         }
       )
@@ -200,11 +200,11 @@ describe('create-next-app ESLint configuration', () => {
   })
 
   it.each([
-    ['10', 'pnpm/10.33.0 npm/? node/v24.14.1', 'ignoredBuiltDependencies'],
-    ['11', 'pnpm/11.0.0 npm/? node/v24.14.1', 'allowBuilds'],
+    ['10.25.0', 'ignoredBuiltDependencies'],
+    ['11.0.0', 'allowBuilds'],
   ])(
     'should write workspace overrides for pnpm v%s',
-    async (_version, userAgent, buildSetting) => {
+    async (version, buildSetting) => {
       await useTempDir(async (cwd) => {
         const projectName = 'test-pnpm-workspace-overrides'
         const { exitCode } = await run(
@@ -214,7 +214,7 @@ describe('create-next-app ESLint configuration', () => {
             cwd,
             env: {
               NEXT_TEST_PKG_PATHS: JSON.stringify(testPkgPaths),
-              npm_config_user_agent: userAgent,
+              ...pnpmTestEnv(cwd, version),
             },
           }
         )
@@ -266,7 +266,7 @@ describe('create-next-app ESLint configuration', () => {
           cwd,
           env: {
             NEXT_TEST_PKG_PATHS: undefined,
-            npm_config_user_agent: 'pnpm/10.33.0 npm/? node/v24.14.1',
+            ...pnpmTestEnv(cwd, '10.33.0'),
           },
         }
       )

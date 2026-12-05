@@ -1,10 +1,7 @@
 import { install } from "../helpers/install";
 import { runTypegen } from "../helpers/typegen";
 import { copy } from "../helpers/copy";
-import {
-  getPackageManagerVersion,
-  getPnpmMajorVersion,
-} from "../helpers/get-pkg-manager";
+import { getPackageManagerVersion } from "../helpers/get-pkg-manager";
 
 import { async as glob } from "fast-glob";
 import os from "os";
@@ -450,16 +447,10 @@ export const installTemplate = async ({
     // In v10, the packages field can be omitted entirely.
     // If we can't determine the version, assume latest (v10+) since we already
     // know pnpm is being used at this point.
-    const pnpmMajorVersion = getPnpmMajorVersion();
-    // The workspace format depends on the major, not the exact pnpm that ran dlx.
-    if (pnpmMajorVersion !== null) {
-      packageJson.engines = { pnpm: `${pnpmMajorVersion}.x` };
-    }
-    if (pnpmMajorVersion === null || pnpmMajorVersion >= 11) {
-      // In pnpm v11, `ignoredBuiltDependencies` (and the other build-script
-      // settings) were removed in favor of a single `allowBuilds` map where
-      // `false` denies a package from running build scripts. See
-      // https://pnpm.io/blog/releases/11.0
+    const version = getPackageManagerVersion("pnpm");
+    const [major, minor] = version?.split(".").map(Number) ?? [];
+    // pnpm 10.26 introduced allowBuilds; pnpm 11 removed the older settings.
+    if (!version || major > 10 || (major === 10 && minor >= 26)) {
       const pnpmWorkspaceYaml = [
         "allowBuilds:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.
@@ -475,7 +466,7 @@ export const installTemplate = async ({
         path.join(root, "pnpm-workspace.yaml"),
         pnpmWorkspaceYaml,
       );
-    } else if (pnpmMajorVersion >= 10) {
+    } else if (major === 10) {
       const pnpmWorkspaceYaml = [
         "ignoredBuiltDependencies:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.

@@ -5,9 +5,9 @@ import {
   DEFAULT_FILES,
   FULL_EXAMPLE_PATH,
   projectFilesShouldExist,
-  projectFilesShouldNotExist,
   resolveNextTgzFilename,
   run,
+  pnpmTestEnv,
   useTempDir,
 } from '../utils'
 
@@ -89,136 +89,46 @@ describe('create-next-app with package manager pnpm', () => {
     })
   })
 
-  // These tests use --skip-install because:
-  // 1. We only need to verify the workspace file is created/not created
-  // 2. The CI runs pnpm v9, but when testing v10 behavior, the workspace file
-  //    created for v10 (without packages field) would fail with pnpm v9
-  it('should create pnpm-workspace.yaml with ignoredBuiltDependencies for pnpm v10', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'pnpm-v10-workspace'
-      const res = await run(
-        [
-          projectName,
-          '--ts',
-          '--app',
-          '--no-linter',
-          '--no-src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          '--skip-install',
-        ],
-        nextTgzFilename,
-        {
+  it.each([
+    ['9.13.2', null],
+    ['10.25.0', 'ignoredBuiltDependencies'],
+    ['10.26.0', 'allowBuilds'],
+    ['11.0.0', 'allowBuilds'],
+    ['12.1.0', 'allowBuilds'],
+  ] as const)(
+    'uses the workspace format for pnpm %s on PATH',
+    async (version, setting) => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'pnpm-workspace'
+        await run([projectName, '--yes', '--skip-install'], nextTgzFilename, {
           cwd,
-          env: { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v20.0.0' },
+          env: pnpmTestEnv(cwd, version),
+        })
+        const manifest = JSON.parse(
+          fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
+        )
+        expect(manifest.packageManager).toBeUndefined()
+        expect(manifest.engines?.pnpm).toBeUndefined()
+        const workspace = path.join(cwd, projectName, 'pnpm-workspace.yaml')
+        if (setting === null) {
+          expect(fs.existsSync(workspace)).toBe(false)
+        } else {
+          const yaml = fs.readFileSync(workspace, 'utf8')
+          if (setting === 'allowBuilds') {
+            expect(yaml).toContain('allowBuilds:')
+            expect(yaml).toContain('sharp: false')
+            expect(yaml).toContain('unrs-resolver: false')
+            expect(yaml).not.toContain('ignoredBuiltDependencies:')
+          } else {
+            expect(yaml).toContain('ignoredBuiltDependencies:')
+            expect(yaml).toContain('- sharp')
+            expect(yaml).toContain('- unrs-resolver')
+            expect(yaml).not.toContain('allowBuilds:')
+          }
         }
-      )
-
-      expect(res.exitCode).toBe(0)
-      const manifest = JSON.parse(
-        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
-      )
-      expect(manifest.packageManager).toBeUndefined()
-      expect(manifest.engines.pnpm).toBe('10.x')
-      projectFilesShouldExist({
-        cwd,
-        projectName,
-        files: ['package.json', 'pnpm-workspace.yaml'],
       })
-      const workspaceYaml = fs.readFileSync(
-        path.join(cwd, projectName, 'pnpm-workspace.yaml'),
-        'utf8'
-      )
-      expect(workspaceYaml).toContain('ignoredBuiltDependencies:')
-      expect(workspaceYaml).toContain('- sharp')
-      expect(workspaceYaml).toContain('- unrs-resolver')
-      expect(workspaceYaml).not.toContain('allowBuilds:')
-    })
-  })
-
-  it('should create pnpm-workspace.yaml with allowBuilds for pnpm v11+', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'pnpm-v11-workspace'
-      const res = await run(
-        [
-          projectName,
-          '--ts',
-          '--app',
-          '--no-linter',
-          '--no-src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          '--skip-install',
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-          env: { npm_config_user_agent: 'pnpm/11.0.0 npm/? node/v20.0.0' },
-        }
-      )
-
-      expect(res.exitCode).toBe(0)
-      const manifest = JSON.parse(
-        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
-      )
-      expect(manifest.packageManager).toBeUndefined()
-      expect(manifest.engines.pnpm).toBe('11.x')
-      projectFilesShouldExist({
-        cwd,
-        projectName,
-        files: ['package.json', 'pnpm-workspace.yaml'],
-      })
-      const workspaceYaml = fs.readFileSync(
-        path.join(cwd, projectName, 'pnpm-workspace.yaml'),
-        'utf8'
-      )
-      expect(workspaceYaml).toContain('allowBuilds:')
-      expect(workspaceYaml).toContain('sharp: false')
-      expect(workspaceYaml).toContain('unrs-resolver: false')
-      expect(workspaceYaml).not.toContain('ignoredBuiltDependencies:')
-    })
-  })
-
-  it('should NOT create pnpm-workspace.yaml for pnpm v9', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'pnpm-v9-no-workspace'
-      const res = await run(
-        [
-          projectName,
-          '--ts',
-          '--app',
-          '--no-linter',
-          '--no-src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          '--skip-install',
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-          env: { npm_config_user_agent: 'pnpm/9.13.2 npm/? node/v20.0.0' },
-        }
-      )
-
-      expect(res.exitCode).toBe(0)
-      const manifest = JSON.parse(
-        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
-      )
-      expect(manifest.packageManager).toBeUndefined()
-      expect(manifest.engines.pnpm).toBe('9.x')
-      projectFilesShouldNotExist({
-        cwd,
-        projectName,
-        files: ['pnpm-workspace.yaml'],
-      })
-    })
-  })
+    }
+  )
 
   it('should use pnpm for --use-pnpm flag with example', async () => {
     await useTempDir(async (cwd) => {
