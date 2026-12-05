@@ -701,7 +701,11 @@ enum TokenKind {
 /// Double- and single-quoted strings (also Go rune literals).
 const STRING_RULE: &str = r#""(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?"#;
 const LINE_COMMENT_RULE: &str = r"//[^\n]*";
-const BLOCK_COMMENT_RULE: &str = r"(?s)/\*.*?\*/";
+/// A `/* ... */` block comment, ending at the first `*/`. The closing `*/` is optional (like the
+/// closing quote of `STRING_RULE`): the scan stops at the end of the visible lines / window, so a
+/// comment whose `*/` lies beyond that edge still matches up to the edge. The body never contains
+/// `*/`, so a present closer always ends the comment.
+const BLOCK_COMMENT_RULE: &str = r"/\*(?:[^*]|\*+[^*/])*(?:\*+/|\**)";
 
 /// JavaScript / TypeScript token rules.
 ///
@@ -1383,6 +1387,77 @@ pub mod tests {
 
         assert!(line2_has_comment, "Line 2 should have comment marker");
         assert!(line3_has_comment, "Line 3 should have comment marker");
+    }
+
+    /// `(span, token_type)` per line of `source` for `line_range`, as `extract_highlights` returns.
+    fn spans_by_line(
+        source: &str,
+        line_range: Range<usize>,
+        language: Language,
+        visible_window: Option<(usize, usize)>,
+    ) -> Vec<Vec<(Range<usize>, TokenType)>> {
+        extract_highlights(&Lines::new(source), line_range, language, visible_window)
+            .iter()
+            .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn test_block_comment_closer_beyond_visible_lines() {
+        use TokenType::{Comment, Number};
+        let source = "const a = 1\n/* opens here\nstill comment\nstill comment\nclose */ b = 2";
+        // Only lines 0-2 are rendered, so the scan stops before the `*/` on line 4: the visible
+        // part of the comment is still a comment, for every language sharing the rule.
+        for language in [JS, Language::Go, Language::Css] {
+            let lines = spans_by_line(source, 0..3, language, None);
+            // (A span continuing past its line includes the line's newline byte.)
+            assert_eq!(lines[1], vec![(0..14, Comment)], "{language:?}");
+            assert_eq!(lines[2], vec![(0..14, Comment)], "{language:?}");
+        }
+        // With the closer visible, the comment ends there and later code is highlighted.
+        let lines = spans_by_line(source, 0..usize::MAX, JS, None);
+        assert_eq!(lines[4], vec![(0..8, Comment), (13..14, Number)]);
+    }
+
+    #[test]
+    fn test_block_comment_closer_beyond_visible_window() {
+        use TokenType::{Comment, Number};
+        // A minified line truncated inside a comment: the scan stops at the window's edge,
+        // before the `*/`, and the visible part is still a comment.
+        let source = "a=1;/* a long comment that is cut off */b=2";
+        let lines = spans_by_line(source, 0..usize::MAX, JS, Some((0, 20)));
+        assert_eq!(lines, vec![vec![(2..3, Number), (4..20, Comment)]]);
+    }
+
+    #[test]
+    fn test_block_comment_ends_at_first_closer() {
+        use TokenType::{Comment, Number};
+        // The comment ends at its first `*/` (not a later one), including after a run of `*`.
+        assert_eq!(
+            tokens("/** a **/ 1 /* b */ 2", JS),
+            vec![
+                ("/** a **/", Comment),
+                ("1", Number),
+                ("/* b */", Comment),
+                ("2", Number)
+            ]
+        );
+        // `/*/` doesn't close itself.
+        assert_eq!(
+            tokens("/*/ 1 */ 2", JS),
+            vec![("/*/ 1 */", Comment), ("2", Number)]
+        );
+        // A multi-line comment followed by visible code on its closing line and later lines.
+        let lines = spans_by_line("/* a\n * b\n */ x = 1\ny = 2", 0..usize::MAX, JS, None);
+        assert_eq!(
+            lines,
+            vec![
+                vec![(0..5, Comment)],
+                vec![(0..5, Comment)],
+                vec![(0..3, Comment), (8..9, Number)],
+                vec![(4..5, Number)],
+            ]
+        );
     }
 
     #[test]
