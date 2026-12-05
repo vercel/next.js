@@ -105,17 +105,6 @@ impl<T: NonLocalValue> SourceMaps<T> {
     /// Like an `async fn`, the returned future does nothing until it is first polled, and keeps
     /// `f` until it completes. For [`SourceMaps::Both`], `f` is called for the `shallow` map only
     /// after the `full` map's future completed successfully.
-    ///
-    /// This is a plain function returning combinators instead of an `async fn`: an `async fn`
-    /// would keep the whole `self` in its state machine across every await, in addition to the
-    /// maps moved out of it and the mapping futures. Here, only the maps still to be mapped are
-    /// kept.
-    ///
-    /// Values are dropped in the same order as by an `async fn`, including on cancellation and
-    /// errors. One difference: when a mapping future panics, an `async fn` drops its remaining
-    /// state (the maps, the mapping future and `f`) while unwinding, but the returned future keeps
-    /// it until it is dropped itself. With turbo-tasks, a panic in a task is caught by
-    /// `CaptureFuture`, which drops the task's future right after that.
     pub fn try_map_async<U: NonLocalValue, E, F>(
         self,
         f: impl FnMut(T) -> F,
