@@ -110,6 +110,19 @@ function requireManifest(id: string) {
   }
 }
 
+type StaticPathsWorker = Worker & {
+  loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
+  warmup: typeof import('./static-paths-worker').warmup
+}
+
+/**
+ * How long a prewarmed static paths worker may stay unused before it is shut
+ * down, e.g. when the dynamic route that was compiled has no
+ * `generateStaticParams` or `getStaticPaths`. It has to cover the compilation
+ * of a large route.
+ */
+const WARM_STATIC_PATHS_WORKER_IDLE_TIMEOUT_MS = 60_000
+
 export interface Options extends ServerOptions {
   // Override type to make the full config available instead of only NextConfigRuntime
   conf: NextConfigComplete
@@ -161,9 +174,56 @@ export default class DevServer extends Server {
     loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
   }
 
-  private getStaticPathsWorker(): { [key: string]: any } & {
-    loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
-  } {
+  /**
+   * A static paths worker that was started ahead of time, while a dynamic
+   * route was compiling, and has not been used yet.
+   */
+  private warmStaticPathsWorker:
+    | { worker: StaticPathsWorker; idleTimer: NodeJS.Timeout }
+    | undefined
+
+  /**
+   * Starts a static paths worker in the background, so the process boot and
+   * the worker's own module loading overlap with the compilation of the route
+   * that will need it. The worker is still used for a single invocation, like
+   * one created on demand. It never evaluates user code before that invocation.
+   */
+  private prewarmStaticPathsWorker(): void {
+    if (this.warmStaticPathsWorker) return
+
+    const worker = this.createStaticPathsWorker()
+    const idleTimer = setTimeout(
+      () => this.discardWarmStaticPathsWorker(worker),
+      WARM_STATIC_PATHS_WORKER_IDLE_TIMEOUT_MS
+    )
+    idleTimer.unref()
+    this.warmStaticPathsWorker = { worker, idleTimer }
+
+    // Dispatching a call spawns the worker process and loads its module.
+    // If that fails, drop the worker: `getStaticPaths` then creates a new
+    // one, which reports any error the usual way.
+    worker.warmup().catch(() => this.discardWarmStaticPathsWorker(worker))
+  }
+
+  private discardWarmStaticPathsWorker(worker?: StaticPathsWorker): void {
+    const warm = this.warmStaticPathsWorker
+    if (!warm || (worker && warm.worker !== worker)) return
+    this.warmStaticPathsWorker = undefined
+    clearTimeout(warm.idleTimer)
+    warm.worker.shutdownNow()
+  }
+
+  private getStaticPathsWorker(): StaticPathsWorker {
+    const warm = this.warmStaticPathsWorker
+    if (warm) {
+      this.warmStaticPathsWorker = undefined
+      clearTimeout(warm.idleTimer)
+      return warm.worker
+    }
+    return this.createStaticPathsWorker()
+  }
+
+  private createStaticPathsWorker(): StaticPathsWorker {
     const worker = new Worker(require.resolve('./static-paths-worker'), {
       workerName: 'Next.js static paths worker',
       maxRetries: 1,
@@ -175,11 +235,9 @@ export default class DevServer extends Server {
       // different pages. Serializing ensures no race between concurrent
       // loadStaticPaths completions writing the prerender-manifest.json.
       concurrencyPerWorker: 1,
-      exposedMethods: ['loadStaticPaths'],
+      exposedMethods: ['loadStaticPaths', 'warmup'],
       enableWorkerThreads: this.nextConfig.experimental.workerThreads,
-    }) as Worker & {
-      loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
-    }
+    }) as StaticPathsWorker
 
     return worker
   }
@@ -195,8 +253,18 @@ export default class DevServer extends Server {
     const unsubscribeNativeRoutes = this.bundlerService.onNativeRoutesChanged(
       (pages) => this.reconcileNativeRoutes(pages)
     )
+    const unsubscribeBeforeEnsureDynamicPage =
+      this.bundlerService.onBeforeEnsureDynamicPage(({ pathname }) => {
+        // A cached result is returned right away and refreshed in the
+        // background, so only a route without one makes a request wait.
+        if (!this.staticPathsCache.has(pathname)) {
+          this.prewarmStaticPathsWorker()
+        }
+      })
     this.onServerClose(async () => {
       unsubscribeNativeRoutes()
+      unsubscribeBeforeEnsureDynamicPage()
+      this.discardWarmStaticPathsWorker()
     })
     this.startServerSpan =
       options.startServerSpan ?? trace('start-next-dev-server')
