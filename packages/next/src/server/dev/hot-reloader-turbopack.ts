@@ -129,7 +129,7 @@ import { getSupportedBrowsers } from '../../build/get-supported-browsers'
 import { printBuildErrors } from '../../build/print-build-errors'
 import { getStrictRouteMatchingDefaultWarning } from '../lib/router-utils/strict-route-matching-config'
 import { receiveBrowserLogsTurbopack } from './browser-logs/receive-logs'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import { seedTurbopackCacheIfNeeded } from '../../lib/turbopack-cache-seed'
 import {
   devToolsConfigMiddleware,
@@ -466,6 +466,9 @@ export async function createHotReloaderTurbopack(
     opts.nextConfig.outputFileTracingRoot ||
     projectPath
 
+  // Validate the root before seeding or creating anything for the project.
+  const turbopackProjectPath = getTurbopackProjectPath(rootPath, projectPath)
+
   if (nextConfig.experimental.turbopackSeedCacheFromWorktree) {
     seedTurbopackCacheIfNeeded({
       projectDir: projectPath,
@@ -476,7 +479,7 @@ export async function createHotReloaderTurbopack(
   const projectResult = await bindings.turbo.createProject(
     {
       rootPath,
-      projectPath: normalizePath(relative(rootPath, projectPath) || '.'),
+      projectPath: turbopackProjectPath,
       distDir,
       nextConfig: opts.nextConfig,
       watch: {
