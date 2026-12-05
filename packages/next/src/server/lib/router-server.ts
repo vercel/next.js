@@ -1215,7 +1215,7 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
-    mcpServer: config.experimental.mcpServer,
+    mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development
