@@ -142,7 +142,12 @@ export function watchSuspenseLayoutShifts(
   // The browser's own record of what moved, to put a score on a warning.
   const shifts: { startTime: number; value: number }[] = []
   let shiftObserver: PerformanceObserver | undefined
-  try {
+  // Not every browser reports layout shifts, and one that does not logs a warning of its own
+  // when asked to observe them. The warning then has no score.
+  if (
+    typeof PerformanceObserver !== 'undefined' &&
+    PerformanceObserver.supportedEntryTypes?.includes('layout-shift')
+  ) {
     shiftObserver = new PerformanceObserver((list) => {
       for (const entry of list.getEntries() as any[]) {
         if (!entry.hadRecentInput) {
@@ -151,8 +156,6 @@ export function watchSuspenseLayoutShifts(
       }
     })
     shiftObserver.observe({ type: 'layout-shift', buffered: true })
-  } catch {
-    // Not every browser reports layout shifts. The warning then has no score.
   }
 
   const measure = () => {
