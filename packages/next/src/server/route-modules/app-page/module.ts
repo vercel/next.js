@@ -1,3 +1,6 @@
+// Must be imported before `app-render`, whose async storages need the global
+// AsyncLocalStorage this sets up. `../route-module` imports it too, but later.
+import '../../../build/adapter/setup-node-env.external'
 import type { AppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import type RenderResult from '../../render-result'
 import type { PrerenderResult } from '../../render-result'
