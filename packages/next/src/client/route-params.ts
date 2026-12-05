@@ -214,6 +214,13 @@ export function getCacheKeyForDynamicParam(
   }
 }
 
+export function addFlightMarkerToUrlInOutputExportMode(url: URL): URL {
+  // A static host cannot use headers to distinguish HTML from Flight.
+  const flightUrl = new URL(url)
+  flightUrl.pathname += flightUrl.pathname.endsWith('/') ? 'index.txt' : '.txt'
+  return flightUrl
+}
+
 export function urlToUrlWithoutFlightMarker(url: URL): URL {
   const urlWithoutFlightParameters = new URL(url)
   urlWithoutFlightParameters.searchParams.delete(NEXT_RSC_UNION_QUERY)
@@ -223,7 +230,7 @@ export function urlToUrlWithoutFlightMarker(url: URL): URL {
       urlWithoutFlightParameters.pathname.endsWith('.txt')
     ) {
       const { pathname } = urlWithoutFlightParameters
-      // Undo the marker appended in `fetchServerResponse`, which is keyed on
+      // Undo the marker added above, which is keyed on
       // whether the requested pathname ended with a slash: `index.txt` for
       // `/foo/`, `.txt` for `/foo`. Slicing off only `index.txt` keeps that
       // slash, then `normalizePathTrailingSlash` applies the configured
