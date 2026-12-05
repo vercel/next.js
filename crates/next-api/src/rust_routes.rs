@@ -8,6 +8,9 @@
 //!
 //! One crate and one target directory let cargo rebuild incrementally. The executable is named
 //! after its content, so a rebuilt one replaces the running development worker.
+//!
+//! Development compiles with cargo's dev profile, which keeps edits fast. A production build
+//! ships the executable, so it compiles with the release profile.
 
 use std::{collections::HashMap, path::Path};
 
@@ -169,7 +172,8 @@ fn toml_basic_string(value: &str) -> String {
 
 /// `Cargo.toml` of the generated crate, with the SDK as a path dependency. The empty
 /// `[workspace]` table keeps cargo from looking for a workspace around a crate that lives inside
-/// the user's project. No profile is set: the SDK needs the default `panic = "unwind"`.
+/// the user's project. No `[profile]` is set, so cargo's defaults apply to the dev and the release
+/// profile alike. Both unwind on panic, which the SDK needs to answer a panicking handler.
 pub(crate) fn manifest_source(sdk_directory: &Path) -> Result<String> {
     let sdk = sdk_directory
         .to_str()
@@ -641,6 +645,13 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
         .collect()
     };
 
+    // `next build` produces the executable that `next start` runs, so it is optimised. `next dev`
+    // recompiles after every edit, so it is not.
+    let profile = if project.next_mode().await?.is_production() {
+        CargoProfile::Release
+    } else {
+        CargoProfile::Dev
+    };
     let host = session.await?.context.toolchain.host.clone();
     let result = cargo_bundle_in_session(
         project.project_root_path().owned().await?,
@@ -648,7 +659,7 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
         crate_directory,
         generated,
         rcstr!(CRATE_NAME),
-        CargoProfile::Dev,
+        profile,
         *session,
     )
     .await?;

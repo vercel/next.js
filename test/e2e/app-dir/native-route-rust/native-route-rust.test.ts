@@ -16,7 +16,7 @@ import stripAnsi from 'strip-ansi'
 // support it yet, so those runs would only report the "not supported" error.
 // @force-gate turbopack && !deploy && !adapter
 describe('native-route-rust', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname,
     env: {
       // Node's route-table watcher needs polling in this fixture, as Turbopack's does.
@@ -74,6 +74,11 @@ describe('native-route-rust', () => {
     },
     coldBuildTimeout
   )
+
+  it('compiles route.rs with the dev profile in next dev and the release profile in a build', async () => {
+    // `debug_assertions` is on in cargo's dev profile and off in its release profile.
+    expect(await getJson('/profile')).toEqual({ debugAssertions: isNextDev })
+  })
 
   it('echoes a POST body sent without content-length', async () => {
     const chunks = ['first chunk, ', 'second chunk, ', 'café 日本']

@@ -128,7 +128,7 @@ Each `route.rs` compiles as a module of a program that Next.js generates, so you
 
 Rust routes support `app`, `src/app`, [route groups](/docs/app/api-reference/file-conventions/route-groups), and [dynamic segments](/docs/app/api-reference/file-conventions/dynamic-routes). A Rust handler cannot share its URL with another Route Handler or page. A `route.rs` beside a `route.ts` or `route.go` in the same segment is a conflict error. Rust and Go routes can exist in the same app when both experiments are enabled.
 
-`next dev` and `next build` compile every `route.rs` into one executable, and `next start` runs it as one process that serves every Rust Route Handler. A compile error in any route fails the build for all of them. Because every route shares one process, state kept in a `static` is shared by every request until the process restarts. Handlers run on one thread per connection, so state shared between requests must be `Sync`.
+`next dev` and `next build` compile every `route.rs` into one executable, and `next start` runs it as one process that serves every Rust Route Handler. Production builds compile with cargo's release profile and are optimised, while `next dev` uses the unoptimised dev profile so that edits recompile quickly. A compile error in any route fails the build for all of them. Because every route shares one process, state kept in a `static` is shared by every request until the process restarts. Handlers run on one thread per connection, so state shared between requests must be `Sync`.
 
 ### Development and Errors
 
