@@ -763,14 +763,20 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
 /// - strings end at an unescaped newline (LF, CR, CRLF or form feed: a CSS "bad string"), so an
-///   unclosed quote only affects its own line; an escaped newline continues the string
+///   unclosed quote only affects its own line; an escaped newline continues the string, as does the
+///   one whitespace character (possibly a newline) that may terminate a hex escape like `\61`
 /// - only `/* */` comments: `//` is plain text, as in CSS (e.g. `url(https://...)`, `--x: http://a`).
 ///   SCSS / Sass / Less `//` line comments are therefore not highlighted; telling them apart from
 ///   `//` in values would need value-position state, which isn't tracked.
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (
         TokenKind::String,
-        r#""(?:[^"\\\r\n\x0C]|\\(?:\r\n|(?s:.)))*"?|'(?:[^'\\\r\n\x0C]|\\(?:\r\n|(?s:.)))*'?"#,
+        concat!(
+            // A hex escape (1-6 digits, plus one optional whitespace terminator, which may be a
+            // newline), or any other escaped character (including a newline, CRLF as one).
+            r#""(?:[^"\\\r\n\x0C]|\\(?:[\da-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*"?"#,
+            r#"|'(?:[^'\\\r\n\x0C]|\\(?:[\da-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*'?"#,
+        ),
     ),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
@@ -1979,6 +1985,21 @@ pub mod tests {
                     token_types(&continued),
                     vec![String, TokenType::Number],
                     "continued {quote} with {newline:?}"
+                );
+                // A hex escape's whitespace terminator may be a newline, which continues the
+                // string (`"\61\nb"` is `"ab"`)...
+                let hex = format!("a {{ b: {quote}\\61{newline}b{quote}; c: 1px }}");
+                assert_eq!(
+                    token_types(&hex),
+                    vec![String, TokenType::Number],
+                    "hex escape {quote} with {newline:?}"
+                );
+                // ...but only one: a second newline ends the string.
+                let hex_unterminated = format!("a {{ b: {quote}\\61{newline}{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&hex_unterminated),
+                    vec![String, TokenType::Number],
+                    "unterminated hex escape {quote} with {newline:?}"
                 );
             }
         }
