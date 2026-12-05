@@ -80,7 +80,7 @@ use crate::{
         DynamicImportEntriesWithImporter, NextDynamicGraphs, validate_pages_css_imports,
     },
     nft::{EndpointTraceResult, trace_endpoint},
-    nft_json::NftJsonAsset,
+    nft_json::{NftJsonAsset, pages_prerender_manifest_route_dir},
     paths::{
         all_asset_paths, all_paths_in_root, get_asset_paths_from_root, get_js_paths_from_root,
         get_wasm_paths_from_root, paths_to_bindings, wasm_paths_to_bindings,
@@ -1254,6 +1254,9 @@ impl PageEndpoint {
                         NftJsonAsset::new(
                             project,
                             Some(pages_function_name(&this.original_name).into()),
+                            // `_app` and `_document` are not route modules and never load one.
+                            (!matches!(&*this.original_name, "/_app" | "/_document"))
+                                .then(|| pages_prerender_manifest_route_dir(&this.pathname)),
                             *ssr_entry_chunk,
                             additional_assets,
                             self.trace_result(),

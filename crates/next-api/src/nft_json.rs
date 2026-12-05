@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use tracing::{Instrument, Level, Span};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     graph::{AdjacencyMap, GraphTraversal, Visit},
@@ -39,6 +39,9 @@ pub struct NftJsonAsset {
     additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
     // The page name, e.g. `pages/index` or `app/route1`
     page_name: Option<RcStr>,
+    /// The directory of the per-route prerender manifest the route module loads at runtime,
+    /// relative to `.next/server`. See [`app_prerender_manifest_route_dir`].
+    prerender_manifest_route_dir: Option<RcStr>,
 
     traced_files: ResolvedVc<EndpointTraceResult>,
 }
@@ -49,6 +52,7 @@ impl NftJsonAsset {
     pub fn new(
         project: ResolvedVc<Project>,
         page_name: Option<RcStr>,
+        prerender_manifest_route_dir: Option<RcStr>,
         chunk: ResolvedVc<Box<dyn OutputAsset>>,
         additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
         traced_files: ResolvedVc<EndpointTraceResult>,
@@ -58,6 +62,7 @@ impl NftJsonAsset {
             project,
             additional_assets,
             page_name,
+            prerender_manifest_route_dir,
             traced_files,
         }
         .cell()
@@ -191,6 +196,17 @@ impl Asset for NftJsonAsset {
                 let content = content.await?;
                 nft_json.add(file_path.clone(), hash, &content)?;
             }
+
+            // The prerender manifests are written after Turbopack runs, so they are not part of
+            // the module graph and can't be discovered by tracing. They are also written after the
+            // build has finished tracing, so there is no content to hash yet, the adapter hashes
+            // them instead.
+            if let Some(route_dir) = &this.prerender_manifest_route_dir {
+                let server_dir = this.project.node_root().await?.join("server")?;
+                nft_json.add_unhashed(
+                    server_dir.join(&format!("{route_dir}/prerender-manifest.json"))?,
+                )?;
+            }
             // We can't just add this into "files" because Next.js sometimes decides to delete
             // output files such as `.next/server/pages/index.js` if that page was prerendered and
             // is fully static. An alternative would be to postprocess the nft file so that
@@ -253,6 +269,53 @@ fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
         AssetContent::File(_) => None,
         AssetContent::Redirect(content) => Some(content.target.clone()),
     }
+}
+
+/// The directory, relative to the server output directory (`.next/server`), of the per-route
+/// `prerender-manifest.json` that an App Router route module loads at runtime. These live in
+/// their own `manifests/` tree, so that no route can write prerendered output to the same path.
+///
+/// `pathname` is the route's `AppPath` (`AppEntry::pathname`, i.e. `AppPath::from(page)`), which
+/// is shared by all the app pages serving the route (a page and its parallel slots), so they share
+/// one manifest. Routable `_`-prefixed folders (`%5F`) are decoded.
+///
+/// This must match `getPrerenderManifestRouteDir`
+/// (`packages/next/src/shared/lib/page-path/prerender-manifest-route-path.ts`).
+pub fn app_prerender_manifest_route_dir(pathname: &str) -> RcStr {
+    let route = pathname.replace("%5F", "_");
+    if route == "/" {
+        rcstr!("manifests/app")
+    } else {
+        format!("manifests/app{route}").into()
+    }
+}
+
+/// Like [`app_prerender_manifest_route_dir`], for a Pages Router route. `pathname` is the route,
+/// e.g. `/blog` for `pages/blog/index`. Pages routes get one manifest each, at
+/// `normalizePagePath(route)`. That is derived from the route rather than from the location of the
+/// entry file, because the two can differ (e.g. the entry of `pages/index/[slug]` is
+/// `pages/index/index/[slug].js`).
+pub fn pages_prerender_manifest_route_dir(pathname: &str) -> RcStr {
+    format!("manifests/pages{}", normalize_page_path(pathname)).into()
+}
+
+/// Port of `normalizePagePath` (`packages/next/src/shared/lib/page-path/normalize-page-path.ts`).
+fn normalize_page_path(route: &str) -> String {
+    if route == "/" {
+        "/index".to_string()
+    } else if (route == "/index" || route.starts_with("/index/")) && !is_dynamic_route(route) {
+        format!("/index{route}")
+    } else {
+        route.to_string()
+    }
+}
+
+/// Whether `route` is dynamic, like `isDynamicRoute` in its default (strict) mode: some segment
+/// is a whole `[param]` (`/\/\[[^/]+\](?=\/|$)/`). Mixed segments like `foo[bar]` are not.
+fn is_dynamic_route(route: &str) -> bool {
+    route
+        .split('/')
+        .any(|segment| segment.len() > 2 && segment.starts_with('[') && segment.ends_with(']'))
 }
 
 /// Walks the asset graph from multiple assets and collect all referenced
