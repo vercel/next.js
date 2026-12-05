@@ -216,6 +216,38 @@ describe('Image Component App Dir Tests', () => {
     expect(warnings).not.toMatch(/React does not recognize the (.+) prop/gm)
   })
 
+  it('should only preload new candidates after a responsive image loads', async () => {
+    const browser = await next.browser('/resize-preload')
+    const hints = async () =>
+      browser.eval(() =>
+        Array.from(
+          document.querySelectorAll('link[rel="preload"][as="image"]')
+        ).map((link) => [
+          link.getAttribute('imagesrcset'),
+          link.getAttribute('imagesizes'),
+        ])
+      )
+
+    await browser.eval(() => document.querySelector('img').decode())
+    const originalSet = await browser.elementByCss('img').getAttribute('srcset')
+    expect(await hints()).toEqual([[originalSet, '1000px']])
+
+    await browser.elementByCss('button:first-of-type').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('img').getAttribute('sizes')).toBe(
+        '100px'
+      )
+    })
+    expect(await hints()).toEqual([[originalSet, '1000px']])
+
+    await browser.elementByCss('button:last-of-type').click()
+    await retry(async () => {
+      const nextSet = await browser.elementByCss('img').getAttribute('srcset')
+      expect(nextSet).not.toBe(originalSet)
+      expect(await hints()).toContainEqual([nextSet, '100px'])
+    })
+  })
+
   it('should work with preload prop', async () => {
     const browser = await next.browser('/preload')
 
