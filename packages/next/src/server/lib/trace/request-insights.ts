@@ -41,6 +41,10 @@ type RequestInsightIdentity = Readonly<{
 }>
 
 const REDACTED_VALUE = 'redacted'
+// The scheme can only start a run of scheme characters, so long runs like
+// `a-a-a…` are scanned once instead of once per position.
+const ABSOLUTE_URL_IN_TEXT =
+  /(?<![a-z\d+.-])[a-z][a-z\d+.-]{0,31}:\/\/[^\s"'<>]+/gi
 const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'http.method',
   'http.route',
@@ -434,18 +438,43 @@ function nameRequestSpan(span: RequestInsightSpan, route: string): void {
 }
 
 function sanitizeRecordedSpan(span: SpanStoreRecord): RequestInsightSpan {
+  // Spans from the user's own OpenTelemetry SDK are opted in by registering
+  // the processor, so they keep every attribute apart from URL secrets.
+  const isUserOpenTelemetrySpan = span.category === 'opentelemetry'
   return {
     name: sanitizeSpanName(span),
+    category: span.category,
     startTime: span.startTime ?? span.timestamp,
     durationMs: span.durationMs,
     status: span.status,
     traceId: span.traceId,
     spanId: span.spanId,
     parentSpanId: span.parentSpanId,
-    attributes: sanitizeSpanAttributes(span.attributes),
-    links: sanitizeSpanLinks(span.links),
-    events: sanitizeSpanEvents(span.events),
-    error: span.error,
+    ...(isUserOpenTelemetrySpan
+      ? {
+          attributes: redactOpenTelemetryUrls(span.attributes),
+          links: span.links?.map((link) => ({
+            ...link,
+            attributes: redactOpenTelemetryUrls(link.attributes),
+          })),
+          events: span.events?.map((event) => ({
+            ...event,
+            name: redactUrls(event.name),
+            attributes: redactOpenTelemetryUrls(event.attributes),
+          })),
+        }
+      : {
+          attributes: sanitizeSpanAttributes(span.attributes),
+          links: sanitizeSpanLinks(span.links),
+          events: sanitizeSpanEvents(span.events),
+        }),
+    error:
+      isUserOpenTelemetrySpan && span.error
+        ? {
+            type: span.error.type && redactUrls(span.error.type),
+            message: span.error.message && redactUrls(span.error.message),
+          }
+        : span.error,
   }
 }
 
@@ -618,11 +647,53 @@ function sanitizeSpanAttributes(
 }
 
 function sanitizeSpanName(span: SpanStoreRecord): string {
-  if (span.attributes?.['next.span_type'] !== 'AppRender.fetch') {
-    return span.name
+  if (span.attributes?.['next.span_type'] === 'AppRender.fetch') {
+    return getSanitizedFetchSpanName(span.attributes, span.url)
   }
+  return span.category === 'opentelemetry' ? redactUrls(span.name) : span.name
+}
 
-  return getSanitizedFetchSpanName(span.attributes, span.url)
+// The dev endpoint and MCP are reachable from the network, so drop URL
+// credentials and query strings from SDK spans.
+function redactUrls(text: string): string {
+  return text.replace(
+    ABSOLUTE_URL_IN_TEXT,
+    (url) => sanitizeUrl(url) ?? REDACTED_VALUE
+  )
+}
+
+function redactOpenTelemetryUrls(
+  attributes: SpanStoreRecord['attributes']
+): SpanStoreRecord['attributes'] {
+  return (
+    attributes &&
+    Object.fromEntries(
+      Object.entries(attributes).map(([key, value]) => {
+        if (key === 'url.query') {
+          return [key, REDACTED_VALUE]
+        }
+        const redact = key === 'http.target' ? sanitizeUrlAttribute : redactUrls
+        if (typeof value === 'string') {
+          return [key, redact(value)]
+        }
+        if (
+          Array.isArray(value) &&
+          value.every(
+            (item): item is string | null | undefined =>
+              item == null || typeof item === 'string'
+          )
+        ) {
+          return [
+            key,
+            value.map((item) =>
+              typeof item === 'string' ? redact(item) : item
+            ),
+          ]
+        }
+        return [key, value]
+      })
+    )
+  )
 }
 
 function getSanitizedFetchSpanName(
