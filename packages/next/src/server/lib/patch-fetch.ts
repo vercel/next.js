@@ -972,6 +972,7 @@ export function createPatchedFetcher(
             next: { ...init?.next, fetchType: 'origin', fetchIdx },
           }
 
+          const startedAt = performance.timeOrigin + performance.now()
           return Promise.resolve()
             .then(() => originFetch(input, clonedInit))
             .then(async (res) => {
@@ -1009,6 +1010,7 @@ export function createPatchedFetcher(
                       fetchIdx,
                       tags,
                       isImplicitBuildTimeCache,
+                      startedAt,
                     }
                   : undefined
 
