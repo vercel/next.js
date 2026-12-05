@@ -2276,23 +2276,35 @@ export async function createHotReloaderTurbopack(
           .filter((error) => error !== null)
       }
 
-      // Otherwise, return all errors across pages
       const errors = []
       for (const issue of topLevelIssues) {
         if (issue.severity !== 'warning') {
           errors.push(new Error(formatIssue(issue)))
         }
       }
-      for (const entryIssues of currentEntryIssues.values()) {
+
+      for (const [key, entryIssues] of currentEntryIssues) {
+        const { type, page: entryPage } = splitEntryKey(key)
+        const isPageSpecificEntry =
+          type === 'app' ||
+          (type === 'pages' &&
+            entryPage !== '_app' &&
+            entryPage !== '_document' &&
+            entryPage !== '_error')
+
+        if (page !== '/_error' && isPageSpecificEntry) {
+          continue
+        }
+
         for (const issue of entryIssues.values()) {
           if (issue.severity !== 'warning') {
-            const message = formatIssue(issue)
-            errors.push(new Error(message))
+            errors.push(new Error(formatIssue(issue)))
           } else {
             printNonFatalIssue(issue)
           }
         }
       }
+
       return errors
     },
     async invalidate({ reloadAfterInvalidation }) {

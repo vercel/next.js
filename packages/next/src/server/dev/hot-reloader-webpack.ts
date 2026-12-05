@@ -185,43 +185,49 @@ function addCorsSupport(req: IncomingMessage, res: ServerResponse) {
   return { preflight: false }
 }
 
-// Iteratively look up the issuer till it ends up at the root
-function findEntryModule(
-  module: webpack.Module,
-  compilation: webpack.Compilation
-): any {
-  for (;;) {
-    const issuer = compilation.moduleGraph.getIssuer(module)
-    if (!issuer) return module
-    module = issuer
-  }
-}
-
-function erroredPages(compilation: webpack.Compilation) {
+function erroredPages(
+  compilation: webpack.Compilation,
+  hasAppRouterEntrypoints: boolean
+) {
   const failedPages: { [page: string]: WebpackError[] } = {}
+
   for (const error of compilation.errors) {
-    if (!error.module) {
+    const file = error.file
+      ?.replace(/:\d+:\d+$/, '')
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '')
+
+    const errorModule =
+      error.module ??
+      (file
+        ? Array.from(compilation.modules).find((module) =>
+            module.nameForCondition()?.replace(/\\/g, '/').endsWith(file)
+          )
+        : undefined)
+
+    if (!errorModule) {
       continue
     }
 
-    const entryModule = findEntryModule(error.module, compilation)
-    const { name } = entryModule
-    if (!name) {
-      continue
+    for (const [entryName, entrypoint] of compilation.entrypoints) {
+      if (
+        !compilation.chunkGraph.isModuleInChunkGroup(errorModule, entrypoint)
+      ) {
+        continue
+      }
+
+      const page = getRouteFromEntrypoint(entryName, hasAppRouterEntrypoints)
+
+      if (!page) {
+        continue
+      }
+
+      if (!failedPages[page]) {
+        failedPages[page] = []
+      }
+
+      failedPages[page].push(error)
     }
-
-    // Only pages have to be reloaded
-    const enhancedName = getRouteFromEntrypoint(name)
-
-    if (!enhancedName) {
-      continue
-    }
-
-    if (!failedPages[enhancedName]) {
-      failedPages[enhancedName] = []
-    }
-
-    failedPages[enhancedName].push(error)
   }
 
   return failedPages
@@ -1779,12 +1785,25 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
   public async getCompilationErrors(page: string) {
     const getErrors = ({ compilation }: webpack.Stats) => {
-      const failedPages = erroredPages(compilation)
+      const failedPages = erroredPages(
+        compilation,
+        this.hasAppRouterEntrypoints
+      )
       const normalizedPage = normalizePathSep(page)
+      if (normalizedPage === '/_error') {
+        return compilation.errors
+      }
       // If there is an error related to the requesting page we display it instead of the first error
-      return failedPages[normalizedPage]?.length > 0
-        ? failedPages[normalizedPage]
-        : compilation.errors
+      const pageErrors = failedPages[normalizedPage]
+
+      if (pageErrors?.length) {
+        return pageErrors
+      }
+
+      const pageSpecificErrors = new Set(Object.values(failedPages).flat())
+      return compilation.errors.filter(
+        (error) => !pageSpecificErrors.has(error)
+      )
     }
 
     if (this.clientError) {
