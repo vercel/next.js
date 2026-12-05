@@ -689,6 +689,33 @@ export function getStaleTimeLedger(
   }
 }
 
+/**
+ * The runtime data ledger of the render this store belongs to, or null if the
+ * render doesn't track each segment's runtime data. Only a static prerender
+ * tracks it, with `experimental.ledgers`.
+ */
+export function getRuntimeDataLedger(
+  workUnitStore: WorkUnitStore
+): MinLedger | null {
+  switch (workUnitStore.type) {
+    case 'prerender':
+      return workUnitStore.prerenderDataTracking?.runtimeDataLedger ?? null
+    case 'prerender-runtime':
+    case 'request':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return null
+    default:
+      workUnitStore satisfies never
+      return null
+  }
+}
+
 export function getVaryParamsAccumulator(
   workUnitStore: WorkUnitStore
 ): ResponseVaryParamsAccumulator | null {

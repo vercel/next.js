@@ -2873,4 +2873,249 @@ describe('static App Shell prefetch attempt', () => {
       })
     })
   })
+
+  // The legacy Vercel builder does not implement the Cache Components shell
+  // eligibility and upgrade behavior asserted here.
+  // @force-gate !deploy || adapter
+  describe('per-segment runtime data', () => {
+    // No search string: a request tree leaves out the search of the page
+    // segments it doesn't refetch, so the server would render all of them
+    // again to match it, and the runtime prefetch would include the sidebar
+    // for that reason alone.
+    const href = '/per-segment-runtime/one'
+    const clampedHref = '/per-segment-runtime-ensure-static/one'
+    const metadataHref = '/per-segment-runtime-metadata/one'
+
+    // Only the public item of each route was prerendered at build time, and
+    // it reads no runtime data, so the route's hints say static requests are
+    // enough. Triggers an ISR prerender for an item that does read runtime
+    // data, and waits until the client router gets it instead of the
+    // fallback.
+    async function waitForISRPrerender(itemHref: string, content: string) {
+      await next.fetch(itemHref)
+
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      let attemptCount = 0
+      await retry(
+        async () => {
+          if (attemptCount > 0) {
+            await browser.refresh()
+          }
+          try {
+            await act(async () => {
+              await browser
+                .elementByCss(
+                  `input[data-prefetch="auto"][data-link-accordion="${itemHref}"]`
+                )
+                .click()
+            }, [{ includes: content, kind: 'static' }])
+          } finally {
+            attemptCount++
+          }
+        },
+        10_000,
+        1_000,
+        'wait for ISR prerender to finish'
+      )
+    }
+
+    beforeAll(async () => {
+      // The page reads cookies, its query slot reads search params, and its
+      // sidebar only has a dynamic hole.
+      await waitForISRPrerender(href, 'Item: one')
+      // Same, with `ensureStatic = "prefetch"` and no query slot.
+      await waitForISRPrerender(clampedHref, 'Clamped item: one')
+      // Only the metadata reads cookies. The page only has a dynamic hole.
+      await waitForISRPrerender(metadataHref, 'Metadata item: one')
+    })
+
+    // @gate ledgers
+    it('sends a runtime prefetch for the head when only the metadata read runtime data', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      await act(async () => {
+        await act(async () => {
+          await browser
+            .elementByCss(
+              `input[data-prefetch="true"][data-link-accordion="${metadataHref}"]`
+            )
+            .click()
+        }, [
+          // The route's hints say a static prefetch is enough, so we start
+          // with one.
+          { includes: 'Metadata item: one', kind: 'static', block: true },
+          { includes: '', kind: 'runtime', block: 'reject' },
+        ])
+      }, [
+        // The metadata read cookies, so a runtime prefetch renders the head.
+        { includes: 'Metadata title for one: guest', kind: 'runtime' },
+        // The page read no runtime data, so it's left out of the runtime
+        // prefetch.
+        { includes: 'Metadata item: one', kind: 'runtime', block: 'reject' },
+      ])
+    })
+
+    // @gate ledgers
+    it('leaves the page out of the runtime prefetch and keeps its static content when only the metadata read runtime data', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      await act(async () => {
+        await browser
+          .elementByCss(
+            `input[data-prefetch="true"][data-link-accordion="${metadataHref}"]`
+          )
+          .click()
+      }, [
+        // Only the head is in the runtime prefetch. The page arrived with
+        // the head in the static response, but the page's own decision
+        // stays static.
+        { includes: 'Metadata title for one: guest', kind: 'runtime' },
+        { includes: 'Metadata item: one', kind: 'runtime', block: 'reject' },
+      ])
+
+      // The navigation fills in the page's dynamic hole.
+      await act(async () => {
+        await browser.elementByCss(`a[href="${metadataHref}"]`).click()
+      }, [{ includes: 'Metadata navigation content' }])
+      expect(await browser.elementById('item').text()).toBe(
+        'Metadata item: one'
+      )
+      expect(await browser.eval('document.title')).toBe(
+        'Metadata title for one: guest'
+      )
+    })
+
+    // @gate ledgers
+    it('only sends a runtime prefetch for the segments that read runtime data', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      await act(async () => {
+        await act(async () => {
+          await browser
+            .elementByCss(
+              `input[data-prefetch="true"][data-link-accordion="${href}"]`
+            )
+            .click()
+        }, [
+          // The route's hints say a static prefetch is enough, so we start
+          // with one.
+          { includes: 'Item: one', kind: 'static', block: true },
+          { includes: '', kind: 'runtime', block: 'reject' },
+        ])
+      }, [
+        // The page read cookies, and the query slot read search params, so a
+        // runtime prefetch renders more of them. Only the page is asserted
+        // here, because the order of sibling segments differs between
+        // bundlers. The navigation below shows the query slot was
+        // prefetched too.
+        { includes: 'Account for one: guest', kind: 'runtime' },
+        // The sidebar only waits for the navigation, so a runtime prefetch
+        // wouldn't render more of it. It's left out of the runtime prefetch,
+        // even though other segments of the page read runtime data.
+        {
+          includes: 'Waiting for navigation...',
+          kind: 'runtime',
+          block: 'reject',
+        },
+      ])
+
+      // The navigation fills in the sidebar. The page and the query slot
+      // come from the runtime prefetch.
+      await act(async () => {
+        await browser.elementByCss(`a[href="${href}"]`).click()
+        expect(await browser.elementById('account').text()).toBe(
+          'Account for one: guest'
+        )
+        expect(await browser.elementById('query').text()).toBe(
+          'Query for one: none'
+        )
+      }, [
+        { includes: 'Navigation content' },
+        { includes: 'Query for one', block: 'reject' },
+      ])
+
+      expect(await browser.elementByCss('aside').text()).toBe(
+        'Navigation content'
+      )
+    })
+
+    it('does not send a runtime prefetch for runtime data that ensureStatic keeps out of the prefetch', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      // The page reads cookies while rendering the prefetch, but with
+      // `ensureStatic = "prefetch"` that only affects the navigation. So the
+      // static prefetch is enough.
+      await act(async () => {
+        await browser
+          .elementByCss(
+            `input[data-prefetch="true"][data-link-accordion="${clampedHref}"]`
+          )
+          .click()
+      }, [
+        { includes: 'Clamped item: one', kind: 'static' },
+        { includes: '', kind: 'runtime', block: 'reject' },
+      ])
+    })
+
+    // @gate ledgers
+    it('only sends a runtime request for the segments whose runtime data ensureStatic moves to the navigation', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/per-segment-runtime-test', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      // A link that prefetches the navigation needs the page's runtime data.
+      // The sidebar only waits for the navigation, so it's left out of the
+      // runtime request.
+      await act(async () => {
+        await browser
+          .elementByCss(
+            `input[data-prefetch="navigation"][data-link-accordion="${clampedHref}"]`
+          )
+          .click()
+      }, [
+        { includes: 'Clamped item: one', kind: 'static' },
+        { includes: 'Clamped account for one: guest', kind: 'runtime' },
+        {
+          includes: 'Waiting for the clamped navigation...',
+          kind: 'runtime',
+          block: 'reject',
+        },
+      ])
+    })
+  })
 })

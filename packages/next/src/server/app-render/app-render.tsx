@@ -9762,7 +9762,10 @@ async function prerenderToStream(
         finalStage: RenderStage.NavigationStatic,
       })
 
-      const prerenderDataTracking = createPrerenderDataTracking()
+      const prerenderDataTracking = createPrerenderDataTracking(
+        ctx.componentMod.RuntimeDataLedger,
+        ctx.componentMod.addRuntimeDataStage
+      )
 
       const finalServerPayloadPrerenderStore: PrerenderStoreModernServer = {
         type: 'prerender',

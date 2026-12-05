@@ -43,7 +43,13 @@ export { captureOwnerStack, createElement, Fragment } from 'react'
 
 // The built-in Ledger identities must be created by the react-server React,
 // and shared by every layer that writes to or captures them.
-export { captureLedgers, StaleTimeLedger, VaryParamsLedger } from './ledgers'
+export {
+  addRuntimeDataStage,
+  captureLedgers,
+  RuntimeDataLedger,
+  StaleTimeLedger,
+  VaryParamsLedger,
+} from './ledgers'
 
 export {
   default as LayoutRouter,
