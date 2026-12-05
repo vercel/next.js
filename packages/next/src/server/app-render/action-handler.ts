@@ -38,7 +38,7 @@ import {
   filterReqHeaders,
   actionsForbiddenHeaders,
 } from '../lib/server-ipc/utils'
-import { getModifiedCookieValues } from '../web/spec-extension/adapters/request-cookies'
+import { didMutableCookiesChangeState } from '../web/spec-extension/adapters/request-cookies'
 
 import {
   JSON_CONTENT_TYPE_HEADER,
@@ -191,9 +191,9 @@ function addRevalidationHeader(
   )
     ? 1
     : 0
-  const isCookieRevalidated = getModifiedCookieValues(
+  const isCookieRevalidated = didMutableCookiesChangeState(
     requestStore.mutableCookies
-  ).length
+  )
     ? 1
     : 0
 

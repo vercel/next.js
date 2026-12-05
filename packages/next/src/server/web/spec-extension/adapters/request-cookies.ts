@@ -65,6 +65,9 @@ export class RequestCookiesAdapter {
 }
 
 const SYMBOL_MODIFY_COOKIE_VALUES = Symbol.for('next.mutated.cookies')
+const SYMBOL_DID_COOKIE_STATE_CHANGE = Symbol.for(
+  'next.mutated.cookies.state-changed'
+)
 
 export function getModifiedCookieValues(
   cookies: ResponseCookies
@@ -79,6 +82,14 @@ export function getModifiedCookieValues(
   }
 
   return modified
+}
+
+export function didMutableCookiesChangeState(
+  cookies: ResponseCookies
+): boolean {
+  // Read internal symbol attached by MutableRequestCookiesAdapter.wrap
+  // eslint-disable-next-line @next/internal/no-as-any
+  return Boolean((cookies as unknown as any)[SYMBOL_DID_COOKIE_STATE_CHANGE])
 }
 
 type SetCookieArgs =
@@ -117,6 +128,31 @@ type ResponseCookie = NonNullable<
   ReturnType<InstanceType<typeof ResponseCookies>['get']>
 >
 
+function isCookieExpired(cookie: ResponseCookie | undefined): boolean {
+  if (!cookie) {
+    return true
+  }
+  if (cookie.maxAge !== undefined && cookie.maxAge <= 0) {
+    return true
+  }
+  if (cookie.expires !== undefined) {
+    const expiresTime =
+      typeof cookie.expires === 'number'
+        ? cookie.expires
+        : cookie.expires.getTime()
+    if (expiresTime <= Date.now()) {
+      return true
+    }
+  }
+  return false
+}
+
+function getVisibleCookieValue(
+  cookie: ResponseCookie | undefined
+): string | undefined {
+  return isCookieExpired(cookie) ? undefined : cookie!.value
+}
+
 export class MutableRequestCookiesAdapter {
   public static wrap(
     cookies: RequestCookies,
@@ -128,12 +164,16 @@ export class MutableRequestCookiesAdapter {
     }
 
     let modifiedValues: ResponseCookie[] = []
+    let didCookieStateChange = false
     const modifiedCookies = new Set<string>()
-    const updateResponseCookies = () => {
-      // TODO-APP: change method of getting workStore
-      const workStore = workAsyncStorage.getStore()
-      if (workStore) {
-        workStore.pathWasRevalidated = ActionDidRevalidateStaticAndDynamic
+    const updateResponseCookies = (didVisibleStateChange: boolean) => {
+      if (didVisibleStateChange) {
+        didCookieStateChange = true
+        // TODO-APP: change method of getting workStore
+        const workStore = workAsyncStorage.getStore()
+        if (workStore) {
+          workStore.pathWasRevalidated = ActionDidRevalidateStaticAndDynamic
+        }
       }
 
       const allCookies = responseCookies.getAll()
@@ -156,31 +196,35 @@ export class MutableRequestCookiesAdapter {
           // A special symbol to get the modified cookie values
           case SYMBOL_MODIFY_COOKIE_VALUES:
             return modifiedValues
+          case SYMBOL_DID_COOKIE_STATE_CHANGE:
+            return didCookieStateChange
 
           // TODO: Throw error if trying to set a cookie after the response
           // headers have been set.
           case 'delete':
             return function (...args: [string] | [ResponseCookie]) {
-              modifiedCookies.add(
-                typeof args[0] === 'string' ? args[0] : args[0].name
-              )
+              const name = typeof args[0] === 'string' ? args[0] : args[0].name
+              const prevValue = getVisibleCookieValue(target.get(name))
+              modifiedCookies.add(name)
               try {
                 target.delete(...args)
                 return wrappedCookies
               } finally {
-                updateResponseCookies()
+                const nextValue = getVisibleCookieValue(target.get(name))
+                updateResponseCookies(prevValue !== nextValue)
               }
             }
           case 'set':
             return function (...args: SetCookieArgs) {
-              modifiedCookies.add(
-                typeof args[0] === 'string' ? args[0] : args[0].name
-              )
+              const name = typeof args[0] === 'string' ? args[0] : args[0].name
+              const prevValue = getVisibleCookieValue(target.get(name))
+              modifiedCookies.add(name)
               try {
                 target.set(...args)
                 return wrappedCookies
               } finally {
-                updateResponseCookies()
+                const nextValue = getVisibleCookieValue(target.get(name))
+                updateResponseCookies(prevValue !== nextValue)
               }
             }
 
