@@ -1,0 +1,25 @@
+[package]
+name = "next-native-imports-napi"
+version = "0.0.0"
+description = "The Node binding of next-native-imports: the native imports addon"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+# Not `workspace = true`: the workspace's napi enables `tokio_rt`, `serde-json` and napi5, and
+# this addon needs only napi4. Keep the version in step with the workspace's.
+napi = { version = "3.10.0", default-features = false, features = ["napi4"] }
+napi-derive = { workspace = true }
+next-native-imports = { workspace = true }
+
+[build-dependencies]
+napi-build = { workspace = true }

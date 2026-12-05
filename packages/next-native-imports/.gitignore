@@ -1,0 +1,2 @@
+# Build artifacts: napi's generated typedef, which nothing reads
+native.d.ts
