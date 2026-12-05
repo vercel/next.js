@@ -167,20 +167,20 @@ describe('mcp-server get_errors tool without a browser session', () => {
     await next.patchFile(
       'app/css-syntax-error/broken.css',
       '.broken { color: red;\n',
-      () =>
-        next.patchFile(
+      async () => {
+        await next.patchFile(
           'app/css-syntax-error/page.tsx',
           `import './broken.css'
 export default function Page() {
   return <p>css syntax error</p>
 }
 `,
-          () =>
-            next.patchFile(
+          async () => {
+            await next.patchFile(
               'app/missing-module/missing-import.css',
               "@import './this-file-does-not-exist-mcp.css';\n",
-              () =>
-                next.patchFile(
+              async () => {
+                await next.patchFile(
                   'app/missing-module/page.tsx',
                   // CSS is only compiled by the client compiler, so this
                   // error and the syntax error are reported together.
@@ -206,8 +206,11 @@ export default function Page() {
                     })
                   }
                 )
+              }
             )
+          }
         )
+      }
     )
   })
 
