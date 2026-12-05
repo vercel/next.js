@@ -1,8 +1,15 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import {
+  fetchViaHTTP,
+  findPort,
+  initNextServerScript,
+  killApp,
+  retry,
+} from 'next-test-utils'
 import { request, type IncomingMessage } from 'http'
 import { once } from 'events'
-import { join } from 'path'
+import { promises as fs } from 'fs'
+import { delimiter, join } from 'path'
 import stripAnsi from 'strip-ansi'
 
 // route.rs is an experimental, Turbopack-only convention. Deployments and adapter builds do not
@@ -508,4 +515,100 @@ describe('native-route-rust with basePath', () => {
     // Without the prefix the route does not exist.
     expect((await next.fetch('/items/42')).status).toBe(404)
   }, 240_000)
+})
+
+// Standalone output is a self-hosted production build, so it must run without a Rust toolchain.
+// @force-gate turbopack && start && !deploy && !adapter
+describe('native-route-rust with standalone output', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+  })
+
+  it('serves Rust routes from .next/standalone/server.js without a Rust toolchain', async () => {
+    // Only rustRoutes is on, so only the Rust executable has to be copied. The fixture's
+    // route.go would need goRoutes.
+    await next.patchFile('next.config.ts', (config) =>
+      config
+        .replace('experimental:', "output: 'standalone',\n  experimental:")
+        .replace('goRoutes: true', 'goRoutes: false')
+    )
+    await next.deleteFile('app/go-neighbor/route.go')
+    const result = await next.build()
+    expect(result.exitCode).toBe(0)
+    expect(result.cliOutput).not.toContain('Failed to copy traced files')
+
+    const standaloneDir = join(next.testDir, '.next/standalone')
+    const manifest = await next.readJSON(
+      '.next/standalone/.next/server/app-paths-manifest.json'
+    )
+    const entry = manifest['/items/[id]/route']
+    expect(entry).toMatch(/\.native\.json$/)
+    const descriptor = JSON.parse(
+      await fs.readFile(join(standaloneDir, '.next/server', entry), 'utf8')
+    )
+    expect(descriptor.language).toBe('rust')
+    expect(descriptor.executable).toMatch(/^rust-routes-/)
+    const metadata = await fs.stat(
+      join(standaloneDir, '.next/server', descriptor.executable)
+    )
+    if (process.platform !== 'win32') expect(metadata.mode & 0o111).not.toBe(0)
+
+    // The standalone server must not fall back to the original build output.
+    await next.renameFolder('.next/standalone', 'standalone')
+    await next.renameFolder('.next', '.next-original')
+
+    const port = await findPort()
+    let output = ''
+    const server = await initNextServerScript(
+      join(next.testDir, 'standalone/server.js'),
+      /- Local:/,
+      {
+        ...process.env,
+        PORT: String(port),
+        HOSTNAME: '127.0.0.1',
+        // Neither cargo nor rustc can be found, and the server must not need them.
+        TURBOPACK_CARGO: '/missing-cargo',
+        PATH: (process.env.PATH ?? '')
+          .split(delimiter)
+          .filter((dir) => !/[\\/]\.cargo[\\/]bin$/.test(dir))
+          .join(delimiter),
+      },
+      undefined,
+      {
+        cwd: next.testDir,
+        onStdout: (message) => (output += message),
+        onStderr: (message) => (output += message),
+      }
+    )
+    try {
+      const origin = `http://127.0.0.1:${port}`
+
+      const hello = await fetchViaHTTP(origin, '/hello')
+      expect(hello.status).toBe(200)
+      expect(hello.headers.get('content-type')).toBe('application/json')
+      expect(await hello.json()).toEqual({ message: 'Hello from Rust!' })
+
+      const item = await fetchViaHTTP(origin, '/items/standalone', { q: 'x' })
+      expect(item.status).toBe(200)
+      expect(await item.json()).toEqual({
+        id: 'standalone',
+        path: '/items/standalone',
+        q: 'x',
+      })
+
+      const rewritten = await fetchViaHTTP(origin, '/alias/7')
+      expect(rewritten.status).toBe(200)
+      expect((await rewritten.json()).id).toBe('7')
+
+      const options = await fetchViaHTTP(origin, '/methods', undefined, {
+        method: 'OPTIONS',
+      })
+      expect(options.status).toBe(204)
+      expect(options.headers.get('allow')).toBe('GET, HEAD, OPTIONS, POST, PUT')
+    } finally {
+      await killApp(server)
+    }
+    expect(output).not.toContain('Error')
+  }, 360_000)
 })
