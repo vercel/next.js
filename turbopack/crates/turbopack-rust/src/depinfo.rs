@@ -1,5 +1,5 @@
 //! Reader for the Makefile-style dependency file cargo leaves beside a built binary
-//! (`target/debug/<bin>.d`). It lists every source file rustc read, one rule per file.
+//! (`target/<profile>/<bin>.d`). It lists every source file rustc read, one rule per file.
 
 /// The prerequisites of the first rule, in file order. The rules that follow it only repeat each
 /// path as an empty target, and the `# env-dep:` comments describe environment reads.

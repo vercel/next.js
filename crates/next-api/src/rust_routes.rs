@@ -32,7 +32,7 @@ use turbopack_core::{
     virtual_output::VirtualOutputAsset,
 };
 use turbopack_rust::{
-    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult,
+    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult, CargoProfile,
     cargo_bundle_in_session,
 };
 
@@ -648,6 +648,7 @@ async fn rust_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<RustRoute
         crate_directory,
         generated,
         rcstr!(CRATE_NAME),
+        CargoProfile::Dev,
         *session,
     )
     .await?;

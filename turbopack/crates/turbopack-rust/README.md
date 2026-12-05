@@ -22,6 +22,9 @@ The public API is in [src/lib.rs](src/lib.rs).
      directory. The caller owns it and keeps it out of source tracking.
    - `generated`: crate-relative paths (`Cargo.toml`, `src/main.rs`) mapped to their text.
    - `bin_name`: the binary to build.
+   - `profile`: `CargoProfile::Dev` for a fast, unoptimised build, or `CargoProfile::Release`
+     for an optimised one. Both can build the same `crate_dir`, because cargo keeps each
+     profile's output in its own directory below `target`.
 3. Use `read_with_validated_inputs` at the publication boundary. Supply a strongly consistent
    read and an accessor for its `CargoBundleResult`. It checks the live inputs, invalidates a
    stale build and reads again. Run it outside memoized tasks when accepting cached output for
@@ -61,11 +64,13 @@ anything the crate needs. User sources enter the crate with `#[path = "/abs/file
 - **Generated files:** written into `crate_dir` only when their text differs, so cargo's
   modification-time fingerprints stay stable and rebuilds are incremental. Files a previous
   run wrote that left the map are removed.
-- **Build:** `cargo build --offline --message-format=json --bin <name>` with the dev profile,
-  `CARGO_TARGET_DIR` set to `<crate_dir>/target`, and an emptied environment that only gets
-  `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` and the platform temporary
-  directory variables. Under rustup the probed toolchain is pinned, so builds use what was
-  probed whatever directory the crate is in.
+- **Build:** `cargo build --offline --message-format=json --bin <name>`, plus `--release` for
+  `CargoProfile::Release`, with `CARGO_TARGET_DIR` set to `<crate_dir>/target` and an emptied
+  environment that only gets `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` and
+  the platform temporary directory variables. Under rustup the probed toolchain is pinned, so
+  builds use what was probed whatever directory the crate is in. The profile is an argument of
+  the build, so it is part of the task's identity: a dev build and a release build of the same
+  crate never answer for each other.
 - **Inputs:** after the build, cargo's dep-info for the binary lists every source rustc read.
   Each listed file under the project root becomes an input, with the listing of its directory,
   so a new sibling invalidates too. So does the manifest of every package cargo reported.

@@ -23,8 +23,8 @@ use turbo_tasks::{InvalidationReason, ResolvedVc, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{DiskFileSystem, File, FileContent, FileSystemPath, Permissions};
 use turbopack_rust::{
-    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult, cargo_bundle,
-    cargo_bundle_in_session, read_with_validated_inputs,
+    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult, CargoProfile,
+    cargo_bundle, cargo_bundle_in_session, read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -69,6 +69,7 @@ fn persistent_build(
     sources: Vec<FileSystemPath>,
     crate_dir: RcStr,
     generated: BTreeMap<RcStr, RcStr>,
+    profile: CargoProfile,
     probed: CargoBuildContext,
 ) -> Vc<CargoBundleResult> {
     persistent_build_in(
@@ -76,6 +77,7 @@ fn persistent_build(
         sources,
         crate_dir,
         generated,
+        profile,
         CargoBuildSession::persistent(rcstr!("live-test"), &probed),
     )
 }
@@ -86,6 +88,7 @@ fn persistent_build_in(
     sources: Vec<FileSystemPath>,
     crate_dir: RcStr,
     generated: BTreeMap<RcStr, RcStr>,
+    profile: CargoProfile,
     session: Vc<CargoBuildSession>,
 ) -> Vc<CargoBundleResult> {
     cargo_bundle_in_session(
@@ -94,6 +97,7 @@ fn persistent_build_in(
         crate_dir,
         generated,
         rcstr!("worker"),
+        profile,
         session,
     )
 }
@@ -256,6 +260,14 @@ impl Session {
     }
 
     async fn fetch_with(&self, generated: BTreeMap<RcStr, RcStr>) -> Result<Built> {
+        self.fetch_profile(CargoProfile::Dev, generated).await
+    }
+
+    async fn fetch_profile(
+        &self,
+        profile: CargoProfile,
+        generated: BTreeMap<RcStr, RcStr>,
+    ) -> Result<Built> {
         let root = self.project_path("");
         let sources = vec![self.project_path("app/route.rs")];
         let crate_dir: RcStr = self.crate_dir.to_string_lossy().into_owned().into();
@@ -268,6 +280,7 @@ impl Session {
                     crate_dir,
                     generated,
                     rcstr!("worker"),
+                    profile,
                     context,
                 );
                 let result = read_with_validated_inputs(
@@ -290,7 +303,14 @@ impl Session {
         let probed = self.context.clone();
         self.tt
             .run_once(async move {
-                let operation = persistent_build(root, sources, crate_dir, generated, probed);
+                let operation = persistent_build(
+                    root,
+                    sources,
+                    crate_dir,
+                    generated,
+                    CargoProfile::Dev,
+                    probed,
+                );
                 let result = read_with_validated_inputs(
                     || operation.read_strongly_consistent(),
                     |value| Some(&**value),
@@ -303,10 +323,19 @@ impl Session {
 
     /// Which of `paths` the (already computed) build tracks as inputs.
     async fn tracked(&self, paths: &[PathBuf]) -> Result<Vec<bool>> {
+        self.tracked_in(CargoProfile::Dev, self.crate_files(), paths)
+            .await
+    }
+
+    async fn tracked_in(
+        &self,
+        profile: CargoProfile,
+        generated: BTreeMap<RcStr, RcStr>,
+        paths: &[PathBuf],
+    ) -> Result<Vec<bool>> {
         let root = self.project_path("");
         let sources = vec![self.project_path("app/route.rs")];
         let crate_dir: RcStr = self.crate_dir.to_string_lossy().into_owned().into();
-        let generated = self.crate_files();
         let context = self.context.clone();
         let paths = paths.to_vec();
         self.tt
@@ -317,6 +346,7 @@ impl Session {
                     crate_dir,
                     generated,
                     rcstr!("worker"),
+                    profile,
                     context,
                 );
                 let result = operation.read_strongly_consistent().await?;
@@ -604,6 +634,86 @@ async fn changing_the_generated_files_rebuilds() -> Result<()> {
     let bytes = session.fetch_with(generated).await?.success();
     assert_eq!(session.run(bytes).await?, "hello helper-v1#outside-v1");
     assert_eq!(session.context.builds(), 2);
+    session.stop().await;
+    Ok(())
+}
+
+/// The generated program also reports which profile compiled it: `debug_assertions` is on in
+/// cargo's dev profile and off in its release profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_build_runs_and_tracks_the_same_inputs_as_a_dev_build() -> Result<()> {
+    let session = Session::new().await?;
+    let mut generated = session.crate_files();
+    let main = generated.get_mut("src/main.rs").unwrap();
+    *main = main
+        .replace(
+            "outside::tag());",
+            "outside::tag());\n    println!(\"{}\", if cfg!(debug_assertions) { \"dev\" } else { \
+             \"release\" });",
+        )
+        .into();
+    let output = |version: &str, profile: &str| format!("hello {version}|outside-v1\n{profile}");
+
+    // Both profiles build the same crate directory, each into its own target subdirectory.
+    let dev = session
+        .fetch_profile(CargoProfile::Dev, generated.clone())
+        .await?
+        .success();
+    let release = session
+        .fetch_profile(CargoProfile::Release, generated.clone())
+        .await?
+        .success();
+    assert_eq!(session.context.builds(), 2);
+    assert!(dev != release, "each profile has its own executable");
+    assert_eq!(session.run(dev.clone()).await?, output("helper-v1", "dev"));
+    assert_eq!(
+        session.run(release.clone()).await?,
+        output("helper-v1", "release")
+    );
+    let target = session.crate_dir.join("target");
+    let executable = format!("worker{}", std::env::consts::EXE_SUFFIX);
+    assert!(target.join("debug").join(&executable).exists());
+    assert!(target.join("release").join(&executable).exists());
+
+    // The release build tracks what the dev build does, and asking does not rebuild.
+    let paths = [
+        session.project.join("app/route.rs"),
+        session.project.join("app/helper.rs"),
+        session.project.join("sdk/src/lib.rs"),
+        session.project.join("sdk/Cargo.toml"),
+        session.outside.join("src/lib.rs"),
+        session.crate_dir.join("src/main.rs"),
+    ];
+    let expected = [true, true, true, true, false, false];
+    for profile in [CargoProfile::Release, CargoProfile::Dev] {
+        assert_eq!(
+            session
+                .tracked_in(profile, generated.clone(), &paths)
+                .await?,
+            expected,
+            "{profile:?}"
+        );
+    }
+    assert_eq!(session.context.builds(), 2, "tracked() must not rebuild");
+
+    // An edit rebuilds each profile when it is read again, and each answers with its own binary.
+    session
+        .write(
+            "app/helper.rs",
+            "pub fn name() -> &'static str {\n    \"helper-v2\"\n}\n",
+        )
+        .await?;
+    let release = session
+        .fetch_profile(CargoProfile::Release, generated.clone())
+        .await?
+        .success();
+    assert_eq!(session.run(release).await?, output("helper-v2", "release"));
+    let dev = session
+        .fetch_profile(CargoProfile::Dev, generated)
+        .await?
+        .success();
+    assert_eq!(session.run(dev).await?, output("helper-v2", "dev"));
+    assert_eq!(session.context.builds(), 4);
     session.stop().await;
     Ok(())
 }

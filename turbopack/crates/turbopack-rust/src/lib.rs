@@ -111,6 +111,35 @@ impl CargoBuildContext {
 /// At most two cargo builds run at once, however many contexts and crates are in flight.
 static CARGO_ACTIONS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
 
+/// The cargo profile a build uses. It is an argument of every build, so it is part of the
+/// build's task identity: a build in one profile is never answered with the other's executable.
+#[turbo_tasks::task_input]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Encode, Decode)]
+pub enum CargoProfile {
+    /// `cargo build`: fast to compile, not optimised. Output goes to `target/debug`.
+    Dev,
+    /// `cargo build --release`: optimised, slower to compile. Output goes to `target/release`.
+    Release,
+}
+
+impl CargoProfile {
+    /// The `cargo build` flags that select the profile.
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            CargoProfile::Dev => &[],
+            CargoProfile::Release => &["--release"],
+        }
+    }
+
+    /// The directory below `target` that cargo writes the profile's output to.
+    fn directory(self) -> &'static str {
+        match self {
+            CargoProfile::Dev => "debug",
+            CargoProfile::Release => "release",
+        }
+    }
+}
+
 #[turbo_tasks::value(shared)]
 #[derive(Clone, Debug)]
 pub enum CargoBuildOutcome {
@@ -235,8 +264,8 @@ fn persistent_session(
 /// - `generated` maps crate-relative paths (`Cargo.toml`, `src/main.rs`) to their text. Files are
 ///   written only when their text changed, so cargo rebuilds incrementally.
 /// - `bin_name` names the binary to build.
-///
-/// Builds use cargo's dev profile (`cargo build`, no `--release`): compile time over run speed.
+/// - `profile` selects cargo's dev or release profile. Both can build the same `crate_dir`: cargo
+///   keeps each profile's output in its own directory below `target`.
 ///
 /// This entry point is transient, because the context is. Persistent consumers call
 /// [`cargo_bundle_in_session`].
@@ -247,6 +276,7 @@ pub async fn cargo_bundle(
     crate_dir: RcStr,
     generated: BTreeMap<RcStr, RcStr>,
     bin_name: RcStr,
+    profile: CargoProfile,
     context: CargoBuildContext,
 ) -> Result<Vc<CargoBundleResult>> {
     bundle(
@@ -255,6 +285,7 @@ pub async fn cargo_bundle(
         crate_dir,
         generated,
         bin_name,
+        profile,
         context,
     )
     .await
@@ -269,6 +300,7 @@ pub async fn cargo_bundle_in_session(
     crate_dir: RcStr,
     generated: BTreeMap<RcStr, RcStr>,
     bin_name: RcStr,
+    profile: CargoProfile,
     session: Vc<CargoBuildSession>,
 ) -> Result<Vc<CargoBundleResult>> {
     let context = session.await?.context.clone();
@@ -278,6 +310,7 @@ pub async fn cargo_bundle_in_session(
         crate_dir,
         generated,
         bin_name,
+        profile,
         context,
     )
     .await
@@ -289,6 +322,7 @@ async fn bundle(
     crate_dir: RcStr,
     generated: BTreeMap<RcStr, RcStr>,
     bin_name: RcStr,
+    profile: CargoProfile,
     context: CargoBuildContext,
 ) -> Result<Vc<CargoBundleResult>> {
     let invalidator = get_invalidator();
@@ -328,8 +362,9 @@ async fn bundle(
             "--offline",
             "--message-format=json",
             "--color=never",
-            "--bin",
         ])
+        .args(profile.args())
+        .arg("--bin")
         .arg(bin_name.as_str());
     let output = match process::output(command, &context.cancellation.token).await {
         Err(_) if context.is_cancelled() => {
@@ -353,7 +388,10 @@ async fn bundle(
         .executable
         .as_deref()
         .and_then(Path::parent)
-        .map_or_else(|| crate_dir.join("target").join("debug"), Path::to_path_buf)
+        .map_or_else(
+            || crate_dir.join("target").join(profile.directory()),
+            Path::to_path_buf,
+        )
         .join(format!("{bin_name}.d"));
     let listed = match std::fs::read_to_string(&dep_info) {
         Ok(text) => depinfo::parse(&text),
