@@ -17,6 +17,7 @@ use crate::{
     chunk::{
         AsyncLoaderAvailabilityMap, ChunkGroupContent, ChunkGroupContentInner, ChunkableModule,
         ChunkingType, Chunks,
+        available_chunk_groups::available_chunk_group_indices,
         chunk_item_batch::{ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo},
     },
     emit_collect::CollectingModule,
@@ -352,19 +353,15 @@ async fn chunk_group_content_operation(
             })
             .collect::<Result<SmallVec<[_; 1]>>>()?
     };
+    // The indices refer to this graph's `ChunkGroupInfo`; `available_chunk_group_indices` checks
+    // that the availability belongs to this graph.
     let available_chunk_groups = match availability_info.available_chunk_groups() {
         Some(available_chunk_groups) => {
-            let available_chunk_groups = available_chunk_groups.await?;
-            Some(available_chunk_groups)
+            Some(available_chunk_group_indices(available_chunk_groups, module_graph).await?)
         }
         None => None,
     };
-    // The bitmap indexes this graph's `ChunkGroupInfo`; indices of another graph would resolve
-    // to unrelated chunk groups and silently drop modules.
-    let available_chunk_groups = available_chunk_groups
-        .as_ref()
-        .map(|available| available.chunk_groups(module_graph))
-        .transpose()?;
+    let available_chunk_groups = available_chunk_groups.as_deref();
     let module_chunk_groups = chunk_group_info.module_chunk_groups().await?;
     let async_loader_chunk_groups = chunk_group_info.async_loader_chunk_groups().await?;
 
@@ -634,7 +631,7 @@ async fn map_module_batch(
     if modified.into_inner() {
         Ok(ModuleBatch::new(
             modules.into_boxed_slice(),
-            batch_ref.chunk_groups.clone(),
+            batch_ref.chunk_group_ident.clone(),
         ))
     } else {
         Ok(batch)
@@ -685,7 +682,10 @@ async fn map_module_batch_group(
         .await?;
 
     if modified.into_inner() {
-        Ok(ModuleBatchGroup::new(items, group_ref.chunk_groups.clone()))
+        Ok(ModuleBatchGroup::new(
+            items,
+            group_ref.chunk_group_ident.clone(),
+        ))
     } else {
         Ok(group)
     }
