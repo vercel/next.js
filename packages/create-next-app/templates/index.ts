@@ -1,10 +1,7 @@
 import { install } from "../helpers/install";
 import { runTypegen } from "../helpers/typegen";
 import { copy } from "../helpers/copy";
-import {
-  getPackageManagerVersion,
-  getPnpmMajorVersion,
-} from "../helpers/get-pkg-manager";
+import { getPackageManagerVersion } from "../helpers/get-pkg-manager";
 
 import { async as glob } from "fast-glob";
 import os from "os";
@@ -447,16 +444,18 @@ export const installTemplate = async ({
     // Only create pnpm-workspace.yaml for pnpm v10+.
     // In v9, having a pnpm-workspace.yaml (even with packages: []) causes
     // ERR_PNPM_ADDING_TO_ROOT errors when running `pnpm add`.
-    // In v10, the packages field can be omitted entirely.
-    // If we can't determine the version, assume latest (v10+) since we already
-    // know pnpm is being used at this point.
-    const pnpmMajorVersion = getPnpmMajorVersion();
-    if (pnpmMajorVersion === null || pnpmMajorVersion >= 11) {
-      // In pnpm v11, `ignoredBuiltDependencies` (and the other build-script
-      // settings) were removed in favor of a single `allowBuilds` map where
-      // `false` denies a package from running build scripts. See
-      // https://pnpm.io/blog/releases/11.0
+    // pnpm 10.0 predates both build settings. If the version is unknown,
+    // generate the current format and declare its minimum version.
+    // Spell out the default root project so pnpm 9 can parse this file and
+    // report the engine requirement when someone installs with an older CLI.
+    const workspacePackages = 'packages: ["."]';
+    const version = getPackageManagerVersion("pnpm");
+    const [major, minor] = version?.split(".").map(Number) ?? [];
+    // pnpm 10.26 introduced allowBuilds; pnpm 11 removed the older settings.
+    if (!version || major > 10 || (major === 10 && minor >= 26)) {
+      packageJson.engines = { pnpm: ">=10.26.0" };
       const pnpmWorkspaceYaml = [
+        workspacePackages,
         "allowBuilds:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.
         // If it needs to build binaries from source, next-swc wouldn't work either.
@@ -471,8 +470,10 @@ export const installTemplate = async ({
         path.join(root, "pnpm-workspace.yaml"),
         pnpmWorkspaceYaml,
       );
-    } else if (pnpmMajorVersion >= 10) {
+    } else if (major === 10 && minor >= 1) {
+      packageJson.engines = { pnpm: ">=10.1.0 <11" };
       const pnpmWorkspaceYaml = [
+        workspacePackages,
         "ignoredBuiltDependencies:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.
         // If it needs to build binaries from source, next-swc wouldn't work either.
@@ -488,18 +489,12 @@ export const installTemplate = async ({
         pnpmWorkspaceYaml,
       );
     } else if (hasTestPkgOverrides) {
-      // pnpm v9 gets no `pnpm-workspace.yaml`, so use package.json instead.
+      // Without a workspace file, put the test overrides in package.json.
       packageJson.pnpm = { overrides: sorted(testPkgOverrides) };
     }
   }
 
-  // Pin the package manager version via corepack so the project always uses the
-  // same version the project was created with. This avoids subtle differences
-  // between the pnpm/yarn/bun version on a contributor's PATH and the one used
-  // to scaffold the project (e.g. a pnpm-workspace.yaml written for pnpm v10+
-  // but installed with pnpm v9 on PATH).
-  // See: https://nodejs.org/api/packages.html#packagemanager
-  if (packageManager !== "npm") {
+  if (packageManager === "yarn" || packageManager === "bun") {
     const packageManagerVersion = getPackageManagerVersion(packageManager);
     if (packageManagerVersion) {
       packageJson.packageManager = `${packageManager}@${packageManagerVersion}`;

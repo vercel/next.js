@@ -1,5 +1,6 @@
 import execa from 'execa'
-import { join } from 'path'
+import { mkdirSync, writeFileSync } from 'fs'
+import { delimiter, join } from 'path'
 import { spawn } from 'child_process'
 import { fetchViaHTTP, findPort, killApp } from 'next-test-utils'
 import webdriver from 'next-webdriver'
@@ -74,6 +75,23 @@ export const run = async (
       NEXT_PRIVATE_TEST_VERSION: nextJSVersion,
     },
   })
+}
+
+// For --skip-install tests: give the scaffold a known pnpm on PATH,
+// independently of the version reported by the dlx launcher.
+export function pnpmTestEnv(cwd: string, version: string) {
+  const bin = join(cwd, 'bin')
+  mkdirSync(bin)
+  const windows = process.platform === 'win32'
+  writeFileSync(
+    join(bin, windows ? 'pnpm.cmd' : 'pnpm'),
+    windows ? `@echo ${version}\r\n` : `#!/bin/sh\necho ${version}\n`,
+    { mode: 0o755 }
+  )
+  return {
+    PATH: [bin, process.env.PATH].join(delimiter),
+    npm_config_user_agent: 'pnpm/11.0.0 npm/? node/v24.0.0',
+  }
 }
 
 export const command = (cmd: string, args: string[]) =>
