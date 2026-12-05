@@ -762,23 +762,17 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - numbers include their unit (`10px`, `1.5em`, `50%`)
 /// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
-/// - `//` line comments (SCSS / Sass / Less). Like the Sass and Less tokenizers, an unquoted `url(...)`
-///   is consumed as a single token first, so the `//` in `url(https://...)` is not a comment. Plain
-///   CSS has no `//` comments; since the rules are shared best-effort, a `//` elsewhere in plain CSS
-///   (e.g. in a custom property value like `--x: http://a`) is still highlighted as a comment.
+/// - strings end at an unescaped newline (a CSS "bad string"), so an unclosed quote only affects
+///   its own line
+/// - only `/* */` comments: `//` is plain text, as in CSS (e.g. `url(https://...)`, `--x: http://a`).
+///   SCSS / Sass / Less `//` line comments are therefore not highlighted; telling them apart from
+///   `//` in values would need value-position state, which isn't tracked.
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
-    (TokenKind::String, STRING_RULE),
-    (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
-    (TokenKind::LineComment, LINE_COMMENT_RULE),
-    // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside, optionally padded
-    // with whitespace (including newlines). Quoted URLs are matched as `url` + a string instead.
-    // The closing `)` is optional (like the closing quote of `STRING_RULE`), so a URL cut off by
-    // the end of the scanned window still matches up to that edge instead of turning its `//`
-    // into a comment. Not highlighted (like other values).
     (
-        TokenKind::PlainIdent,
-        r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+(?:\s*\))?"#,
+        TokenKind::String,
+        r#""(?:[^"\\\n]|\\(?s:.))*"?|'(?:[^'\\\n]|\\(?s:.))*'?"#,
     ),
+    (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
     (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
     (TokenKind::Hash, r"#[\w\-\x80-\xff]+"),
@@ -1914,39 +1908,31 @@ pub mod tests {
     }
 
     #[test]
-    fn test_css_line_comments() {
-        use TokenType::{Comment, String};
-        // SCSS / Less `//` comments, so a quote in them doesn't start a string.
-        assert_eq!(
-            tokens("// don't nest", Language::Css),
-            vec![("// don't nest", Comment)]
-        );
-        // Unquoted URLs (any case, with escapes and padding) are not comments; quoted ones are
-        // strings.
+    fn test_css_double_slash_is_plain_text() {
+        use TokenType::{Comment, Number, String};
+        // `//` is never a comment: not in URLs (scheme-relative or not), custom properties, or
+        // SCSS / Less `//` comments (a known gap). Quoted URLs are still strings.
         assert_eq!(
             tokens(
-                "a { b: url(//cdn.x/a.png) URL( http://x/\\)y ); c: url('//q') } // it's",
+                "a { b: url(//cdn.x/a.png); --x: http://a; c: url('//q') } // see 1px",
                 Language::Css
             ),
-            vec![("'//q'", String), ("// it's", Comment)]
+            vec![("'//q'", String), ("1px", Number)]
         );
-        // An unclosed `url(` only covers its whitespace-free body, so a later `//` is still a
-        // comment...
-        assert_eq!(
-            tokens("a: url(x // y", Language::Css),
-            vec![("// y", Comment)]
-        );
-        // ...but a URL whose `)` is beyond the end of the source (or scanned window) is not a
-        // comment.
-        assert_eq!(tokens("a: url(https://x/y.png", Language::Css), vec![]);
         // A block comment is still a block comment, even with `//` inside.
         assert_eq!(
             tokens("/* a // b */ c", Language::Css),
             vec![("/* a // b */", Comment)]
         );
-        // The quote in a comment doesn't open a string that spans the following lines.
+    }
+
+    #[test]
+    fn test_css_strings_end_at_newline() {
+        use TokenType::String;
+        // An apostrophe in an (unhighlighted) SCSS `//` comment opens a string that ends with
+        // the line, instead of running to the next quote many lines later.
         let lines = extract_highlights(
-            &Lines::new("// don't nest\na { b: c }\nd { e: 'f' }"),
+            &Lines::new("// don't nest\na { b: 1px }\nd { e: 'f' }"),
             0..usize::MAX,
             Language::Css,
             None,
@@ -1957,11 +1943,16 @@ pub mod tests {
             .collect();
         assert_eq!(
             per_line,
-            vec![vec![(0..13, Comment)], vec![], vec![(7..10, String)]]
+            vec![
+                vec![(6..13, String)],
+                vec![(7..10, TokenType::Number)],
+                vec![(7..10, String)],
+            ]
         );
-        // An unquoted URL padded with newlines is still one URL token.
+        // An escaped newline continues the string onto the next line (a span continuing onto the
+        // next line includes the line's newline byte).
         let lines = extract_highlights(
-            &Lines::new("a { b: url(\nhttp://x/y\n); c: 1px }"),
+            &Lines::new("a { b: \"x\\\ny\" }"),
             0..usize::MAX,
             Language::Css,
             None,
@@ -1970,23 +1961,7 @@ pub mod tests {
             .iter()
             .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
             .collect();
-        assert_eq!(
-            per_line,
-            vec![vec![], vec![], vec![(6..9, TokenType::Number)]]
-        );
-        // A long (e.g. minified) line truncated inside a URL: the scan stops at the visible
-        // window's edge, before the URL's `)`, and the visible `//` is still not a comment.
-        let source = "a{b:url(https://example.com/a.png)}";
-        let lines = extract_highlights(
-            &Lines::new(source),
-            0..usize::MAX,
-            Language::Css,
-            Some((0, 20)),
-        );
-        assert!(
-            lines.iter().flatten().all(|s| s.token_type != Comment),
-            "{lines:?}"
-        );
+        assert_eq!(per_line, vec![vec![(7..11, String)], vec![(0..2, String)]]);
     }
 
     #[test]
