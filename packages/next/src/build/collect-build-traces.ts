@@ -20,10 +20,12 @@ import picomatch from 'next/dist/compiled/picomatch'
 import { defaultOverrides } from '../server/require-hook'
 import { nodeFileTrace } from 'next/dist/compiled/@vercel/nft'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
+import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-path'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import isError from '../lib/is-error'
 import type { NodeFileTraceReasons } from '@vercel/nft'
 import type { RoutesUsingEdgeRuntime } from './utils'
+import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 
 const debug = debugOriginal('next:build:build-traces')
 
@@ -473,19 +475,85 @@ export async function collectBuildTraces({
               route = normalizePagePath(route.substring('pages'.length))
             }
 
-            // we don't need to trace for automatically statically optimized
-            // pages as they don't have server bundles, note there is
-            // the caveat with flying shuttle mode as it needs this for
-            // detecting changed entries
-            if (staticPages.includes(route)) {
-              return
-            }
             const entryOutputPath = path.join(
               distDir,
               'server',
               `${entryName}.js`
             )
             const traceOutputPath = `${entryOutputPath}.nft.json`
+            const traceOutputDir = path.dirname(traceOutputPath)
+
+            // Every route loads its own prerender manifest at runtime via a
+            // computed path, so the tracer can't discover it. It's written
+            // after tracing completes, so add it here.
+            //
+            // Only app and pages routes load one, and `/_app` and `/_document`
+            // are not real routes.
+            //
+            // `entryName` is the page run through `normalizePagePath` (e.g.
+            // `app/index/handler/route` -> `app/index/index/handler/route`), so
+            // app pages are denormalized first. Pages routes are looked up by
+            // `normalizePagePath(route)`, which is what `entryName` already has.
+            // See `getPrerenderManifestRouteDir`.
+            const routePrerenderManifest =
+              (isApp || isPages) &&
+              entryName !== 'pages/_app' &&
+              entryName !== 'pages/_document'
+                ? path
+                    .relative(
+                      traceOutputDir,
+                      path.join(
+                        distDir,
+                        'server',
+                        isApp
+                          ? getPrerenderManifestRoutePath(
+                              'app',
+                              denormalizePagePath(
+                                entryName.substring('app'.length)
+                              )
+                            )
+                          : getPrerenderManifestRoutePath(
+                              'pages',
+                              entryName.substring('pages'.length)
+                            )
+                      )
+                    )
+                    .replace(/\\/g, '/')
+                : undefined
+
+            // we don't need to trace for automatically statically optimized
+            // pages as they don't have server bundles, note there is
+            // the caveat with flying shuttle mode as it needs this for
+            // detecting changed entries
+            if (staticPages.includes(route)) {
+              // Adapters still use their trace: e.g. the `/404` output is added
+              // to the function of every other Pages Router page, and renders
+              // with its own prerender manifest. So list it.
+              if (routePrerenderManifest) {
+                let staticTrace: { files?: string[] }
+                try {
+                  staticTrace = JSON.parse(
+                    await fs.readFile(traceOutputPath, 'utf8')
+                  )
+                } catch (err) {
+                  if (isError(err) && err.code === 'ENOENT') return
+                  throw err
+                }
+                await fs.writeFile(
+                  traceOutputPath,
+                  JSON.stringify({
+                    ...staticTrace,
+                    files: [
+                      ...new Set([
+                        ...(staticTrace.files || []),
+                        routePrerenderManifest,
+                      ]),
+                    ].sort(),
+                  })
+                )
+              }
+              return
+            }
             const existingTrace = JSON.parse(
               await fs.readFile(traceOutputPath, 'utf8')
             ) as {
@@ -493,7 +561,6 @@ export async function collectBuildTraces({
               files: string[]
               fileHashes: Record<string, string>
             }
-            const traceOutputDir = path.dirname(traceOutputPath)
             const curTracedFiles = new Set<string>()
 
             for (const file of [...entryNameFiles, entryOutputPath]) {
@@ -522,6 +589,10 @@ export async function collectBuildTraces({
 
             for (const file of existingTrace.files || []) {
               curTracedFiles.add(file)
+            }
+
+            if (routePrerenderManifest) {
+              curTracedFiles.add(routePrerenderManifest)
             }
 
             await fs.writeFile(
