@@ -6,6 +6,20 @@ const ADDED_HEADER = 'x-added-during-proxy'
 const INTERNAL_HEADER = 'x-nextjs-request-id'
 
 export async function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith('/header-overrides')) {
+    const headers = new Headers()
+    if (request.nextUrl.searchParams.get('headers') === 'replace') {
+      headers.set('x-added-during-proxy', 'replacement')
+    }
+    const init = { request: { headers } }
+    if (request.nextUrl.searchParams.has('rewrite')) {
+      return NextResponse.rewrite(
+        new URL('/header-overrides/destination', request.url),
+        init
+      )
+    }
+    return NextResponse.next(init)
+  }
   if (request.nextUrl.pathname !== '/probe') {
     return NextResponse.next()
   }

@@ -399,6 +399,27 @@ function testLocalProxy(
     }
   )
 
+  it.each(['empty', 'replace'])(
+    'keeps Host empty and the body intact for a Go route with %s headers',
+    async (mode) => {
+      const response = await next.fetch(
+        `/native-proxy/options?headers=${mode}&rewrite=1&native=1`,
+        {
+          method: 'DELETE',
+          headers: { 'x-original': 'remove me' },
+          body: 'body after replacement',
+        }
+      )
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        host: '',
+        body: 'body after replacement',
+        fromGo: mode === 'replace' ? 'options' : '',
+        original: '',
+      })
+    }
+  )
+
   it.each(['Next', 'Rewrite'])(
     '%s preserves Flight headers when replacing request headers with an empty set',
     async (helper) => {
@@ -653,6 +674,9 @@ function testLocalProxy(
   it('ignores proxy.go unless experimental.goRoutes is enabled', async () => {
     // An unrelated Go file at the root must not affect JavaScript proxies.
     await next.stop()
+    // This case disables Go handlers as well as Proxy. Move the handler used
+    // by the header-override cases out of the app while the flag is disabled.
+    await next.renameFolder('app/native-proxy/native', 'disabled-native-route')
     const config = await next.readFile('next.config.ts')
     await next.patchFile(
       'next.config.ts',
@@ -678,6 +702,10 @@ function testLocalProxy(
       await next.stop()
       await next.deleteFile('proxy.ts')
       await next.patchFile('next.config.ts', config)
+      await next.renameFolder(
+        'disabled-native-route',
+        'app/native-proxy/native'
+      )
     }
   })
 }

@@ -1,11 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { Socket } from 'net'
 import type { NextUrlWithParsedQuery } from '../../request-meta'
+import { getRequestMeta } from '../../request-meta'
 
 import url from 'url'
 import { stringifyQuery } from '../../server-route-utils'
 import { Duplex } from 'stream'
 import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
+import { distinctHeaders } from '../native-headers'
 
 export async function proxyRequest(
   req: IncomingMessage,
@@ -31,6 +33,34 @@ export async function proxyRequest(
   const { ProxyServer } =
     require('next/dist/compiled/httpxy') as typeof import('next/dist/compiled/httpxy')
 
+  const headers: Record<string, string> = {
+    'x-forwarded-host': req.headers.host || '',
+  }
+  const replayBodySize = getRequestMeta(req, 'replayBodySize')
+  if (
+    replayBodySize !== undefined &&
+    req.headers['transfer-encoding'] === undefined
+  ) {
+    // Request-header overrides do not remove the buffered body. Frame its
+    // actual length even when the override removed Content-Length, otherwise
+    // DELETE/OPTIONS are sent with length 0 and body bytes corrupt keep-alive.
+    // Preserve existing chunked framing when its header was retained.
+    headers['content-length'] = String(replayBodySize)
+  } else if (reqBody && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Fetch excludes GET/HEAD bodies from middleware replay accounting, but
+    // external rewrites still forward their bounded clone. Its final length
+    // is unknown here. Frame those bytes even if overrides removed or changed
+    // the client's framing, so they cannot become a second upstream request.
+    const originalHeaders = distinctHeaders(req)
+    if (
+      originalHeaders['transfer-encoding'] ||
+      originalHeaders['content-length']?.some((value) => Number(value) > 0)
+    ) {
+      headers['transfer-encoding'] = 'chunked'
+      delete req.headers['content-length']
+    }
+  }
+
   const proxy = new ProxyServer({
     target,
     changeOrigin: true,
@@ -39,9 +69,7 @@ export async function proxyRequest(
     // we limit proxy requests to 30s by default, in development
     // we don't time out WebSocket requests to allow proxying
     proxyTimeout: proxyTimeout === null ? undefined : proxyTimeout || 30_000,
-    headers: {
-      'x-forwarded-host': req.headers.host || '',
-    },
+    headers,
   })
 
   let finished = false
