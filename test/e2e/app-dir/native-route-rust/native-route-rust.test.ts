@@ -190,6 +190,66 @@ describe('native-route-rust', () => {
 
   // @force-gate dev
   it(
+    'serves a route.rs added while the server runs and stops serving it once removed',
+    async () => {
+      const added = 'app/added/[name]/route.rs'
+      expect((await next.fetch('/added/one')).status).toBe(404)
+      await next.patchFile(
+        added,
+        `use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    Response::new(200).body(format!("added {}", req.param("name").unwrap_or_default()))
+}
+`
+      )
+      try {
+        await retry(async () => {
+          const response = await next.fetch('/added/one')
+          expect(response.status).toBe(200)
+          expect(await response.text()).toBe('added one')
+        }, 60_000)
+        // The other routes live in the same executable and keep answering.
+        expect(await getJson('/hello')).toEqual({ message: 'Hello from Rust!' })
+      } finally {
+        await next.deleteFile(added)
+      }
+      await retry(async () => {
+        expect((await next.fetch('/added/one')).status).toBe(404)
+      }, 60_000)
+      expect(await getJson('/hello')).toEqual({ message: 'Hello from Rust!' })
+    },
+    coldBuildTimeout
+  )
+
+  // @force-gate dev
+  it(
+    'does not serve a stale build after an edit made while the server was stopped',
+    async () => {
+      expect(await getJson('/hello')).toEqual({ message: 'Hello from Rust!' })
+      await next.stop()
+      try {
+        await next.patchFile(hello, (source) =>
+          source.replace('Hello from Rust!', 'Edited offline')
+        )
+        await next.start()
+        await retry(async () => {
+          expect(await getJson('/hello')).toEqual({ message: 'Edited offline' })
+        }, 60_000)
+      } finally {
+        await next.patchFile(hello, (source) =>
+          source.replace('Edited offline', 'Hello from Rust!')
+        )
+      }
+      await retry(async () => {
+        expect(await getJson('/hello')).toEqual({ message: 'Hello from Rust!' })
+      }, 60_000)
+    },
+    coldBuildTimeout
+  )
+
+  // @force-gate dev
+  it(
     'surfaces a compile error and recovers after the fix',
     async () => {
       expect(await getJson('/hello')).toEqual({ message: 'Hello from Rust!' })
