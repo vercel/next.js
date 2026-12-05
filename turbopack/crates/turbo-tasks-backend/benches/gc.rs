@@ -146,23 +146,38 @@ fn generation_task_count(width: u32) -> u64 {
 }
 
 /// Build generation 0 of the WIDE graph then bump to generation 1, leaving generation 0 fully
-/// disconnected (garbage) and resident. Returns the backend ready for a timed collect.
+/// disconnected (garbage). Returns the backend ready for a timed collect.
+///
+/// Without `evict` the garbage is resident. With `evict`, generation 0 is persisted and evicted
+/// before the bump, so most of the garbage is only on disk and the collect has to restore it first.
 fn setup_wide_garbage(
     rt: &Runtime,
     width: u32,
+    evict: bool,
 ) -> (Arc<TurboTasks<TurboTasksBackend>>, tempfile::TempDir) {
     rt.block_on(async move {
         // `TurboTasks::new` builds a `PriorityRunner` that calls `Handle::current()`, so the
         // backend must be constructed inside the runtime context.
         let (tt, dir) = create_tt();
         turbo_tasks::run_once(tt.clone(), async move {
-            let generation_op = create_generation();
-            let generation_vc = generation_op.resolve().strongly_consistent().await?;
-            let generation = generation_op.read_strongly_consistent().await?;
+            let generation_vc = create_generation().resolve().strongly_consistent().await?;
             wide_root(generation_vc, width)
                 .read_strongly_consistent()
                 .await?;
-            generation.set(1);
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+        if evict {
+            // This snapshot also runs a GC pass, but generation 0 is still live here.
+            tt.backend().snapshot_and_evict_for_testing(&tt);
+        }
+        turbo_tasks::run_once(tt.clone(), async move {
+            let generation_op = create_generation();
+            let generation_vc = generation_op.resolve().strongly_consistent().await?;
+            // Re-read the state after the eviction: a `ReadRef` from before would hold a stale
+            // copy.
+            generation_op.read_strongly_consistent().await?.set(1);
             wide_root(generation_vc, width)
                 .read_strongly_consistent()
                 .await?;
@@ -183,29 +198,45 @@ pub fn gc(c: &mut Criterion) {
     group.measurement_time(Duration::from_secs(20));
     group.sample_size(10);
 
-    for width in [5_000u32, 25_000, 100_000] {
-        // Every `subtree` node plus every leaf becomes garbage.
-        let garbage = generation_task_count(width);
-        group.throughput(Throughput::Elements(garbage));
-        group.bench_with_input(BenchmarkId::new("wide", garbage), &width, |b, &width| {
-            // Must match `create_tt`'s `num_workers`.
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get()))
-                .build()
-                .unwrap();
-            // Each collect consumes its garbage, so every iteration needs a freshly
-            // built+disconnected graph. Setup is not timed.
-            b.iter_batched(
-                || setup_wide_garbage(&rt, width),
-                |(tt, _dir)| {
-                    let collected = rt.block_on(async { tt.backend().gc_for_testing(&tt) });
-                    (collected, tt, _dir)
-                },
-                BatchSize::PerIteration,
-            );
-        });
+    // `wide_evicted` collects garbage that has to be restored from disk first.
+    for (name, evict) in [("wide", false), ("wide_evicted", true)] {
+        for width in [5_000u32, 25_000, 100_000] {
+            bench_wide(&mut group, name, width, evict);
+        }
     }
 
     group.finish();
+}
+
+fn bench_wide(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    name: &str,
+    width: u32,
+    evict: bool,
+) {
+    // Every `subtree` node plus every leaf becomes garbage.
+    let garbage = generation_task_count(width);
+    group.throughput(Throughput::Elements(garbage));
+    group.bench_with_input(BenchmarkId::new(name, garbage), &width, |b, &width| {
+        // Must match `create_tt`'s `num_workers`.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get()))
+            .build()
+            .unwrap();
+        // Each collect consumes its garbage, so every iteration needs a freshly
+        // built+disconnected graph. Setup is not timed.
+        b.iter_batched(
+            || setup_wide_garbage(&rt, width, evict),
+            |(tt, _dir)| {
+                let collected = rt.block_on(async { tt.backend().gc_for_testing(&tt) });
+                assert!(
+                    collected as u64 >= garbage,
+                    "expected at least {garbage} collected tasks, got {collected}"
+                );
+                (collected, tt, _dir)
+            },
+            BatchSize::PerIteration,
+        );
+    });
 }

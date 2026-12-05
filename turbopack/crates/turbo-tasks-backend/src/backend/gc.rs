@@ -17,7 +17,9 @@
 //! [`TurboTasksBackend::gc_collect`]).
 
 use std::{
+    cell::RefCell,
     fmt::Display,
+    mem::take,
     ops::ControlFlow,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -25,7 +27,10 @@ use std::{
 
 use bincode::{Decode, Encode};
 use rustc_hash::{FxHashMap, FxHashSet};
-use turbo_tasks::{TaskId, TurboTasks, scope_unbounded::scope_unbounded_with};
+use turbo_tasks::{
+    TaskId, TurboTasks,
+    scope_unbounded::{Scope, scope_unbounded_with},
+};
 
 use crate::{
     backend::{
@@ -67,13 +72,51 @@ pub enum TtlCounter {
     FirstStale(#[bincode(fixint)] u64),
 }
 
+/// The maximum number of candidates in one [`GcJob::Collect`].
+///
+/// Candidates are restored from persistent storage with one batched read per batch, which is much
+/// cheaper per task than a read per task. A batch is one job, so a larger batch also means less
+/// parallelism for small cascades.
+const GC_BATCH_SIZE: usize = 128;
+
 /// One unit of GC work.
 enum GcJob {
-    /// Scan one shard of the resident map (by index) and enqueue its candidates as
+    /// Scan one shard of the resident map (by index) and enqueue its candidates in batches as
     /// [`GcJob::Collect`].
     ScanShard(usize),
-    /// Collect a single task.
-    Collect(TaskId),
+    /// Collect a batch of at most [`GC_BATCH_SIZE`] tasks.
+    Collect(Vec<TaskId>),
+}
+
+/// Buffers task ids and spawns them as [`GcJob::Collect`] batches of [`GC_BATCH_SIZE`].
+struct GcBatcher<'a, 's, R> {
+    spawner: &'a Scope<'s, GcJob, R>,
+    batch: RefCell<Vec<TaskId>>,
+}
+
+impl<'a, 's, R: Send> GcBatcher<'a, 's, R> {
+    fn new(spawner: &'a Scope<'s, GcJob, R>) -> Self {
+        Self {
+            spawner,
+            batch: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn push(&self, task_id: TaskId) {
+        let mut batch = self.batch.borrow_mut();
+        batch.push(task_id);
+        if batch.len() >= GC_BATCH_SIZE {
+            self.spawner.spawn(GcJob::Collect(take(&mut *batch)));
+        }
+    }
+
+    /// Spawns the remaining partial batch.
+    fn flush(self) {
+        let batch = self.batch.into_inner();
+        if !batch.is_empty() {
+            self.spawner.spawn(GcJob::Collect(batch));
+        }
+    }
 }
 
 /// Decides when a GC pass should stop early because it is delaying real work.
@@ -228,9 +271,11 @@ impl TurboTasksBackend {
 
         let (mut stats, mut result): (GcStats, GcPassResult) = scope_unbounded_with(
             // Start by scanning all shards and collecting the roots that aged out.
-            (0..self.storage.shard_count())
-                .map(GcJob::ScanShard)
-                .chain(aged_out.into_iter().map(GcJob::Collect)),
+            (0..self.storage.shard_count()).map(GcJob::ScanShard).chain(
+                aged_out
+                    .chunks(GC_BATCH_SIZE)
+                    .map(|batch| GcJob::Collect(batch.to_vec())),
+            ),
             Default::default,
             |spawner, job, (stats, result): &mut (GcStats, GcPassResult)| {
                 // Abort the gc loop if we are interrupted
@@ -239,65 +284,39 @@ impl TurboTasksBackend {
                 {
                     return ControlFlow::Break(());
                 }
-                let task_id = match job {
+                let mut task_ids = match job {
                     GcJob::ScanShard(index) => {
-                        let collector = |task_id| spawner.spawn(GcJob::Collect(task_id));
-                        self.storage.gc_scan_shard(index, collector);
+                        let batcher = GcBatcher::new(spawner);
+                        self.storage
+                            .gc_scan_shard(index, |task_id| batcher.push(task_id));
+                        batcher.flush();
                         return ControlFlow::Continue(());
                     }
-                    GcJob::Collect(task_id) => task_id,
+                    GcJob::Collect(task_ids) => task_ids,
                 };
                 // A root in the map that has no pin is ambiguous: it may or may not be safe to
                 // delete. Under our model a root shouldn't gain a proper (persistent) parent
                 // anyway, so skip it: once a root, always a root, until it ages out (aged-out
                 // roots were removed from the map above). Skipping here rather than only in the
                 // shard scan also covers a root reached by a cascade.
-                if roots.contains_key(&task_id) {
+                task_ids.retain(|task_id| !roots.contains_key(task_id));
+                // A cascade can report a task more than once (e.g. once per ref count that
+                // reaches zero).
+                task_ids.sort_unstable();
+                task_ids.dedup();
+                if task_ids.is_empty() {
                     return ControlFlow::Continue(());
                 }
-                let collector = |child_id| spawner.spawn(GcJob::Collect(child_id));
+                // Tasks that may have become collectible by tearing down the edges of this batch
+                // are collected in later batches.
+                let batcher = GcBatcher::new(spawner);
+                let collector = |child_id| batcher.push(child_id);
                 let mut ctx = ExecuteContext::new_for_gc(turbo_tasks, phase, &collector);
-                // `All` restores Data so `capture_all_edges` below can read the
-                // Data-category dependency sets. The recheck itself only needs Meta.
-                let mut task = ctx.task(task_id, TaskDataCategory::All);
-                // Recheck under the guard: the shard scan saw this task without holding it, and a
-                // racing teardown can add uppers that temporarily remove collectibility. Such a
-                // task is re-enqueued by a later pass.
-                if !task.is_gc_collectible() {
-                    return ControlFlow::Continue(());
-                }
-
-                let old_edges = capture_all_edges(&task);
-                // Drop the whole cell payload. This recovers most of the RAM while persistence
-                // writes the tombstone.
-                drop(task.take_cell_data());
-                task.set_deleted(true);
-                let task_type = task.get_persistent_task_type().cloned();
-                drop(task); // drop the lock so edge cleanup can run
-                // Remove the task_cache mapping now, so this deleted task cannot be found via a
-                // task launch.
-                // This must run after dropping the task lock: `get_or_create_task` takes
-                // `task_cache` before `storage.map`.
-                if let Some(task_type) = task_type {
-                    let removed_id = self
-                        .storage
-                        .task_cache
-                        .remove(task_type.as_ref())
-                        .map(|(_, id)| id);
-                    debug_assert!(
-                        removed_id.is_none_or(|id| id == task_id),
-                        "task_cache mapped the type of collected task {task_id} to another task: \
-                         {removed_id:?}"
-                    );
-                }
-                stats.collected += 1;
-                stats.edges_deleted += old_edges.len();
-                // Delete outgoing edges but don't update the aggregation graph yet.
-                // To avoid accidentally rebalancing on deleted tasks due to racing deletions,
-                // we defer all rebalancing to the end
-                let deferred = cleanup_old_edges_deletions_only(task_id, old_edges, &mut ctx);
-                result.deferred_balance_edges.extend(deferred.balance_edges);
-                ControlFlow::Continue(())
+                let flow =
+                    self.gc_collect_batch(&mut ctx, &task_ids, budget.as_ref(), stats, result);
+                drop(ctx);
+                batcher.flush();
+                flow
             },
             |(stats, result), (other_stats, other_result)| {
                 (stats.merge(other_stats), result.merge(other_result))
@@ -333,6 +352,79 @@ impl TurboTasksBackend {
         let roots_to_persist: Option<Vec<_>> =
             (roots != roots_before).then(|| roots.into_iter().collect());
         (stats, result, roots_to_persist)
+    }
+
+    /// Collects one batch of candidates: restores them from persistent storage with batched reads,
+    /// then collects each task that is still collectible.
+    ///
+    /// The budget is checked before each task, so an interrupt is honoured within one task's work.
+    /// The rest of an interrupted batch stays collectible for a later pass.
+    fn gc_collect_batch(
+        &self,
+        ctx: &mut ExecuteContext<'_>,
+        task_ids: &[TaskId],
+        budget: Option<&GcBudget<'_>>,
+        stats: &mut GcStats,
+        result: &mut GcPassResult,
+    ) -> ControlFlow<()> {
+        // `All` restores Data so `capture_all_edges` below can read the Data-category dependency
+        // sets. The recheck itself only needs Meta.
+        //
+        // Only restore here: each task is opened (and collected) after the batch is restored,
+        // never from within a `prepare_tasks_with_callback` callback. Such a callback can run
+        // while the batch still holds restoring claims on other tasks of the batch, and tearing
+        // down edges from it could wait on one of them forever.
+        ctx.prepare_tasks(
+            task_ids.iter().map(|&id| (id, TaskDataCategory::All)),
+            "gc collect",
+        );
+
+        for &task_id in task_ids {
+            if let Some(budget) = budget
+                && budget.should_stop()
+            {
+                return ControlFlow::Break(());
+            }
+            let mut task = ctx.task(task_id, TaskDataCategory::All);
+            // Recheck under the guard: the shard scan saw this task without holding it, and a
+            // racing teardown can add uppers that temporarily remove collectibility. Such a
+            // task is re-enqueued by a later pass.
+            if !task.is_gc_collectible() {
+                continue;
+            }
+
+            let old_edges = capture_all_edges(&task);
+            // Drop the whole cell payload. This recovers most of the RAM while persistence
+            // writes the tombstone.
+            drop(task.take_cell_data());
+            task.set_deleted(true);
+            let task_type = task.get_persistent_task_type().cloned();
+            drop(task); // drop the lock so edge cleanup can run
+            // Remove the task_cache mapping now, so this deleted task cannot be found via a
+            // task launch.
+            // This must run after dropping the task lock: `get_or_create_task` takes
+            // `task_cache` before `storage.map`.
+            if let Some(task_type) = task_type {
+                let removed_id = self
+                    .storage
+                    .task_cache
+                    .remove(task_type.as_ref())
+                    .map(|(_, id)| id);
+                debug_assert!(
+                    removed_id.is_none_or(|id| id == task_id),
+                    "task_cache mapped the type of collected task {task_id} to another task: \
+                     {removed_id:?}"
+                );
+            }
+            stats.collected += 1;
+            stats.edges_deleted += old_edges.len();
+            // Delete outgoing edges but don't update the aggregation graph yet.
+            // To avoid accidentally rebalancing on deleted tasks due to racing deletions,
+            // we defer all rebalancing to the end
+            let deferred = cleanup_old_edges_deletions_only(task_id, old_edges, ctx);
+            result.deferred_balance_edges.extend(deferred.balance_edges);
+        }
+        ControlFlow::Continue(())
     }
 
     /// Refreshes the persisted roots map and returns the roots whose TTL has expired, removing
