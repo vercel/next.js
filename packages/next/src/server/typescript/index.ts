@@ -12,6 +12,7 @@ import {
   init,
   getEntryInfo,
   isAppEntryFile,
+  isRouteHandlerFile,
   isDefaultFunctionExport,
   isPositionInsideNode,
   getSource,
@@ -183,6 +184,7 @@ export const createTSPlugin: tsModule.server.PluginModuleFactory = ({
       let isClientEntry = false
       let isServerEntry = false
       const isAppEntry = isAppEntryFile(fileName)
+      const isRouteHandler = isRouteHandlerFile(fileName)
 
       try {
         const entryInfo = getEntryInfo(fileName, true)
@@ -226,23 +228,28 @@ export const createTSPlugin: tsModule.server.PluginModuleFactory = ({
           node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
         ) {
           // export const ...
-          if (isAppEntry) {
+          if (isAppEntry || isRouteHandler) {
             // Check if it has correct option exports
             const diagnostics =
               entryConfig.getSemanticDiagnosticsForExportVariableStatement(
                 source,
-                node
+                node,
+                isRouteHandler
               )
-            const metadataDiagnostics = isClientEntry
-              ? metadata.client.getSemanticDiagnosticsForExportVariableStatement(
-                  fileName,
-                  node
-                )
-              : metadata.server.getSemanticDiagnosticsForExportVariableStatement(
-                  fileName,
-                  node
-                )
-            prior.push(...diagnostics, ...metadataDiagnostics)
+            prior.push(...diagnostics)
+
+            if (isAppEntry) {
+              const metadataDiagnostics = isClientEntry
+                ? metadata.client.getSemanticDiagnosticsForExportVariableStatement(
+                    fileName,
+                    node
+                  )
+                : metadata.server.getSemanticDiagnosticsForExportVariableStatement(
+                    fileName,
+                    node
+                  )
+              prior.push(...metadataDiagnostics)
+            }
           }
 
           if (isClientEntry) {
