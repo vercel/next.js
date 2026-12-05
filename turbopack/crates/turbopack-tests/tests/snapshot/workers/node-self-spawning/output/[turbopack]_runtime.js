@@ -1,28 +1,6 @@
-(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
-    "output/1i9t_crates_turbopack-tests_tests_snapshot_workers_shared_input_index_1k5gimee4_xwm.js",
-    {"otherChunks":["output/[root-of-the-server]__01hlsg4dgrn8u._.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared/input/index.js [test] (ecmascript)"]}
-]);
-(() => {
-var chunksToRegister = globalThis["TURBOPACK"];
-if (chunksToRegister === undefined) {
-    chunksToRegister = [];
-} else if (!Array.isArray(chunksToRegister)) {
-    return;
-}
-
-var CHUNK_BASE_PATH = "";
+var RUNTIME_PUBLIC_PATH = "output/[turbopack]_runtime.js";
 var RELATIVE_ROOT_PATH = "../../../../../../..";
-var RUNTIME_PUBLIC_PATH = "";
-const SUPPORT_COMPONENT_CHUNKS = false;
-globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"] ||= [];
-var CHUNK_UPDATE_LISTENERS = {
-    push: (registration) => globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"].push(registration),
-};
-var ASSET_SUFFIX = "";
-var CROSS_ORIGIN = null;
-var CHUNK_LOAD_RETRY_MAX_ATTEMPTS = 1;
-var CHUNK_LOAD_RETRY_BASE_DELAY_MS = 200;
-var CHUNK_LOAD_RETRY_MAX_JITTER_MS = 400;
+var ASSET_PREFIX = "/";
 /**
  * This file contains runtime types and functions that are shared between all
  * TurboPack ECMAScript runtimes.
@@ -717,502 +695,230 @@ function applyModuleFactoryName(factory) {
         value: 'module evaluation'
     });
 }
-/// <reference path="./runtime-types.d.ts" />
-/// <reference path="./runtime-utils.ts" />
+/// <reference path="../shared/runtime/runtime-utils.ts" />
+/// A 'base' utilities to support runtime can have externals.
+/// Currently this is for node.js / edge runtime both.
+/// If a fn requires node.js specific behavior, it should be placed in `node-external-utils` instead.
+async function externalImport(id) {
+    let raw;
+    try {
+        raw = await import(id);
+    } catch (err) {
+        // TODO(alexkirsz) This can happen when a client-side module tries to load
+        // an external module we don't provide a shim for (e.g. querystring, url).
+        // For now, we fail semi-silently, but in the future this should be a
+        // compilation error.
+        throw new Error(`Failed to load external module ${id}: ${err}`);
+    }
+    if (raw && raw.__esModule && raw.default && 'default' in raw.default) {
+        return interopEsm(raw.default, createNS(raw), true);
+    }
+    return raw;
+}
+contextPrototype.y = externalImport;
+function externalRequire(id, thunk, esm = false) {
+    let raw;
+    try {
+        raw = thunk();
+    } catch (err) {
+        // TODO(alexkirsz) This can happen when a client-side module tries to load
+        // an external module we don't provide a shim for (e.g. querystring, url).
+        // For now, we fail semi-silently, but in the future this should be a
+        // compilation error.
+        throw new Error(`Failed to load external module ${id}: ${err}`);
+    }
+    if (!esm || raw.__esModule) {
+        return raw;
+    }
+    return interopEsm(raw, createNS(raw), true);
+}
+externalRequire.resolve = (id, options)=>{
+    return require.resolve(id, options);
+};
+contextPrototype.x = externalRequire;
+/* eslint-disable @typescript-eslint/no-unused-vars */ const path = require('path');
+const relativePathToRuntimeRoot = path.relative(RUNTIME_PUBLIC_PATH, '.');
+// Compute the relative path to the `distDir`.
+const relativePathToDistRoot = path.join(relativePathToRuntimeRoot, RELATIVE_ROOT_PATH);
+const RUNTIME_ROOT = path.resolve(__filename, relativePathToRuntimeRoot);
+// Compute the absolute path to the root, by stripping distDir from the absolute path to this file.
+const ABSOLUTE_ROOT = path.resolve(__filename, relativePathToDistRoot);
 /**
- * Top-level-await / async-module machinery. This is only included in the runtime
- * when the module graph actually contains an async module (a module with
- * top-level await, or one that transitively depends on one). When no async
- * module is present, the chunk items never reference `__turbopack_context__.a`,
- * so this whole file can be omitted.
+ * Returns an absolute path to the given module path.
+ * Module path should be relative, either path to a file or a directory.
  *
- * everything below is adapted from webpack
- * https://github.com/webpack/webpack/blob/6be4065ade1e252c1d8dcba4af0f43e32af1bdc1/lib/runtime/AsyncModuleRuntimeModule.js#L13
- */ const turbopackQueues = Symbol('turbopack queues');
-const turbopackExports = Symbol('turbopack exports');
-const turbopackError = Symbol('turbopack error');
-function isPromise(maybePromise) {
-    return maybePromise != null && typeof maybePromise === 'object' && 'then' in maybePromise && typeof maybePromise.then === 'function';
-}
-function isAsyncModuleExt(obj) {
-    return turbopackQueues in obj;
-}
-function createPromise() {
-    let resolve;
-    let reject;
-    const promise = new Promise((res, rej)=>{
-        reject = rej;
-        resolve = res;
-    });
-    return {
-        promise,
-        resolve: resolve,
-        reject: reject
-    };
-}
-function resolveQueue(queue) {
-    if (queue && queue.status !== 1) {
-        queue.status = 1;
-        queue.forEach((fn)=>fn.queueCount--);
-        queue.forEach((fn)=>fn.queueCount-- ? fn.queueCount++ : fn());
+ * This fn allows to calculate an absolute path for some global static values, such as
+ * `__dirname` or `import.meta.url` that Turbopack will not embeds in compile time.
+ * See ImportMetaBinding::code_generation for the usage.
+ */ function resolveAbsolutePath(modulePath) {
+    if (modulePath) {
+        return path.join(ABSOLUTE_ROOT, modulePath);
     }
+    return ABSOLUTE_ROOT;
 }
-function wrapDeps(deps) {
-    return deps.map((dep)=>{
-        if (dep !== null && typeof dep === 'object') {
-            if (isAsyncModuleExt(dep)) return dep;
-            if (isPromise(dep)) {
-                const queue = Object.assign([], {
-                    status: 0
-                });
-                const obj = {
-                    [turbopackExports]: {},
-                    [turbopackQueues]: (fn)=>fn(queue)
-                };
-                dep.then((res)=>{
-                    obj[turbopackExports] = res;
-                    resolveQueue(queue);
-                }, (err)=>{
-                    obj[turbopackError] = err;
-                    resolveQueue(queue);
-                });
-                return obj;
-            }
-        }
-        return {
-            [turbopackExports]: dep,
-            [turbopackQueues]: ()=>{}
-        };
-    });
-}
-function asyncModule(body, hasAwait) {
-    const module = this.m;
-    const queue = hasAwait ? Object.assign([], {
-        status: -1
-    }) : undefined;
-    const depQueues = new Set();
-    const { resolve, reject, promise: rawPromise } = createPromise();
-    const promise = Object.assign(rawPromise, {
-        [turbopackExports]: module.exports,
-        [turbopackQueues]: (fn)=>{
-            queue && fn(queue);
-            depQueues.forEach(fn);
-            promise['catch'](()=>{});
-        }
-    });
-    const attributes = {
-        get () {
-            return promise;
-        },
-        set (v) {
-            // Calling `esmExport` leads to this.
-            if (v !== promise) {
-                promise[turbopackExports] = v;
-            }
-        }
-    };
-    Object.defineProperty(module, 'exports', attributes);
-    Object.defineProperty(module, 'namespaceObject', attributes);
-    function handleAsyncDependencies(deps) {
-        const currentDeps = wrapDeps(deps);
-        const getResult = ()=>currentDeps.map((d)=>{
-                if (d[turbopackError]) throw d[turbopackError];
-                return d[turbopackExports];
-            });
-        const { promise, resolve } = createPromise();
-        const fn = Object.assign(()=>resolve(getResult), {
-            queueCount: 0
-        });
-        function fnQueue(q) {
-            if (q !== queue && !depQueues.has(q)) {
-                depQueues.add(q);
-                if (q && q.status === 0) {
-                    fn.queueCount++;
-                    q.push(fn);
-                }
-            }
-        }
-        currentDeps.map((dep)=>dep[turbopackQueues](fnQueue));
-        return fn.queueCount ? promise : getResult();
-    }
-    function asyncResult(err) {
-        if (err) {
-            reject(promise[turbopackError] = err);
-        } else {
-            resolve(promise[turbopackExports]);
-        }
-        resolveQueue(queue);
-    }
-    body(handleAsyncDependencies, asyncResult);
-    if (queue && queue.status === -1) {
-        queue.status = 0;
-    }
-}
-contextPrototype.a = asyncModule;
+Context.prototype.P = resolveAbsolutePath;
 /**
- * This file contains runtime types and functions that are shared between all
- * Turbopack *browser* ECMAScript runtimes.
+ * Returns an absolute `file://` URL for the given module path, which is
+ * relative to the project root or the named `root`.
  *
- * It will be appended to the runtime code of each runtime right after the
- * shared runtime utils.
- */ /* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="../base/globals.d.ts" />
-/// <reference path="../../../shared/runtime/runtime-utils.ts" />
-// Used in WebWorkers to tell the runtime about the chunk suffix
-const browserContextPrototype = Context.prototype;
-const RUNTIME_CHUNK_BASE_PATH = typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
-// The load caches below dedupe in-flight and successful loads. A failed load must not stay
-// cached, or every later load of the same chunk would reuse the rejection without requesting
-// the chunk again, so entries are added with `cacheLoadPromise`.
-const availableModules = new Map();
-const availableModuleChunks = new Map();
-// Registry mapping a merged chunk's path to its constituent component chunk paths.
-const chunkComponents = new Map();
-// Registry mapping a component chunk's path to its size in bytes, used by the
-// split-vs-whole cost heuristic.
-const componentChunkSizes = new Map();
-function registerComponentChunkSizes(componentChunks, sizes) {
-    for(let i = 0; i < componentChunks.length; i++){
-        const size = sizes[i];
-        if (size !== undefined) {
-            componentChunkSizes.set(componentChunks[i], size);
-        }
-    }
-}
-/**
- * Caches `promise` under `key` and evicts it again if it rejects, so a later load retries
- * instead of reusing the failure.
- */ function cacheLoadPromise(cache, key, promise) {
-    cache.set(key, promise);
-    promise.catch(()=>{
-        // HMR's `disposeChunk` can delete the entry while this load is pending, and a later load
-        // can then cache a new promise under the same key. Only evict our own entry, or a late
-        // rejection here would drop the newer promise and cause a duplicate fetch.
-        if (cache.get(key) === promise) {
-            cache.delete(key);
-        }
-    });
-}
-// Memoizes the composite promise returned for a merged chunk loaded by URL, keyed by URL.
-const splitChunkPromises = new Map();
-function loadChunk(chunkData) {
-    return loadChunkInternal(SourceType.Parent, this.m.id, chunkData);
-}
-browserContextPrototype.l = loadChunk;
-// `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
-// which have no self chunk.
-function loadInitialChunk(chunkPath, chunkData) {
-    return loadChunkInternal(SourceType.Runtime, chunkPath, chunkData);
-}
-async function loadChunkInternal(sourceType, sourceData, chunkData) {
-    if (typeof chunkData === 'string') {
-        return loadChunkPath(sourceType, sourceData, chunkData);
-    }
-    const includedList = chunkData.included || [];
-    const modulesPromises = includedList.map((included)=>{
-        if (moduleFactories.has(included)) return true;
-        return availableModules.get(included);
-    });
-    if (modulesPromises.length > 0 && modulesPromises.every((p)=>p)) {
-        // When all included items are already loaded or loading, we can skip loading ourselves
-        await Promise.all(modulesPromises);
-        return;
-    }
-    let promise;
-    if (SUPPORT_COMPONENT_CHUNKS) {
-        const componentChunks = chunkData.moduleChunks || [];
-        // We already have this chunk's component list inline (chunkData.moduleChunks) and split on it
-        // here, so the whole-chunk fallback uses loadChunkByUrlWhole to skip loadChunkByUrlInternal's
-        // chunkComponents-registry lookup, which would just repeat the same split decision.
-        promise = loadComponentChunksOrWhole(sourceType, sourceData, componentChunks, getChunkRelativeUrl(chunkData.path));
-    } else {
-        promise = loadChunkByUrlWhole(sourceType, sourceData, getChunkRelativeUrl(chunkData.path));
-    }
-    for (const included of includedList){
-        if (!availableModules.has(included)) {
-            // It might be better to race old and new promises, but it's rare that the new promise will be faster than a request started earlier.
-            // In production it's even more rare, because the chunk optimization tries to deduplicate modules anyway.
-            cacheLoadPromise(availableModules, included, promise);
-        }
-    }
-    await promise;
-}
-/**
- * Approximate cost of an extra HTTP request, expressed in emitted (minified, uncompressed) chunk
- * bytes, used to decide whether splitting a merged chunk into individually-cached component
- * chunks is worthwhile.
- */ const REQUEST_COST_BYTES = 20_000;
-/**
- * Decides whether to load a merged chunk's component chunks individually instead of the whole
- * merged chunk, weighing the bytes saved (the available components we avoid re-downloading)
- * against the extra network requests splitting incurs.
+ * Uses `url.pathToFileURL` so that the resulting URL is a valid file URI on
+ * all platforms (forward slashes on Windows, drive letters handled
+ * correctly, path segments URL-encoded).
  *
- * Splitting issues one request per unavailable component vs. a single request for the merged
- * chunk, so it adds `unavailableCount - 1` extra requests. When at most one component needs the
- * network, splitting never costs more requests than the merged load (and transfers fewer bytes),
- * so it always wins. Otherwise it's only worth it when the available bytes exceed the extra
- * request cost.
- */ function shouldLoadComponentChunks(availableBytes, unavailableCount) {
-    if (unavailableCount <= 1) {
-        return true;
+ * The location of a named `root` isn't known at runtime (the output may have
+ * been moved away from the sources), so this returns a placeholder URL for it.
+ */ function resolveFileUrl(modulePath, root) {
+    if (root !== undefined) {
+        return placeholderFileUrl(modulePath, root);
     }
-    return availableBytes > REQUEST_COST_BYTES * (unavailableCount - 1);
+    return require('url').pathToFileURL(resolveAbsolutePath(modulePath)).href;
 }
+Context.prototype.F = resolveFileUrl;
+/* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="../../shared/runtime/runtime-utils.ts" />
+/// <reference path="../../shared-node/base-externals-utils.ts" />
+/// <reference path="../../shared-node/node-externals-utils.ts" />
+/// <reference path="./nodejs-globals.d.ts" />
 /**
- * Loads a chunk's component chunks individually when enough of them are already available
- * in memory (avoiding re-downloading the ones we have, per `shouldLoadComponentChunks`),
- * otherwise loads the whole chunk from `chunkUrl` and records its component chunks as available.
- */ function loadComponentChunksOrWhole(sourceType, sourceData, componentChunks, chunkUrl) {
-    const componentChunkPromises = [];
-    let availableBytes = 0;
-    let unavailableCount = 0;
-    for (const componentChunk of componentChunks){
-        const available = availableModuleChunks.get(componentChunk);
-        if (available) {
-            componentChunkPromises.push(available);
-            availableBytes += componentChunkSizes.get(componentChunk) ?? 0;
-        } else {
-            unavailableCount++;
-        }
-    }
-    if (componentChunkPromises.length > 0 && shouldLoadComponentChunks(availableBytes, unavailableCount)) {
-        // Enough component chunks are already loaded or loading that splitting saves more
-        // bytes than the extra requests cost.
-        for (const componentChunk of componentChunks){
-            if (!availableModuleChunks.has(componentChunk)) {
-                const promise = loadChunkPath(sourceType, sourceData, componentChunk);
-                cacheLoadPromise(availableModuleChunks, componentChunk, promise);
-                componentChunkPromises.push(promise);
-            }
-        }
-        return Promise.all(componentChunkPromises);
-    }
-    // Not enough is available in memory for splitting to pay off. Load the
-    // whole chunk in a single request and record its component chunks as available.
-    const promise = loadChunkByUrlWhole(sourceType, sourceData, chunkUrl);
-    for (const componentChunk of componentChunks){
-        if (!availableModuleChunks.has(componentChunk)) {
-            cacheLoadPromise(availableModuleChunks, componentChunk, promise);
-        }
-    }
-    return promise;
-}
-const loadedChunk = Promise.resolve(undefined);
-const instrumentedBackendLoadChunks = new WeakMap();
-// Do not make this async. React relies on referential equality of the returned Promise.
-function loadChunkByUrl(chunkEntry) {
-    return loadChunkByUrlInternal(SourceType.Parent, this.m.id, chunkEntry);
-}
-browserContextPrototype.L = loadChunkByUrl;
-// Do not make this async. React relies on referential equality of the returned Promise.
-function loadChunkByUrlInternal(sourceType, sourceData, chunkEntry) {
-    if (SUPPORT_COMPONENT_CHUNKS) {
-        // A merged chunk arrives as a `[url, componentChunkPaths, componentChunkSizes]` array. Register
-        // the components so a by-URL load of this merged chunk — now or from a later navigation — can
-        // be split, and so `registerChunk` can mark them available when the whole chunk loads.
-        let chunkUrl;
-        let components;
-        if (typeof chunkEntry === 'string') {
-            chunkUrl = chunkEntry;
-        } else {
-            let componentSizes;
-            [chunkUrl, components, componentSizes] = chunkEntry;
-            registerComponentChunkSizes(components, componentSizes);
-        }
-        const chunkPath = chunkUrlToPath(chunkUrl);
-        if (components !== undefined) {
-            chunkComponents.set(chunkPath, components);
-        } else {
-            // A plain URL may still be a merged chunk we already registered from its array.
-            components = chunkComponents.get(chunkPath);
-        }
-        // If we have component chunks for this merged chunk, load only the ones we don't already have
-        // instead of the whole merged chunk.
-        if (components !== undefined) {
-            let promise = splitChunkPromises.get(chunkUrl);
-            if (promise === undefined) {
-                promise = loadComponentChunksOrWhole(sourceType, sourceData, components, chunkUrl);
-                cacheLoadPromise(splitChunkPromises, chunkUrl, promise);
-            }
-            return promise;
-        }
-        // This is a non-merged chunk. If its modules were already loaded — e.g. this chunk is a
-        // component of a merged chunk fetched on a previous navigation — reuse that load instead of
-        // re-downloading.
-        const existing = availableModuleChunks.get(chunkPath);
-        if (existing !== undefined) {
-            return existing === true ? loadedChunk : existing;
-        }
-        const promise = loadChunkByUrlWhole(sourceType, sourceData, chunkUrl);
-        cacheLoadPromise(availableModuleChunks, chunkPath, promise);
-        return promise;
-    }
-    // Component chunks are disabled, so the chunking context never emits merged arrays and every
-    // entry is a plain chunk URL. Load it whole; the backend dedupes repeated URLs.
-    return loadChunkByUrlWhole(sourceType, sourceData, chunkEntry);
-}
-// Convert a chunk URL back to its ChunkPath (strip base path, query/hash, decode), to
-// match the keys stored in `chunkComponents`.
-function chunkUrlToPath(chunkUrl) {
-    const src = decodeURIComponent(chunkUrl.replace(/[?#].*$/, ''));
-    return src.startsWith(RUNTIME_CHUNK_BASE_PATH) ? src.slice(RUNTIME_CHUNK_BASE_PATH.length) : src;
-}
+ * Base Node.js runtime shared between production and development.
+ * Contains chunk loading, module caching, and other non-HMR functionality.
+ */ process.env.TURBOPACK = '1';
+const url = require('url');
 /**
- * When a merged chunk finishes registering (e.g. an initial-load `<script>`), mark its
- * component chunks as available so a later by-URL load of a *different* merged chunk that
- * shares a component skips re-downloading it. Called from `registerChunk`.
- */ function markChunkComponentsAvailable(chunk) {
-    if (chunkComponents.size === 0) return;
-    const components = chunkComponents.get(getPathFromScript(chunk));
-    if (components === undefined) return;
-    for (const componentChunk of components){
-        if (!availableModuleChunks.has(componentChunk)) {
-            availableModuleChunks.set(componentChunk, true);
-        }
-    }
-}
-// Do not make this async. React relies on referential equality of the returned Promise.
-function loadChunkByUrlWhole(sourceType, sourceData, chunkUrl) {
-    const thenable = BACKEND.loadChunkCached(sourceType, chunkUrl);
-    let entry = instrumentedBackendLoadChunks.get(thenable);
-    if (entry === undefined) {
-        const resolve = instrumentedBackendLoadChunks.set.bind(instrumentedBackendLoadChunks, thenable, loadedChunk);
-        entry = thenable.then(resolve).catch((cause)=>{
-            let loadReason;
-            switch(sourceType){
-                case SourceType.Runtime:
-                    loadReason = `as a runtime dependency of chunk ${sourceData}`;
-                    break;
-                case SourceType.Parent:
-                    loadReason = `from module ${sourceData}`;
-                    break;
-                case SourceType.Update:
-                    loadReason = 'from an HMR update';
-                    break;
-                default:
-                    invariant(sourceType, (sourceType)=>`Unknown source type: ${sourceType}`);
-            }
-            let error = new Error(`Failed to load chunk ${chunkUrl} ${loadReason}${cause ? `: ${cause}` : ''}`, cause ? {
-                cause
-            } : undefined);
-            error.name = 'ChunkLoadError';
-            throw error;
-        });
-        instrumentedBackendLoadChunks.set(thenable, entry);
-    }
-    return entry;
-}
-// Do not make this async. React relies on referential equality of the returned Promise.
-function loadChunkPath(sourceType, sourceData, chunkPath) {
-    const url = getChunkRelativeUrl(chunkPath);
-    return loadChunkByUrlInternal(sourceType, sourceData, url);
-}
-/**
- * Returns an absolute url to an asset.
+ * Returns an absolute path to the given module's id.
  */ function resolvePathFromModule(moduleId) {
     const exported = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
-    return exported?.default ?? exported;
-}
-browserContextPrototype.R = resolvePathFromModule;
-/**
- * no-op for browser
- * @param modulePath
- */ function resolveAbsolutePath(modulePath) {
-    return `/ROOT/${modulePath ?? ''}`;
-}
-browserContextPrototype.P = resolveAbsolutePath;
-/**
- * Returns a placeholder `file://` URL for the given module path, which is
- * relative to the project root or the named `root`. The browser runtime
- * intentionally does not expose the real filesystem path.
- */ browserContextPrototype.F = placeholderFileUrl;
-/**
- * Exports a URL with the static suffix appended.
- */ function exportUrl(url, id) {
-    exportValue.call(this, `${url}${ASSET_SUFFIX}`, id);
-}
-browserContextPrototype.q = exportUrl;
-/**
- * Instantiates a runtime module.
- */ function instantiateRuntimeModule(moduleId, chunkPath) {
-    return instantiateModule(moduleId, SourceType.Runtime, chunkPath);
-}
-/**
- * Matches any character `encodeURIComponent` escapes. The path separator is
- * excluded because chunk paths are encoded a segment at a time.
- */ const CHUNK_PATH_NEEDS_ENCODING = /[^A-Za-z0-9\-_.!~*'()/]/;
-/**
- * Returns the URL relative to the origin where a chunk can be fetched from.
- */ function getChunkRelativeUrl(chunkPath, basePath = RUNTIME_CHUNK_BASE_PATH) {
-    // Most chunk paths need no escaping.
-    const encodedPath = CHUNK_PATH_NEEDS_ENCODING.test(chunkPath) ? chunkPath.split('/').map(encodeURIComponent).join('/') : chunkPath;
-    return `${basePath}${encodedPath}${ASSET_SUFFIX}`;
-}
-// Shared runtime primitives consumed by the bundled `createWorker` helper,
-// exposed as `__turbopack_chunk_base_path__` and `__turbopack_chunk_asset_suffix__`.
-browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH;
-browserContextPrototype.X = ASSET_SUFFIX;
-// Shared runtime primitive: build a chunk's URL. Used by the bundled worker
-// helper and the WASM helper, exposed as `__turbopack_chunk_relative_url__`.
-browserContextPrototype.h = getChunkRelativeUrl;
-function getPathFromScript(chunkScript) {
-    if (typeof chunkScript === 'string') {
-        return chunkScript;
+    const exportedPath = exported?.default ?? exported;
+    if (typeof exportedPath !== 'string') {
+        return exported;
     }
-    const chunkUrl = chunkScript.src;
-    const src = decodeURIComponent(chunkUrl.replace(/[?#].*$/, ''));
-    const path = src.startsWith(RUNTIME_CHUNK_BASE_PATH) ? src.slice(RUNTIME_CHUNK_BASE_PATH.length) : src;
-    return path;
+    const strippedAssetPrefix = exportedPath.slice(ASSET_PREFIX.length);
+    const resolved = path.resolve(RUNTIME_ROOT, strippedAssetPrefix);
+    return url.pathToFileURL(resolved).href;
 }
 /**
- * Return the ChunkUrl from a ChunkScript.
- */ function getUrlFromScript(chunk) {
-    if (typeof chunk === 'string') {
-        return getChunkRelativeUrl(chunk);
+ * Exports a URL value. No suffix is added in Node.js runtime.
+ */ function exportUrl(urlValue, id) {
+    exportValue.call(this, urlValue, id);
+}
+function loadRuntimeChunk(sourcePath, chunkData) {
+    if (typeof chunkData === 'string') {
+        loadRuntimeChunkPath(sourcePath, chunkData);
     } else {
-        // This is already exactly what we want
-        return chunk.src;
+        loadRuntimeChunkPath(sourcePath, chunkData.path);
     }
 }
-/**
- * Determine the chunk to register. Note that this function has side-effects!
- */ function getChunkFromRegistration(chunk) {
-    if (typeof chunk === 'string') {
-        return chunk;
-    } else if (!chunk) {
-        if (typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
-            return {
-                src: TURBOPACK_NEXT_CHUNK_URLS.pop()
-            };
-        } else {
-            throw new Error('chunk path empty but not in a worker');
+const loadedChunks = new Set();
+const unsupportedLoadChunk = Promise.resolve(undefined);
+const loadedChunk = Promise.resolve(undefined);
+const chunkCache = new Map();
+function clearChunkCache() {
+    chunkCache.clear();
+    loadedChunks.clear();
+}
+function loadRuntimeChunkPath(sourcePath, chunkPath) {
+    if (!isJs(chunkPath)) {
+        // We only support loading JS chunks in Node.js.
+        // This branch can be hit when trying to load a CSS chunk.
+        return;
+    }
+    if (loadedChunks.has(chunkPath)) {
+        return;
+    }
+    try {
+        const resolved = path.resolve(RUNTIME_ROOT, chunkPath);
+        const chunkModules = require(resolved);
+        installCompressedModuleFactories(chunkModules, 0);
+        loadedChunks.add(chunkPath);
+    } catch (cause) {
+        let errorMessage = `Failed to load chunk ${chunkPath}`;
+        if (sourcePath) {
+            errorMessage += ` from runtime for chunk ${sourcePath}`;
         }
-    } else {
-        return {
-            src: chunk.getAttribute('src')
-        };
+        const error = new Error(errorMessage, {
+            cause
+        });
+        error.name = 'ChunkLoadError';
+        throw error;
     }
 }
+function loadChunkAsync(chunkData) {
+    const chunkPath = typeof chunkData === 'string' ? chunkData : chunkData.path;
+    if (!isJs(chunkPath)) {
+        // We only support loading JS chunks in Node.js.
+        // This branch can be hit when trying to load a CSS chunk.
+        return unsupportedLoadChunk;
+    }
+    let entry = chunkCache.get(chunkPath);
+    if (entry === undefined) {
+        const sourceModuleId = this.m.id;
+        // `ensureChunk` is conditionally installed to support lazy dynamic imports during SSR
+        // It can be used to call back into turbopack to compile the chunk we are about to reference.
+        const ensureChunk = globalThis.__turbopack_ensure_chunk__;
+        let ensuring = undefined;
+        if (ensureChunk !== undefined) {
+            try {
+                // Returns `undefined` when the chunk can be required right away.
+                ensuring = ensureChunk(chunkPath);
+            } catch (error) {
+                // Don't cache a failure to compile the chunk, so that the next load
+                // retries it.
+                return Promise.reject(error);
+            }
+        }
+        if (ensuring === undefined) {
+            entry = requireChunk(chunkPath, sourceModuleId);
+        } else {
+            // The chunk is being compiled on demand before it can be required.
+            // Cache the combined promise right away so that every caller (including
+            // concurrent ones) gets the same promise for this chunk.
+            const ensured = Promise.resolve(ensuring).then(()=>requireChunk(chunkPath, sourceModuleId), (error)=>{
+                // Don't cache a failure to compile the chunk, so that the next load
+                // retries it.
+                if (chunkCache.get(chunkPath) === ensured) {
+                    chunkCache.delete(chunkPath);
+                }
+                throw error;
+            });
+            entry = ensured;
+        }
+        chunkCache.set(chunkPath, entry);
+    }
+    // TODO: Return an instrumented Promise that React can use instead of relying on referential equality.
+    return entry;
+}
+function requireChunk(chunkPath, sourceModuleId) {
+    try {
+        // resolve to an absolute path to simplify `require` handling
+        const resolved = path.resolve(RUNTIME_ROOT, chunkPath);
+        // TODO: consider switching to `import()` to enable concurrent chunk loading and async file io
+        // However this is incompatible with hot reloading (since `import` doesn't use the require cache)
+        const chunkModules = require(resolved);
+        installCompressedModuleFactories(chunkModules, 0);
+        return loadedChunk;
+    } catch (cause) {
+        const errorMessage = `Failed to load chunk ${chunkPath} from module ${sourceModuleId}`;
+        const error = new Error(errorMessage, {
+            cause
+        });
+        error.name = 'ChunkLoadError';
+        // Cache the failure promise, future requests will also get this same rejection
+        return Promise.reject(error);
+    }
+}
+contextPrototype.l = loadChunkAsync;
+function loadChunkAsyncByUrl(chunkUrl) {
+    const path1 = url.fileURLToPath(new URL(chunkUrl, RUNTIME_ROOT));
+    return loadChunkAsync.call(this, path1);
+}
+contextPrototype.L = loadChunkAsyncByUrl;
+// Shared runtime primitive: the root that on-disk chunk paths are resolved
+// against. Used by the bundled wasm helper (exposed as `__turbopack_runtime_root__`).
+contextPrototype.w = RUNTIME_ROOT;
+const regexJsUrl = /\.js(?:\?[^#]*)?(?:#.*)?$/;
 /**
- * Checks if a given path/URL ends with the given extension,
- * optionally followed by ?query or #fragment.
- */ function endsWithExtension(chunkUrlOrPath, ext) {
-    // Find where the path ends (before query or fragment)
-    const q = chunkUrlOrPath.indexOf('?');
-    let end;
-    if (q !== -1) {
-        end = q;
-    } else {
-        const h = chunkUrlOrPath.indexOf('#');
-        end = h !== -1 ? h : chunkUrlOrPath.length;
-    }
-    // Check if the path portion ends with the extension
-    return end >= ext.length && chunkUrlOrPath.startsWith(ext, end - ext.length);
-}
-function isJs(chunkUrlOrPath) {
-    return endsWithExtension(chunkUrlOrPath, '.js');
-}
-function isCss(chunkUrl) {
-    return endsWithExtension(chunkUrl, '.css');
+ * Checks if a given path/URL ends with .js, optionally followed by ?query or #fragment.
+ */ function isJs(chunkUrlOrPath) {
+    return regexJsUrl.test(chunkUrlOrPath);
 }
 /// <reference path="./runtime-utils.ts" />
 /// <reference path="./runtime-types.d.ts" />
@@ -1922,789 +1628,231 @@ function formatDependencyChain(dependencyChain) {
     const { outdatedModules, outdatedDependencies, newModuleFactories } = computeOutdatedModules(added, modified, evalModuleEntry, autoAcceptRootModules);
     applyInternal(outdatedModules, outdatedDependencies, disposedModules, newModuleFactories, instantiateModule, applyModuleFactoryName, autoAcceptRootModules);
 }
-/// <reference path="../../../shared/runtime/dev-globals.d.ts" />
-/// <reference path="../../../shared/runtime/dev-protocol.d.ts" />
-/// <reference path="../../../shared/runtime/hmr-runtime.ts" />
-const devContextPrototype = Context.prototype;
+/* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="./runtime-base.ts" />
+/// <reference path="../../shared/runtime/dev-extensions.ts" />
+/// <reference path="../../shared/runtime/hmr-runtime.ts" />
 /**
- * This file contains runtime types and functions that are shared between all
- * Turbopack *development* ECMAScript runtimes.
- *
- * It will be appended to the runtime code of each runtime right after the
- * shared runtime utils.
- */ /* eslint-disable @typescript-eslint/no-unused-vars */ devContextPrototype.c = moduleCache;
-// Assign browser's runtime modules to shared HMR state
-runtimeModules = new Set();
-// Set flag to indicate we use ModuleWithDirection
+ * Development Node.js runtime.
+ * Uses HotModule and shared HMR logic for hot module replacement support.
+ */ // this is read in runtime-utils.ts so it creates a module with direction for hmr
 createModuleWithDirectionFlag = true;
+if (!globalThis.__turbopack_runtime_modules__) {
+    globalThis.__turbopack_runtime_modules__ = new Set();
+}
+runtimeModules = globalThis.__turbopack_runtime_modules__;
+const nodeDevContextPrototype = Context.prototype;
+nodeDevContextPrototype.q = exportUrl;
+nodeDevContextPrototype.c = moduleCache;
+nodeDevContextPrototype.R = resolvePathFromModule;
+nodeDevContextPrototype.C = clearChunkCache;
+markDevModulesLoaded = true;
+function interceptDevModuleExecution(_module) {
+    // There are no react refresh hooks server side so this is a no-op
+    return undefined;
+}
+function createDevModuleContext(module1, exports, _intercepted) {
+    return new Context(module1, exports);
+}
 /**
- * Map from module ID to the chunks that contain this module.
- *
- * In HMR, we need to keep track of which modules are contained in which so
- * chunks. This is so we don't eagerly dispose of a module when it is removed
- * from chunk A, but still exists in chunk B.
- */ const moduleChunksMap = new Map();
+ * Instantiates a runtime module in development mode.
+ */ function instantiateRuntimeModule(chunkPath, moduleId) {
+    return instantiateModule(moduleId, SourceType.Runtime, chunkPath);
+}
 /**
- * Map from a chunk path to all modules it contains.
- */ const chunkModulesMap = new Map();
-/**
- * Chunk lists that contain a runtime. When these chunk lists receive an update
- * that can't be reconciled with the current state of the page, we need to
- * reload the runtime entirely.
- */ const runtimeChunkLists = new Set();
-/**
- * Map from a chunk list to the chunk paths it contains.
- */ const chunkListChunksMap = new Map();
-/**
- * Map from a chunk path to the chunk lists it belongs to.
- */ const chunkChunkListsMap = new Map();
-/**
- * Gets or instantiates a runtime module.
- */ // @ts-ignore
+ * Retrieves a module from the cache, or instantiate it as a runtime module if it is not cached.
+ */ // @ts-ignore TypeScript doesn't separate this module space from the browser runtime
 function getOrInstantiateRuntimeModule(chunkPath, moduleId) {
-    return getCachedModule(moduleCache, moduleId) ?? instantiateModule(moduleId, SourceType.Runtime, chunkPath);
+    return getCachedModule(moduleCache, moduleId) ?? instantiateRuntimeModule(chunkPath, moduleId);
 }
 /**
  * Retrieves a module from the cache, or instantiate it if it is not cached.
- */ // @ts-ignore Defined in `runtime-utils.ts`
-const getOrInstantiateModuleFromParent = (id, sourceModule)=>{
-    if (!sourceModule.hot.active) {
-        console.warn(`Unexpected import of module ${id} from module ${sourceModule.id}, which was deleted by an HMR update`);
+ * Also tracks parent-child relationships for HMR dependency tracking.
+ */ // @ts-ignore
+function getOrInstantiateModuleFromParent(id, sourceModule) {
+    // Track parent-child relationship, even when the cached module errored
+    trackModuleImport(sourceModule, id, moduleCache.get(id));
+    const module1 = getCachedModule(moduleCache, id);
+    if (module1) {
+        return module1;
     }
-    if (sourceModule.children.indexOf(id) === -1) {
-        sourceModule.children.push(id);
-    }
-    const module = getCachedModule(moduleCache, id);
-    if (module) {
-        if (module.parents.indexOf(sourceModule.id) === -1) {
-            module.parents.push(sourceModule.id);
-        }
-        return module;
-    }
-    return instantiateModule(id, SourceType.Parent, sourceModule.id);
-};
-function DevContext(module, exports, refresh) {
-    Context.call(this, module, exports);
-    this.k = refresh;
+    const newModule = instantiateModule(id, SourceType.Parent, sourceModule.id);
+    // Track again after instantiation to ensure the relationship is recorded
+    trackModuleImport(sourceModule, id, newModule);
+    return newModule;
 }
-DevContext.prototype = Context.prototype;
-const DUMMY_REFRESH_CONTEXT = {
-    register: (_type, _id)=>{},
-    signature: ()=>(_type)=>{},
-    registerExports: (_module, _helpers)=>{}
-};
-/**
- * NOTE(alexkirsz) Webpack has a "module execution" interception hook that
- * Next.js' React Refresh runtime hooks into to add module context to the
- * refresh registry. The returned cleanup restores the previous registry.
- */ function interceptDevModuleExecution(module) {
-    if (typeof globalThis.$RefreshInterceptModuleExecution$ === 'function') {
-        return globalThis.$RefreshInterceptModuleExecution$(module.id);
+module.exports = (sourcePath)=>({
+        m: (id)=>getOrInstantiateRuntimeModule(sourcePath, id),
+        c: (chunkData)=>loadRuntimeChunk(sourcePath, chunkData)
+    });
+/// <reference path="../../shared/runtime/dev-protocol.d.ts" />
+/// <reference path="../../shared/runtime/hmr-runtime.ts" />
+/* eslint-disable @typescript-eslint/no-unused-vars */ /**
+ * Appends the module code with //# sourceURL and //# sourceMappingURL so
+ * that Node.js can resolve stack frames from `eval`ed server HMR modules back to
+ * their original source files. Mirrors the browser's _eval in dev-backend-dom.ts.
+ */ function inlineSourcemaps(entry) {
+    const [chunkPath, moduleId] = entry.url.split('?', 2);
+    const absolutePath = path.resolve(RUNTIME_ROOT, chunkPath);
+    const fileHref = url.pathToFileURL(absolutePath).href;
+    const sourceURL = moduleId ? `${fileHref}?${moduleId}` : fileHref;
+    let code = entry.code + '\n\n//# sourceURL=' + sourceURL;
+    if (entry.map) {
+        code += '\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,' + Buffer.from(entry.map).toString('base64');
     }
-    return undefined;
+    return code;
 }
-/**
- * Creates the module's context. When the execution was intercepted,
- * `$RefreshReg$` and `$RefreshSig$` already belong to this module.
- */ function createDevModuleContext(module, exports, intercepted) {
-    return new DevContext(module, exports, intercepted ? {
-        register: globalThis.$RefreshReg$,
-        signature: globalThis.$RefreshSig$,
-        registerExports: registerExportsAndSetupBoundaryForReactRefresh
-    } : // This is expected when running in a Web Worker.  It is also common in some of
-    // our test environments.
-    DUMMY_REFRESH_CONTEXT);
-}
-/**
- * This is adapted from https://github.com/vercel/next.js/blob/3466862d9dc9c8bb3131712134d38757b918d1c0/packages/react-refresh-utils/internal/ReactRefreshModule.runtime.ts
- */ function registerExportsAndSetupBoundaryForReactRefresh(module, helpers) {
-    const currentExports = module.exports;
-    const prevExports = module.hot.data.prevExports ?? null;
-    helpers.registerExportsForReactRefresh(currentExports, module.id);
-    // A module can be accepted automatically based on its exports, e.g. when
-    // it is a Refresh Boundary.
-    if (helpers.isReactRefreshBoundary(currentExports)) {
-        // Save the previous exports on update, so we can compare the boundary
-        // signatures.
-        module.hot.dispose((data)=>{
-            data.prevExports = currentExports;
-        });
-        // Unconditionally accept an update to this module, we'll check if it's
-        // still a Refresh Boundary later.
-        module.hot.accept();
-        // This field is set when the previous version of this module was a
-        // Refresh Boundary, letting us know we need to check for invalidation or
-        // enqueue an update.
-        if (prevExports !== null) {
-            // A boundary can become ineligible if its exports are incompatible
-            // with the previous exports.
-            //
-            // For example, if you add/remove/change exports, we'll want to
-            // re-execute the importing modules, and force those components to
-            // re-render. Similarly, if you convert a class component to a
-            // function, we want to invalidate the boundary.
-            if (helpers.shouldInvalidateReactRefreshBoundary(helpers.getRefreshBoundarySignature(prevExports), helpers.getRefreshBoundarySignature(currentExports))) {
-                module.hot.invalidate();
-            } else {
-                helpers.scheduleUpdate();
-            }
-        }
-    } else {
-        // Since we just executed the code for the module, it's possible that the
-        // new exports made it ineligible for being a boundary.
-        // We only care about the case when we were _previously_ a boundary,
-        // because we already accepted this update (accidental side effect).
-        const isNoLongerABoundary = prevExports !== null;
-        if (isNoLongerABoundary) {
-            module.hot.invalidate();
-        }
+let serverHmrUpdateHandler = null;
+function initializeServerHmr() {
+    if (serverHmrUpdateHandler != null) {
+        throw new Error('[Server HMR] Server HMR client is already initialized');
     }
-}
-/**
- * Adds, deletes, and moves modules between chunks. This must happen before the
- * dispose phase as it needs to know which modules were removed from all chunks,
- * which we can only compute *after* taking care of added and moved modules.
- */ function updateChunksPhase(chunksAddedModules, chunksDeletedModules) {
-    for (const [chunkPath, addedModuleIds] of chunksAddedModules){
-        for (const moduleId of addedModuleIds){
-            addModuleToChunk(moduleId, chunkPath);
-        }
-    }
-    const disposedModules = new Set();
-    for (const [chunkPath, addedModuleIds] of chunksDeletedModules){
-        for (const moduleId of addedModuleIds){
-            if (removeModuleFromChunk(moduleId, chunkPath)) {
-                disposedModules.add(moduleId);
-            }
-        }
-    }
-    return {
-        disposedModules
+    // Register the update handler for the server runtime
+    serverHmrUpdateHandler = (msg)=>{
+        handleNodejsUpdate(msg);
     };
 }
-function applyUpdate(update) {
-    switch(update.type){
-        case 'ChunkListUpdate':
-            applyChunkListUpdate(update);
-            break;
-        default:
-            invariant(update, (update)=>`Unknown update type: ${update.type}`);
+/**
+ * Emits an HMR message to the registered update handler.
+ * Node uses a simpler listener pattern than the browser's websocket connection.
+ *
+ * Note: This is only called via __turbopack_server_hmr_apply__ which ensures
+ * the handler is initialized first via ensureHmrClientInitialized().
+ */ function emitMessage(msg) {
+    if (serverHmrUpdateHandler == null) {
+        throw new Error('[Server HMR] No update handler registered to receive message');
     }
+    serverHmrUpdateHandler(msg.data);
 }
-function applyChunkListUpdate(update) {
-    if (update.merged != null) {
-        for (const merged of update.merged){
-            switch(merged.type){
-                case 'EcmascriptMergedUpdate':
+/**
+ * Handles server message updates and applies them to the Node.js runtime.
+ * Uses shared HMR update logic from hmr-runtime.ts.
+ */ function handleNodejsUpdate(msg) {
+    if (msg.type !== 'partial') {
+        return;
+    }
+    const instruction = msg.instruction;
+    try {
+        if (instruction.type === 'ChunkListUpdate') {
+            // All node ecmascript chunks are mergeable, so a `total`/`partial` here
+            // means a non-mergeable asset changed in an unsupported way. Escalate
+            // to a full clear() rather than leave stale factories in memory.
+            for (const [chunkPath, chunkUpdate] of Object.entries(instruction.chunks ?? {})){
+                if (chunkUpdate.type === 'total' || chunkUpdate.type === 'partial') {
+                    throw new Error(`unsupported '${chunkUpdate.type}' update for chunk ${chunkPath}`);
+                }
+            }
+            if (instruction.merged) {
+                for (const merged of instruction.merged){
                     applyEcmascriptMergedUpdate(merged);
-                    break;
-                default:
-                    invariant(merged, (merged)=>`Unknown merged type: ${merged.type}`);
+                }
             }
+            return;
         }
-    }
-    if (update.chunks != null) {
-        for (const [chunkPath, chunkUpdate] of Object.entries(update.chunks)){
-            const chunkUrl = getChunkRelativeUrl(chunkPath);
-            switch(chunkUpdate.type){
-                case 'added':
-                    BACKEND.loadChunkCached(SourceType.Update, chunkUrl);
-                    break;
-                case 'total':
-                    DEV_BACKEND.reloadChunk?.(chunkUrl);
-                    break;
-                case 'deleted':
-                    DEV_BACKEND.unloadChunk?.(chunkUrl);
-                    break;
-                case 'partial':
-                    invariant(chunkUpdate.instruction, (instruction)=>`Unknown partial instruction: ${JSON.stringify(instruction)}.`);
-                    break;
-                default:
-                    invariant(chunkUpdate, (chunkUpdate)=>`Unknown chunk update type: ${chunkUpdate.type}`);
-            }
+        if (instruction.type === 'EcmascriptMergedUpdate') {
+            applyEcmascriptMergedUpdate(instruction);
+            return;
         }
+    } catch (e) {
+        console.error('[Server HMR] Update failed, full reload needed:', e);
+        throw e;
     }
 }
-function applyEcmascriptMergedUpdate(update) {
-    // Browser-specific chunk management phase
-    const { entries = {}, chunks = {} } = update;
-    const { added, modified, chunksAdded, chunksDeleted } = computeChangedModules(entries, chunks, chunkModulesMap);
-    const { disposedModules } = updateChunksPhase(chunksAdded, chunksDeleted);
+function applyEcmascriptMergedUpdate(instruction) {
+    const { entries = {}, chunks = {} } = instruction;
+    const evalModuleEntry = (entry)=>{
+        const code = entry.map ? inlineSourcemaps(entry) : entry.code;
+        // eslint-disable-next-line no-eval
+        return (0, eval)(`(require) => ${code}`)(require);
+    };
+    const { added, modified } = computeChangedModules(entries, chunks, undefined // no chunkModulesMap for Node.js
+    );
+    // Modules that appear in an "added" chunk but already exist in the cache
+    // were moved to a renamed chunk. Treat them as modified so the dependency
+    // walk runs and they get re-instantiated with the new factory.
+    for (const [moduleId, entry] of added){
+        if (entry != null && moduleCache.has(moduleId)) {
+            added.delete(moduleId);
+            modified.set(moduleId, entry);
+        }
+    }
     // Use shared HMR update implementation
     applyEcmascriptMergedUpdateShared({
         added,
         modified,
-        disposedModules,
-        evalModuleEntry: _eval,
+        disposedModules: [],
+        evalModuleEntry,
         instantiateModule,
-        applyModuleFactoryName,
-        autoAcceptRootModules: false
+        applyModuleFactoryName: ()=>{},
+        autoAcceptRootModules: true
     });
 }
-function handleApply(chunkListPath, update) {
-    switch(update.type){
-        case 'partial':
-            {
-                // This indicates that the update is can be applied to the current state of the application.
-                applyUpdate(update.instruction);
-                break;
-            }
-        case 'restart':
-            {
-                // This indicates that there is no way to apply the update to the
-                // current state of the application, and that the application must be
-                // restarted.
-                DEV_BACKEND.restart();
-                break;
-            }
-        case 'notFound':
-            {
-                // This indicates that the chunk list no longer exists: either the dynamic import which created it was removed,
-                // or the page itself was deleted.
-                // If it is a dynamic import, we simply discard all modules that the chunk has exclusive access to.
-                // If it is a runtime chunk list, we restart the application.
-                if (runtimeChunkLists.has(chunkListPath)) {
-                    DEV_BACKEND.restart();
-                } else {
-                    disposeChunkList(chunkListPath);
-                }
-                break;
-            }
-        default:
-            throw new Error(`Unknown update type: ${update.type}`);
-    }
-}
+/// <reference path="../../shared/runtime/dev-protocol.d.ts" />
+/// <reference path="./hmr-client.ts" />
 /**
- * Removes a module from a chunk.
- * Returns `true` if there are no remaining chunks including this module.
- */ function removeModuleFromChunk(moduleId, chunkPath) {
-    const moduleChunks = moduleChunksMap.get(moduleId);
-    moduleChunks.delete(chunkPath);
-    const chunkModules = chunkModulesMap.get(chunkPath);
-    chunkModules.delete(moduleId);
-    const noRemainingModules = chunkModules.size === 0;
-    if (noRemainingModules) {
-        chunkModulesMap.delete(chunkPath);
-    }
-    const noRemainingChunks = moduleChunks.size === 0;
-    if (noRemainingChunks) {
-        moduleChunksMap.delete(moduleId);
-    }
-    return noRemainingChunks;
+ * Note: hmr-runtime.ts is embedded before this file, so its functions
+ * (initializeServerHmr, emitMessage) are available in the same scope.
+ */ // Initialize server HMR client (connects to shared HMR infrastructure)
+let hmrClientInitialized = false;
+function ensureHmrClientInitialized() {
+    if (hmrClientInitialized) return;
+    hmrClientInitialized = true;
+    // initializeServerHmr is from hmr-client.ts (embedded before this file)
+    initializeServerHmr();
 }
-/**
- * Disposes of a chunk list and its corresponding exclusive chunks.
- */ function disposeChunkList(chunkListPath) {
-    const chunkPaths = chunkListChunksMap.get(chunkListPath);
-    if (chunkPaths == null) {
-        return false;
-    }
-    chunkListChunksMap.delete(chunkListPath);
-    for (const chunkPath of chunkPaths){
-        const chunkChunkLists = chunkChunkListsMap.get(chunkPath);
-        chunkChunkLists.delete(chunkListPath);
-        if (chunkChunkLists.size === 0) {
-            chunkChunkListsMap.delete(chunkPath);
-            disposeChunk(chunkPath);
-        }
-    }
-    // We must also dispose of the chunk list's chunk itself to ensure it may
-    // be reloaded properly in the future.
-    const chunkListUrl = getChunkRelativeUrl(chunkListPath);
-    DEV_BACKEND.unloadChunk?.(chunkListUrl);
-    return true;
+function __turbopack_server_hmr_apply__(update) {
+    ensureHmrClientInitialized();
+    // Throws if the update can't be applied in-process; the consumer catches it
+    // and falls back to evicting require.cache.
+    emitMessage({
+        type: 'turbopack-message',
+        data: update
+    });
 }
-/**
- * Disposes of a chunk and its corresponding exclusive modules.
- *
- * @returns Whether the chunk was disposed of.
- */ function disposeChunk(chunkPath) {
-    const chunkUrl = getChunkRelativeUrl(chunkPath);
-    // This should happen whether the chunk has any modules in it or not.
-    // For instance, CSS chunks have no modules in them, but they still need to be unloaded.
-    DEV_BACKEND.unloadChunk?.(chunkUrl);
-    const chunkModules = chunkModulesMap.get(chunkPath);
-    if (chunkModules == null) {
-        return false;
-    }
-    chunkModules.delete(chunkPath);
-    for (const moduleId of chunkModules){
-        const moduleChunks = moduleChunksMap.get(moduleId);
-        moduleChunks.delete(chunkPath);
-        const noRemainingChunks = moduleChunks.size === 0;
-        if (noRemainingChunks) {
-            moduleChunksMap.delete(moduleId);
-            disposeModule(moduleId, 'clear');
-            availableModules.delete(moduleId);
-        }
-    }
-    return true;
-}
-/**
- * Adds a module to a chunk.
- */ function addModuleToChunk(moduleId, chunkPath) {
-    let moduleChunks = moduleChunksMap.get(moduleId);
-    if (!moduleChunks) {
-        moduleChunks = new Set([
-            chunkPath
+const handlers = globalThis.__turbopack_server_hmr_handlers__ ?? new Map();
+// Normalize to forward slashes so it matches the virtual chunk paths in
+// `update.instruction.chunks`, which always use `/` regardless of OS.
+const chunkPrefix = path.relative(RUNTIME_ROOT, path.dirname(__filename)).replaceAll(path.sep, '/');
+if (handlers.size === 0) {
+    // First registration in this generation: install the routing dispatcher.
+    globalThis.__turbopack_server_hmr_apply__ = (update)=>{
+        const registry = globalThis.__turbopack_server_hmr_handlers__ ?? new Map();
+        // Chunk paths can appear either directly on the instruction (single-chunk
+        // updates) or nested inside `merged` entries (chunks covered by a
+        // merger). Collect both so routing isn't skipped just because a mergeable
+        // chunk's update only reports its paths inside `merged`.
+        const instruction = update.instruction;
+        const updateChunkPaths = new Set([
+            ...Object.keys(instruction?.chunks ?? {}),
+            ...(instruction?.type === 'ChunkListUpdate' && instruction.merged || []).flatMap((merged)=>Object.keys(merged.chunks ?? {}))
         ]);
-        moduleChunksMap.set(moduleId, moduleChunks);
-    } else {
-        moduleChunks.add(chunkPath);
-    }
-    let chunkModules = chunkModulesMap.get(chunkPath);
-    if (!chunkModules) {
-        chunkModules = new Set([
-            moduleId
-        ]);
-        chunkModulesMap.set(chunkPath, chunkModules);
-    } else {
-        chunkModules.add(moduleId);
-    }
-}
-/**
- * Marks a chunk list as a runtime chunk list. There can be more than one
- * runtime chunk list. For instance, integration tests can have multiple chunk
- * groups loaded at runtime, each with its own chunk list.
- */ function markChunkListAsRuntime(chunkListPath) {
-    runtimeChunkLists.add(chunkListPath);
-}
-function registerChunk(registration) {
-    // An inlined entry-only registration is a bare params object (no source chunk).
-    if (!Array.isArray(registration)) {
-        return BACKEND.registerChunk(undefined, registration);
-    }
-    const chunk = getChunkFromRegistration(registration[0]);
-    if (SUPPORT_COMPONENT_CHUNKS) {
-        markChunkComponentsAvailable(chunk);
-    }
-    let runtimeParams;
-    // When bootstrapping we are passed a single runtimeParams object so we can distinguish purely based on length
-    if (registration.length === 2) {
-        runtimeParams = registration[1];
-    } else {
-        let chunkPath = getPathFromScript(chunk);
-        runtimeParams = undefined;
-        installCompressedModuleFactories(registration, /* offset= */ 1, (id)=>addModuleToChunk(id, chunkPath));
-    }
-    return BACKEND.registerChunk(chunk, runtimeParams);
-}
-/**
- * Subscribes to chunk list updates from the update server and applies them.
- */ function registerChunkList(chunkList) {
-    const chunkListScript = getChunkFromRegistration(chunkList.script);
-    const chunkListPath = getPathFromScript(chunkListScript);
-    // The "chunk" is also registered to finish the loading in the backend
-    BACKEND.registerChunk(chunkListPath);
-    CHUNK_UPDATE_LISTENERS.push([
-        chunkListPath,
-        handleApply.bind(null, chunkListPath)
-    ]);
-    // Adding chunks to chunk lists and vice versa.
-    const chunkPaths = new Set(chunkList.chunks.map(getChunkPath));
-    chunkListChunksMap.set(chunkListPath, chunkPaths);
-    for (const chunkPath of chunkPaths){
-        let chunkChunkLists = chunkChunkListsMap.get(chunkPath);
-        if (!chunkChunkLists) {
-            chunkChunkLists = new Set([
-                chunkListPath
-            ]);
-            chunkChunkListsMap.set(chunkPath, chunkChunkLists);
+        const toCall = [];
+        if (updateChunkPaths.size === 0) {
+            for (const entry of registry.values())toCall.push(entry);
         } else {
-            chunkChunkLists.add(chunkListPath);
-        }
-    }
-    if (chunkList.source === 'entry') {
-        markChunkListAsRuntime(chunkListPath);
-    }
-}
-/**
- * This file contains the runtime code specific to the Turbopack ECMAScript DOM runtime.
- *
- * It will be appended to the base runtime code.
- */ /* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="../../../browser/runtime/base/runtime-base.ts" />
-/// <reference path="../../../shared/runtime/runtime-types.d.ts" />
-function getAssetSuffixFromScriptSrc() {
-    // TURBOPACK_ASSET_SUFFIX is set in web workers
-    if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
-    const src = document?.currentScript?.getAttribute?.('src') ?? '';
-    const qi = src.indexOf('?');
-    return qi >= 0 ? src.slice(qi) : '';
-}
-/**
- * Whether a `src` / `href` attribute value refers to `url`: either exactly, or
- * with an additional query string (e.g. `?dpl=...`). Also matches the decoded
- * form of `url`.
- *
- * TODO(PACK-2140): drop the decoded variant once all filenames are guaranteed
- * to be escaped.
- */ function matchesChunkUrl(value, url, decodedUrl) {
-    return value != null && (value === url || value.startsWith(url + '?') || value === decodedUrl || value.startsWith(decodedUrl + '?'));
-}
-// These lookups only search `<head>`: the runtime inserts its chunk tags there,
-// and chunk tags rendered into the HTML are expected there too. Tags in
-// `<body>` are deliberately ignored, so that the cost of a lookup does not grow
-// with the size of the page content. A chunk whose tag is only in `<body>` is
-// loaded again through a new tag in `<head>`, and unloading a chunk leaves its
-// `<body>` tags in place.
-//
-// They iterate the tag collection and compare attribute values as plain
-// strings. `querySelectorAll` with attribute selectors would need the URL to be
-// CSS-escaped.
-/**
- * Returns all `<script>` elements in `<head>` whose `src` refers to `url`.
- */ function findChunkScripts(url) {
-    const decodedUrl = decodeURI(url);
-    const scripts = document.head.getElementsByTagName('script');
-    const result = [];
-    for(let i = 0; i < scripts.length; i++){
-        const script = scripts[i];
-        if (matchesChunkUrl(script.getAttribute('src'), url, decodedUrl)) {
-            result.push(script);
-        }
-    }
-    return result;
-}
-/**
- * Returns all `<link>` elements in `<head>` whose `href` refers to `url`.
- * With `stylesheetsOnly`, only links whose `rel` is exactly `stylesheet`
- * (ASCII case-insensitive) are returned.
- */ function findChunkLinks(url, stylesheetsOnly = false) {
-    const decodedUrl = decodeURI(url);
-    const links = document.head.getElementsByTagName('link');
-    const result = [];
-    for(let i = 0; i < links.length; i++){
-        const link = links[i];
-        if ((!stylesheetsOnly || link.getAttribute('rel')?.toLowerCase() === 'stylesheet') && matchesChunkUrl(link.getAttribute('href'), url, decodedUrl)) {
-            result.push(link);
-        }
-    }
-    return result;
-}
-/**
- * Returns all `<link rel=stylesheet>` elements in `<head>` whose `href`
- * refers to `url`.
- */ function findChunkStylesheets(url) {
-    return findChunkLinks(url, true);
-}
-let BACKEND;
-/**
- * Maps chunk paths to the corresponding resolver.
- */ const chunkResolvers = new Map();
-(()=>{
-    BACKEND = {
-        async registerChunk (chunk, params) {
-            // `chunk` is `undefined` for an inlined entry-only registration, which has no source chunk.
-            let chunkPath;
-            if (chunk != null) {
-                chunkPath = getPathFromScript(chunk);
-                const resolver = getOrCreateResolver(getUrlFromScript(chunk));
-                resolver.resolve();
-            }
-            if (params == null) {
-                return;
-            }
-            for (const otherChunkData of params.otherChunks){
-                const otherChunkPath = getChunkPath(otherChunkData);
-                const otherChunkUrl = getChunkRelativeUrl(otherChunkPath);
-                // Chunk might have started loading, so we want to avoid triggering another load.
-                getOrCreateResolver(otherChunkUrl);
-            }
-            // This waits for chunks to be loaded, but also marks included items as available.
-            await Promise.all(params.otherChunks.map((otherChunkData)=>loadInitialChunk(chunkPath, otherChunkData)));
-            if (params.runtimeModuleIds.length > 0) {
-                for (const moduleId of params.runtimeModuleIds){
-                    getOrInstantiateRuntimeModule(chunkPath, moduleId);
-                }
-            }
-        },
-        /**
-     * Loads the given chunk, and returns a promise that resolves once the chunk
-     * has been loaded.
-     */ loadChunkCached (sourceType, chunkUrl) {
-            return doLoadChunk(sourceType, chunkUrl);
-        }
-    };
-    function getOrCreateResolver(chunkUrl) {
-        let resolver = chunkResolvers.get(chunkUrl);
-        if (!resolver) {
-            let resolve;
-            let reject;
-            const promise = new Promise((innerResolve, innerReject)=>{
-                resolve = innerResolve;
-                reject = innerReject;
-            });
-            resolver = {
-                resolved: false,
-                loadingStarted: false,
-                retryAttempts: 0,
-                promise,
-                resolve: ()=>{
-                    resolver.resolved = true;
-                    resolve();
-                },
-                reject: reject
-            };
-            chunkResolvers.set(chunkUrl, resolver);
-        }
-        return resolver;
-    }
-    /**
-   * Rejects a chunk resolver and drops it from the cache.
-   * We don't want to cache failed chunk loads: a later
-   * request for the same chunk should try again.
-   */ function rejectChunkResolver(chunkUrl, resolver, error) {
-        if (chunkResolvers.get(chunkUrl) === resolver) {
-            chunkResolvers.delete(chunkUrl);
-        }
-        resolver.reject(error);
-    }
-    function getChunkLoadRetryDelayMs() {
-        const jitter = Math.floor(Math.random() * (CHUNK_LOAD_RETRY_MAX_JITTER_MS + 1));
-        return CHUNK_LOAD_RETRY_BASE_DELAY_MS + jitter;
-    }
-    function isRetryableChunkLoadError(error) {
-        return error == null || error instanceof DOMException && error.name === 'NetworkError';
-    }
-    /**
-   * Handles a failed chunk load: retries the load once after a short delay.
-   */ function onChunkLoadError(sourceType, chunkUrl, resolver, error, reload) {
-        if (!isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS || chunkResolvers.get(chunkUrl) !== resolver) {
-            rejectChunkResolver(chunkUrl, resolver, error);
-            return;
-        }
-        resolver.retryAttempts++;
-        setTimeout(()=>{
-            // if this chunk is being fetched multiple times, and one of those
-            // attempts succeeds. or, if this chunk has another resolver
-            // mapped to it - it's safe to skip retrying.
-            if (resolver.resolved || chunkResolvers.get(chunkUrl) !== resolver) {
-                return;
-            }
-            if (reload) {
-                reload();
-            } else {
-                resolver.loadingStarted = false;
-                doLoadChunk(sourceType, chunkUrl);
-            }
-        }, getChunkLoadRetryDelayMs());
-    }
-    /**
-   * Loads the given chunk, and returns a promise that resolves once the chunk
-   * has been loaded.
-   */ function doLoadChunk(sourceType, chunkUrl) {
-        const resolver = getOrCreateResolver(chunkUrl);
-        if (resolver.loadingStarted) {
-            return resolver.promise;
-        }
-        if (sourceType === SourceType.Runtime) {
-            // We don't need to load chunks references from runtime code, as they're already
-            // present in the DOM.
-            resolver.loadingStarted = true;
-            if (isCss(chunkUrl)) {
-                // CSS chunks do not register themselves, and as such must be marked as
-                // loaded instantly.
-                resolver.resolve();
-            }
-            // We need to wait for JS chunks to register themselves within `registerChunk`
-            // before we can start instantiating runtime modules, hence the absence of
-            // `resolver.resolve()` in this branch.
-            return resolver.promise;
-        }
-        if (typeof importScripts === 'function') {
-            // We're in a web worker
-            if (isCss(chunkUrl)) {
-            // ignore
-            } else if (isJs(chunkUrl)) {
-                self.TURBOPACK_NEXT_CHUNK_URLS.push(chunkUrl);
-                try {
-                    importScripts(chunkUrl);
-                } catch (error) {
-                    onChunkLoadError(sourceType, chunkUrl, resolver, error);
-                }
-            } else {
-                throw new Error(`can't infer type of chunk from URL ${chunkUrl} in worker`);
-            }
-        } else {
-            if (isCss(chunkUrl)) {
-                const previousLinks = findChunkStylesheets(chunkUrl);
-                if (previousLinks.length > 0) {
-                    // CSS chunks do not register themselves, and as such must be marked as
-                    // loaded instantly.
-                    resolver.resolve();
-                } else {
-                    const createLink = ()=>{
-                        const link = document.createElement('link');
-                        link.rel = 'stylesheet';
-                        link.crossOrigin = CROSS_ORIGIN;
-                        link.href = chunkUrl;
-                        link.onerror = ()=>{
-                            // Re-insert a fresh tag at the same position on retry to preserve
-                            // cascade order.
-                            const anchor = document.createComment('');
-                            link.replaceWith(anchor);
-                            onChunkLoadError(sourceType, chunkUrl, resolver, undefined, ()=>anchor.replaceWith(createLink()));
-                        };
-                        link.onload = ()=>{
-                            // CSS chunks do not register themselves, and as such must be marked as
-                            // loaded instantly.
-                            resolver.resolve();
-                        };
-                        return link;
-                    };
-                    // Append to the `head` for webpack compatibility.
-                    document.head.appendChild(createLink());
-                }
-            } else if (isJs(chunkUrl)) {
-                const previousScripts = findChunkScripts(chunkUrl);
-                if (previousScripts.length > 0) {
-                    for (const script of previousScripts){
-                        script.addEventListener('error', ()=>{
-                            // Drop the failed tag so a retry can re-add it cleanly.
-                            script.remove();
-                            onChunkLoadError(sourceType, chunkUrl, resolver);
-                        }, {
-                            once: true
-                        });
+            const seen = new Set();
+            for (const chunkPath of updateChunkPaths){
+                const dir = path.dirname(chunkPath);
+                for (const [key, entry] of registry){
+                    if (dir === entry.chunkPrefix && !seen.has(key)) {
+                        seen.add(key);
+                        toCall.push(entry);
                     }
-                } else {
-                    const script = document.createElement('script');
-                    script.crossOrigin = CROSS_ORIGIN;
-                    script.src = chunkUrl;
-                    // We'll only mark the chunk as loaded once the script has been executed,
-                    // which happens in `registerChunk`. Hence the absence of `resolve()` in
-                    // this branch.
-                    script.onerror = ()=>{
-                        // Drop the failed tag so a retry can re-add it cleanly.
-                        script.remove();
-                        onChunkLoadError(sourceType, chunkUrl, resolver);
-                    };
-                    // Append to the `head` for webpack compatibility.
-                    document.head.appendChild(script);
                 }
-            } else {
-                throw new Error(`can't infer type of chunk from URL ${chunkUrl}`);
             }
         }
-        resolver.loadingStarted = true;
-        return resolver.promise;
-    }
-})();
-/**
- * This file contains the runtime code specific to the Turbopack development
- * ECMAScript DOM runtime.
- *
- * It will be appended to the base development runtime code.
- */ /* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="../base/runtime-base.ts" />
-/// <reference path="../base/dev-base.ts" />
-/// <reference path="./runtime-backend-dom.ts" />
-/// <reference path="../../../shared/require-type.d.ts" />
-let DEV_BACKEND;
-(()=>{
-    DEV_BACKEND = {
-        unloadChunk (chunkUrl) {
-            deleteResolver(chunkUrl);
-            // Strip query string so we match links regardless of cache-busting
-            // params (e.g. ?ts=) that may differ between HMR updates.
-            const baseChunkUrl = chunkUrl.split('?')[0];
-            if (isCss(chunkUrl)) {
-                for (const link of findChunkLinks(baseChunkUrl)){
-                    link.remove();
-                }
-            } else if (isJs(chunkUrl)) {
-                // Unloading a JS chunk would have no effect, as it lives in the JS
-                // runtime once evaluated.
-                // However, we still want to remove the script tag from `<head>` to keep
-                // the HTML somewhat consistent from the user's perspective.
-                for (const script of findChunkScripts(baseChunkUrl)){
-                    script.remove();
-                }
-            } else {
-                throw new Error(`can't infer type of chunk from URL ${chunkUrl}`);
-            }
-        },
-        reloadChunk (chunkUrl) {
-            return new Promise((resolve, reject)=>{
-                if (!isCss(chunkUrl)) {
-                    reject(new Error('The DOM backend can only reload CSS chunks'));
-                    return;
-                }
-                // Strip query string so we match links regardless of cache-busting
-                // params (e.g. ?ts=) that may differ between HMR updates.
-                const baseChunkUrl = chunkUrl.split('?')[0];
-                const previousLinks = findChunkStylesheets(baseChunkUrl);
-                const link = document.createElement('link');
-                link.rel = 'stylesheet';
-                link.crossOrigin = CROSS_ORIGIN;
-                if (navigator.userAgent.includes('Firefox') || navigator.userAgent.includes('Safari') && !navigator.userAgent.includes('Chrome') && !navigator.userAgent.includes('Chromium')) {
-                    // Firefox won't reload CSS files that were previously loaded on the
-                    // current page: https://bugzilla.mozilla.org/show_bug.cgi?id=1037506
-                    //
-                    // Safari serves cached CSS when a <link rel=preload> exists for the
-                    // same URL: https://bugs.webkit.org/show_bug.cgi?id=187726
-                    //
-                    // Replace or add a fresh `ts` cache-busting param without
-                    // discarding other query parameters that may already be present.
-                    const url = new URL(chunkUrl, location.origin);
-                    // Reduced timer precision in some browers could lead to an update getting dropped
-                    // in Firefox if it happens fast enough (in firefox precision is sometimes 100ms!).
-                    // So trust that the server is only updating us when it is important and use a
-                    // random number to bust the cache.
-                    url.searchParams.set('ts', `${Date.now()}.${Math.random()}`);
-                    link.href = url.pathname + url.search;
-                } else {
-                    link.href = chunkUrl;
-                }
-                link.onerror = ()=>{
-                    reject();
-                };
-                link.onload = ()=>{
-                    // First load the new CSS, then remove the old ones. This prevents visible
-                    // flickering that would happen in-between removing the previous CSS and
-                    // loading the new one.
-                    for (const previousLink of previousLinks)previousLink.remove();
-                    // CSS chunks do not register themselves, and as such must be marked as
-                    // loaded instantly.
-                    resolve();
-                };
-                if (previousLinks.length === 0) {
-                    // The chunk's <link> was already removed from the DOM (the importing
-                    // component unmounted via navigation or a `dynamic(ssr: false)`
-                    // boundary, so `unloadChunk` removed it), but its chunk list stays
-                    // subscribed and can still receive a 'total' update. Mirror the
-                    // 'added' branch of `applyChunkListUpdate` and load the fresh
-                    // stylesheet instead of rejecting with "No link element found for
-                    // chunk" (an unhandledRejection that forced a full page reload).
-                    document.head.appendChild(link);
-                } else {
-                    // Make sure to insert the new CSS right after the previous one, so that
-                    // its precedence is higher.
-                    previousLinks[0].parentElement.insertBefore(link, previousLinks[0].nextSibling);
-                }
-            });
-        },
-        restart: ()=>self.location.reload()
+        // No matching runtime loaded (e.g. editing a route not required yet this
+        // session): nothing live to patch, so this is a no-op. A handler that
+        // throws propagates to the consumer, which evicts require.cache.
+        for (const { handler } of toCall){
+            handler(update);
+        }
     };
-    function deleteResolver(chunkUrl) {
-        chunkResolvers.delete(chunkUrl);
-    }
-})();
-function _eval({ code, url, map }) {
-    code += `\n\n//# sourceURL=${encodeURI(location.origin + RUNTIME_CHUNK_BASE_PATH + url + ASSET_SUFFIX)}`;
-    if (map) {
-        code += `\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${btoa(// btoa doesn't handle nonlatin characters, so escape them as \x sequences
-        // See https://stackoverflow.com/a/26603875
-        unescape(encodeURIComponent(map)))}`;
-    }
-    // eslint-disable-next-line no-eval
-    return eval(code);
 }
-globalThis["TURBOPACK"] = { push: registerChunk };
-chunksToRegister.forEach(registerChunk);
-var chunkListsToRegister = globalThis["TURBOPACK_CHUNK_LISTS"] || [];
-globalThis["TURBOPACK_CHUNK_LISTS"] = { push: registerChunkList };
-chunkListsToRegister.forEach(registerChunkList);
-})();
+globalThis.__turbopack_server_hmr_handlers__ = handlers;
+handlers.set(__filename, {
+    handler: __turbopack_server_hmr_apply__,
+    chunkPrefix
+});
 
 
-//# sourceMappingURL=1do3_crates_turbopack-tests_tests_snapshot_workers_shared_input_index_1k5gimee4_xwm.js.map
+//# sourceMappingURL=%5Bturbopack%5D_runtime.js.map
