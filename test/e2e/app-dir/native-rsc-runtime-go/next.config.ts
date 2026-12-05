@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   experimental: {
     nativeRscRuntime: true,
+    // For app/provision-go/route.go; see the TODO there.
+    goRoutes: true,
   },
 }
 
