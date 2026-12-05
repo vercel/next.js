@@ -684,13 +684,23 @@ pub async fn get_next_client_resolved_map(
 }
 
 /// The resolved map of a server or edge context, if it has one: only with the native RSC runtime
-/// enabled, and outside the runtime's layer. Pages on the runtime are the only ones that can import
-/// Go: their layer's module rule handles `.go` files instead.
+/// enabled, and outside the layers that can import Go: App Router's Server Components, Server
+/// Actions, and route handlers on Node.js, and pages on the runtime. Their module rule handles
+/// `.go` files instead.
 pub async fn get_next_server_resolved_map(
     ty: ServerContextType,
+    runtime: NextRuntime,
     native_rsc_runtime: bool,
 ) -> Result<Option<ResolvedVc<ResolvedMap>>> {
-    if !native_rsc_runtime || matches!(ty, ServerContextType::NativeRscRuntime { .. }) {
+    if !native_rsc_runtime
+        || (runtime == NextRuntime::NodeJs
+            && matches!(
+                ty,
+                ServerContextType::AppRSC { .. }
+                    | ServerContextType::AppRoute { .. }
+                    | ServerContextType::NativeRscRuntime { .. }
+            ))
+    {
         return Ok(None);
     }
     Ok(Some(
@@ -717,13 +727,15 @@ async fn go_import_mapping() -> Result<(
         ImportMapping::Error(ResolvedVc::upcast(
             InvalidImportIssue {
                 title: StyledString::Text(rcstr!(
-                    "Go can only be imported by pages on the native RSC runtime"
+                    "Go can only be imported by Server Components, Server Actions, and route \
+                     handlers"
                 ))
                 .resolved_cell(),
                 description: Some(
                     StyledString::Text(rcstr!(
-                        "Only a page that sets `export const experimental_nativeRscRuntime = \
-                         true`, and the Server Components it imports, can import a `.go` file."
+                        "A `.go` file can be imported by App Router server code on the Node.js \
+                         runtime, but not by client components, the Pages Router, proxy, \
+                         instrumentation, or the Edge runtime."
                     ))
                     .resolved_cell(),
                 ),

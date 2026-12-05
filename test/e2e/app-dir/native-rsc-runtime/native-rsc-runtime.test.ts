@@ -274,8 +274,11 @@ describe('native-rsc-runtime build errors', () => {
   })
 
   describe('Go imports', () => {
-    const onlyOnRuntime =
-      'Go can only be imported by pages on the native RSC runtime'
+    const onlyOnServer =
+      'Go can only be imported by Server Components, Server Actions, and route handlers'
+    const asyncOnly = 'App Router can only call async Go functions'
+    const syncFunctions =
+      'The Go package `greet` has sync functions: `Greet` and `Shout`. Give each exported function a context.Context as its first parameter'
     const unableToCompile = 'Unable to compile the Go package'
 
     // Any `.go` file of a package imports the whole package. The package is in a
@@ -556,17 +559,16 @@ describe('native-rsc-runtime build errors', () => {
       expect(output).not.toContain(unableToCompile)
     })
 
-    it('are a build error everywhere else', async () => {
+    it('are a build error outside App Router server code', async () => {
       const output = await expectBuildErrors(
         {
           ...goPackage,
           ...layoutOnAppRouter,
           'app/other/page.tsx': [
-            "import { Greet } from '../../greet/greet.go'",
             "import { Client } from './client'",
             '',
             'export default function Page() {',
-            "  return <Client name={Greet('Andrew')} />",
+            '  return <Client name="Andrew" />',
             '}',
           ].join('\n'),
           'app/other/client.tsx': [
@@ -578,6 +580,26 @@ describe('native-rsc-runtime build errors', () => {
             '  return <p>{Greet(name)}</p>',
             '}',
           ].join('\n'),
+          'proxy.ts': [
+            "import { Greet } from './greet/greet.go'",
+            '',
+            'export function proxy() {',
+            '  Greet()',
+            '}',
+          ].join('\n'),
+        },
+        [onlyOnServer, 'app/other/client.tsx', 'proxy.ts']
+      )
+      expect(output).not.toContain(unableToCompile)
+    })
+
+    // App Router calls Go functions like any other I/O, so they have to be async.
+    it('need async functions on App Router', async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'app/other/page.tsx': pageImporting('../../greet/greet.go', false),
           'app/api/route.ts': [
             "import { Greet } from '../../greet/greet.go'",
             '',
@@ -586,13 +608,9 @@ describe('native-rsc-runtime build errors', () => {
             '}',
           ].join('\n'),
         },
-        [
-          onlyOnRuntime,
-          'app/other/page.tsx',
-          'app/other/client.tsx',
-          'app/api/route.ts',
-        ]
+        [asyncOnly, syncFunctions, 'greet/greet.go:3:6']
       )
+      expect(output).not.toContain(onlyOnServer)
       expect(output).not.toContain(unableToCompile)
     })
 
@@ -610,12 +628,12 @@ describe('native-rsc-runtime build errors', () => {
           '}',
         ].join('\n'),
       })
-      expect(cliOutput).not.toContain(onlyOnRuntime)
+      expect(cliOutput).not.toContain(onlyOnServer)
       expect(exitCode).toBe(0)
     })
 
     // A module that both kinds of page import compiles once per layer, so only
-    // the App Router side can't import Go.
+    // the App Router side can't import sync functions.
     it('are checked per layer in code both runtimes share', async () => {
       const output = await expectBuildErrors(
         {
@@ -625,7 +643,7 @@ describe('native-rsc-runtime build errors', () => {
           'app/page.tsx': pageImporting('../lib/shared', true),
           'app/other/page.tsx': pageImporting('../../lib/shared', false),
         },
-        [onlyOnRuntime, 'lib/shared.ts']
+        [asyncOnly, syncFunctions]
       )
       expect(output).not.toContain(unableToCompile)
     })
