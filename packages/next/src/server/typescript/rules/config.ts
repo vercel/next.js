@@ -620,7 +620,8 @@ const config = {
   // Show errors for invalid export fields.
   getSemanticDiagnosticsForExportVariableStatement(
     source: tsModule.SourceFile,
-    node: tsModule.VariableStatement
+    node: tsModule.VariableStatement,
+    isRouteHandler = false
   ) {
     const ts = getTs()
 
@@ -631,16 +632,20 @@ const config = {
       for (const declaration of node.declarationList.declarations) {
         const name = declaration.name
         if (ts.isIdentifier(name)) {
-          if (!ALLOWED_EXPORTS.includes(name.text) && !API_DOCS[name.text]) {
-            diagnostics.push({
-              file: source,
-              category: ts.DiagnosticCategory.Error,
-              code: NEXT_TS_ERRORS.INVALID_ENTRY_EXPORT,
-              messageText: `"${name.text}" is not a valid Next.js entry export value.`,
-              start: name.getStart(),
-              length: name.getWidth(),
-            })
-          } else if (API_DOCS[name.text]) {
+          if (!API_DOCS[name.text]) {
+            // Route handlers may export HTTP methods such as GET and POST as
+            // variables. Only validate known segment config options there.
+            if (!isRouteHandler && !ALLOWED_EXPORTS.includes(name.text)) {
+              diagnostics.push({
+                file: source,
+                category: ts.DiagnosticCategory.Error,
+                code: NEXT_TS_ERRORS.INVALID_ENTRY_EXPORT,
+                messageText: `"${name.text}" is not a valid Next.js entry export value.`,
+                start: name.getStart(),
+                length: name.getWidth(),
+              })
+            }
+          } else {
             // Check if the value is valid
             const value = declaration.initializer
             const options = API_DOCS[name.text].options
