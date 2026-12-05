@@ -82,10 +82,11 @@ on:
         default: 'none'
       testTimingsArtifact:
         description: >
-          Name of an uploaded artifact containing test-timings.json. When set,
-          download it instead of fetching via turbo. This can be useful in
-          ensuring that when failed jobs are retried, they end up with exactly
-          the same set of timings, and therefore run the same set of tests.
+          Name of an uploaded artifact containing test-timings.json. Jobs
+          that use `run-tests.js --timings` must set this: only the
+          `fetch test timings` job reads timings from the KV store, and every
+          other job uses its artifact. This also makes retried jobs use exactly
+          the same timings, and therefore run the same set of tests.
         required: false
         type: string
         default: ''
@@ -482,11 +483,6 @@ jobs:
 
       - name: Wait for pnpm cache copy
         wait: copy-pnpm-cache
-
-      - name: Fetch test timings via turbo
-        background: true
-        if: ${{ inputs.testTimingsArtifact == '' }}
-        run: pnpm dlx turbo@${TURBO_VERSION} run get-test-timings -- --build ${{ github.sha }}
 
       - run: ANALYZE=1 pnpm build
         if: ${{ inputs.skipInstallBuild != 'yes' && inputs.skipBuild != 'yes' }}
