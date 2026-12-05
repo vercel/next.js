@@ -202,6 +202,11 @@ type directAttempt struct {
 	// Whether the request went to Node after all (the worker couldn't be
 	// reached).
 	handedToNode bool
+	// The client's response headers before the proxy ran (the compressor's
+	// Vary, the Content-Type marker), and whether a 1xx response has since
+	// cleared them.
+	before   http.Header
+	after1xx bool
 }
 
 func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
@@ -232,6 +237,7 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	})
 	// Node never guesses a Content-Type (see newProxy).
 	w.Header()["Content-Type"] = nil
+	attempt.before = w.Header().Clone()
 	// As in newProxy: Node's proxy to the worker lets the worker answer while
 	// the client is still uploading; Go's server doesn't unless asked.
 	_ = http.NewResponseController(w).EnableFullDuplex()
@@ -417,12 +423,29 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 	return false
 }
 
-// WriteHeader writes the status line and headers.
+// Node parity: WriteHeader hides 1xx responses (such as 103 Early Hints)
+// from the client: Go's proxy passes them on, Node's proxy to the worker
+// (native-route-proxy.ts) doesn't.
 func (a *directAttempt) WriteHeader(code int) {
-	// The proxy clears the header map after each 1xx response, which also
-	// removes the marker that stops Go from guessing a Content-Type.
-	if _, ok := a.Header()["Content-Type"]; !ok {
-		a.Header()["Content-Type"] = nil
+	if code >= 100 && code < 200 {
+		a.after1xx = true
+		return
+	}
+	// The proxy clears the client's header map after each 1xx response,
+	// which also removes what was set before it ran: the compressor's Vary
+	// and the marker that stops Go from guessing a Content-Type. Put them
+	// back, before the worker's own values, as they are without a 1xx.
+	if a.after1xx {
+		h := a.Header()
+		for name, values := range a.before {
+			if name == "Content-Type" {
+				if _, ok := h[name]; !ok {
+					h[name] = nil
+				}
+				continue
+			}
+			h[name] = append(slices.Clone(values), h[name]...)
+		}
 	}
 	a.ResponseWriter.WriteHeader(code)
 }
