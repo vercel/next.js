@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { findPort, killApp, retry } from 'next-test-utils'
+import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
 import path, { join } from 'path'
 // @ts-expect-error
 import pkg from 'next/package'
@@ -225,10 +225,13 @@ describe('CLI Usage', () => {
             )
             expect(stdout).toMatch(new RegExp(`http://\\[::1\\]:${port}`))
           })
+          const response = await fetchViaHTTP(`http://[::1]:${port}`, '/')
+          expect(response.status).toBe(200)
         } finally {
           await killApp(child)
           await exit.catch(() => {})
         }
+        expect(stdout).not.toMatch(/^- MCP:/m)
       })
 
       test('should warn when unknown argument provided', async () => {
@@ -936,7 +939,12 @@ describe('CLI Usage', () => {
           )
         })
         await retry(() => {
-          expect(output).toMatch(new RegExp(`http://localhost:${port}`))
+          expect(output).toMatch(
+            new RegExp(`^- Local:\\s*http://localhost:${port}$`, 'm')
+          )
+          expect(output).toMatch(
+            new RegExp(`^- MCP:\\s*http://localhost:${port}/_next/mcp$`, 'm')
+          )
         })
       } finally {
         await killApp(child)
@@ -968,6 +976,34 @@ describe('CLI Usage', () => {
         await killApp(child)
         await exit.catch(() => {})
       }
+    })
+
+    test('does not print the MCP endpoint when it is disabled', async () => {
+      await next.patchFile(
+        'next.config.js',
+        'module.exports = { experimental: { mcpServer: false } }',
+        async () => {
+          const port = await findPort()
+          let output = ''
+          const { child, exit } = await launchDevServer(
+            ['dev', next.testDir, '--port', String(port)],
+            {
+              onStdout(msg) {
+                output += stripAnsi(msg)
+              },
+            }
+          )
+          try {
+            // The Local line can print before the dev server loads its config.
+            const response = await fetchViaHTTP(port, '/')
+            expect(response.status).toBe(200)
+          } finally {
+            await killApp(child)
+            await exit.catch(() => {})
+          }
+          expect(output).not.toMatch(/^- MCP:/m)
+        }
+      )
     })
 
     itCI('--experimental-https', async () => {
@@ -1019,7 +1055,12 @@ describe('CLI Usage', () => {
       )
       try {
         await retry(() => {
-          expect(output).toMatch(/https:\/\/localhost:(\d+)/)
+          expect(output).toMatch(
+            new RegExp(`^- Local:\\s*https://localhost:${port}$`, 'm')
+          )
+          expect(output).toMatch(
+            new RegExp(`^- MCP:\\s*https://localhost:${port}/_next/mcp$`, 'm')
+          )
         })
       } finally {
         await killApp(child)
