@@ -11,9 +11,13 @@ import {
   STRICT_ROUTE_MATCHING_DEFAULT_WARNING,
 } from './lib/router-utils/strict-route-matching-config'
 import { configSchema } from './config-schema'
+import { normalizeConfig } from './config-shared'
+import type { NextConfig } from './config-shared'
+import { createAdmissionConfig } from '../export/adaptive/admission-controller'
 
 describe('loadConfig', () => {
   let loadConfig: typeof import('./config').default
+  let getAdaptiveStaticGenerationMaxConcurrency: typeof import('./config').getAdaptiveStaticGenerationMaxConcurrency
 
   beforeEach(async () => {
     // Reset the module cache to ensure each test gets a fresh config load
@@ -23,7 +27,52 @@ describe('loadConfig', () => {
     // Dynamically import the module after reset to get a fresh instance
     const configModule = await import('./config')
     loadConfig = configModule.default
+    getAdaptiveStaticGenerationMaxConcurrency =
+      configModule.getAdaptiveStaticGenerationMaxConcurrency
   })
+
+  it.each([
+    { configured: undefined, maximum: 64 },
+    { configured: 8, maximum: 8 },
+    { configured: 4, maximum: 4 },
+    { configured: 9, maximum: 9 },
+  ])(
+    'preserves the adaptive concurrency setting $configured through config loading',
+    async ({ configured, maximum }) => {
+      const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: {
+            staticGenerationAdaptive: true,
+            staticGenerationMaxConcurrency: configured,
+          },
+        },
+      })
+      const maxConcurrency = getAdaptiveStaticGenerationMaxConcurrency(config)
+      expect(config.experimental.staticGenerationMaxConcurrency).toBe(
+        configured ?? 8
+      )
+      expect(maxConcurrency).toBe(configured)
+      expect(createAdmissionConfig({ maxConcurrency }).maxConcurrency).toBe(
+        maximum
+      )
+    }
+  )
+
+  it('passes the legacy static generation default to config callbacks', async () => {
+    const config: NextConfig = await normalizeConfig(
+      PHASE_PRODUCTION_BUILD,
+      (_phase: string, { defaultConfig }: { defaultConfig: NextConfig }) => ({
+        experimental: {
+          staticGenerationMaxConcurrency: Math.min(
+            4,
+            Number(defaultConfig.experimental?.staticGenerationMaxConcurrency)
+          ),
+        },
+      })
+    )
+    expect(config.experimental?.staticGenerationMaxConcurrency).toBe(4)
+  })
+
   it.each([true, false])(
     'links removed experimental.dynamicIO=%s to the migration guide',
     async (dynamicIO) => {

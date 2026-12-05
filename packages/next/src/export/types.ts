@@ -17,6 +17,7 @@ import type { RouteMetadata } from './routes/types'
 import type { RenderResumeDataCache } from '../server/resume-data-cache/resume-data-cache'
 import type { StaticWorker } from '../build'
 import type { Bundler } from '../lib/bundler'
+import type { StaticGenerationPhase } from './static-generation-profile'
 
 export type ExportPathEntry = ExportPathMap[keyof ExportPathMap] & {
   path: string
@@ -27,7 +28,6 @@ export interface ExportPagesInput {
   deploymentId: string
   clientAssetToken: string
   exportPaths: ExportPathEntry[]
-  parentSpanId: number
   dir: string
   distDir: string
   outDir: string
@@ -40,6 +40,22 @@ export interface ExportPagesInput {
   fetchCacheKeyPrefix: string | undefined
   options: ExportAppOptions
   renderResumeDataCachesByPage: Record<string, string> | undefined
+  /**
+   * Whether this export run should write static generation profiles. The
+   * parent decides once so a failed profile cleanup disables profiling in
+   * every worker, rather than letting each worker re-enable it from the
+   * environment.
+   */
+  profileStaticGeneration: boolean
+  /** Which static generation phase these pages belong to. */
+  phase?: StaticGenerationPhase
+  /**
+   * Identifies one `exportApp` run. With `staticGenerationAdaptive`, workers
+   * keep their incremental cache across calls that share a session and phase.
+   */
+  sessionId?: string
+  /** Why these pages were sent to this worker (for profiling). */
+  placement?: string
 }
 
 export interface ExportPageInput {
@@ -56,7 +72,6 @@ export interface ExportPageInput {
   subFolders?: boolean
   optimizeCss: any
   disableOptimizedLoading: any
-  parentSpanId: number
   httpAgentOptions: NextConfigComplete['httpAgentOptions']
   debugOutput?: boolean
   nextConfigOutput?: NextConfigComplete['output']
@@ -89,11 +104,21 @@ export type ExportPageResult = ExportRouteResult & {
   turborepoAccessTraceResult?: SerializableTurborepoAccessTraceResult
 }
 
+export type ExportPageTrace = {
+  /** Wall-clock start time, in milliseconds since epoch. */
+  startTime: number
+  /** Elapsed render time, in nanoseconds. */
+  duration: number
+  workerId: string
+  failed: boolean
+}
+
 export type ExportPagesResult = {
   result: ExportPageResult | undefined
   path: string
   page: string
   pageKey: string
+  pageTraces?: ExportPageTrace[]
 }[]
 
 export type WorkerRenderOptsPartial = PagesRenderOptsPartial &
