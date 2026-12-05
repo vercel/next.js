@@ -423,6 +423,10 @@ jobs:
       - name: Install node-file-trace test dependencies
         if: ${{ inputs.needsRustJsInstall == 'yes' }}
         working-directory: turbopack/crates/turbopack-tracing/tests/node-file-trace
+        env:
+          # Ubuntu 26.04's GCC defaults to C23, which rejects the legacy function
+          # declarations in oniguruma@7.2.3. Keep GNU C17 for this install step only.
+          CFLAGS: -std=gnu17
         run: pnpm install --recursive
 
       # Tests running in /tmp use a separate store for hard links, so we need to copy the cache
@@ -486,6 +490,8 @@ jobs:
 
       - run: ANALYZE=1 pnpm build
         if: ${{ inputs.skipInstallBuild != 'yes' && inputs.skipBuild != 'yes' }}
+        env:
+          NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
 
       - name: Normalize input step names into path key
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0

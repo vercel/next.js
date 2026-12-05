@@ -38,7 +38,7 @@ impl UpdateCollectibleOperation {
         if collectibles.iter().any(|&(_, count)| count < 0)
             && task
                 .get_persistent_task_type()
-                .is_some_and(|t| !t.native_fn.is_root)
+                .is_some_and(|t| !t.native_fn().is_root)
         {
             drop(task);
             panic!(

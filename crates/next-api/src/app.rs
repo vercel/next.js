@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -43,7 +46,7 @@ use smallvec::smallvec;
 use tracing::{Instrument, field::Empty};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
+    FixintU64, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
     ValueToString, Vc, fxindexset,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
@@ -61,7 +64,7 @@ use turbopack_core::{
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
-    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
@@ -75,12 +78,13 @@ use turbopack_core::{
         FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
         pattern::Pattern,
     },
+    source_pos::SourcePos,
     virtual_output::VirtualOutputAsset,
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
 use turbopack_go::{
-    GoBuildOutcome, GoBuildSession, GoDeclarations, GoSessionPool, GoSourceSelection, GoSourceSet,
-    GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
+    GoBuildOutcome, GoBuildSession, GoDeclarations, GoImport, GoSessionPool, GoSourceSelection,
+    GoSourceSet, GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
     go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
 };
 use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::ResolveOptionsContext};
@@ -1110,6 +1114,7 @@ pub async fn app_entry_point_to_route(
         AppEntrypoint::AppGoRoute { page, path, .. } => {
             if !*app_project.project().next_config().go_routes().await? {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: rcstr!("route.go requires experimental.goRoutes: true"),
                 }
@@ -1215,6 +1220,17 @@ fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> R
     ))
 }
 
+const LEGACY_GO_SDK_IMPORT_MESSAGE: &str =
+    "Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.";
+
+fn legacy_go_sdk_import<'a>(entry: &'a GoDeclarations, file: &str) -> Option<&'a GoImport> {
+    entry
+        .selected_imports
+        .get(file)?
+        .iter()
+        .find(|import| import.path == "next/go/proxy")
+}
+
 /// Adapter routing may skip the proxy entirely. Every native entrypoint must therefore validate
 /// the header fields its proxy conditions depend on, before Go can interpret a different value.
 /// Keep this separate from code generation so a proxy body edit does not rebuild every route.
@@ -1241,6 +1257,9 @@ async fn go_proxy_condition_keys(
             .get_path_to(path)
             .context("Go proxy outside module")?;
         let entry = go_declarations(sources, vec![RcStr::from(name)], session).await?;
+        if legacy_go_sdk_import(&entry, name).is_some() {
+            bail!(LEGACY_GO_SDK_IMPORT_MESSAGE);
+        }
         let config =
             go_entry_config(&entry.functions, &entry.values, true).map_err(anyhow::Error::msg)?;
         for matcher in config["matcher"].as_array().into_iter().flatten() {
@@ -1538,6 +1557,7 @@ mod go_package_alias_tests {
 struct GoRouteIssue {
     path: FileSystemPath,
     message: RcStr,
+    source: Option<IssueSource>,
 }
 
 #[async_trait]
@@ -1549,6 +1569,9 @@ impl Issue for GoRouteIssue {
     fn severity(&self) -> IssueSeverity {
         IssueSeverity::Error
     }
+    fn source(&self) -> Option<IssueSource> {
+        self.source
+    }
     async fn file_path(&self) -> Result<FileSystemPath> {
         Ok(self.path.clone())
     }
@@ -1559,6 +1582,146 @@ impl Issue for GoRouteIssue {
     }
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some(StyledString::Text(self.message.clone())))
+    }
+}
+
+#[turbo_tasks::value]
+struct GoCompilerIssue {
+    path: FileSystemPath,
+    source: IssueSource,
+    message: RcStr,
+    notes: Option<RcStr>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for GoCompilerIssue {
+    fn stage(&self) -> IssueStage {
+        IssueStage::CodeGen
+    }
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+    fn source(&self) -> Option<IssueSource> {
+        Some(self.source)
+    }
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!("Go compiler error: {}", self.message).into(),
+        ))
+    }
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(self.notes.clone().map(StyledString::Text))
+    }
+}
+
+/// Go reports diagnostics as `file.go:line[:column]: message`. The path may contain spaces,
+/// and on Windows it can begin with a drive letter.
+fn parse_go_compiler_diagnostic(line: &str) -> Option<(&str, SourcePos, &str)> {
+    if line.starts_with(char::is_whitespace) || line.starts_with("# ") {
+        return None;
+    }
+    let (file, location) = line.split_once(".go:")?;
+    let file = &line[..file.len() + ".go".len()];
+    let (position, message) = location.split_once(": ")?;
+    let (line, column) = match position.split_once(':') {
+        Some((line, column)) => (line, column.parse::<u32>().ok()?),
+        None => (position, 1),
+    };
+    Some((
+        file,
+        SourcePos {
+            line: line.parse::<u32>().ok()?.checked_sub(1)?,
+            column: column.checked_sub(1)?,
+        },
+        message,
+    ))
+}
+
+async fn go_compiler_issue_source(
+    project_root: &FileSystemPath,
+    project_directory: &Path,
+    module_directory: &Path,
+    file: &str,
+    pos: SourcePos,
+) -> Option<(FileSystemPath, IssueSource)> {
+    let absolute = module_directory.join(file);
+    let relative = absolute.strip_prefix(project_directory).ok()?.to_str()?;
+    let path = project_root
+        .join(&relative.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok()?;
+    // A Go //line directive can name any file. Only show code frames for real project sources.
+    if path.realpath().await.ok()?.ok()? != path {
+        return None;
+    }
+    let FileContent::Content(content) = &*path.read().await.ok()? else {
+        return None;
+    };
+    // Go and the code frame renderer both use byte columns. A stale or synthetic location
+    // can still be reported as plain compiler output.
+    let content = content.content().to_str().ok()?;
+    content
+        .split('\n')
+        .nth(pos.line as usize)?
+        .get(..pos.column as usize)?;
+    let source = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await.ok()?);
+    Some((path, IssueSource::from_single_line_col(source, pos)))
+}
+
+/// Emit one issue per diagnostic that points to user code. Return the remaining compiler
+/// output (for example, toolchain errors or diagnostics in generated files) for the caller.
+async fn emit_go_compiler_issues(
+    project_root: &FileSystemPath,
+    module_root: &FileSystemPath,
+    message: &RcStr,
+) -> Result<Option<RcStr>> {
+    let (Some(project_directory), Some(module_directory)) = (
+        to_sys_path(project_root.clone()).await?,
+        to_sys_path(module_root.clone()).await?,
+    ) else {
+        return Ok(Some(message.clone()));
+    };
+    let mut lines = message.lines().peekable();
+    let mut remaining = Vec::new();
+    while let Some(raw) = lines.next() {
+        if let Some((file, pos, text)) = parse_go_compiler_diagnostic(raw)
+            && let Some((path, source)) = go_compiler_issue_source(
+                project_root,
+                &project_directory,
+                &module_directory,
+                file,
+                pos,
+            )
+            .await
+        {
+            let mut notes = Vec::new();
+            while let Some(note) = lines.next_if(|line| line.starts_with([' ', '\t'])) {
+                notes.push(note);
+            }
+            GoCompilerIssue {
+                path,
+                source,
+                message: text.into(),
+                notes: (!notes.is_empty()).then(|| notes.join("\n").into()),
+            }
+            .resolved_cell()
+            .emit();
+        } else {
+            remaining.push(raw);
+        }
+    }
+    if remaining.len() == message.lines().count() {
+        Ok(Some(message.clone()))
+    } else if remaining
+        .iter()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("# "))
+    {
+        Ok(Some(remaining.join("\n").into()))
+    } else {
+        Ok(None)
     }
 }
 
@@ -1901,6 +2064,17 @@ async fn analyze_go_package(
     }
     // Helpers compile with the entrypoint, but do not declare its handlers or configuration.
     let analysis = go_declarations(*sources, vec![RcStr::from(handler_name)], session).await?;
+    if let Some(import) = legacy_go_sdk_import(&analysis, handler_name) {
+        return go_package_failure(
+            *project,
+            path,
+            *sources,
+            session,
+            LEGACY_GO_SDK_IMPORT_MESSAGE.into(),
+            Some((import.start, import.end)),
+        )
+        .await;
+    }
     // Next.js owns the program entrypoint. It imports the route directory as an ordinary
     // package, so that directory cannot be a program itself. Only files Go selects count:
     // `//go:build ignore` generators commonly use `package main`.
@@ -1915,7 +2089,7 @@ async fn analyze_go_package(
              imports this directory as a package. Rename the package in every .go file in this \
              directory, for example to `package {suggestion}`."
         );
-        return go_package_failure(*project, path, *sources, session, message.into()).await;
+        return go_package_failure(*project, path, *sources, session, message.into(), None).await;
     }
     let config = if is_proxy
         && !analysis
@@ -1930,7 +2104,8 @@ async fn analyze_go_package(
     let config = match config {
         Ok(config) => config.into(),
         Err(message) => {
-            return go_package_failure(*project, path, *sources, session, message.into()).await;
+            return go_package_failure(*project, path, *sources, session, message.into(), None)
+                .await;
         }
     };
 
@@ -1952,6 +2127,7 @@ async fn go_package_failure(
     sources: Vc<GoSourceSet>,
     session: Vc<GoBuildSession>,
     message: RcStr,
+    source_range: Option<(u32, u32)>,
 ) -> Result<GoPackageAnalysis> {
     // Keep the source inputs with the failure so validation can retry after an edit.
     let result = go_source_failure(sources, session, message).await?;
@@ -1963,9 +2139,16 @@ async fn go_package_failure(
             "Go route inputs changed during analysis of {path}; run the build again"
         );
     } else if let GoBuildOutcome::Failed(message) = &result.outcome {
+        let source = if let Some((start, end)) = source_range {
+            let file = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?);
+            Some(IssueSource::from_byte_offset(file, start, end).await?)
+        } else {
+            None
+        };
         GoRouteIssue {
             path: path.clone(),
             message: message.clone(),
+            source,
         }
         .resolved_cell()
         .emit();
@@ -2392,6 +2575,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             duplicate_alias = true;
             for owner in [other, path] {
                 GoRouteIssue {
+                    source: None,
                     path: owner.clone(),
                     message: format!(
                         "Production builds compile every route.go into one executable, but {} and \
@@ -2421,6 +2605,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         for (file, source) in shims {
             if let Err(error) = insert_go_shim(&mut shim_files, file, source, &package.route_id) {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: error.to_string().into(),
                 }
@@ -2502,6 +2687,9 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     let content = match &result.outcome {
         GoBuildOutcome::Success(content) => *content,
         GoBuildOutcome::Failed(message) => {
+            let Some(message) = emit_go_compiler_issues(&source_root, &root, message).await? else {
+                return Ok(failed(route_entries, Some((*result).clone())));
+            };
             // Attribute the diagnostic to the routes whose files it names. A failure elsewhere,
             // such as in a shared package, affects every route.
             // Relative diagnostic paths are relative to the directory Go ran in.
@@ -2523,7 +2711,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                         names.push(relative.to_string_lossy().into_owned());
                     }
                 }
-                if go_diagnostic_mentions_directory(message, &names) {
+                if go_diagnostic_mentions_directory(&message, &names) {
                     attributed.push(path.clone());
                 }
             }
@@ -2532,6 +2720,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             }
             for path in attributed {
                 GoRouteIssue {
+                    source: None,
                     path,
                     message: message.clone(),
                 }
@@ -2611,6 +2800,7 @@ impl Endpoint for GoEndpoint {
         };
         if !*project.next_config().go_routes().await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message: if is_proxy {
                     rcstr!("proxy.go requires experimental.goRoutes: true")
@@ -2624,6 +2814,7 @@ impl Endpoint for GoEndpoint {
         }
         if is_proxy && let Some(message) = go_proxy_unsupported_reason(*project).await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message,
             }
@@ -2748,12 +2939,18 @@ impl Endpoint for GoEndpoint {
             let content = match &result.outcome {
                 GoBuildOutcome::Success(content) => *content,
                 GoBuildOutcome::Failed(message) => {
-                    GoRouteIssue {
-                        path: this.path.clone(),
-                        message: message.clone(),
+                    let project_root = project.project_root_path().owned().await?;
+                    if let Some(message) =
+                        emit_go_compiler_issues(&project_root, &module_root, message).await?
+                    {
+                        GoRouteIssue {
+                            source: None,
+                            path: this.path.clone(),
+                            message,
+                        }
+                        .resolved_cell()
+                        .emit();
                     }
-                    .resolved_cell()
-                    .emit();
                     return native_failed(Some((*result).clone())).await;
                 }
                 GoBuildOutcome::Retry => {
@@ -2880,14 +3077,21 @@ impl Endpoint for GoEndpoint {
         .cell())
     }
     #[turbo_tasks::function]
-    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .project()
             .server_changed(*self.output().await?.output_assets))
     }
     #[turbo_tasks::function]
-    fn client_changed(self: Vc<Self>) -> Vc<Completion> {
-        Completion::immutable()
+    async fn lazy_server_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .project()
+            .lazy_server_changed(*self.output().await?.output_assets, key))
+    }
+    #[turbo_tasks::function]
+    fn client_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // There is no client side output, so it never changes.
+        Vc::cell(0)
     }
     #[turbo_tasks::function]
     fn entries(self: Vc<Self>) -> Vc<GraphEntries> {
@@ -3416,6 +3620,7 @@ impl AppEndpoint {
         let app_entry_chunks = app_entry_chunk_group_ref.assets;
         let app_entry_chunks_ref = app_entry_chunks.await?;
 
+        let mut server_dynamic_import_hmr_chunk_list = None;
         if runtime == NextRuntime::NodeJs
             && *project
                 .next_config()
@@ -3455,6 +3660,7 @@ impl AppEndpoint {
                 .to_resolved()
                 .await?;
             server_assets.insert(dynamic_import_hmr_chunks);
+            server_dynamic_import_hmr_chunk_list = Some(dynamic_import_hmr_chunks);
         }
 
         // these references are important for turbotrace
@@ -3764,6 +3970,7 @@ impl AppEndpoint {
                     rsc_chunk,
                     server_assets,
                     client_assets,
+                    server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
                 }
             }
@@ -4174,21 +4381,39 @@ impl Endpoint for AppEndpoint {
     }
 
     #[turbo_tasks::function]
-    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .await?
             .app_project
             .project()
-            .server_changed(self.output().server_assets()))
+            .server_changed(self.output().changed_server_assets()))
     }
 
     #[turbo_tasks::function]
-    async fn client_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn client_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .await?
             .app_project
             .project()
             .client_changed(self.output().client_assets()))
+    }
+
+    #[turbo_tasks::function]
+    async fn lazy_server_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .await?
+            .app_project
+            .project()
+            .lazy_server_changed(self.output().changed_server_assets(), key))
+    }
+
+    #[turbo_tasks::function]
+    async fn lazy_client_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .await?
+            .app_project
+            .project()
+            .lazy_client_changed(self.output().client_assets(), key))
     }
 
     #[turbo_tasks::function]
@@ -4437,6 +4662,9 @@ enum AppEndpointOutput {
         rsc_chunk: ResolvedVc<Box<dyn OutputAsset>>,
         server_assets: ResolvedVc<OutputAssets>,
         client_assets: ResolvedVc<OutputAssets>,
+        /// The server HMR chunk list of the dynamic imports, which lists the chunks of activated
+        /// lazily compiled imports. It is in `server_assets`.
+        server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
     },
@@ -4470,6 +4698,30 @@ impl AppEndpointOutput {
             AppEndpointOutput::NodeJs { server_assets, .. }
             | AppEndpointOutput::Edge { server_assets, .. } => *server_assets,
         }
+    }
+
+    /// [`AppEndpointOutput::server_assets`] without the server HMR chunk list of the dynamic
+    /// imports. Every chunk it lists is reachable from the other assets, but it also lists the
+    /// chunks of lazily compiled imports without going through their manifest chunks, so changes
+    /// to those would be reported as changes to the endpoint.
+    #[turbo_tasks::function]
+    pub async fn changed_server_assets(&self) -> Result<Vc<OutputAssets>> {
+        Ok(match *self {
+            AppEndpointOutput::NodeJs {
+                server_assets,
+                server_dynamic_import_hmr_chunk_list: Some(chunk_list),
+                ..
+            } => Vc::cell(
+                server_assets
+                    .await?
+                    .iter()
+                    .copied()
+                    .filter(|asset| *asset != chunk_list)
+                    .collect(),
+            ),
+            AppEndpointOutput::NodeJs { server_assets, .. }
+            | AppEndpointOutput::Edge { server_assets, .. } => *server_assets,
+        })
     }
 
     #[turbo_tasks::function]

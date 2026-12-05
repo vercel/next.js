@@ -389,7 +389,7 @@ describe('create-next-app', () => {
       )
       expect(defaultsMatch).not.toBeNull()
       expect(defaultsMatch[1]).toMatchInlineSnapshot(`
-        "  --eslint                ESLint (use --biome for Biome, --no-eslint for None)
+        "  --eslint                ESLint (use --biome for Biome, --no-linter for None)
           --no-react-compiler     No React Compiler (use --react-compiler for React Compiler)
           --no-src-dir            No src/ directory (use --src-dir for src/ directory)
           --cache-components      Cache Components (use --no-cache-components for No Cache Components)
@@ -399,6 +399,35 @@ describe('create-next-app', () => {
       `)
     })
   })
+
+  it.each(['--no-linter', '--no-eslint'])(
+    'should not print an assumed linter default when %s is provided',
+    async (flag) => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'no-linter-flag'
+
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            '--tailwind',
+            '--app',
+            flag,
+            '--skip-install',
+            ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
+          ],
+          nextTgzFilename,
+          {
+            cwd,
+            stdio: 'pipe',
+          }
+        )
+        expect(res.exitCode).toBe(0)
+        expect(res.stdout).toContain('Using defaults for unprovided options')
+        expect(res.stdout).not.toContain('--eslint')
+      })
+    }
+  )
 
   it('should not print assumed defaults when all flags are provided', async () => {
     await useTempDir(async (cwd) => {

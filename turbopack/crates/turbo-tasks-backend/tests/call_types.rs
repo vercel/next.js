@@ -87,6 +87,13 @@ async fn test_methods_operation() -> Result<Vc<()>> {
     assert_eq!(*value.async_method().await?, 43);
     assert_eq!(*value.vc_method().await?, 42);
     assert_eq!(*value.async_vc_method().await?, 43);
+    assert_eq!(*value.method_with_arg(1).await?, 44);
+
+    // an unresolved `self` needs a resolution task, even when the other arguments are resolved
+    let value = wrap_value(value);
+    assert_eq!(*value.method().await?, 43);
+    assert_eq!(*value.method_with_arg(1).await?, 44);
+    assert_eq!(*value.method_with_arg(2).await?, 45);
     Ok(Vc::cell(()))
 }
 
@@ -113,6 +120,11 @@ impl Value {
     #[turbo_tasks::function]
     fn async_method(&self) -> Result<Vc<u32>> {
         Ok(Vc::cell(self.0))
+    }
+
+    #[turbo_tasks::function]
+    fn method_with_arg(&self, n: u32) -> Vc<u32> {
+        Vc::cell(self.0 + n)
     }
 
     #[turbo_tasks::function]
@@ -157,8 +169,12 @@ async fn test_trait_methods_operation() -> Result<Vc<()>> {
     assert_eq!(*trait_value.default_trait_method().await?, 42);
     assert_eq!(*trait_value.default_async_trait_method().await?, 42);
 
+    assert_eq!(*value.trait_method_with_arg(1).await?, 44);
+
     let value = wrap_value(value);
     assert_eq!(*value.trait_method().await?, 43);
+    assert_eq!(*value.trait_method_with_arg(1).await?, 44);
+    assert_eq!(*value.trait_method_with_arg(2).await?, 45);
     assert_eq!(*value.async_trait_method().await?, 43);
     assert_eq!(*value.default_trait_method().await?, 42);
     assert_eq!(*value.default_async_trait_method().await?, 42);
@@ -200,6 +216,8 @@ trait ValueTrait {
     #[turbo_tasks::function]
     fn async_trait_method(&self) -> Result<Vc<u32>>;
     #[turbo_tasks::function]
+    fn trait_method_with_arg(&self, n: u32) -> Vc<u32>;
+    #[turbo_tasks::function]
     fn default_trait_method(self: Vc<Self>) -> Vc<u32> {
         Vc::cell(42)
     }
@@ -229,5 +247,10 @@ impl ValueTrait for Value {
     #[turbo_tasks::function]
     fn async_trait_method(&self) -> Result<Vc<u32>> {
         Ok(Vc::cell(self.0))
+    }
+
+    #[turbo_tasks::function]
+    fn trait_method_with_arg(&self, n: u32) -> Vc<u32> {
+        Vc::cell(self.0 + n)
     }
 }
