@@ -9,6 +9,7 @@ import {
 import { async as glob } from "fast-glob";
 import os from "os";
 import fs from "fs/promises";
+import { existsSync } from "fs";
 import path from "path";
 import { cyan, bold } from "picocolors";
 import { Sema } from "async-sema";
@@ -70,6 +71,7 @@ export const installTemplate = async ({
    */
   console.log("\nInitializing project with template:", template, "\n");
   const isApi = template === "app-api";
+  const preserveTmp = existsSync(path.join(root, "tmp"));
   const templatePath = path.join(__dirname, template, mode);
   const copySource = ["**"];
   if (!eslint) copySource.push("!eslint.config.mjs");
@@ -189,15 +191,30 @@ export const installTemplate = async ({
     root,
     mode === "js" ? "jsconfig.json" : "tsconfig.json",
   );
-  await fs.writeFile(
-    tsconfigFile,
-    (await fs.readFile(tsconfigFile, "utf8"))
-      .replace(
-        `"@/*": ["./*"]`,
-        srcDir ? `"@/*": ["./src/*"]` : `"@/*": ["./*"]`,
-      )
-      .replace(`"@/*":`, `"${importAlias}":`),
-  );
+  let tsconfig = (await fs.readFile(tsconfigFile, "utf8"))
+    .replace(`"@/*": ["./*"]`, srcDir ? `"@/*": ["./src/*"]` : `"@/*": ["./*"]`)
+    .replace(`"@/*":`, `"${importAlias}":`);
+
+  if (preserveTmp) {
+    await fs.appendFile(path.join(root, ".gitignore"), "\n/tmp/\n");
+    if (mode === "ts") {
+      tsconfig = tsconfig.replace(
+        '"exclude": ["node_modules"]',
+        '"exclude": ["node_modules", "tmp"]',
+      );
+    }
+    if (eslint && !isApi) {
+      const eslintConfig = path.join(root, "eslint.config.mjs");
+      await fs.writeFile(
+        eslintConfig,
+        (await fs.readFile(eslintConfig, "utf8")).replace(
+          "globalIgnores([",
+          'globalIgnores([\n    "tmp/**",',
+        ),
+      );
+    }
+  }
+  await fs.writeFile(tsconfigFile, tsconfig);
 
   // update import alias in any files if not using the default
   if (importAlias !== "@/*") {

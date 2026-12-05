@@ -1,6 +1,6 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import retry from 'async-retry'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { cyan, green, red } from 'picocolors'
 import type { RepoInfo } from './helpers/examples'
@@ -262,10 +262,6 @@ export async function createApp({
       cacheComponents,
       agentFeedback,
     })
-    if (existsSync(join(root, 'tmp'))) {
-      // Keep pre-existing scratch files out of the initial Git commit.
-      appendFileSync(join(root, '.gitignore'), '\n/tmp/\n')
-    }
     hasPackageJson = true
   }
 

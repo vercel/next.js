@@ -1,3 +1,4 @@
+import execa from 'execa'
 import { chmod, mkdir, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -94,19 +95,48 @@ describe('create-next-app', () => {
   it('preserves a scratch directory when scaffolding a built-in template', async () => {
     await useTempDir(async (cwd) => {
       const app = join(cwd, 'scratch')
-      const note = join(app, 'tmp', 'note.txt')
+      const scratch = join(app, 'tmp', 'scratch.ts')
+      const source = 'export const value: number = "@/original"'
       await mkdir(join(app, 'tmp'), { recursive: true })
-      await writeFile(note, 'keep @/original')
-      const res = await run(
-        ['scratch', '--yes', '--skip-install', '--import-alias', '~/*'],
+      await writeFile(scratch, source)
+      await run(
+        [
+          'scratch',
+          '--yes',
+          '--ts',
+          '--eslint',
+          '--app',
+          '--no-src-dir',
+          '--use-npm',
+          '--import-alias',
+          '~/*',
+        ],
         nextTgzFilename,
         { cwd }
       )
-      expect(res.exitCode).toBe(0)
-      expect(await readFile(note, 'utf8')).toBe('keep @/original')
+      expect(await readFile(scratch, 'utf8')).toBe(source)
       expect(await readFile(join(app, '.gitignore'), 'utf8')).toMatch(
         /^\/tmp\/$/m
       )
+
+      const config = await execa(
+        'node',
+        ['node_modules/typescript/bin/tsc', '--showConfig'],
+        { cwd: app }
+      )
+      const files = JSON.parse(config.stdout).files
+      expect(files).toContain('./app/page.tsx')
+      expect(files).not.toContain('./tmp/scratch.ts')
+
+      const eslint = ['node_modules/eslint/bin/eslint.js', '--print-config']
+      const ignored = await execa('node', [...eslint, 'tmp/scratch.ts'], {
+        cwd: app,
+      })
+      expect(ignored.stdout).toBe('undefined')
+      const included = await execa('node', [...eslint, 'app/page.tsx'], {
+        cwd: app,
+      })
+      expect(JSON.parse(included.stdout).rules).toBeDefined()
     })
   })
 
