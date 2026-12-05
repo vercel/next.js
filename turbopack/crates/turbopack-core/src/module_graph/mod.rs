@@ -737,6 +737,11 @@ impl SingleModuleGraph {
             while let Some(step) = visit_stack.pop() {
                 match step {
                     VisitStep::UnvisitedNode(node) => {
+                        // A node can be pushed more than once when it has several incoming edges
+                        // from the same parent, as they are all pushed before any is visited.
+                        if node_states[node.index()].is_some() {
+                            continue;
+                        }
                         node_states[node.index()] = Some(NodeState {
                             index,
                             lowlink: index,
@@ -3064,6 +3069,47 @@ pub mod tests {
                         vec![rcstr!("s.js")]
                     ],
                 );
+
+                Ok(())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_traverse_cycles_parallel_edges() {
+        run_graph_test(
+            vec![rcstr!("a.js")],
+            {
+                let mut deps = FxHashMap::default();
+                // `p` references `q` twice, which forms one cycle (p, q):
+                //     a
+                //     |
+                //     p <-\
+                //    ||   |
+                //     q --/
+                deps.insert(rcstr!("a.js"), vec![rcstr!("p.js")]);
+                deps.insert(rcstr!("p.js"), vec![rcstr!("q.js"), rcstr!("q.js")]);
+                deps.insert(rcstr!("q.js"), vec![rcstr!("p.js")]);
+                deps
+            },
+            |graph, _, module_to_name| {
+                let mut cycles = vec![];
+
+                graph.traverse_cycles(
+                    |_| true,
+                    |cycle| {
+                        cycles.push(
+                            cycle
+                                .iter()
+                                .map(|n| module_to_name.get(*n).unwrap().clone())
+                                .collect::<Vec<_>>(),
+                        );
+                        Ok(())
+                    },
+                )?;
+
+                assert_eq!(cycles, vec![vec![rcstr!("q.js"), rcstr!("p.js")]]);
 
                 Ok(())
             },
