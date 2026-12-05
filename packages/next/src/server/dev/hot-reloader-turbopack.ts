@@ -1589,6 +1589,8 @@ export async function createHotReloaderTurbopack(
             sendHmrMessage: (message) => hotReloader.send(message),
             getActiveConnectionCount: () =>
               clientsWithoutHtmlRequestId.size + clientsByHtmlRequestId.size,
+            // An empty page returns the errors of every compiled route.
+            getCompilationErrors: () => hotReloader.getCompilationErrors(''),
             getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
             getTurbopackProject: () => project,
             compileRoute: async ({ routeSpecifier, path }) => {

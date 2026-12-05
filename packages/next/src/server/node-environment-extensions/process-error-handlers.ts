@@ -1,4 +1,5 @@
 import * as Log from '../../build/output/log'
+import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
 
 let _global = globalThis as typeof globalThis & {
   nextInitializedProcessErrorHandlers?: boolean
@@ -21,6 +22,10 @@ function unhandledRejectionListener(reason: unknown) {
   // progress renders have completed. Then, only log errors for which there
   // was not a corresponding "rejectionHandled" event.
   Log.error('unhandledRejection:', reason)
+  if (process.env.__NEXT_DEV_SERVER) {
+    // Expose the error to the MCP `get_errors` tool of the dev server.
+    recordServerRuntimeError(reason)
+  }
 }
 
 /**

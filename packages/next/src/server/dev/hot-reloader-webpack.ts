@@ -114,6 +114,7 @@ import { getFileLogger } from './browser-logs/file-logger'
 import { createAtomicManifestOutputFileSystem } from './atomic-manifest-output-fs'
 import type { ServerCacheStatus } from '../../next-devtools/dev-overlay/cache-indicator'
 import type { Lockfile } from '../../build/lockfile'
+import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import {
   sendSerializedErrorsToClient,
   sendSerializedErrorsToClientForHtmlRequest,
@@ -1742,6 +1743,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               sendHmrMessage: (message) => this.send(message),
               getActiveConnectionCount: () =>
                 this.webpackHotMiddleware?.getClientCount() ?? 0,
+              // Build errors for the MCP `get_errors` tool, formatted like the
+              // build errors shown in the browser.
+              getCompilationErrors: async () =>
+                this.getFormattedCompilationErrors(),
               getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
               // compile_route is Turbopack-only; intentionally omitted here.
             }),
@@ -1800,6 +1805,39 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     } else {
       return []
     }
+  }
+
+  /**
+   * All current compilation errors across the client, server and edge server
+   * compilers, formatted like the build errors shown in the browser.
+   */
+  private getFormattedCompilationErrors(): string[] {
+    const errors: string[] = []
+    for (const error of [this.clientError, this.serverError]) {
+      if (error) {
+        errors.push(error.message)
+      }
+    }
+    for (const stats of [
+      this.clientStats,
+      this.serverStats,
+      this.edgeServerStats,
+    ]) {
+      if (stats?.hasErrors()) {
+        const { errors: statsErrors = [] } = stats.toJson({
+          all: false,
+          errors: true,
+          moduleTrace: true,
+        })
+        errors.push(
+          // `verbose` keeps all errors; otherwise a syntax error in one route
+          // would hide the errors of every other compiled route.
+          ...formatWebpackMessages({ errors: statsErrors, warnings: [] }, true)
+            .errors
+        )
+      }
+    }
+    return errors
   }
 
   public send(message: HmrMessageSentToBrowser): void {
