@@ -67,6 +67,10 @@ Options:
 
     Initialize an empty project.
 
+  --output-export
+
+    Initialize for static export (`output: 'export'`). Disables Cache Components.
+
   --use-npm
 
     Explicitly tell the CLI to bootstrap the application using npm

@@ -64,6 +64,10 @@ const program = new Command(packageJson.name)
   .option('--api', 'Initialize a headless API using the App Router.')
   .option('--empty', 'Initialize an empty project.')
   .option(
+    '--output-export',
+    "Initialize for static export (`output: 'export'`). Disables Cache Components."
+  )
+  .option(
     '--use-npm',
     'Explicitly tell the CLI to bootstrap the application using npm.'
   )
@@ -232,6 +236,22 @@ async function run(): Promise<void> {
   }
 
   const example = typeof opts.example === 'string' && opts.example.trim()
+
+  // `--output-export` is a template flag, so like the others it is ignored
+  // when bootstrapping from an example.
+  const outputExport = !example && Boolean(opts.outputExport)
+  if (outputExport && opts.api) {
+    console.error(
+      `${red('--output-export')} can't be combined with ${red('--api')}. \`--api\` creates a project with only Route Handlers, which isn't a static export project.`
+    )
+    process.exit(1)
+  }
+  if (outputExport && opts.cacheComponents) {
+    console.error(
+      `${red('--output-export')} can't be combined with ${red('--cache-components')}. Cache Components is not yet supported with \`output: 'export'\`, so \`--output-export\` disables it. Remove \`--cache-components\`.`
+    )
+    process.exit(1)
+  }
   const preferences = (conf.get('preferences') || {}) as Record<
     string,
     boolean | string
@@ -597,8 +617,11 @@ async function run(): Promise<void> {
     }
 
     // Cache Components is an App Router feature, so only offer it when the App
-    // Router is in use, including API-only projects.
-    if (
+    // Router is in use, including API-only projects. It is not yet supported
+    // with `output: 'export'`, so `--output-export` disables it.
+    if (outputExport) {
+      opts.cacheComponents = false
+    } else if (
       (opts.app || opts.api) &&
       !opts.cacheComponents &&
       !args.includes('--no-cache-components')
@@ -728,6 +751,9 @@ async function run(): Promise<void> {
       for (const config of displayConfig) {
         if (!config.flags || !config.values) continue
 
+        // `--output-export` already decided Cache Components.
+        if (outputExport && config.key === 'cacheComponents') continue
+
         // Skip options the user already specified explicitly
         const explicitFlags = [
           ...Object.values(config.flags),
@@ -806,6 +832,7 @@ async function run(): Promise<void> {
       disableGit: opts.disableGit,
       reactCompiler: opts.reactCompiler,
       cacheComponents: opts.cacheComponents,
+      outputExport,
       agentsMd: opts.agentsMd,
       agentFeedback: opts.agentFeedback,
     })
@@ -843,6 +870,7 @@ async function run(): Promise<void> {
       disableGit: opts.disableGit,
       reactCompiler: opts.reactCompiler,
       cacheComponents: opts.cacheComponents,
+      outputExport,
       agentsMd: opts.agentsMd,
       agentFeedback: opts.agentFeedback,
     })

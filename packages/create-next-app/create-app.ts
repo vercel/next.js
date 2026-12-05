@@ -44,6 +44,7 @@ export async function createApp({
   disableGit,
   reactCompiler,
   cacheComponents,
+  outputExport = false,
   agentsMd,
   agentFeedback,
 }: {
@@ -65,6 +66,7 @@ export async function createApp({
   disableGit?: boolean
   reactCompiler: boolean
   cacheComponents: boolean
+  outputExport?: boolean
   agentsMd: boolean
   agentFeedback: boolean
 }): Promise<void> {
@@ -259,7 +261,10 @@ export async function createApp({
       skipInstall,
       bundler,
       reactCompiler,
-      cacheComponents,
+      // `output: 'export'` can't be combined with Cache Components, which
+      // needs a server.
+      cacheComponents: cacheComponents && !outputExport,
+      outputExport,
       agentFeedback,
     })
     hasPackageJson = true

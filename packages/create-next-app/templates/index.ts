@@ -61,6 +61,7 @@ export const installTemplate = async ({
   bundler,
   reactCompiler,
   cacheComponents,
+  outputExport,
   agentFeedback,
 }: InstallTemplateArgs) => {
   console.log(bold(`Using ${packageManager}.`));
@@ -77,6 +78,8 @@ export const installTemplate = async ({
   if (!tailwind || bundler === Bundler.Turbopack) {
     copySource.push("!postcss.config.mjs");
   }
+  // API Routes need a server, so they can't be part of a static export.
+  if (outputExport) copySource.push("!pages/api/**");
 
   await copy(copySource, root, {
     parents: true,
@@ -168,6 +171,36 @@ export const installTemplate = async ({
     );
 
     await fs.writeFile(nextConfigFile, configContent);
+  }
+
+  if (outputExport) {
+    const nextConfigFile = path.join(
+      root,
+      mode === "js" ? "next.config.mjs" : "next.config.ts",
+    );
+    let configContent = await fs.readFile(nextConfigFile, "utf8");
+
+    // The templates use `next/image`, and the default image loader needs a
+    // server, so images are served unoptimized in a static export.
+    configContent = configContent.replace(
+      "/* config options here */\n",
+      '/* config options here */\n  output: "export",\n  images: {\n    unoptimized: true,\n  },\n',
+    );
+
+    await fs.writeFile(nextConfigFile, configContent);
+
+    // The non-empty Pages Router READMEs describe the omitted `pages/api` route.
+    if (template === "default" || template === "default-tw") {
+      const readmeFile = path.join(root, "README.md");
+      const readme = await fs.readFile(readmeFile, "utf8");
+      await fs.writeFile(
+        readmeFile,
+        readme.replace(
+          /\[API routes\][^\n]*\n\nThe `pages\/api`[^\n]*\n\n/,
+          "",
+        ),
+      );
+    }
   }
 
   if (agentFeedback) {
