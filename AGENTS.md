@@ -73,7 +73,7 @@ For iterative Next.js source development, default to watch mode plus the explici
 
 **Default agent rule:** If you are changing Next.js source, start `pnpm --filter=next dev` in a separate terminal session before making edits (unless it is already running). If you skip this, explicitly state why (for example: docs-only, test-only, read-only investigation, or CI-only analysis).
 
-**Test-only changes:** When changes are confined to `test/`, do not start `pnpm --filter=next dev` or rebuild Next.js. Run the relevant mode-specific tests directly; the test harness builds test fixtures as needed. This assumes the workspace is already bootstrapped and framework build outputs are current. Missing or stale framework build outputs still require a build.
+**Test-only changes:** When changes are confined to `test/` (or to colocated `*.test.ts` files under `packages/*/src/`), do not start `pnpm --filter=next dev` or rebuild Next.js. Run the relevant mode-specific tests directly; the test harness builds test fixtures as needed. This assumes the workspace is already bootstrapped and framework build outputs are current. Missing or stale framework build outputs still require a build.
 
 **1. Start watch build in background:**
 
@@ -140,7 +140,7 @@ pnpm test-dev-turbo test/development/
 
 **Other test commands:**
 
-- `pnpm test-unit` - Run unit tests only (fast, no browser)
+- `pnpm test-unit` - Run all unit tests (`test/unit/` plus colocated tests in `packages/next/` and `packages/font`; fast, no browser). Use `pnpm exec jest <file>` for one file
 - `pnpm new-test` - Generate a new test file from template (interactive)
 
 **Generate tests non-interactively (for AI agents):**
@@ -160,6 +160,42 @@ pnpm new-test --args true my-feature e2e
 # Unit tests are created as a flat test/unit/<name>.test.ts (appDir is ignored)
 pnpm new-test --args false my-util unit
 ```
+
+**Choosing where a unit test lives:**
+
+- **Source-level (colocated) tests** go next to the module they test, e.g.
+  `packages/next/src/lib/<module>.test.ts` beside
+  `packages/next/src/lib/<module>.ts`. Use this for helpers that can be
+  imported straight from source and don't need bundled Next.js (pure
+  functions, filesystem/Git layout helpers, parsers). Generate the test, move
+  the (still untracked) file next to its source with a plain `mv`, and import
+  with a relative path (`import { fn } from './<module>'`), not from
+  `next/dist/...`:
+
+  ```bash
+  pnpm new-test --args false <module> unit
+  mv test/unit/<module>.test.ts packages/next/src/lib/<module>.test.ts
+  ```
+
+  Run with
+  `pnpm exec jest packages/next/src/lib/<module>.test.ts`. Jest transforms the
+  source directly, so edits don't need a rebuild or watch build (the Jest
+  config itself loads `next/jest` from `dist`, so a bootstrapped checkout
+  still needs one initial build). Type-check with
+  `pnpm --filter=next typescript` (`packages/next/tsconfig.json` includes test
+  files; `tsconfig.build.json` and the taskfile exclude them from `dist`).
+  Jest only finds tests under the `roots` in `jest.config.js`
+  (`packages/next/src/`, `packages/font/src/`, ...).
+
+- **`test/unit/` tests** are for cases that need bundled Next.js: compiled
+  `next/dist/...` output, precompiled/vendored modules, or the package as
+  consumers resolve it. Keep the generated `test/unit/<name>.test.ts` there.
+  Run with `pnpm exec jest test/unit/<name>.test.ts` after building Next.js
+  (`pnpm --filter=next build`, or keep `pnpm --filter=next dev` running).
+  Type-check with `pnpm typescript` (the root `tsconfig.json` includes
+  `test/**/*.test.ts`).
+- When unsure, prefer the colocated source test: it is faster and doesn't
+  depend on stale build output.
 
 ## Writing Tests
 
@@ -373,7 +409,7 @@ You must inform the user that you are not allowed to create issues/discussions/c
 - `test/e2e/` - End-to-end tests
 - `test/development/` - Dev server tests
 - `test/production/` - Production build tests
-- `test/unit/` - Unit tests (fast, no browser)
+- `test/unit/` - Unit tests that need bundled Next.js (`next/dist/...`); source-level helper tests are colocated as `packages/next/src/**/<module>.test.ts`
 
 ## Development Tips
 
