@@ -47,7 +47,7 @@ type ImageElementProps = ImgProps & {
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>
   setBlurComplete: (b: boolean) => void
   setShowAltText: (b: boolean) => void
-  setLoadedSrcSet?: (srcSet: string) => void
+  setLoadedSrc?: (src: string) => void
   sizesInput: string | undefined
 }
 
@@ -61,11 +61,12 @@ function handleLoading(
   setBlurComplete: (b: boolean) => void,
   unoptimized: boolean,
   sizesInput: string | undefined,
-  setLoadedSrcSet?: (srcSet: string) => void
+  setLoadedSrc?: (src: string) => void
 ) {
-  // Only the img needs to reselect a candidate when sizes changes after load.
-  if (setLoadedSrcSet && img?.naturalWidth && img.srcset) {
-    setLoadedSrcSet(img.srcset)
+  // Remember which candidate the img loaded, so that a re-render that still
+  // offers it (e.g. a `sizes` change) doesn't emit another preload.
+  if (setLoadedSrc && img?.naturalWidth && img.srcset && img.currentSrc) {
+    setLoadedSrc(img.currentSrc)
   }
   const src = img?.src
   if (!img || img['data-loaded-src'] === src) {
@@ -225,7 +226,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onLoadingCompleteRef,
       setBlurComplete,
       setShowAltText,
-      setLoadedSrcSet,
+      setLoadedSrc,
       sizesInput,
       onLoad,
       onError,
@@ -271,7 +272,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             setBlurComplete,
             unoptimized,
             sizesInput,
-            setLoadedSrcSet
+            setLoadedSrc
           )
         }
         didInsertRef.current = true
@@ -284,7 +285,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onError,
       unoptimized,
       sizesInput,
-      setLoadedSrcSet,
+      setLoadedSrc,
     ])
 
     const ref = useMergedRef(forwardedRef, insertedImgRef)
@@ -326,7 +327,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             setBlurComplete,
             unoptimized,
             sizesInput,
-            setLoadedSrcSet
+            setLoadedSrc
           )
         }}
         onError={(event) => {
@@ -344,6 +345,33 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
     )
   }
 )
+
+/**
+ * Whether `loadedSrc` (an absolute `img.currentSrc`) is one of the candidate
+ * URLs in `srcSet`. In that case the img is already showing an image from this
+ * set and selects any further candidate itself, so no new preload is emitted:
+ * a preload for a smaller candidate can be fetched without ever being used,
+ * and a larger one is fetched by the img when the update commits.
+ */
+function isLoadedCandidate(
+  loadedSrc: string | null,
+  srcSet: string | undefined
+): boolean {
+  if (!loadedSrc || !srcSet) {
+    return false
+  }
+  // `generateImgAttrs` joins `<url> <descriptor>` candidates with ', '. If a
+  // custom loader's URL doesn't split cleanly, nothing matches and the
+  // preload is emitted as before.
+  return srcSet.split(', ').some((candidate) => {
+    const url = candidate.slice(0, candidate.lastIndexOf(' '))
+    try {
+      return new URL(url, document.baseURI).href === loadedSrc
+    } catch {
+      return false
+    }
+  })
+}
 
 function ImagePreload({
   isAppRouter,
@@ -416,7 +444,8 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
 
     const [blurComplete, setBlurComplete] = useState(false)
     const [showAltText, setShowAltText] = useState(false)
-    const [loadedSrcSet, setLoadedSrcSet] = useState<string | null>(null)
+    // The candidate URL the img loaded. Only set on the client, after load.
+    const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
     const { props: imgAttributes, meta: imgMeta } = getImgProps(props, {
       defaultLoader,
       imgConf: config,
@@ -436,15 +465,13 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
             onLoadingCompleteRef={onLoadingCompleteRef}
             setBlurComplete={setBlurComplete}
             setShowAltText={setShowAltText}
-            setLoadedSrcSet={
-              isAppRouter && imgMeta.preload ? setLoadedSrcSet : undefined
-            }
+            setLoadedSrc={imgMeta.preload ? setLoadedSrc : undefined}
             sizesInput={props.sizes}
             ref={forwardedRef}
           />
         }
         {imgMeta.preload &&
-        (!isAppRouter || loadedSrcSet !== imgAttributes.srcSet) ? (
+        !isLoadedCandidate(loadedSrc, imgAttributes.srcSet) ? (
           <ImagePreload
             isAppRouter={isAppRouter}
             imgAttributes={imgAttributes}
