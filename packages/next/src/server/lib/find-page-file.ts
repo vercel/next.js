@@ -18,6 +18,7 @@ import type { NativeRouteLanguage } from '../../build/swc/types'
  */
 const NATIVE_ROUTE_LANGUAGES: Readonly<Record<string, NativeRouteLanguage>> = {
   go: 'go',
+  rs: 'rust',
 }
 
 export const NATIVE_ROUTE_EXTENSIONS: readonly string[] = Object.keys(
