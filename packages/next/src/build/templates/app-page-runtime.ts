@@ -1841,12 +1841,9 @@ export function createAppPageEntrypoint({
       }
 
       const invokeOnCacheEntry = (cacheEntry: ResponseCacheEntry) => {
-        // Prefer onCacheEntryV2 for PPR entries so the callback can receive
-        // postponed state for both document and RSC requests.
-        const onCacheEntry = isPPREnabled
-          ? (getRequestMeta(req, 'onCacheEntryV2') ??
-            getRequestMeta(req, 'onCacheEntry'))
-          : getRequestMeta(req, 'onCacheEntry')
+        const onCacheEntry =
+          getRequestMeta(req, 'onCacheEntryV2') ??
+          getRequestMeta(req, 'onCacheEntry')
         if (!onCacheEntry) {
           return false
         }
