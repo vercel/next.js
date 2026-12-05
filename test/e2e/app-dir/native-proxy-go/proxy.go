@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"next/go/proxy"
+	"nextjs.org/go/proxy"
 	"strconv"
 	"strings"
 	"time"

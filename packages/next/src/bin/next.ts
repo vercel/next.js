@@ -91,9 +91,14 @@ class NextRootCommand extends Command {
   createCommand(name: string) {
     const command = new Command(name)
 
-    command.hook('preAction', (event) => {
+    command.hook('preAction', (event, actionCommand) => {
       const commandName = event.name()
-      const defaultEnv = commandName === 'dev' ? 'development' : 'production'
+      const defaultEnv =
+        commandName === 'dev' ||
+        (commandName === 'internal' &&
+          actionCommand.name() === 'browser-warnings')
+          ? 'development'
+          : 'production'
       const standardEnv = ['production', 'development', 'test']
       // `next build` reruns itself as a child to show the upgrade menu. The
       // parent already warned, and it sets NODE_ENV for --debug-prerender.
@@ -580,6 +585,10 @@ program
     '--experimental-cpu-prof',
     'Enable CPU profiling. Profiles are saved to .next-profiles/ on exit.'
   )
+  .option(
+    '--experimental-new-server',
+    'Use the experimental Switchyard server (requires a Switchyard binary).'
+  )
   .action((directory: string, options: NextStartOptions) => {
     if (options.experimentalNextConfigStripTypes) {
       process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
@@ -875,6 +884,28 @@ internal
       mod.nextFeedback(report, options)
     )
   })
+
+internal
+  .command('browser-warnings')
+  .description(
+    'Summarize recorded browser warnings and errors after visiting the app in next dev.'
+  )
+  .argument(
+    '[directory]',
+    'Project directory. Defaults to the current directory.'
+  )
+  .option(
+    '--log-file <path>',
+    'Read this log file instead of the project’s development log. Relative paths are resolved from the current directory.'
+  )
+  .action(
+    async (directory: string | undefined, options: { logFile?: string }) => {
+      const { browserWarningsCli } = await import(
+        '../cli/internal/browser-warnings.js'
+      )
+      await browserWarningsCli(directory, options.logFile)
+    }
+  )
 
 internal
   .command('trace')

@@ -34,6 +34,9 @@ pub struct GoDeclarations {
     /// `packages` restricted to the same selected files.
     #[serde(default)]
     pub selected_packages: Vec<RcStr>,
+    /// Import specs by source name for selected, syntactically valid files, even if the
+    /// file declares no exported values.
+    pub selected_imports: BTreeMap<RcStr, Vec<GoImport>>,
     /// Exported package-level `var` and `const` declarations of the analyzed files, keyed by
     /// name. Initializers describe syntax only; nothing is evaluated.
     pub values: BTreeMap<RcStr, GoDeclaration>,
@@ -75,6 +78,9 @@ pub struct GoDeclaration {
 pub struct GoImport {
     pub name: RcStr,
     pub path: RcStr,
+    /// Half-open byte range of the import's path literal in the declaring file.
+    pub start: u32,
+    pub end: u32,
 }
 
 /// A supported initializer expression. All other Go expressions remain unsupported.

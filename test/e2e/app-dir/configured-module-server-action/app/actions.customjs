@@ -1,0 +1,7 @@
+'use server'
+
+const secret = 'JS_SERVER_ONLY_SECRET'
+
+export async function plainAction(input) {
+  return `${secret}:${input + 1}`
+}
