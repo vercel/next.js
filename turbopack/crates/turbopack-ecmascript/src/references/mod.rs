@@ -428,25 +428,44 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         })
     }
 
-    /// Whether [`Self::build`] will produce a non-empty [`CodeGens`]. When this is `false`, the
-    /// caller must pass the resolved [`CodeGens::empty()`] to [`Self::build`].
-    pub fn has_code_gens(&self) -> bool {
-        !self.code_gens.is_empty()
-            || (self.analyze_mode.is_codegen && !self.esm_bindings.is_empty())
+    /// Moves the collected code gens (including the ESM bindings) into a [`CodeGens`] cell, to be
+    /// passed to [`Self::build`].
+    pub async fn finalize_code_gens(&mut self) -> Result<ResolvedVc<CodeGens>> {
+        if let Some(esm_bindings) = std::mem::take(&mut self.esm_bindings).build() {
+            self.add_code_gen(CodeGen::EsmBindings(esm_bindings));
+        }
+
+        if !self.analyze_mode.is_codegen {
+            debug_assert!(self.code_gens.is_empty());
+        }
+
+        if self.code_gens.is_empty() {
+            return CodeGens::empty().to_resolved().await;
+        }
+
+        let mut code_gens = std::mem::take(&mut self.code_gens);
+        code_gens.shrink_to_fit();
+        #[cfg(debug_assertions)]
+        let code_gens = code_gens.into_iter().collect::<Vec<_>>();
+
+        Ok(CodeGens {
+            code_gens,
+            ast_paths: self.ast_paths.take().build(),
+        }
+        .resolved_cell())
     }
 
-    /// Builds the final analysis result.
+    /// Builds the final analysis result, with `code_generation` from
+    /// [`Self::finalize_code_gens`].
     ///
-    /// `empty_code_gens` must be the resolved [`CodeGens::empty()`] when [`Self::has_code_gens`]
-    /// is `false`, and is ignored otherwise. This function is intentionally not `async`: the
-    /// caller resolves `empty_code_gens` (only when needed) so the builder isn't held across an
-    /// await point inside a separate, large future.
+    /// This is intentionally not `async`, so that an `async fn` doesn't store the builder a second
+    /// time while it is suspended.
     pub fn build(
-        mut self,
+        self,
         import_references: &[ResolvedVc<EsmAssetReference>],
         track_reexport_references: bool,
-        empty_code_gens: Option<ResolvedVc<CodeGens>>,
-    ) -> Result<Vc<AnalyzeEcmascriptModuleResult>> {
+        code_generation: ResolvedVc<CodeGens>,
+    ) -> Vc<AnalyzeEcmascriptModuleResult> {
         // esm_references_rewritten (and esm_references_synthetic) needs to be spliced in at the
         // correct index into esm_references and esm_local_references
         let mut esm_references = Vec::with_capacity(
@@ -495,55 +514,25 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             }
         }
 
-        if let Some(esm_bindings) = std::mem::take(&mut self.esm_bindings).build() {
-            self.add_code_gen(CodeGen::EsmBindings(esm_bindings));
-        }
-
         let references: Vec<_> = self.references.into_iter().collect();
 
-        if !self.analyze_mode.is_codegen {
-            debug_assert!(self.code_gens.is_empty());
-        }
-
-        self.code_gens.shrink_to_fit();
-
-        #[cfg(debug_assertions)]
-        let code_generation = self.code_gens.into_iter().collect::<Vec<_>>();
-        #[cfg(not(debug_assertions))]
-        let code_generation = self.code_gens;
-
-        Ok(AnalyzeEcmascriptModuleResult::cell(
-            AnalyzeEcmascriptModuleResult {
-                references,
-                esm_references: ResolvedVc::cell(esm_references),
-                esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
-                esm_reexport_references: ResolvedVc::cell(
-                    esm_reexport_references.unwrap_or_default(),
-                ),
-                code_generation: if code_generation.is_empty() {
-                    empty_code_gens.context(
-                        "AnalyzeEcmascriptModuleResultBuilder::build requires `empty_code_gens` \
-                         when there are no code gens",
-                    )?
-                } else {
-                    CodeGens {
-                        code_gens: code_generation,
-                        ast_paths: self.ast_paths.into_inner().build(),
-                    }
-                    .resolved_cell()
-                },
-                async_module: self.async_module,
-                successful: self.successful,
-                source_map: self.source_map,
-                cjs_static_exports: self.cjs_static_exports,
-                has_direct_eval: self.has_direct_eval,
-                env_var_info: EnvVarInfo {
-                    runtime: self.env_var_info_runtime.into(),
-                    runtime_all: self.env_var_info_runtime_all,
-                }
-                .resolved_cell(),
-            },
-        ))
+        AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
+            references,
+            esm_references: ResolvedVc::cell(esm_references),
+            esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
+            esm_reexport_references: ResolvedVc::cell(esm_reexport_references.unwrap_or_default()),
+            code_generation,
+            async_module: self.async_module,
+            successful: self.successful,
+            source_map: self.source_map,
+            cjs_static_exports: self.cjs_static_exports,
+            has_direct_eval: self.has_direct_eval,
+            env_var_info: EnvVarInfo {
+                runtime: self.env_var_info_runtime.into(),
+                runtime_all: self.env_var_info_runtime_all,
+            }
+            .resolved_cell(),
+        })
     }
 }
 
@@ -786,12 +775,8 @@ async fn analyze_ecmascript_module_internal(
         program_source: _,
     } = &*parsed
     else {
-        let empty_code_gens = if analysis.has_code_gens() {
-            None
-        } else {
-            Some(CodeGens::empty().to_resolved().await?)
-        };
-        return analysis.build(Default::default(), false, empty_code_gens);
+        let code_generation = analysis.finalize_code_gens().await?;
+        return Ok(analysis.build(Default::default(), false, code_generation));
     };
 
     for i in esm_reexport_reference_idxs {
@@ -1676,16 +1661,12 @@ async fn analyze_ecmascript_module_internal(
 
     collector.emit(false).await?;
 
-    let empty_code_gens = if analysis.has_code_gens() {
-        None
-    } else {
-        Some(CodeGens::empty().to_resolved().await?)
-    };
-    analysis.build(
+    let code_generation = analysis.finalize_code_gens().await?;
+    Ok(analysis.build(
         import_references,
         options.follow_reexports && !options.module_fragments_enabled,
-        empty_code_gens,
-    )
+        code_generation,
+    ))
 }
 
 #[turbo_tasks::function]
