@@ -1789,6 +1789,16 @@ export interface ExperimentalConfig {
   exposeRuntimeErrorsToHMR?: boolean
 
   /**
+   * In development, warn in the browser console when a streamed Suspense
+   * boundary's content has a different height than its fallback and moves
+   * the content after it. With `logging.browserToTerminal`, the warning also
+   * shows in the terminal.
+   *
+   * @default false
+   */
+  suspenseLayoutShiftWarning?: boolean
+
+  /**
    * Hide logs that occur after a render has already aborted.
    * This can help reduce noise in the console when dealing with aborted renders.
    *
@@ -2668,6 +2678,7 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
+    suspenseLayoutShiftWarning: false,
     turbopackFileSystemCacheForDev: true,
     turbopackFileSystemCacheForBuild: true,
     turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
