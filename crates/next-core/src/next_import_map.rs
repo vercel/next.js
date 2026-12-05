@@ -338,6 +338,7 @@ pub async fn get_next_server_import_map(
         }
         ServerContextType::AppSSR { .. }
         | ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. } => {
             insert_exact_alias_or_js(
                 &mut import_map,
@@ -466,6 +467,7 @@ pub async fn get_next_edge_import_map(
         | ServerContextType::Instrumentation { .. } => {}
         ServerContextType::AppSSR { .. }
         | ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. } => {
             insert_exact_alias_or_js(
                 &mut import_map,
@@ -509,6 +511,7 @@ pub async fn get_next_edge_import_map(
     match ty {
         ServerContextType::AppSSR { .. }
         | ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. }
         | ServerContextType::Middleware { .. }
         | ServerContextType::Instrumentation { .. }
@@ -521,6 +524,7 @@ pub async fn get_next_edge_import_map(
     if matches!(
         ty,
         ServerContextType::AppRSC { .. }
+            | ServerContextType::NativeRscRuntime { .. }
             | ServerContextType::AppRoute { .. }
             | ServerContextType::Middleware { .. }
             | ServerContextType::Instrumentation { .. }
@@ -583,6 +587,7 @@ pub async fn get_next_client_resolved_map(
     _mode: NextMode,
     expose_testing_api: bool,
     concurrent_router_queue: bool,
+    native_rsc_runtime: bool,
 ) -> Result<Vc<ResolvedMap>> {
     // In the browser bundle, swap every module that has a `.browser` sibling (see
     // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
@@ -593,7 +598,7 @@ pub async fn get_next_client_resolved_map(
     // intercepts the relative import regardless of which module pulls it in. Not anchored to
     // any filesystem, so it matches wherever `next` resolves from (node_modules, pnpm store,
     // monorepo `packages/next`, or an additional root such as a global pnpm virtual store).
-    let mut glob_mappings = Vec::with_capacity(BROWSER_VARIANT_MODULES.len() + 1);
+    let mut glob_mappings = Vec::with_capacity(BROWSER_VARIANT_MODULES.len() + 4);
     for module in BROWSER_VARIANT_MODULES {
         glob_mappings.push((
             None,
@@ -667,10 +672,77 @@ pub async fn get_next_client_resolved_map(
         ));
     }
 
+    // With the native RSC runtime enabled, client components can't import Go.
+    if native_rsc_runtime {
+        glob_mappings.push(go_import_mapping(false).await?);
+    }
+
     Ok(ResolvedMap {
         by_glob: glob_mappings,
     }
     .cell())
+}
+
+/// The resolved map of a server or edge context, if it has one: only with the native RSC runtime
+/// enabled. Go imports aren't implemented yet on the runtime, and everywhere else they're an
+/// error.
+pub async fn get_next_server_resolved_map(
+    ty: ServerContextType,
+    native_rsc_runtime: bool,
+) -> Result<Option<ResolvedVc<ResolvedMap>>> {
+    if !native_rsc_runtime {
+        return Ok(None);
+    }
+    let native_rsc_runtime_layer = matches!(ty, ServerContextType::NativeRscRuntime { .. });
+    Ok(Some(
+        ResolvedMap {
+            by_glob: vec![go_import_mapping(native_rsc_runtime_layer).await?],
+        }
+        .resolved_cell(),
+    ))
+}
+
+/// Maps every `.go` file an import resolves to, to an error. Any `.go` file of a Go package
+/// imports the whole package. It's matched by the resolved path because the request is usually
+/// relative (`./greet/greet.go`), and an import map only matches relative requests by prefix.
+async fn go_import_mapping(
+    native_rsc_runtime_layer: bool,
+) -> Result<(
+    Option<FileSystemPath>,
+    ResolvedVc<Glob>,
+    ResolvedVc<ImportMapping>,
+)> {
+    let (title, description) = if native_rsc_runtime_layer {
+        (
+            rcstr!("Go imports aren't implemented yet"),
+            rcstr!(
+                "Pages on the native RSC runtime will be able to import Go packages, but the \
+                 build doesn't support them yet."
+            ),
+        )
+    } else {
+        (
+            rcstr!("Go can only be imported by pages on the native RSC runtime"),
+            rcstr!(
+                "Only a page that sets `export const experimental_nativeRscRuntime = true`, and \
+                 the Server Components it imports, can import a `.go` file."
+            ),
+        )
+    };
+    Ok((
+        None,
+        Glob::new(rcstr!("**/*.go"), GlobOptions::default())
+            .to_resolved()
+            .await?,
+        ImportMapping::Error(ResolvedVc::upcast(
+            InvalidImportIssue {
+                title: StyledString::Text(title).resolved_cell(),
+                description: Some(StyledString::Text(description).resolved_cell()),
+            }
+            .resolved_cell(),
+        ))
+        .resolved_cell(),
+    ))
 }
 
 static NEXT_ALIASES: LazyLock<[(RcStr, RcStr); 23]> = LazyLock::new(|| {
@@ -789,6 +861,7 @@ async fn insert_next_server_special_aliases(
             .await?;
         }
         ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. }
         | ServerContextType::Middleware { .. }
         | ServerContextType::Instrumentation { .. } => {
@@ -821,6 +894,7 @@ async fn insert_next_server_special_aliases(
         }
         ServerContextType::PagesApi { .. }
         | ServerContextType::AppRSC { .. }
+        | ServerContextType::NativeRscRuntime { .. }
         | ServerContextType::AppRoute { .. }
         | ServerContextType::Middleware { .. }
         | ServerContextType::Instrumentation { .. } => {
@@ -1131,7 +1205,8 @@ async fn insert_next_shared_aliases(
         | ContextType::Server(
             ServerContextType::Pages { .. }
             | ServerContextType::AppSSR { .. }
-            | ServerContextType::AppRSC { .. },
+            | ServerContextType::AppRSC { .. }
+            | ServerContextType::NativeRscRuntime { .. },
         ) => {
             import_map.insert_alias(
                 AliasPattern::exact(rcstr!("next/font/local/target.css")),

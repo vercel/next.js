@@ -174,7 +174,9 @@ impl AfterResolvePlugin for NextNodeSharedRuntimeResolvePlugin {
             "next/dist/server/route-modules/{}/vendored/contexts/{}.js",
             match self.server_context_type {
                 ServerContextType::AppRoute { .. } => "app-route",
-                ServerContextType::AppSSR { .. } | ServerContextType::AppRSC { .. } => "app-page",
+                ServerContextType::AppSSR { .. }
+                | ServerContextType::AppRSC { .. }
+                | ServerContextType::NativeRscRuntime { .. } => "app-page",
                 // Use default pages context for all other contexts.
                 _ => "pages",
             },
