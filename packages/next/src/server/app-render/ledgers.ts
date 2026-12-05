@@ -2,6 +2,9 @@ import * as React from 'react'
 import { getServerReact } from '../runtime-reacts.external'
 import type { VaryParamId } from '../../shared/lib/segment-cache/vary-params-decoding'
 import { InvariantError } from '../../shared/lib/invariant-error'
+import { RuntimeDataStage } from '../../shared/lib/rsc-transport'
+import type { StaticPrerenderStage } from '../dynamic-rendering-utils'
+import { RenderStage } from './staged-rendering'
 
 declare const builtInLedger: unique symbol
 
@@ -56,6 +59,20 @@ export const StaleTimeLedger: MinLedger | null =
     : null
 
 /**
+ * The built-in runtime data ledger. Each entry is the first static stage
+ * (a `RenderStage`) affected by runtime data that a static prerender read, so
+ * a segment's total is the earliest stage a runtime request would render more
+ * of it. Created and shared the same way as `VaryParamsLedger`. It's null
+ * when Ledgers are disabled. There's no userspace transport: without built-in
+ * Ledgers, runtime data access is only tracked for the whole response.
+ */
+export const RuntimeDataLedger: MinLedger | null =
+  process.env.__NEXT_LEDGERS &&
+  typeof reactWithLedgers.createMinLedger === 'function'
+    ? reactWithLedgers.createMinLedger()
+    : null
+
+/**
  * Wraps `data` so the writes Flight attributes to it while rendering it are
  * totalled per ledger. On the client each total decodes as a promise that
  * settles when the response finishes streaming, with the entries received by
@@ -75,6 +92,17 @@ export const captureLedgers = reactWithLedgers.captureLedgers as {
   ): {
     data: T
     ledgers: [PromiseLike<Set<Entry>>, PromiseLike<number | undefined>]
+  }
+  <T, Entry>(
+    data: T,
+    ledgers: readonly [SetLedger<Entry>, MinLedger, MinLedger]
+  ): {
+    data: T
+    ledgers: [
+      PromiseLike<Set<Entry>>,
+      PromiseLike<number | undefined>,
+      PromiseLike<number | undefined>,
+    ]
   }
 }
 
@@ -111,6 +139,28 @@ export function addToLedger<Entry, Value>(
     serverReact.addToLedger(ledger, entry)
   } else {
     ;(ledger as { add(entry: Entry): void }).add(entry)
+  }
+}
+
+/**
+ * Records the first stage a runtime data access affects in the built-in
+ * runtime data ledger. Like any built-in write, it must run at the access.
+ */
+export function addRuntimeDataStage(
+  ledger: MinLedger,
+  firstAffectedStage: StaticPrerenderStage
+): void {
+  addToLedger(ledger, getRuntimeDataStage(firstAffectedStage))
+}
+
+function getRuntimeDataStage(stage: StaticPrerenderStage): RuntimeDataStage {
+  switch (stage) {
+    case RenderStage.ShellStatic:
+      return RuntimeDataStage.Shell
+    case RenderStage.PrefetchStatic:
+      return RuntimeDataStage.Prefetch
+    case RenderStage.NavigationStatic:
+      return RuntimeDataStage.Navigation
   }
 }
 

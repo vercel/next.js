@@ -564,8 +564,10 @@ type NavigationFlightResponseBase = {
    * Segment responses for a page rendered without stages send it already
    * resolved to `true`, so we never skip a runtime request we need.
    *
-   * It's tracked for the whole page, not per segment, and it describes this
-   * response, not the build.
+   * It's tracked for the whole page, and it describes this response, not the
+   * build. With `experimental.ledgers`, a static prerender also says which
+   * stage each segment's own runtime data affects
+   * (`TransportSegmentData['u']`), and the client goes by that instead.
    */
   u?: Promise<boolean>
   /**
