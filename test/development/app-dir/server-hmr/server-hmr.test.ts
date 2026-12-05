@@ -737,6 +737,54 @@ export async function GET() {
       )
     })
 
+    it('exposes the new export to a newly added page', async () => {
+      const initial = await (await next.fetch('/new-export-page/alpha')).text()
+      expect(initial).toContain('alpha:x')
+      const outputLengthBeforePatch = next.cliOutput.length
+
+      await next.patchFile(
+        'app/new-export-page/shared.ts',
+        (content) =>
+          content +
+          `
+export function gamma(input: string) {
+  return 'gamma:' + input
+}
+`,
+        async () => {
+          await next.patchFile(
+            'app/new-export-page/gamma/page.tsx',
+            `import { gamma } from '../shared'
+import { evaluatedAt } from '../unmodified'
+
+export default function Page() {
+  return (
+    <div>
+      <p id="result">{gamma('h')}</p>
+      <p id="evaluatedAt">{evaluatedAt}</p>
+    </div>
+  )
+}
+`,
+            async () => {
+              await retry(async () => {
+                const res = await next.fetch('/new-export-page/gamma')
+                expect(res.status).toBe(200)
+                const text = await res.text()
+                expect(text).toContain('gamma:h')
+              }, 10000)
+              expect(
+                next.cliOutput.slice(outputLengthBeforePatch)
+              ).not.toContain('is not a function')
+              expect(
+                next.cliOutput.slice(outputLengthBeforePatch)
+              ).not.toContain('Cannot read properties of undefined')
+            }
+          )
+        }
+      )
+    })
+
     // `'use cache'` requires Cache Components.
     // @force-gate cacheComponents
     it('exposes a new `use cache` export to a newly added route handler', async () => {
