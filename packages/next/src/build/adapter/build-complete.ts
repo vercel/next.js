@@ -105,11 +105,6 @@ interface SharedRouteFields {
   runtime: 'nodejs' | 'edge' | 'go'
 
   /**
-   * The Go executable opted into the standard nxtP/nxtI query parameters.
-   */
-  goRouteParams?: 'query'
-
-  /**
    * assets are all necessary traced assets that could be
    * loaded by the output to handle a request e.g. traced
    * node_modules or necessary manifests for Next.js.
@@ -1495,9 +1490,6 @@ export async function handleBuildComplete({
             const output: AdapterOutput['APP_ROUTE'] = {
               type: AdapterOutputType.APP_ROUTE,
               runtime: 'go',
-              ...(process.env.NEXT_PRIVATE_GO_ROUTE_PARAMS === '1' && {
-                goRouteParams: 'query',
-              }),
               pathname: normalizedPage,
               id: normalizedPage,
               sourcePage: page,

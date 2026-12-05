@@ -4,9 +4,6 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'http'
-import { NEXT_QUERY_PARAM_PREFIX } from '../../lib/constants'
-import type { Params } from '../request/params'
-import { normalizeNextQueryParam } from '../web/utils'
 import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
 // These fields use list syntax (Set-Cookie instead preserves separate field lines).
@@ -26,36 +23,6 @@ const MERGED_RESPONSE_HEADERS = new Set([
  * Vercel's routing sets it for the Next.js server in minimal mode.
  */
 export const NATIVE_ROUTE_HEADER = 'x-matched-path'
-const NATIVE_ROUTE_PARAMS_HEADER = 'x-next-internal-go-route-params'
-
-function appendRouteParams(url: string, params: Params | undefined): string {
-  const queryIndex = url.indexOf('?')
-  const pathname = queryIndex === -1 ? url : url.slice(0, queryIndex)
-  const fields =
-    queryIndex === -1
-      ? []
-      : url
-          .slice(queryIndex + 1)
-          .split('&')
-          .filter((field) => {
-            const name = field.split('=', 1)[0]
-            try {
-              return !normalizeNextQueryParam(
-                decodeURIComponent(name.replace(/\+/g, ' '))
-              )
-            } catch {
-              return true
-            }
-          })
-  for (const [name, value] of Object.entries(params ?? {})) {
-    if (value === undefined) continue
-    const key = NEXT_QUERY_PARAM_PREFIX + encodeURIComponent(name)
-    for (const segment of Array.isArray(value) ? value : [value]) {
-      fields.push(`${key}=${encodeURIComponent(segment)}`)
-    }
-  }
-  return fields.length ? `${pathname}?${fields.join('&')}` : pathname
-}
 
 /**
  * The x-matched-path value that selects a route ID: its UTF-8 bytes, not
@@ -73,8 +40,7 @@ export function proxyNativeRequest(
   res: ServerResponse,
   url: string,
   target: { port: number; agent: Agent; token: string },
-  route: string,
-  params: Params | undefined
+  route: string
 ): Promise<void> {
   const { headers, hasBody } = prepareNativeRequestHeaders(
     req,
@@ -88,14 +54,13 @@ export function proxyNativeRequest(
   }
   headers['x-next-internal-go-token'] = target.token
   headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
-  headers[NATIVE_ROUTE_PARAMS_HEADER] = '1'
   return new Promise<void>((resolve, reject) => {
     const upstream = request({
       hostname: '127.0.0.1',
       port: target.port,
       agent: target.agent,
       method: req.method,
-      path: appendRouteParams(url, params),
+      path: url,
       headers,
     })
     const cancel = () => {

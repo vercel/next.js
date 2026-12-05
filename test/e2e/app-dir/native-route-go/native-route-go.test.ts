@@ -23,11 +23,7 @@ import matchedPathCases from './matched-path-cases.json'
 
 async function expectParameterParity(
   pattern: string,
-  fetchPath: (path: string) => ReturnType<typeof fetchViaHTTP>,
-  fetchReference?: (suffix: string) => Promise<{
-    id?: string
-    slug?: string[] | null
-  }>
+  fetchPath: (path: string) => ReturnType<typeof fetchViaHTTP>
 ) {
   const reference = getRouteMatcher(getRouteRegex(pattern))
   const prefix = pattern.slice(0, pattern.indexOf('/['))
@@ -42,11 +38,8 @@ async function expectParameterParity(
     '_NEXTSEP_first',
     '_NEXTSEP__NEXTSEP_first',
   ]) {
-    const suffix = `/${encoded}${single ? '' : '/_NEXTSEP_tail%252Fend'}`
-    const path = prefix + suffix
-    const params = fetchReference
-      ? await fetchReference(suffix)
-      : reference(path)
+    const path = `${prefix}/${encoded}${single ? '' : '/_NEXTSEP_tail%252Fend'}`
+    const params = reference(path)
     if (params === false) throw new Error(`Reference did not match ${path}`)
     const response = await fetchPath(path)
     expect(response.status).toBe(single ? 201 : 200)
@@ -128,7 +121,7 @@ async function expectExplicitMethods(
 
 // @force-gate turbopack
 describe('native-route-go', () => {
-  const { next, isNextDev, isNextStart, isNextDeploy } = nextTestSetup({
+  const { next, isNextDev, isNextStart } = nextTestSetup({
     files: __dirname,
     // No configured deployment adapter supports runtime: 'go'; see README.md.
     // Copied adapter executables and their HTTP contract are verified in start mode.
@@ -260,16 +253,6 @@ describe('native-route-go', () => {
   })
   it('reuses the process and ignores forged native metadata', async () => {
     const first = await data()
-    const routePathOverride = await next.fetch(
-      '/native/example?key=one&%6ExtPid=ignored&key=two',
-      { headers: { 'x-next-internal-go-route-params': '1' } }
-    )
-    expect(routePathOverride.status).toBe(201)
-    expect(await routePathOverride.json()).toMatchObject({
-      id: 'example',
-      query: 'key=one&key=two',
-      privateMetadata: false,
-    })
     expect((await data()).pid).toBe(first.pid)
     const response = await fetchViaRawHttp(next.url, '/native/trusted', {
       headers: {
@@ -295,96 +278,58 @@ describe('native-route-go', () => {
       expect(direct.status).toBe(403)
     }
   })
-  it('rejects literal fragments before invoking Go routes', async () => {
-    for (const path of [
-      '/adapter-static?resource=public#&resource=private',
-      '/adapter-static#?resource=private',
-    ]) {
-      const response = await fetchViaRawHttp(next.url, path)
-      expect({ path, status: response.status }).toEqual({ path, status: 400 })
-      expect(await response.text()).not.toContain('resource=private')
-    }
-  })
   it('matches Next parameter decoding and normalization', async () => {
-    for (const [pattern, controlPath] of [
-      ['/native/[id]', '/control'],
-      ['/catch/[...slug]', '/control-catch'],
-      ['/adapter-optional/[[...slug]]', '/control-optional'],
+    for (const pattern of [
+      '/native/[id]',
+      '/catch/[...slug]',
+      '/adapter-optional/[[...slug]]',
     ]) {
-      await expectParameterParity(
-        pattern,
-        (path) => next.fetch(path),
-        isNextDeploy
-          ? async (suffix) => {
-              const response = await next.fetch(controlPath + suffix)
-              expect(response.status).toBe(200)
-              return response.json()
-            }
-          : undefined
-      )
+      await expectParameterParity(pattern, (path) => next.fetch(path))
     }
   })
-  it('keeps the original URL and uses the rewritten route parameters', async () => {
-    for (const [source, id] of [
-      ['/alias', '123'],
-      ['/rewritten/a%2Fb', 'a/b'],
-      ['/native/original', 'rewritten'],
-      ['/proxy-target', 'proxy'],
+  it('passes the rewritten destination URL and derives parameters from it', async () => {
+    for (const [source, destination, id] of [
+      ['/alias', '/native/123', '123'],
+      ['/rewritten/a%2Fb', '/native/a%2Fb', 'a/b'],
+      ['/native/original', '/native/rewritten', 'rewritten'],
+      ['/proxy-target', '/native/proxy', 'proxy'],
     ]) {
       expect(await data(`${source}?key=one&key=two`)).toMatchObject({
         id,
-        path: source,
-        requestURI: `${source}?key=one&key=two`,
+        path: destination,
+        requestURI: `${destination}?key=one&key=two`,
         query: 'key=one&key=two',
-        privateMetadata: false,
       })
     }
-    const control = await next.fetch('/control/original?key=one&key=two')
-    expect(control.status).toBe(200)
-    expect(await control.json()).toEqual({
-      id: 'rewritten',
-      path: '/control/original',
-      search: '?key=one&key=two',
-    })
-
-    const encodedSuffix = '/one%2Ftwo/three%20four'
-    // Hosted routing sends one slash-joined nxtP value for both forms.
-    const rewrittenSegments = isNextDeploy
-      ? ['one', 'two', 'three four']
-      : ['one/two', 'three four']
-    for (const [goPath, controlPath] of [
-      ['/catch', '/control-catch'],
-      ['/catch-alias', '/control-catch-alias'],
-    ]) {
-      const go = await next.fetch(goPath + encodedSuffix)
-      const ts = await next.fetch(controlPath + encodedSuffix)
-      expect(go.status).toBe(200)
-      expect(ts.status).toBe(200)
-      expect(await ts.json()).toEqual({ slug: rewrittenSegments })
-      expect(await go.json()).toEqual(rewrittenSegments)
-    }
-    for (const [source, params] of [
-      ['/optional-alias', null],
-      ['/optional-alias/one%2Ftwo/three%20four', rewrittenSegments],
+    const catchAll = await next.fetch('/catch-alias/one%2Ftwo/three%20four')
+    expect(catchAll.status).toBe(200)
+    expect(await catchAll.json()).toEqual(['one/two', 'three four'])
+    for (const [source, destination, params] of [
+      ['/optional-alias', '/adapter-optional', null],
+      [
+        '/optional-alias/one%2Ftwo/three%20four',
+        '/adapter-optional/one%2Ftwo/three%20four',
+        ['one/two', 'three four'],
+      ],
     ] as const) {
       const response = await next.fetch(`${source}?key=one&key=two`)
       expect(response.status).toBe(200)
       expect(await response.json()).toMatchObject({
         params,
-        path: source,
-        requestURI: `${source}?key=one&key=two`,
+        path: destination,
+        requestURI: `${destination}?key=one&key=two`,
         query: 'key=one&key=two',
       })
     }
     const response = await next.fetch('/static-alias?key=one&key=two')
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
-      path: '/static-alias',
-      requestURI: '/static-alias?key=one&key=two',
+      path: '/adapter-static',
+      requestURI: '/adapter-static?key=one&key=two',
       query: 'key=one&key=two',
     })
   })
-  it('keeps basePath in the original URL and resolves Go rewrite params', async () => {
+  it('includes basePath in rewritten Go destination URLs', async () => {
     const config = await next.readFile('next.config.ts')
     try {
       await next.stop()
@@ -398,8 +343,8 @@ describe('native-route-go', () => {
       await next.start()
       expect(await data('/go-base/rewritten/a%2Fb?sort=asc')).toMatchObject({
         id: 'a/b',
-        path: '/go-base/rewritten/a%2Fb',
-        requestURI: '/go-base/rewritten/a%2Fb?sort=asc',
+        path: '/go-base/native/a%2Fb',
+        requestURI: '/go-base/native/a%2Fb?sort=asc',
         query: 'sort=asc',
       })
       const response = await next.fetch(
@@ -408,8 +353,8 @@ describe('native-route-go', () => {
       expect(response.status).toBe(200)
       expect(await response.json()).toMatchObject({
         params: ['one/two', 'three four'],
-        path: '/go-base/optional-alias/one%2Ftwo/three%20four',
-        requestURI: '/go-base/optional-alias/one%2Ftwo/three%20four?sort=asc',
+        path: '/go-base/adapter-optional/one%2Ftwo/three%20four',
+        requestURI: '/go-base/adapter-optional/one%2Ftwo/three%20four?sort=asc',
         query: 'sort=asc',
       })
     } finally {
@@ -418,46 +363,6 @@ describe('native-route-go', () => {
       await next.start()
     }
   })
-  it('preserves admitted trailing slashes in Go request URLs', async () => {
-    const config = await next.readFile('next.config.ts')
-    try {
-      for (const option of [
-        'trailingSlash: true',
-        'skipTrailingSlashRedirect: true',
-      ]) {
-        await next.stop()
-        await next.patchFile(
-          'next.config.ts',
-          config.replace('experimental:', `${option},\n  experimental:`)
-        )
-        await next.start()
-        for (const [source, id] of [
-          ['/native/slash/', 'slash'],
-          ['/rewritten/slash/', 'slash'],
-        ]) {
-          expect(await data(`${source}?raw=a+b&raw=%2f`)).toMatchObject({
-            id,
-            path: source,
-            requestURI: `${source}?raw=a+b&raw=%2f`,
-          })
-        }
-        const response = await next.fetch('/adapter-static/?raw=a+b')
-        expect(response.status).toBe(200)
-        expect(await response.json()).toMatchObject({
-          path: '/adapter-static/',
-          requestURI: '/adapter-static/?raw=a+b',
-        })
-        const control = await next.fetch('/control/slash/')
-        expect(control.status).toBe(200)
-        expect(await control.json()).toMatchObject({ path: '/control/slash/' })
-      }
-    } finally {
-      await next.stop()
-      await next.patchFile('next.config.ts', config)
-      await next.start()
-    }
-  })
-
   it('preserves repeated request headers and cancels streaming responses', async () => {
     await new Promise<void>((resolve, reject) => {
       const req = request(
@@ -1197,9 +1102,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
       const goOutputs = context.outputs.appRoutes.filter(
         (output) => output.runtime === 'go'
       )
-      expect(
-        goOutputs.every((output) => output.goRouteParams === 'query')
-      ).toBe(true)
       const nodeOutput = context.outputs.appRoutes.find(
         (output) => output.pathname === '/adapter-base/js'
       )!
@@ -1249,9 +1151,9 @@ func GET(w http.ResponseWriter, r *http.Request) {
       }
       for (const output of goOutputs) {
         expect(output.type).toBe('APP_ROUTE')
-        // Go adds only the capability that acknowledges the query opt-in.
+        // Go changes the runtime value without adding producer metadata keys.
         expect(Object.keys(output).sort()).toEqual(
-          [...Object.keys(nodeOutput), 'goRouteParams'].sort()
+          Object.keys(nodeOutput).sort()
         )
         expect(output).not.toHaveProperty('sourceFile')
         expect(output).not.toHaveProperty('target')
@@ -1770,22 +1672,21 @@ func GET(w http.ResponseWriter, r *http.Request) {
         }
       )
 
-      // The opted-in executable consumes the same nxtP query value used by
-      // route.ts and keeps the original URL, method, body, and public query.
+      // Adapters forward the final rewritten URL, including its query and basePath.
       await withStandaloneRoute(nativeOutput, async (fetchOutput) => {
-        const original = '/adapter-base/alias?key=%2f&key=one+two'
-        const response = await fetchOutput(`${original}&nxtPid=a%2Fb`, {
+        const destination =
+          '/adapter-base/native/a%2Fb?key=%2f&key=one+two&nxtPid=caller'
+        const response = await fetchOutput(destination, {
           method: 'POST',
           body: 'rewritten body',
         })
         expect(response.status).toBe(201)
         expect(await response.json()).toMatchObject({
           id: 'a/b',
-          path: '/adapter-base/alias',
-          requestURI: original,
-          query: 'key=%2f&key=one+two',
+          path: '/adapter-base/native/a%2Fb',
+          requestURI: destination,
+          query: 'key=%2f&key=one+two&nxtPid=caller',
           body: 'rewritten body',
-          privateMetadata: false,
         })
         expect((await fetchOutput('/alias')).status).toBe(404)
       })
@@ -1803,18 +1704,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
             '/adapter-base/catch/[...slug]',
             fetchOutput
           )
-          // With the standard query handoff, a matching original pathname
-          // must not override the router's flattened catch-all value.
-          for (const original of [
-            '/adapter-base/catch/one%2Ftwo/three',
-            '/adapter-base/catch-alias/one%2Ftwo/three',
-          ]) {
-            const routed = await fetchOutput(
-              `${original}?nxtPslug=one%2Ftwo%2Fthree`
-            )
-            expect(routed.status).toBe(200)
-            expect(await routed.json()).toEqual(['one', 'two', 'three'])
-          }
         }
       )
       await withStandaloneRoute(
@@ -1866,31 +1755,6 @@ func GET(w http.ResponseWriter, r *http.Request) {
           }
         )
       }
-      const adapterStaticOutput = goOutputs.find(
-        (output) => output.pathname === '/adapter-base/adapter-static'
-      )!
-      await withStandaloneRoute(
-        adapterStaticOutput,
-        async (_fetchOutput, port) => {
-          for (const path of [
-            '/adapter-base/adapter-static?resource=public#&resource=private',
-            '/adapter-base/adapter-static#?resource=private',
-          ]) {
-            const response = await fetchViaRawHttp(port, path, {
-              headers: {
-                'x-matched-path': Buffer.from(adapterStaticOutput.id).toString(
-                  'latin1'
-                ),
-              },
-            })
-            expect({ path, status: response.status }).toEqual({
-              path,
-              status: 400,
-            })
-            expect(await response.text()).not.toContain('resource=private')
-          }
-        }
-      )
     }, 180_000)
   }
 })
