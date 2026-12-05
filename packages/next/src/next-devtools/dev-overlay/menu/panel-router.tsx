@@ -31,6 +31,7 @@ import { useShortcuts } from '../hooks/use-shortcuts'
 import { useUpdateAllPanelPositions } from '../components/devtools-indicator/devtools-indicator'
 import { InstantNavsPanel } from '../components/instant-navs/instant-navs-panel'
 import { RequestInsightsPanel } from '../components/request-insights/request-insights-panel'
+import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../../../shared/lib/constants'
 import './panel-router.css'
 import { CacheDisabledBody } from '../components/errors/dev-tools-indicator/dev-tools-info/cache-disabled'
 import { ColdCacheBody } from '../components/errors/dev-tools-indicator/dev-tools-info/cold-cache'
@@ -170,6 +171,10 @@ const MenuPanel = () => {
             value: <ChevronRight />,
             onClick: () => {
               setPanel('request-insights')
+              fetch(REQUEST_INSIGHTS_DEV_ENDPOINT, {
+                method: 'POST',
+                keepalive: true,
+              }).catch(() => {})
             },
             attributes: {
               'data-request-insights': true,
