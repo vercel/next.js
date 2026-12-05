@@ -6,7 +6,10 @@ import {
   type HmrMessageSentToBrowser,
   type TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
-import { reportInvalidHmrMessage } from '../shared'
+import {
+  reportInitialHmrConnectionFailure,
+  reportInvalidHmrMessage,
+} from '../shared'
 import {
   performFullReload,
   processMessage,
@@ -18,6 +21,7 @@ import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
 import { assetPrefix } from './asset-prefix'
 
 let reconnections = 0
+let hasConnected = false
 let reloading = false
 let serverSessionId: number | null = null
 let mostRecentCompilationHash: string | null = null
@@ -66,6 +70,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       runtimeErrorStateReporter?.reportCurrent()
 
       reconnections = 0
+      hasConnected = true
       window.console.log('[HMR] connected')
     }
 
@@ -129,6 +134,10 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       newWebSocket.onclose = null
       newWebSocket.close()
       reconnections++
+
+      if (!hasConnected) {
+        reportInitialHmrConnectionFailure()
+      }
 
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
       if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
