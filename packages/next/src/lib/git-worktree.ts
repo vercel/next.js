@@ -68,9 +68,8 @@ function findNearestDotGitFile(cwd: string): string | undefined {
   let dir = resolve(cwd)
   while (true) {
     const candidate = join(dir, '.git')
-    try {
-      return statSync(candidate).isFile() ? candidate : undefined
-    } catch {}
+    const stat = statSync(candidate, { throwIfNoEntry: false })
+    if (stat) return stat.isFile() ? candidate : undefined
     const parent = dirname(dir)
     if (parent === dir) return undefined
     dir = parent

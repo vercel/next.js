@@ -23,7 +23,13 @@ export function seedTurbopackCacheIfNeeded({
   const version = getTurbopackCacheVersion()
   if (!version) return
 
-  const worktreeInfo = getGitWorktreeInfo(projectDir)
+  let worktreeInfo: GitWorktreeInfo | undefined
+  try {
+    worktreeInfo = getGitWorktreeInfo(projectDir)
+  } catch {
+    // Unexpected fs errors (e.g. EACCES) - seeding is best-effort.
+    return
+  }
   if (!worktreeInfo) return
 
   const cacheDir = path.join(distDir, 'cache', 'turbopack')
@@ -54,13 +60,14 @@ export function seedTurbopackCacheIfNeeded({
     seedCacheDir(sourceVersionDir, tmpDir)
     fs.renameSync(tmpDir, targetVersionDir)
     Log.info(`Seeded Turbopack cache from ${sourceVersionDir}.`)
-  } catch {
+  } catch (err) {
     // Seeding is best-effort: a failed cleanup must not fail startup.
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     } catch {}
     Log.warn(
-      `Failed to seed Turbopack cache from ${sourceVersionDir} to ${targetVersionDir}.`
+      `Failed to seed Turbopack cache from ${sourceVersionDir} to ${targetVersionDir}.`,
+      err
     )
   }
 }

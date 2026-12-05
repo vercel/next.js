@@ -1,18 +1,17 @@
-/* eslint-env jest */
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { getGitWorktreeInfo } from 'next/dist/lib/git-worktree'
-import { seedTurbopackCacheIfNeeded } from 'next/dist/lib/turbopack-cache-seed'
-import * as Log from 'next/dist/build/output/log'
+import * as Log from '../build/output/log'
+import { getGitWorktreeInfo } from './git-worktree'
+import { seedTurbopackCacheIfNeeded } from './turbopack-cache-seed'
 
 const VERSION = 'v-test'
 
-jest.mock('next/dist/build/swc', () => ({
+jest.mock('../build/swc', () => ({
   getTurbopackCacheVersion: () => 'v-test',
 }))
-jest.mock('next/dist/build/output/log', () => ({
+jest.mock('../build/output/log', () => ({
   info: jest.fn(),
   warn: jest.fn(),
 }))
@@ -293,7 +292,8 @@ describe('turbopack cache seeding from git worktrees', () => {
     expect(() => seed(wt)).not.toThrow()
     expect(linkFailed).toBe(true)
     expect(Log.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to seed Turbopack cache')
+      expect.stringContaining('Failed to seed Turbopack cache'),
+      expect.objectContaining({ message: 'link failed' })
     )
     expect(readSeeded(wt)).toBeUndefined()
   })
