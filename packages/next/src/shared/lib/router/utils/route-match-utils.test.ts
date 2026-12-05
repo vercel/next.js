@@ -1,4 +1,5 @@
-import { safeCompile } from './route-match-utils'
+import { safeCompile, safePathToRegexp } from './route-match-utils'
+import type { Key } from 'next/dist/compiled/path-to-regexp'
 import {
   PARAM_SEPARATOR,
   stripNormalizedSeparators,
@@ -75,6 +76,63 @@ describe('safeCompile', () => {
 
       expect(result).toBe('/intercepting-routes-dynamic/photos/(.)next/123')
     })
+
+    it('should compile a catch-all param after an interception marker', () => {
+      // Without normalization path-to-regexp throws "Can not repeat
+      // "nxtIcatchall" without a prefix and suffix".
+      const compile = safeCompile('/reproduction/(.):nxtIcatchall+', {
+        validate: false,
+      })
+
+      expect(compile({ '0': '(.)', nxtIcatchall: ['single'] })).toBe(
+        '/reproduction/(.)single'
+      )
+      // The segments are joined with `/`, not concatenated.
+      expect(compile({ '0': '(.)', nxtIcatchall: ['double', 'double'] })).toBe(
+        '/reproduction/(.)double/double'
+      )
+    })
+
+    it('should compile an optional catch-all param after an interception marker', () => {
+      const compile = safeCompile('/reproduction/(.):nxtIslug*', {
+        validate: false,
+      })
+
+      expect(compile({ '0': '(.)', nxtIslug: ['a', 'b'] })).toBe(
+        '/reproduction/(.)a/b'
+      )
+      expect(compile({ '0': '(.)', nxtIslug: [] })).toBe('/reproduction/(.)')
+    })
+
+    it('should compile a catch-all param after a (..)(..) interception marker', () => {
+      const compile = safeCompile('/a/b/(..)(..):nxtIrest+', {
+        validate: false,
+      })
+
+      expect(compile({ '0': '(..)', '1': '(..)', nxtIrest: ['c', 'd'] })).toBe(
+        '/a/b/(..)(..)c/d'
+      )
+    })
+
+    it('should keep slashes that are part of param values', () => {
+      // Only the `/` inserted for a repeating param is stripped.
+      const single = safeCompile('/photos/(.):author/:id', { validate: false })
+      expect(single({ '0': '(.)', author: '/next', id: '123' })).toBe(
+        '/photos/(.)/next/123'
+      )
+
+      const catchAll = safeCompile('/a/:nxtPx/(.):nxtIrest+', {
+        validate: false,
+      })
+      expect(catchAll({ nxtPx: 'x', '0': '(.)', nxtIrest: ['/c', 'd'] })).toBe(
+        '/a/x/(.)/c/d'
+      )
+
+      // A value after a single param separator is never mistaken for the
+      // separator of a repeating param.
+      const adjacent = safeCompile('/:a(.*):b', { validate: false })
+      expect(adjacent({ a: 'foo)', b: 'REPEAT_/x' })).toBe('/foo)REPEAT_/x')
+    })
   })
 
   describe('patterns without normalization needs', () => {
@@ -132,6 +190,15 @@ describe('safeCompile', () => {
       // The _NEXTSEP_ in user content should be preserved
       expect(result).toBe('/my_NEXTSEP_folder/my_NEXTSEP_file.txt')
     })
+  })
+})
+
+describe('safePathToRegexp', () => {
+  it('should extract the keys of a catch-all param after an interception marker', () => {
+    const keys: Key[] = []
+    safePathToRegexp('/reproduction/(.):nxtIcatchall+', keys)
+
+    expect(keys.map((key) => key.name)).toEqual([0, 'nxtIcatchall'])
   })
 })
 
