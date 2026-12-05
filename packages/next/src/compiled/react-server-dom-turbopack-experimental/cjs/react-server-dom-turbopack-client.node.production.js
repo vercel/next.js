@@ -2578,7 +2578,7 @@ function processBinaryChunk(weakResponse, streamState, chunk) {
       rowLength = streamState._rowLength,
       buffer = streamState._buffer,
       chunkLength = chunk.length;
-    i < chunkLength;
+    i < chunkLength || (rowState === 4 && rowLength === 0);
 
   ) {
     var lastIdx = -1;
