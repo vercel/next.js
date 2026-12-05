@@ -4,13 +4,19 @@ import Image, { type ImageLoader } from 'next/image'
 import { useState } from 'react'
 
 const passthroughLoader: ImageLoader = ({ src, width }) => `${src}?w=${width}`
+// Resolved against the page URL (`/<router>-resize-preload/<page>`), so
+// `wide.png` loads `/<router>-resize-preload/wide.png`.
+const documentRelativeLoader: ImageLoader = ({ src, width }) =>
+  `${src.slice(1)}?w=${width}`
 
 export default function ResizePreload({
   initialSizes,
   nextSizes,
+  relativeLoader = false,
 }: {
   initialSizes: string
   nextSizes: string
+  relativeLoader?: boolean
 }) {
   const [sizes, setSizes] = useState(initialSizes)
   const [src, setSrc] = useState('/wide.png')
@@ -26,7 +32,13 @@ export default function ResizePreload({
         width={1000}
         height={500}
         sizes={sizes}
-        loader={customLoader ? passthroughLoader : undefined}
+        loader={
+          customLoader
+            ? passthroughLoader
+            : relativeLoader
+              ? documentRelativeLoader
+              : undefined
+        }
         onLoad={() => setLoads((n) => n + 1)}
         preload
       />

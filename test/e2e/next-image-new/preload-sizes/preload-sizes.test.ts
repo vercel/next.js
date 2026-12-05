@@ -13,7 +13,7 @@ const routers = [
 
 const isImage = (url: URL) =>
   url.pathname === '/_next/image' ||
-  url.pathname === '/wide.png' ||
+  url.pathname.endsWith('/wide.png') ||
   url.pathname === '/test.jpg'
 
 const isReplacementImage = (url: URL) =>
@@ -129,6 +129,8 @@ describe('next/image preload after the image has loaded', () => {
     it.each([
       ['px-shrink', '100px'],
       ['vw-shrink', '33vw'],
+      // A custom loader returning document-relative URLs (`wide.png?w=…`).
+      ['relative-shrink', '100px'],
     ])(
       'should not fetch another candidate after %s',
       async (scenario, nextSizes) => {
@@ -136,6 +138,9 @@ describe('next/image preload after the image has loaded', () => {
           `${base}/${scenario}`
         )
         const before = await img()
+        expect(before.srcset?.startsWith('wide.png?w=')).toBe(
+          scenario === 'relative-shrink'
+        )
         const hintsBefore = await hints()
         const requestsBefore = imageRequests.length
 
@@ -147,7 +152,7 @@ describe('next/image preload after the image has loaded', () => {
 
         const after = await img()
         // 33vw allows smaller widths, so the srcset string itself changes.
-        expect(after.srcset === before.srcset).toBe(scenario === 'px-shrink')
+        expect(after.srcset === before.srcset).toBe(scenario !== 'vw-shrink')
         // Chromium keeps showing the larger candidate it has already loaded,
         // so nothing is fetched. Other browsers may switch the img to the
         // smaller candidate, which is the only request allowed for them.
