@@ -569,7 +569,6 @@ export async function startServer(
                   // to avoid race conditions with the parent process
                   telemetry.flushDetached({
                     mode: 'dev',
-                    dir,
                     events: null,
                   })
                 }

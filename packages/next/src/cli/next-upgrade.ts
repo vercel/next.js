@@ -240,6 +240,7 @@ export async function spawnNextUpgrade(
     // A scheduled run keeps telemetry next to its handoff, outside the
     // checkout, where a .next/cache link could redirect the write.
     const telemetry = new Telemetry({
+      projectDir: scheduledHandoff === undefined ? baseDir : process.cwd(),
       distDir:
         scheduledHandoff === undefined
           ? join(baseDir, distDir)
@@ -820,16 +821,18 @@ export async function reportAgentUpgradeAgentResult(
   }
 
   // Reuse normal telemetry consent and delivery without starting another upgrade.
-  const config = await loadAgentUpgradeConfig(process.cwd())
+  const projectDir = process.cwd()
+  const config = await loadAgentUpgradeConfig(projectDir)
   const telemetry = new Telemetry({
-    distDir: join(process.cwd(), config.distDir || '.next'),
+    projectDir,
+    distDir: join(projectDir, config.distDir || '.next'),
     skipNotify: true,
   })
 
   // Read the upgraded app instead of the pinned reporting CLI; missing dependencies still report a result.
   let resultVersion: string | null = null
   try {
-    resultVersion = await getInstalledNextVersion(process.cwd())
+    resultVersion = await getInstalledNextVersion(projectDir)
   } catch (error) {
     Log.warn(
       'Could not determine the app version for upgrade telemetry:',

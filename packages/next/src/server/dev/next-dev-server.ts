@@ -287,7 +287,8 @@ export default class DevServer extends Server {
     // events recorded to the original instance to be lost during cleanup/flush.
     const existingTelemetry = traceGlobals.get('telemetry')
     const telemetry =
-      existingTelemetry || new Telemetry({ distDir: this.distDir })
+      existingTelemetry ||
+      new Telemetry({ projectDir: this.dir, distDir: this.distDir })
 
     await super.prepareImpl()
 
