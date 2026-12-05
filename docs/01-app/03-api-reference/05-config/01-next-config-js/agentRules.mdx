@@ -41,6 +41,8 @@ When `agentRules` is enabled, `next dev` creates or updates this managed block i
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+Search `node_modules/next/dist/docs/llms.txt` to find guides by topic. While `next dev` runs, use its MCP endpoint at `/_next/mcp` (tools like `get_errors` and `get_routes`) to verify changes against the running app.
+
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 <!-- END:nextjs-agent-rules -->

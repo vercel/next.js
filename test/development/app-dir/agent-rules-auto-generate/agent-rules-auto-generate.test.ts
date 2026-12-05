@@ -79,6 +79,33 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
     expect(agentsContent).toContain(AGENT_RULES_MARKER)
     expect(agentsContent).toContain('\n## This is NOT the Next.js you know\n')
     expect(agentsContent).toContain('node_modules/next/dist/docs/')
+    // The block points at the topic index and the dev server's MCP endpoint,
+    // so both must exist: llms.txt ships with the bundled docs, and the MCP
+    // endpoint is enabled by default in dev.
+    expect(agentsContent).toContain('node_modules/next/dist/docs/llms.txt')
+    expect(agentsContent).toContain('`/_next/mcp`')
+    expect(
+      fs.existsSync(
+        path.join(next.testDir, 'node_modules/next/dist/docs/llms.txt')
+      )
+    ).toBe(true)
+    const mcpRes = await next.fetch('/_next/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/list',
+        params: {},
+      }),
+    })
+    expect(mcpRes.status).toBe(200)
+    const mcpBody = await mcpRes.text()
+    expect(mcpBody).toContain('get_errors')
+    expect(mcpBody).toContain('get_routes')
     // The bundled docs include the pages behind error and warning links, at
     // the path the nextjs.org/docs/messages/<name> link uses.
     expect(
