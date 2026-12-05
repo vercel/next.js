@@ -34,7 +34,11 @@ export function refreshReducer(
   if (!bypassCacheInvalidation) {
     const currentNextUrl = state.nextUrl
     const currentRoot = state.root
-    invalidateSegmentCacheEntries(currentNextUrl, currentRoot)
+    invalidateSegmentCacheEntries(
+      currentNextUrl,
+      currentRoot,
+      state.canonicalUrl
+    )
   }
   // A full refresh has no HMR generation to cancel.
   return refreshDynamicData(state, FreshnessPolicy.RefreshAll, undefined)
