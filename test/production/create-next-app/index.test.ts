@@ -1,3 +1,4 @@
+import execa from 'execa'
 import { chmod, mkdir, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -88,6 +89,76 @@ describe('create-next-app', () => {
 
       expect(res.stdout).toContain('--agent-feedback')
       expect(res.stdout).toContain('--no-agent-feedback')
+    })
+  })
+
+  it('preserves a scratch directory when scaffolding a built-in template', async () => {
+    await useTempDir(async (cwd) => {
+      const app = join(cwd, 'scratch')
+      const scratch = join(app, 'tmp', 'scratch.ts')
+      const source = 'export const value: number = "@/original"'
+      await mkdir(join(app, 'tmp'), { recursive: true })
+      await writeFile(scratch, source)
+      await run(
+        [
+          'scratch',
+          '--yes',
+          '--ts',
+          '--eslint',
+          '--app',
+          '--no-src-dir',
+          '--use-npm',
+          '--import-alias',
+          '~/*',
+        ],
+        nextTgzFilename,
+        { cwd }
+      )
+      expect(await readFile(scratch, 'utf8')).toBe(source)
+      expect(await readFile(join(app, '.gitignore'), 'utf8')).toMatch(
+        /^\/tmp\/$/m
+      )
+
+      const config = await execa(
+        'node',
+        ['node_modules/typescript/bin/tsc', '--showConfig'],
+        { cwd: app }
+      )
+      const files = JSON.parse(config.stdout).files
+      expect(files).toContain('./app/page.tsx')
+      expect(files).not.toContain('./tmp/scratch.ts')
+
+      const eslint = ['node_modules/eslint/bin/eslint.js', '--print-config']
+      const ignored = await execa('node', [...eslint, 'tmp/scratch.ts'], {
+        cwd: app,
+      })
+      expect(ignored.stdout).toBe('undefined')
+      const included = await execa('node', [...eslint, 'app/page.tsx'], {
+        cwd: app,
+      })
+      expect(JSON.parse(included.stdout).rules).toBeDefined()
+    })
+  })
+
+  it.each(['file', 'example'])('rejects a tmp conflict: %s', async (kind) => {
+    await useTempDir(async (cwd) => {
+      const app = join(cwd, 'scratch')
+      await mkdir(app)
+      if (kind === 'file') await writeFile(join(app, 'tmp'), 'keep')
+      else await mkdir(join(app, 'tmp'))
+      const res = await run(
+        [
+          'scratch',
+          '--yes',
+          '--skip-install',
+          ...(kind === 'example' ? ['--example', 'basic-css'] : []),
+        ],
+        nextTgzFilename,
+        { cwd, reject: false }
+      )
+      expect(res.exitCode).toBe(1)
+      expect(res.stdout).toMatch(/contains files that could conflict/)
+      expect(res.stdout).toContain('tmp')
     })
   })
 

@@ -150,7 +150,7 @@ export async function createApp({
   const appName = basename(root)
 
   mkdirSync(root, { recursive: true })
-  if (!isFolderEmpty(root, appName)) {
+  if (!isFolderEmpty(root, appName, example)) {
     process.exit(1)
   }
 
