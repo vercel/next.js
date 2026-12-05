@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use either::Either;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use strsim::jaro;
 use swc_core::{
     common::{
@@ -505,6 +506,10 @@ pub struct EsmAssetReferenceOptions {
     pub evaluation_only: bool,
     /// The named binding read from an internal fragment, rather than its namespace.
     pub internal_binding: Option<RcStr>,
+    /// The exports under which the importing module exposes this namespace import, when that is
+    /// its only use (`export * as ns from '...'`, or `import * as ns from '...'` that is only
+    /// re-exported). The target's exports are then used exactly like those exports' members.
+    pub namespace_reexport_exports: Option<SmallVec<[RcStr; 1]>>,
     pub resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
 }
 
@@ -534,6 +539,8 @@ struct EsmReferenceExtras {
     /// The single binding this edge reads from an internal module fragment or the `exports`
     /// fragment (reported as `ExportUsage::Named`).
     internal_binding: Option<RcStr>,
+    /// See [`EsmAssetReferenceOptions::namespace_reexport_exports`].
+    namespace_reexport_exports: Option<SmallVec<[RcStr; 1]>>,
     /// A module to resolve to directly, bypassing resolution (from a matched inner asset).
     resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
 }
@@ -555,6 +562,7 @@ impl EsmReferenceExtras {
         export_usage_passthrough: Option<bool>,
         evaluation_only: bool,
         internal_binding: Option<RcStr>,
+        namespace_reexport_exports: Option<SmallVec<[RcStr; 1]>>,
         resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
     ) -> Option<Box<Self>> {
         let extras = EsmReferenceExtras {
@@ -571,6 +579,7 @@ impl EsmReferenceExtras {
             ),
             evaluation_only,
             internal_binding,
+            namespace_reexport_exports,
             resolve_override,
         };
         (extras != EsmReferenceExtras::default()).then(|| Box::new(extras))
@@ -619,6 +628,7 @@ impl EsmAssetReference {
             export_usage_passthrough,
             evaluation_only,
             internal_binding,
+            namespace_reexport_exports,
             resolve_override,
         } = options;
 
@@ -648,6 +658,7 @@ impl EsmAssetReference {
                 export_usage_passthrough,
                 evaluation_only,
                 internal_binding,
+                namespace_reexport_exports,
                 resolve_override,
             ),
         })
@@ -822,11 +833,11 @@ impl ModuleReference for EsmAssetReference {
     }
 
     fn binding_usage(&self) -> BindingUsage {
-        let export_usage_passthrough = self
-            .extras
-            .as_deref()
-            .and_then(|extras| extras.export_usage_passthrough);
-        let evaluation_only = self.extras.as_deref().is_some_and(|e| e.evaluation_only);
+        let extras = self.extras.as_deref();
+        let export_usage_passthrough = extras.and_then(|extras| extras.export_usage_passthrough);
+        let evaluation_only = extras.is_some_and(|e| e.evaluation_only);
+        let namespace_reexport_exports =
+            extras.and_then(|extras| extras.namespace_reexport_exports.as_ref());
         BindingUsage {
             import: self.import_usage.clone(),
             export: match (&self.export_name, export_usage_passthrough) {
@@ -844,21 +855,22 @@ impl ModuleReference for EsmAssetReference {
                 (_, Some(namespace_object_may_escape)) => ExportUsage::Passthrough {
                     namespace_object_may_escape,
                 },
-                (
-                    Some(
-                        ModulePart::Export(export_name)
-                        | ModulePart::PartialExport {
-                            export: export_name,
-                            ..
-                        },
-                    ),
-                    _,
-                ) => {
-                    // Until resolution proves a partial export is a namespace, it is still an
-                    // ordinary named read of the outer module. The synthesized namespace rename
-                    // reference records the member read on the resolved target.
+                (Some(ModulePart::Export(export_name)), _) => {
                     ExportUsage::Named(export_name.clone())
                 }
+                (Some(ModulePart::PartialExport { export, members }), _) => {
+                    // Until resolution proves a partial export is a namespace, it is still an
+                    // ordinary named read of the outer module, which only reads these members of
+                    // its value. The synthesized namespace rename reference records the member
+                    // reads on the resolved target.
+                    ExportUsage::named_members(export.clone(), members.clone())
+                }
+                (None, _) => match namespace_reexport_exports {
+                    Some(exports) => ExportUsage::NamespaceReexport {
+                        exports: exports.clone(),
+                    },
+                    None => ExportUsage::All,
+                },
                 _ => ExportUsage::All,
             },
             required: evaluation_only,

@@ -151,6 +151,7 @@ pub async fn compute_ecmascript_module_exports(
                         | ImportedSymbol::ExportsBinding(name) => Some(name.as_str().into()),
                         _ => None,
                     },
+                    namespace_reexport_exports: eval_context.imports.namespace_reexport_exports(i),
                     resolve_override,
                 },
             )
