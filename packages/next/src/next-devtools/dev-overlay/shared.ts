@@ -13,13 +13,12 @@ import { parseStack } from '../../server/lib/parse-stack'
 import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
 import {
-  getRequestInsightKey,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   type RequestInsight,
   type RequestInsightDelta,
   type RequestInsightsSnapshot,
 } from '../shared/request-insights'
-import { getLatestPageRequestInsightKeys } from '../shared/request-insights-summary'
+import { getLatestPageRequestIds } from '../shared/request-insights-summary'
 import { readInstantNavCookieState } from './components/instant-navs/instant-nav-cookie'
 import { isBlockingRouteInNavError } from './container/errors'
 import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
@@ -144,9 +143,8 @@ export function updateRequestInsights(
   currentRequests: readonly RequestInsight[],
   update: RequestInsight | RequestInsightDelta
 ): RequestInsight[] {
-  const insightKey = getRequestInsightKey(update)
   const index = currentRequests.findIndex(
-    (request) => getRequestInsightKey(request) === insightKey
+    (request) => request.requestId === update.requestId
   )
   const previous = currentRequests[index]
   let insight: RequestInsight
@@ -192,10 +190,10 @@ export function updateRequestInsights(
     return requests
   }
 
-  const retained = getLatestPageRequestInsightKeys(completed)
+  const retained = getLatestPageRequestIds(completed)
   return requests.filter((request) => {
     if (request.completedAt === undefined || excess <= 0) return true
-    if (retained.has(getRequestInsightKey(request))) return true
+    if (retained.has(request.requestId)) return true
     excess--
     return false
   })

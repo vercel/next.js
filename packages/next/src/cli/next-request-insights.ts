@@ -2,13 +2,11 @@ import path from 'path'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import { formatDuration } from '../shared/lib/format-duration'
-import {
-  getRequestInsightKind,
-  isRequestInsightFor,
-  type RequestInsight,
-  type RequestInsightFetch,
-  type RequestInsightKind,
-  type RequestInsightsSnapshot,
+import type {
+  RequestInsight,
+  RequestInsightFetch,
+  RequestInsightKind,
+  RequestInsightsSnapshot,
 } from '../shared/lib/request-insights'
 import {
   summarizeRequestInsight,
@@ -153,6 +151,7 @@ async function loadSnapshot(
 type RequestInsightListEntry = Pick<
   RequestInsightSummary,
   | 'requestId'
+  | 'kind'
   | 'source'
   | 'route'
   | 'url'
@@ -165,7 +164,7 @@ type RequestInsightListEntry = Pick<
   | 'fetchCount'
   | 'cacheStatuses'
   | 'hasError'
-> & { kind: RequestInsightKind }
+>
 
 function summarizeListRequest(
   request: RequestInsight
@@ -174,7 +173,7 @@ function summarizeListRequest(
   // Keep list JSON small; get --json returns the full request.
   return {
     requestId: summary.requestId,
-    kind: getRequestInsightKind(summary),
+    kind: summary.kind,
     source: summary.source,
     route: summary.route,
     url: summary.url,
@@ -196,13 +195,16 @@ function printRequestSummary(
   timelineOrigin: number | undefined
 ): void {
   const route = getDisplayRoute(request)
-  const kind = getRequestInsightKind(request)
+  const kind = request.kind
   console.log(
     `${kind === 'instant-insights' ? `Instant Insights · ${route}` : route} ${formatDuration(request.durationMs)} ${request.status}`
   )
   console.log(
     `  kind ${kind} id ${displayId} page ${shortId(request.htmlRequestId)}`
   )
+  if (request.parentRequestId) {
+    console.log(`  parent ${request.parentRequestId}`)
+  }
   if (timelineOrigin !== undefined) {
     const start = request.startTime - timelineOrigin
     const end =
@@ -232,13 +234,16 @@ function printRequestDetails(
   )
   console.log(`  request ${request.requestId}`)
   console.log(`  page ${request.htmlRequestId}`)
+  if (request.parentRequestId) {
+    console.log(`  parent ${request.parentRequestId}`)
+  }
 
   const overlaps = getOverlappingRequests(request, retainedRequests)
   if (overlaps.length > 0) {
     console.log('  Overlapping requests:')
     for (const overlap of overlaps) {
       console.log(
-        `    ${formatDuration(overlap.durationMs)} ${getRequestInsightKind(overlap.request)} ${overlap.request.requestId} ${overlap.request.route ?? overlap.request.url ?? '-'}`
+        `    ${formatDuration(overlap.durationMs)} ${overlap.request.kind} ${overlap.request.requestId} ${overlap.request.route ?? overlap.request.url ?? '-'}`
       )
     }
   }
@@ -319,37 +324,42 @@ function findRequest(
   kind?: RequestInsightKind
 ): RequestInsight {
   const candidates = kind
-    ? requests.filter((request) => getRequestInsightKind(request) === kind)
+    ? requests.filter((request) => request.kind === kind)
     : requests
-  const requestId = resolveRequestId(
-    candidates.map((request) => request.requestId),
-    id
+  // An Instant Insights entry also answers to the ID of the request it
+  // validated, so it stays reachable after that request is evicted.
+  const aliases = candidates.flatMap((request) =>
+    (request.parentRequestId
+      ? [request.requestId, request.parentRequestId]
+      : [request.requestId]
+    ).map((alias) => ({ alias, request }))
   )
+  const exact = aliases.filter(({ alias }) => alias === id)
+  const matches =
+    exact.length > 0
+      ? exact
+      : aliases.filter(({ alias }) => alias.startsWith(id))
+  const matchedIds = new Set(matches.map(({ alias }) => alias))
   const related = candidates.filter((request) =>
-    isRequestInsightFor(request, requestId)
+    matches.some((match) => match.request === request)
   )
-  // `get` shows one entry; the request wins over its Instant Insights entry
-  // unless --kind asks for the latter.
-  return (
-    related.find((request) => getRequestInsightKind(request) === 'request') ??
-    related[0]
-  )
-}
-
-function resolveRequestId(requestIds: string[], id: string): string {
-  if (requestIds.includes(id)) return id
-  const matches = new Set(
-    requestIds.filter((requestId) => requestId.startsWith(id))
-  )
-  if (matches.size === 0) {
+  if (matchedIds.size === 0) {
     return printAndExit(`No retained request matches "${id}".`)
   }
-  if (matches.size > 1) {
+  if (matchedIds.size > 1) {
+    const list = related
+      .map(
+        (request) =>
+          `  ${request.requestId} ${request.kind} ${request.route ?? request.url ?? '-'}`
+      )
+      .join('\n')
     return printAndExit(
-      `Request ID prefix "${id}" is ambiguous (${matches.size} matches).`
+      `Request ID prefix "${id}" is ambiguous (${matchedIds.size} matches).\nCandidates:\n${list}`
     )
   }
-  return [...matches][0]
+  // `get` shows one entry; the request wins over its Instant Insights entry
+  // unless --kind asks for the latter.
+  return related.find((request) => request.kind === 'request') ?? related[0]
 }
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {
@@ -424,6 +434,7 @@ function isRequestInsight(request: unknown): request is RequestInsight {
   return (
     typeof request === 'object' &&
     request !== null &&
+    'kind' in request &&
     'fetches' in request &&
     Array.isArray(request.fetches)
   )
