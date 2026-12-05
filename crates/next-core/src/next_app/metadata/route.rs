@@ -425,11 +425,11 @@ async fn dynamic_image_route_with_metadata_source(
     let code = formatdoc! {
         r#"
             import {{ NextResponse }} from 'next/server'
-            import {{ default as handler, generateImageMetadata }} from {resource_path}
+            import {{ generateImageMetadata }} from {resource_path}
+            import * as imageModule from {resource_path}
+            import {{ getMetadataImageHandler }} from 'next/dist/lib/metadata/get-metadata-image-handler'
 
-            if (typeof handler !== 'function') {{
-                throw new Error('Default export is missing in {resource_path}')
-            }}
+            const handler = getMetadataImageHandler(imageModule, {file_path})
 
             export async function GET(_, ctx) {{
                 const paramsPromise = ctx.params
@@ -476,6 +476,7 @@ async fn dynamic_image_route_with_metadata_source(
             }}
         "#,
         resource_path = StringifyJs(&format!("./{}", path.file_name())),
+        file_path = StringifyJs(&path.path),
     };
 
     let file = File::from(code);
@@ -495,12 +496,10 @@ async fn dynamic_image_route_without_metadata_source(
 
     let code = formatdoc! {
         r#"
-            import {{ NextResponse }} from 'next/server'
-            import {{ default as handler }} from {resource_path}
+            import * as imageModule from {resource_path}
+            import {{ getMetadataImageHandler }} from 'next/dist/lib/metadata/get-metadata-image-handler'
 
-            if (typeof handler !== 'function') {{
-                throw new Error('Default export is missing in {resource_path}')
-            }}
+            const handler = getMetadataImageHandler(imageModule, {file_path})
 
             export async function GET(_, ctx) {{
                 return handler({{ params: ctx.params }})
@@ -509,6 +508,7 @@ async fn dynamic_image_route_without_metadata_source(
             export * from {resource_path}
         "#,
         resource_path = StringifyJs(&format!("./{}", path.file_name())),
+        file_path = StringifyJs(&path.path),
     };
 
     let file = File::from(code);
