@@ -40,14 +40,15 @@ The highlighter uses a single compiled regex pass over the visible content to
 tokenize strings, comments, numbers, regex literals, and identifiers. Each
 `Language` has its own token rule table (e.g. Go has raw strings instead of
 template literals and no regex literals; CSS has at-rules, units, hex
-color literals, single-line strings, and only `/* */` comments). Keywords are identified via a compile-time perfect hash set (`phf`).
+color literals, strings that end at an unescaped newline, and only `/* */`
+comments). Keywords are identified via a compile-time perfect hash set (`phf`).
 
 **Known gap (SCSS / Sass / Less):** these files use the CSS rules, where `//` is
 plain text, so `//` line comments are not highlighted. Recognizing them would
 need value-position state to tell them apart from `//` in values (`url(//cdn…)`,
 `--x: http://a`), which the tokenizer doesn't track. Because CSS strings end at
-an unescaped newline, a quote inside such a comment (`// don't`) only affects its
-own line.
+an unescaped newline (LF, CR, CRLF or form feed), a quote inside such a comment
+(`// don't`) only affects its own line.
 
 ### Skip-scan heuristic
 

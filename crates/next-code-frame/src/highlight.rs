@@ -762,15 +762,15 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - numbers include their unit (`10px`, `1.5em`, `50%`)
 /// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
-/// - strings end at an unescaped newline (a CSS "bad string"), so an unclosed quote only affects
-///   its own line
+/// - strings end at an unescaped newline (LF, CR, CRLF or form feed: a CSS "bad string"), so an
+///   unclosed quote only affects its own line; an escaped newline continues the string
 /// - only `/* */` comments: `//` is plain text, as in CSS (e.g. `url(https://...)`, `--x: http://a`).
 ///   SCSS / Sass / Less `//` line comments are therefore not highlighted; telling them apart from
 ///   `//` in values would need value-position state, which isn't tracked.
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (
         TokenKind::String,
-        r#""(?:[^"\\\n]|\\(?s:.))*"?|'(?:[^'\\\n]|\\(?s:.))*'?"#,
+        r#""(?:[^"\\\r\n\x0C]|\\(?:\r\n|(?s:.)))*"?|'(?:[^'\\\r\n\x0C]|\\(?:\r\n|(?s:.)))*'?"#,
     ),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
@@ -1962,6 +1962,39 @@ pub mod tests {
             .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
             .collect();
         assert_eq!(per_line, vec![vec![(7..11, String)], vec![(0..2, String)]]);
+
+        // Every CSS newline form ends an unterminated string, for both quote kinds, and every
+        // escaped newline form (including CRLF) continues one. Either way, the string doesn't
+        // swallow the declaration after it.
+        for newline in ["\n", "\r\n", "\r", "\x0C"] {
+            for quote in ['"', '\''] {
+                let unterminated = format!("a {{ b: {quote}x{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&unterminated),
+                    vec![String, TokenType::Number],
+                    "unterminated {quote} with {newline:?}"
+                );
+                let continued = format!("a {{ b: {quote}x\\{newline}y{quote}; c: 1px }}");
+                assert_eq!(
+                    token_types(&continued),
+                    vec![String, TokenType::Number],
+                    "continued {quote} with {newline:?}"
+                );
+            }
+        }
+    }
+
+    /// The token types of CSS `source` across all lines, with consecutive `String`s (one string
+    /// split over several lines) merged.
+    fn token_types(source: &str) -> Vec<TokenType> {
+        let mut types: Vec<TokenType> =
+            extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Css, None)
+                .iter()
+                .flatten()
+                .map(|s| s.token_type)
+                .collect();
+        types.dedup_by(|a, b| *a == TokenType::String && *b == TokenType::String);
+        types
     }
 
     #[test]
