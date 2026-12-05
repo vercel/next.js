@@ -1,6 +1,8 @@
 import path from 'path'
 import { pathToFileURL } from 'url'
 import { resolveCacheHandlerPathToFilesystem } from '../../lib/format-dynamic-import-path'
+import { normalizeMatcherRegexp } from '../../lib/try-to-parse-path'
+import type { ProxyMatcher } from '../analysis/get-page-static-info'
 import { arch, platform } from 'os'
 import { platformArchTriples } from 'next/dist/compiled/@napi-rs/triples'
 import * as Log from '../output/log'
@@ -511,6 +513,7 @@ function bindingToApi(
 
   type NapiEntrypoints = {
     routes: NapiRoute[]
+    development?: import('./types').DevelopmentDiscovery
     middleware?: NapiMiddleware
     instrumentation?: NapiInstrumentation
     pagesDocumentEndpoint: NapiEndpoint
@@ -521,6 +524,7 @@ function bindingToApi(
   type NapiMiddleware = {
     endpoint: NapiEndpoint
     isProxy: boolean
+    matchers: ProxyMatcher[]
   }
 
   type NapiInstrumentation = {
@@ -533,15 +537,20 @@ function bindingToApi(
   } & (
     | {
         type: 'page'
+        sourcePath: string
         htmlEndpoint: NapiEndpoint
         dataEndpoint: NapiEndpoint
       }
     | {
         type: 'page-api'
+        sourcePath: string
         endpoint: NapiEndpoint
       }
     | {
         type: 'app-page'
+        appPaths: string[]
+        appPathSources: string[]
+        isInternal: boolean
         pages: {
           originalName: string
           htmlEndpoint: NapiEndpoint
@@ -551,6 +560,10 @@ function bindingToApi(
     | {
         type: 'app-route' | 'app-route-go'
         originalName: string
+        sourcePath: string
+        runtimePage: string
+        runtimePathname: string
+        staticMetadataSource?: string
         hasActionManifest: boolean
         endpoint: NapiEndpoint
       }
@@ -1252,6 +1265,7 @@ function bindingToApi(
         case 'page':
           route = {
             type: 'page',
+            sourcePath: nativeRoute.sourcePath,
             htmlEndpoint: new EndpointImpl(nativeRoute.htmlEndpoint),
             dataEndpoint: new EndpointImpl(nativeRoute.dataEndpoint),
           }
@@ -1259,12 +1273,19 @@ function bindingToApi(
         case 'page-api':
           route = {
             type: 'page-api',
+            sourcePath: nativeRoute.sourcePath,
             endpoint: new EndpointImpl(nativeRoute.endpoint),
           }
           break
         case 'app-page':
           route = {
             type: 'app-page',
+            appPaths: nativeRoute.appPaths,
+            pageFiles: nativeRoute.appPaths.map((appPath, index) => ({
+              appPath,
+              sourcePath: nativeRoute.appPathSources[index],
+            })),
+            isInternal: nativeRoute.isInternal,
             pages: nativeRoute.pages.map((page) => ({
               originalName: page.originalName,
               htmlEndpoint: new EndpointImpl(page.htmlEndpoint),
@@ -1277,6 +1298,10 @@ function bindingToApi(
           route = {
             type: nativeRoute.type,
             originalName: nativeRoute.originalName,
+            sourcePath: nativeRoute.sourcePath,
+            runtimePage: nativeRoute.runtimePage,
+            runtimePathname: nativeRoute.runtimePathname,
+            staticMetadataSource: nativeRoute.staticMetadataSource,
             hasActionManifest: nativeRoute.hasActionManifest,
             endpoint: new EndpointImpl(nativeRoute.endpoint),
           }
@@ -1299,6 +1324,12 @@ function bindingToApi(
     const napiMiddlewareToMiddleware = (middleware: NapiMiddleware) => ({
       endpoint: new EndpointImpl(middleware.endpoint),
       isProxy: middleware.isProxy,
+      // Native configuration expansion uses the same path-to-regexp sources
+      // as middleware manifests. Normalize before request routing uses them.
+      matchers: middleware.matchers.map((matcher) => ({
+        ...matcher,
+        regexp: normalizeMatcherRegexp(matcher.regexp),
+      })),
     })
     const middleware = entrypoints.value.middleware
       ? napiMiddlewareToMiddleware(entrypoints.value.middleware)
@@ -1316,6 +1347,7 @@ function bindingToApi(
     return {
       value: {
         routes,
+        development: entrypoints.value.development,
         middleware,
         instrumentation,
         pagesDocumentEndpoint: new EndpointImpl(
