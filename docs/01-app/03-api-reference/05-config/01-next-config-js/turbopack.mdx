@@ -65,6 +65,12 @@ The following loaders have been tested to work with Turbopack's webpack loader i
 - [`sass-loader`](https://www.npmjs.com/package/sass-loader) [_(Configured automatically)_](/docs/app/api-reference/turbopack#css-and-styling)
 - [`graphql-tag/loader`](https://www.npmjs.com/package/graphql-tag)
 
+Loaders can use [`this.emitFile(name, content)`](https://webpack.js.org/api/loaders/#thisemitfile) to emit output assets with string or `Buffer` contents. Files emitted with PostCSS `asset` messages are written the same way.
+
+Emitting different content to the same path is an error, including when the files come from different routes during `next build` (in `next dev`, each route is checked separately). Across the browser and server compilers, this is only checked for public files under `static/`. Elsewhere, as in webpack, whichever compiler writes last wins. Identical files are written once. File names that point outside of the build output directory or name a directory are errors.
+
+Unlike webpack, Turbopack writes a module's emitted files only when the module is part of the output. Files from dependencies skipped as side-effect-free, or from modules that tree shaking removes entirely, are not written. Removing only some of a module's exports keeps its files.
+
 #### Missing Webpack loader features
 
 Turbopack uses the [`loader-runner`](https://github.com/webpack/loader-runner) library to execute webpack loaders, which provides most of the standard loader API. However, some features are not supported:
@@ -77,7 +83,6 @@ Turbopack uses the [`loader-runner`](https://github.com/webpack/loader-runner) l
 **File system and output:**
 
 - [`fs`](https://webpack.js.org/api/loaders/#thisfs) - Partial support: asynchronous `fs.readFile` and `fs.stat` are implemented. Other methods, including synchronous filesystem methods, are not supported.
-- [`emitFile`](https://webpack.js.org/api/loaders/#thisemitfile) - No support
 
 If you have a loader that is critically dependent upon one of these features please file an issue.
 

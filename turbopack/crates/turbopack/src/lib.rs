@@ -714,6 +714,7 @@ async fn process_default_internal(
             *resolve_options_context,
             generate_full_source_map,
             config_tracing_module_context(*execution_context),
+            webpack_loaders_options.emitted_files_location.map(|l| *l),
         )
         .to_resolved()
         .await?;
