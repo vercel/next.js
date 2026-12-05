@@ -14,7 +14,14 @@ import { cyan, bold } from "picocolors";
 import { Sema } from "async-sema";
 import pkg from "../package.json";
 
-import { Bundler, GetTemplateFileArgs, InstallTemplateArgs } from "./types";
+import type { PreservedEntry } from "../helpers/is-folder-empty";
+import {
+  Bundler,
+  GetTemplateEntriesArgs,
+  GetTemplateFileArgs,
+  InstallTemplateArgs,
+  TemplateMode,
+} from "./types";
 
 // Do not rename or format. sync-react script relies on this line.
 // prettier-ignore
@@ -43,6 +50,204 @@ export const getTemplateFile = ({
 export const SRC_DIR_NAMES = ["app", "pages", "styles"];
 
 /**
+ * Top-level entries that are not copied from the template directory but are
+ * written while creating the app: by `installTemplate`, the package manager
+ * (any lockfile counts, since a foreign one confuses package manager and
+ * workspace root detection) or `next` itself.
+ */
+const GENERATED_ENTRIES = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  "node_modules",
+  ".next",
+  "next-env.d.ts",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+];
+
+/** Glob patterns of the template files that are copied to the app. */
+const getTemplateCopySource = ({
+  eslint,
+  biome,
+  tailwind,
+  bundler,
+}: Pick<
+  GetTemplateEntriesArgs,
+  "eslint" | "biome" | "tailwind" | "bundler"
+>): string[] => {
+  const copySource = ["**"];
+  if (!eslint) copySource.push("!eslint.config.mjs");
+  if (!biome) copySource.push("!biome.json");
+  if (!tailwind || bundler === Bundler.Turbopack) {
+    copySource.push("!postcss.config.mjs");
+  }
+  return copySource;
+};
+
+const renameTemplateFile = (name: string): string => {
+  switch (name) {
+    case "gitignore": {
+      return `.${name}`;
+    }
+    // README.md is ignored by webpack-asset-relocator-loader used by ncc:
+    // https://github.com/vercel/webpack-asset-relocator-loader/blob/e9308683d47ff507253e37c9bcbb99474603192b/src/asset-relocator.js#L227
+    case "README-template.md": {
+      return "README.md";
+    }
+    default: {
+      return name;
+    }
+  }
+};
+
+/**
+ * Returns a predicate telling whether an existing top-level entry conflicts
+ * with the app `installTemplate` creates for the given options: either the
+ * template writes an entry with that name, or it is an alternative that
+ * Next.js or a selected tool would also pick up (e.g. a `next.config.js` next
+ * to the generated `next.config.ts`, or a root `pages/` next to `app/`).
+ * Names are compared case-insensitively, since the file system may be
+ * case-insensitive.
+ */
+export const getTemplateConflictChecker = async ({
+  template,
+  mode,
+  eslint,
+  biome,
+  tailwind,
+  bundler,
+  srcDir,
+  agentsMd,
+}: GetTemplateEntriesArgs): Promise<(name: string) => boolean> => {
+  // Entries the template copy writes, derived from the template itself.
+  const files = await glob(
+    getTemplateCopySource({ eslint, biome, tailwind, bundler }),
+    { cwd: path.join(__dirname, template, mode), dot: true },
+  );
+  const entries = new Set(GENERATED_ENTRIES);
+  if (agentsMd) entries.add("AGENTS.md");
+  if (srcDir) entries.add("src");
+  for (const file of files) {
+    const [first, ...rest] = file.split("/");
+    const name = rest.length === 0 ? renameTemplateFile(first) : first;
+    entries.add(srcDir && SRC_DIR_NAMES.includes(name) ? "src" : name);
+  }
+  const lowerCaseEntries = new Set(
+    Array.from(entries, (entry) => entry.toLowerCase()),
+  );
+
+  // Alternatives recognized by Next.js and the selected tools. These follow
+  // their conventions rather than the template, so they are listed here.
+  const alternatives = [
+    /^(app|pages|public|tsconfig\.json|jsconfig\.json)$/i,
+    /^(next|postcss|babel)\.config\./i,
+    /^\.(postcssrc|babelrc)/i,
+    /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
+  ];
+  if (eslint) alternatives.push(/^eslint\.config\./i, /^\.eslintrc/i);
+  if (biome) alternatives.push(/^biome\.jsonc?$/i);
+  if (tailwind) alternatives.push(/^tailwind\.config\./i);
+
+  return (name) =>
+    lowerCaseEntries.has(name.toLowerCase()) ||
+    alternatives.some((pattern) => pattern.test(name));
+};
+
+// Escapes a literal file name for a `.gitignore` pattern.
+const escapeGitignore = (name: string) =>
+  name
+    .replace(/[\\*?[\]!#]/g, "\\$&")
+    .replace(/ +$/, (spaces) => spaces.replace(/ /g, "\\ "));
+
+// Escapes a literal file name for an ESLint (minimatch) pattern.
+const escapeMinimatch = (name: string) =>
+  name.replace(/[\\*?[\]{}()!+@]/g, "\\$&");
+
+/**
+ * Keeps existing entries that are unrelated to the app out of type checking,
+ * linting and the initial commit, e.g. a `tmp/` directory with a `.ts` file
+ * that does not type-check would otherwise fail `next build`.
+ */
+const excludePreservedEntries = async ({
+  root,
+  mode,
+  eslint,
+  preservedEntries,
+}: {
+  root: string;
+  mode: TemplateMode;
+  eslint: boolean;
+  preservedEntries: PreservedEntry[];
+}) => {
+  // `checkTargetDirectory` refuses names that can't be matched literally
+  // (`*`, `?`, `\`, control characters); every other name is escaped below.
+  const names = preservedEntries.map(({ name }) => name);
+
+  // tsconfig.json / jsconfig.json
+  const configName = mode === "js" ? "jsconfig.json" : "tsconfig.json";
+  const configFile = path.join(root, configName);
+  const config = await fs.readFile(configFile, "utf8");
+  const exclude = JSON.stringify(["node_modules", ...names]).replace(
+    /","/g,
+    '", "',
+  );
+  await fs.writeFile(
+    configFile,
+    config.includes('"exclude": ["node_modules"]')
+      ? config.replace('"exclude": ["node_modules"]', `"exclude": ${exclude}`)
+      : config.replace(/\n}\s*$/, `,\n  "exclude": ${exclude}\n}\n`),
+  );
+
+  // eslint.config.mjs
+  if (eslint) {
+    const eslintConfigFile = path.join(root, "eslint.config.mjs");
+    const eslintConfig = await fs.readFile(eslintConfigFile, "utf8");
+    const ignores = preservedEntries
+      .map(({ name, isDirectory }) => {
+        const pattern = escapeMinimatch(name) + (isDirectory ? "/**" : "");
+        return `    ${JSON.stringify(pattern)},\n`;
+      })
+      .join("");
+    await fs.writeFile(
+      eslintConfigFile,
+      eslintConfig.replace(
+        '    "next-env.d.ts",\n',
+        '    "next-env.d.ts",\n' +
+          "    // Existing entries preserved by create-next-app:\n" +
+          ignores,
+      ),
+    );
+  }
+
+  // .gitignore (Biome reads it too, through `vcs.useIgnoreFile`)
+  await fs.appendFile(
+    path.join(root, ".gitignore"),
+    "\n# existing entries preserved by create-next-app\n" +
+      names.map((name) => `/${escapeGitignore(name)}\n`).join(""),
+  );
+
+  console.log(
+    `Kept existing entries that are not part of the template, and excluded them from ${
+      mode === "js" ? "jsconfig.json" : "TypeScript"
+    }${eslint ? ", ESLint" : ""} and git:`,
+  );
+  console.log(
+    preservedEntries
+      .map(({ name, isDirectory }) => `  ${name}${isDirectory ? "/" : ""}`)
+      .join("\n"),
+  );
+  console.log(
+    `To make one of them part of the app, remove it from "exclude" in ${configName}${
+      eslint ? ", the ignores in eslint.config.mjs" : ""
+    } and .gitignore.\n`,
+  );
+};
+
+/**
  * Install a Next.js internal template to a given `root` directory.
  */
 export const installTemplate = async ({
@@ -62,6 +267,7 @@ export const installTemplate = async ({
   reactCompiler,
   cacheComponents,
   agentFeedback,
+  preservedEntries = [],
 }: InstallTemplateArgs) => {
   console.log(bold(`Using ${packageManager}.`));
 
@@ -71,32 +277,31 @@ export const installTemplate = async ({
   console.log("\nInitializing project with template:", template, "\n");
   const isApi = template === "app-api";
   const templatePath = path.join(__dirname, template, mode);
-  const copySource = ["**"];
-  if (!eslint) copySource.push("!eslint.config.mjs");
-  if (!biome) copySource.push("!biome.json");
-  if (!tailwind || bundler === Bundler.Turbopack) {
-    copySource.push("!postcss.config.mjs");
-  }
+  const copySource = getTemplateCopySource({
+    eslint,
+    biome,
+    tailwind,
+    bundler,
+  });
 
-  await copy(copySource, root, {
+  // With `--src-dir`, the directories in `SRC_DIR_NAMES` are copied straight
+  // into `src/`, so existing root entries with those names are never touched.
+  const copyOptions = {
     parents: true,
     cwd: templatePath,
-    rename(name) {
-      switch (name) {
-        case "gitignore": {
-          return `.${name}`;
-        }
-        // README.md is ignored by webpack-asset-relocator-loader used by ncc:
-        // https://github.com/vercel/webpack-asset-relocator-loader/blob/e9308683d47ff507253e37c9bcbb99474603192b/src/asset-relocator.js#L227
-        case "README-template.md": {
-          return "README.md";
-        }
-        default: {
-          return name;
-        }
-      }
-    },
-  });
+    rename: renameTemplateFile,
+  };
+  const srcDirSource = SRC_DIR_NAMES.map((name) => `${name}/**`);
+  const copiedFiles = srcDir
+    ? [
+        ...(await copy(
+          [...copySource, ...srcDirSource.map((source) => `!${source}`)],
+          root,
+          copyOptions,
+        )),
+        ...(await copy(srcDirSource, path.join(root, "src"), copyOptions)),
+      ]
+    : await copy(copySource, root, copyOptions);
 
   if (bundler === Bundler.Rspack) {
     const nextConfigFile = path.join(
@@ -199,58 +404,38 @@ export const installTemplate = async ({
       .replace(`"@/*":`, `"${importAlias}":`),
   );
 
-  // update import alias in any files if not using the default
+  // update import alias in the files copied from the template if not using
+  // the default
   if (importAlias !== "@/*") {
-    const files = await glob("**/*", {
-      cwd: root,
-      dot: true,
-      stats: false,
-      // We don't want to modify compiler options in [ts/js]config.json
-      // and none of the files in the .git folder
-      // TODO: Refactor this to be an allowlist, rather than a denylist,
-      // to avoid corrupting files that weren't intended to be replaced
-
-      ignore: [
-        "tsconfig.json",
-        "jsconfig.json",
-        ".git/**/*",
-        "**/fonts/**",
-        "**/favicon.ico",
-      ],
+    // We don't want to modify compiler options in [ts/js]config.json or
+    // binary assets.
+    const files = copiedFiles.filter((file) => {
+      const relative = path.relative(root, file).split(path.sep);
+      const name = relative[relative.length - 1];
+      return (
+        name !== "tsconfig.json" &&
+        name !== "jsconfig.json" &&
+        name !== "favicon.ico" &&
+        !relative.includes("fonts")
+      );
     });
     const writeSema = new Sema(8, { capacity: files.length });
     await Promise.all(
-      files.map(async (file) => {
+      files.map(async (filePath) => {
         await writeSema.acquire();
-        const filePath = path.join(root, file);
-        if ((await fs.stat(filePath)).isFile()) {
-          await fs.writeFile(
-            filePath,
-            (await fs.readFile(filePath, "utf8")).replace(
-              `@/`,
-              `${importAlias.replace(/\*/g, "")}`,
-            ),
-          );
-        }
+        await fs.writeFile(
+          filePath,
+          (await fs.readFile(filePath, "utf8")).replace(
+            `@/`,
+            `${importAlias.replace(/\*/g, "")}`,
+          ),
+        );
         writeSema.release();
       }),
     );
   }
 
   if (srcDir) {
-    await fs.mkdir(path.join(root, "src"), { recursive: true });
-    await Promise.all(
-      SRC_DIR_NAMES.map(async (file) => {
-        await fs
-          .rename(path.join(root, file), path.join(root, "src", file))
-          .catch((err) => {
-            if (err.code !== "ENOENT") {
-              throw err;
-            }
-          });
-      }),
-    );
-
     if (!isApi) {
       const isAppTemplate = template.startsWith("app");
 
@@ -269,6 +454,16 @@ export const installTemplate = async ({
         ),
       );
     }
+  }
+
+  if (preservedEntries.length > 0) {
+    await excludePreservedEntries({
+      root,
+      mode,
+      // The API template has no ESLint config.
+      eslint: eslint && !isApi,
+      preservedEntries,
+    });
   }
 
   /** Copy the version from package.json or override for tests. */
