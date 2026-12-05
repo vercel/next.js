@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/textproto"
 	"os"
 	"os/signal"
 	"runtime"
@@ -401,8 +402,12 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			// failed read (a broken upload, or one that hit the request
 			// timeout) isn't Node's doing, and gets the answers below. And a
 			// panic with the upload still coming would make Go's server read
-			// up to 256 KB more of it, with no deadline, before closing.
-			if node, ok := r.Context().Value(nodeResponseKey{}).(*nodeResponse); ok && node.connected.Load() && r.Context().Err() == nil && !bodyUnfinished(r) {
+			// up to 256 KB more of it, with no deadline, before closing. Also
+			// when Switchyard cut the upload off because Node dropped the
+			// connection (cutUpload): reads of it end at once then, and Go's
+			// server cancels the request when its own read of the connection
+			// ends, so the cancellation is Switchyard's doing.
+			if node, ok := r.Context().Value(nodeResponseKey{}).(*nodeResponse); ok && node.connected.Load() && (node.cutUpload.Load() || r.Context().Err() == nil && !bodyUnfinished(r)) {
 				panic(http.ErrAbortHandler)
 			}
 			// When the request was cancelled on the client's side (the client
@@ -446,7 +451,10 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// mode lets the response go out as Node sends it. It fails only for
 		// HTTP/2, which Switchyard doesn't serve, so the error is ignored.
 		_ = http.NewResponseController(w).EnableFullDuplex()
-		r = r.WithContext(context.WithValue(r.Context(), nodeResponseKey{}, &nodeResponse{hopHeaders: nil, connection: nil, connected: atomic.Bool{}}))
+		node := newNodeResponse()
+		r = r.WithContext(context.WithValue(r.Context(), nodeResponseKey{}, node))
+		// The request is done with its connection to Node after this.
+		defer node.answered()
 		if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
 			// Track whether the body is read to its end before Node answers;
 			// ModifyResponse closes the connection if it isn't.
@@ -459,6 +467,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			})
 			r = r.WithContext(ctx)
 			r.Body = body
+			node.onUpstreamClose = cutUpload(body, node, r)
 			// The proxy panics when a response breaks off (Node went away
 			// mid-response). On a panic Go's server cuts off reads still
 			// running and then reads up to 256 KB more of the body itself,
@@ -558,6 +567,56 @@ type nodeResponse struct {
 	// Whether a connection to Node was made for the request. The Transport
 	// reports it on its own goroutine.
 	connected atomic.Bool
+
+	// The connection to Node the request went out on, set by the Transport
+	// on its own goroutine.
+	upstreamMu sync.Mutex
+	upstream   *keptConn
+	// Set by the handler for a request with a body: run if the connection
+	// to Node closes while the request is on it (keptConn.onClose).
+	onUpstreamClose func()
+	// Whether that cut off the client's upload (cutUpload in the handler).
+	cutUpload atomic.Bool
+}
+
+func newNodeResponse() *nodeResponse {
+	return &nodeResponse{hopHeaders: nil, connection: nil, connected: atomic.Bool{}, upstreamMu: sync.Mutex{}, upstream: nil, onUpstreamClose: nil, cutUpload: atomic.Bool{}}
+}
+
+// gotConn records the connection to Node the request goes out on, and has it
+// report its close to the request (onUpstreamClose).
+func (n *nodeResponse) gotConn(conn net.Conn) {
+	n.connected.Store(true)
+	kept, ok := conn.(*keptConn)
+	if !ok {
+		return // the shared transport, used only without newServer
+	}
+	if n.onUpstreamClose != nil {
+		kept.onClose.Store(&n.onUpstreamClose)
+	}
+	n.upstreamMu.Lock()
+	defer n.upstreamMu.Unlock()
+	n.upstream = kept
+}
+
+// answered stops the connection to Node from reporting its close to this
+// request.
+func (n *nodeResponse) answered() {
+	n.upstreamMu.Lock()
+	defer n.upstreamMu.Unlock()
+	if n.upstream != nil {
+		n.upstream.onClose.CompareAndSwap(&n.onUpstreamClose, nil)
+	}
+}
+
+// rearm has the connection to Node report its close to this request again,
+// after answered.
+func (n *nodeResponse) rearm() {
+	n.upstreamMu.Lock()
+	defer n.upstreamMu.Unlock()
+	if n.upstream != nil && n.onUpstreamClose != nil {
+		n.upstream.onClose.CompareAndSwap(nil, &n.onUpstreamClose)
+	}
 }
 
 // nodeResponseTransport keeps, in the request's nodeResponse, the parts of
@@ -578,10 +637,26 @@ func (t nodeResponseTransport) RoundTrip(r *http.Request) (*http.Response, error
 	}
 	// httptrace adds this hook to any the context already has.
 	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { node.connected.Store(true) },
+		GotConn: func(info httptrace.GotConnInfo) { node.gotConn(info.Conn) },
+		// Node has started answering. For an answer without a body the
+		// Transport can close its connection to Node before RoundTrip returns
+		// (it doesn't reuse a connection whose upload is still coming), so
+		// the close must stop counting as a drop here already.
+		GotFirstResponseByte: func() { node.answered() },
+		// An informational answer (100 Continue, 103 Early Hints) isn't the
+		// answer yet: Node may still drop the request. The final answer after
+		// it is only seen once RoundTrip returns.
+		Got1xxResponse: func(int, textproto.MIMEHeader) error {
+			node.rearm()
+			return nil
+		},
 	}))
 	res, err := t.next.RoundTrip(r)
 	if err == nil {
+		// Node answered, so a close of its connection from now on isn't a
+		// drop without an answer: the Transport closes it itself when the
+		// upload is still coming after the response (cutUpload).
+		node.answered()
 		node.hopHeaders = keepHopHeaders(res.Header)
 		node.connection = res.Header["Connection"]
 		// The Transport takes "Connection: close" out of the header map and
@@ -727,6 +802,41 @@ func closeAfterResponse(w http.ResponseWriter) {
 	_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, io.NopCloser(strings.NewReader("x")), 0))
 }
 
+// cutUpload returns what to do when the connection to Node closes while r,
+// whose client body is body, is on it.
+//
+// Node parity: when Node drops a connection (the app destroys the socket, or
+// Node goes away), the client's connection closes at once, because it is the
+// same socket. Through Switchyard, Go's Transport reports the drop only once
+// its write of the request is done, and while the client's upload is still
+// coming that write waits for the client. Shutting down reading on the
+// client's connection ends that wait, so the client's connection closes then
+// too, without an answer, as Node's would.
+//
+// The request timeout closes the connection to Node too: Go's server cancels
+// the request, and the Transport closes the connection, a moment before the
+// read that hit the timeout ends the body. Such a request gets its 408, so
+// the cut waits for that read first (timedOut), on its own goroutine, as the
+// close it runs from is the Transport's.
+func cutUpload(body *requestBody, node *nodeResponse, r *http.Request) func() {
+	return func() {
+		go func() {
+			if body.timedOut() {
+				return
+			}
+			select {
+			case <-body.ended:
+				return
+			default:
+			}
+			if socket, ok := r.Context().Value(clientSocketKey{}).(*clientSocket); ok {
+				node.cutUpload.Store(true)
+				socket.CloseRead()
+			}
+		}()
+	}
+}
+
 // stopReadingBody shuts down reading on the client's connection, which ends
 // every read of r's body at once, the Transport's included, and waits until
 // the Transport has stopped. The connection then closes after the response.
@@ -751,10 +861,6 @@ func stopReadingBody(body *requestBody, r *http.Request) {
 
 // clientSocketListener hands Go's server clientSockets, so a request's
 // handler can reach the client's connection (clientSocketKey).
-//
-// TODO: the parity stack (#102336) adds the same wrapper as clientListener
-// and clientConn in nodehttp.go. Whichever lands second uses the other's;
-// the names differ until then so both build when they meet.
 type clientSocketListener struct{ net.Listener }
 
 func (l clientSocketListener) Accept() (net.Conn, error) {
@@ -887,10 +993,13 @@ type keptConn struct {
 	once     sync.Once
 	slotted  atomic.Bool
 	upgraded atomic.Bool
+	// Called once if the connection closes while a request is on it, then
+	// cleared (see nodeResponse.onUpstreamClose).
+	onClose atomic.Pointer[func()]
 }
 
 func newKeptConn(conn net.Conn, kept *keptUpstreams) *keptConn {
-	c := &keptConn{Conn: conn, kept: kept, once: sync.Once{}, slotted: atomic.Bool{}, upgraded: atomic.Bool{}}
+	c := &keptConn{Conn: conn, kept: kept, once: sync.Once{}, slotted: atomic.Bool{}, upgraded: atomic.Bool{}, onClose: atomic.Pointer[func()]{}}
 	c.slotted.Store(kept.take())
 	return c
 }
@@ -928,6 +1037,9 @@ func (c *keptConn) release() {
 // exception: the reset could drop the last bytes the client sent through the
 // tunnel, so it closes as usual.
 func (c *keptConn) Close() error {
+	if onClose := c.onClose.Swap(nil); onClose != nil {
+		(*onClose)()
+	}
 	c.release()
 	if tcp, ok := c.Conn.(*net.TCPConn); ok && !c.upgraded.Load() {
 		// An error leaves the default close, which is still correct.
