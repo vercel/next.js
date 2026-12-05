@@ -119,6 +119,7 @@ The `@next/eslint-plugin-next` rules included are:
 |      <Check size={18} />      | [@next/next/no-title-in-document-head](/docs/messages/no-title-in-document-head)                                         | Prevent usage of `<title>` with `Head` component from `next/document`.                                           |
 |      <Check size={18} />      | @next/next/no-typos                                                                                                      | Prevent common typos in [Next.js's data fetching functions](/docs/pages/building-your-application/data-fetching) |
 |      <Check size={18} />      | [@next/next/no-unwanted-polyfillio](/docs/messages/no-unwanted-polyfillio)                                               | Prevent duplicate polyfills from Polyfill.io.                                                                    |
+|                               | [@next/next/require-await](#checking-async-functions)                                                                    | Require `await` in async functions, with an exception for cached functions.                                      |
 
 We recommend using an appropriate [integration](https://eslint.org/docs/user-guide/integrations#editors) to view warnings and errors directly in your code editor during development.
 
@@ -132,6 +133,29 @@ As part of the removal, the `eslint` option in your Next config file is no longe
 </details>
 
 ## Examples
+
+### Checking async functions
+
+Next.js requires [cached functions](/docs/app/api-reference/directives/use-cache) to be `async`, even when they return a synchronous value. If you use ESLint's [`require-await`](https://eslint.org/docs/latest/rules/require-await), you can replace it with the opt-in Next.js rule:
+
+```js filename="eslint.config.mjs"
+import { defineConfig } from 'eslint/config'
+import nextVitals from 'eslint-config-next/core-web-vitals'
+
+export default defineConfig([
+  ...nextVitals,
+  {
+    rules: {
+      'require-await': 'off',
+      '@next/next/require-await': 'error',
+    },
+  },
+])
+```
+
+The rule accepts `'use cache'` and `'use cache: <name>'` at the start of a function body, including `remote`, `private`, and [custom cache handlers](/docs/app/api-reference/config/next-config-js/cacheHandlers) such as `'use cache: my-own-thing'`. Next.js checks that the handler is configured when it compiles the directive. At the top of a file, these directives exempt exported functions, including functions exported by name after their declaration. Other async functions in the file, including nested helpers, still need `await`.
+
+If you already use [`@typescript-eslint/require-await`](https://typescript-eslint.io/rules/require-await/), keep your typed parser configuration and make sure `typescript-eslint` is installed. In the config for your type-checked files, turn off both `require-await` and `@typescript-eslint/require-await`, and set `'@next/next/require-await': ['error', { typeChecked: true }]`. This keeps typescript-eslint's behavior for functions that return a promise without `await`.
 
 ### Specifying a root directory within a monorepo
 

@@ -22,6 +22,7 @@ import noSyncScripts from './rules/no-sync-scripts'
 import noTitleInDocumentHead from './rules/no-title-in-document-head'
 import noTypos from './rules/no-typos'
 import noUnwantedPolyfillio from './rules/no-unwanted-polyfillio'
+import requireAwait from './rules/require-await'
 
 const recommendedRules = {
   // warnings
@@ -83,6 +84,7 @@ const plugin = {
     'no-title-in-document-head': noTitleInDocumentHead,
     'no-typos': noTypos,
     'no-unwanted-polyfillio': noUnwantedPolyfillio,
+    'require-await': requireAwait,
   } satisfies Record<string, Rule.RuleModule>,
   configs: {} as ESLintPluginConfigs,
 }
