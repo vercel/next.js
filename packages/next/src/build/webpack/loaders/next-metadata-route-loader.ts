@@ -1,9 +1,10 @@
 import type webpack from 'webpack'
 import fs from 'fs'
 import path from 'path'
+import { getMetadataImageHandlerError } from '../../../lib/metadata/get-metadata-image-handler'
 import { imageExtMimeTypeMap } from '../../../lib/mime-type'
 import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-sep'
-import { getLoaderModuleNamedExports } from './utils'
+import { getLoaderModuleExports, getLoaderModuleNamedExports } from './utils'
 import { installBindings } from '../../swc/install-bindings'
 
 function errorOnBadHandler(resourcePath: string) {
@@ -25,6 +26,10 @@ async function createReExportsCode(
     resourcePath,
     loaderContext
   )
+  return formatReExportsCode(resourcePath, exportNames)
+}
+
+function formatReExportsCode(resourcePath: string, exportNames: string[]) {
   // Re-export configs but avoid conflicted exports
   const reExportNames = exportNames.filter(
     (name) => name !== 'default' && name !== 'generateSitemaps'
@@ -155,13 +160,7 @@ export async function GET() {
 `
 }
 
-function getImageHandlerCode(
-  resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
-) {
-  const filePath = normalizePathSep(
-    path.relative(loaderContext.rootContext, resourcePath)
-  )
+function getImageHandlerCode(resourcePath: string, filePath: string) {
   return `\
 import * as imageModule from ${JSON.stringify(resourcePath)}
 import { getMetadataImageHandler } from 'next/dist/lib/metadata/get-metadata-image-handler'
@@ -170,17 +169,13 @@ const handler = getMetadataImageHandler(imageModule, ${JSON.stringify(filePath)}
 `
 }
 
-async function getDynamicImageRouteCode(
-  resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
-) {
+function getDynamicImageRouteCode(resourcePath: string, handlerCode: string) {
   return `\
 /* dynamic image route with generateImageMetadata */
 import { NextResponse } from 'next/server'
 import { generateImageMetadata } from ${JSON.stringify(resourcePath)}
 
-${getImageHandlerCode(resourcePath, loaderContext)}
-${await createReExportsCode(resourcePath, loaderContext)}
+${handlerCode}
 
 export async function GET(_, ctx) {
   const paramsPromise = ctx.params
@@ -226,14 +221,10 @@ export async function generateStaticParams({ params }) {
 `
 }
 
-async function getSingleImageRouteCode(
-  resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
-) {
+function getSingleImageRouteCode(handlerCode: string) {
   return `\
 /* dynamic image route without generateImageMetadata */
-${getImageHandlerCode(resourcePath, loaderContext)}
-${await createReExportsCode(resourcePath, loaderContext)}
+${handlerCode}
 
 export async function GET(_, ctx) {
   return handler({ params: ctx.params })
@@ -246,18 +237,23 @@ async function getImageRouteCode(
   resourcePath: string,
   loaderContext: webpack.LoaderContext<any>
 ) {
-  const exportNames = await getLoaderModuleNamedExports(
+  const { namedExports, hasDefaultExport } = await getLoaderModuleExports(
     resourcePath,
     loaderContext
   )
-
-  const hasGenerateParamsExport = exportNames.includes('generateImageMetadata')
-
-  if (hasGenerateParamsExport) {
-    return getDynamicImageRouteCode(resourcePath, loaderContext)
-  } else {
-    return getSingleImageRouteCode(resourcePath, loaderContext)
+  const filePath = normalizePathSep(
+    path.relative(loaderContext.rootContext, resourcePath)
+  )
+  if (hasDefaultExport === false) {
+    throw getMetadataImageHandlerError(filePath)
   }
+
+  const handlerCode =
+    getImageHandlerCode(resourcePath, filePath) +
+    formatReExportsCode(resourcePath, namedExports)
+  return namedExports.includes('generateImageMetadata')
+    ? getDynamicImageRouteCode(resourcePath, handlerCode)
+    : getSingleImageRouteCode(handlerCode)
 }
 
 async function getSingleSitemapRouteCode(

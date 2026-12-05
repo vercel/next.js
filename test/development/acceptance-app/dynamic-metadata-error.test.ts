@@ -92,8 +92,9 @@ describe('dynamic metadata error', () => {
       '/opengraph-image/og'
     )
     await retry(async () => {
+      expect(next.cliOutput).toContain(ogImageFilePath)
       expect(next.cliOutput).toContain(
-        'Error: "app/opengraph-image.tsx" is a metadata image route'
+        'Export a default function that returns an image.'
       )
     })
   })
