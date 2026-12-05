@@ -124,6 +124,12 @@ async function exportPageImpl(
     process.env.__NEXT_EXPERIMENTAL_REACT = 'true'
   }
 
+  if (commonRenderOpts.experimental.ledgers) {
+    process.env.__NEXT_LEDGERS = 'true'
+  } else {
+    delete process.env.__NEXT_LEDGERS
+  }
+
   const {
     path,
     page,
