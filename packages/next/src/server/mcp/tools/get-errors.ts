@@ -37,7 +37,7 @@ export function registerGetErrorsTool(
     'get_errors',
     {
       description:
-        'Get next.config validation errors from the running dev server. With a connected browser, also get runtime and build errors from its dev overlay with source-mapped stack traces.',
+        'Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Warnings about invalid next.config options are available even when no browser is connected.',
       inputSchema: {},
     },
     async (_request) => {
