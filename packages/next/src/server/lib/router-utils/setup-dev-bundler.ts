@@ -7,7 +7,7 @@ import type { PropagateToWorkersField } from './types'
 import type { NextJsHotReloaderInterface } from '../../dev/hot-reloader-types'
 import type { AppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import type { AppRouteRouteDefinition } from '../../route-definitions/app-route-route-definition'
-import type { AppGoRouteRouteDefinition } from '../../route-definitions/app-go-route-route-definition'
+import type { AppNativeRouteRouteDefinition } from '../../route-definitions/app-native-route-route-definition'
 import type { LocaleRouteDefinition } from '../../route-definitions/locale-route-definition'
 
 import { createDefineEnv } from '../../../build/swc'
@@ -23,7 +23,11 @@ import * as Log from '../../../build/output/log'
 import { setGlobal } from '../../../trace/shared'
 import type { Telemetry } from '../../../telemetry/storage'
 import type { IncomingMessage, ServerResponse } from 'http'
-import { createValidFileMatcher } from '../find-page-file'
+import {
+  createValidFileMatcher,
+  isNativeRoute,
+  NATIVE_ROUTE_EXTENSIONS,
+} from '../find-page-file'
 import {
   EVENT_BUILD_FEATURE_USAGE,
   eventCliSession,
@@ -777,8 +781,8 @@ async function startWatcher(
         let pageName = absolutePathToPage(fileName, {
           dir: isAppPath ? appDir! : pagesDir!,
           extensions:
-            fileName.endsWith('route.go') && isAppPath
-              ? ['go']
+            isNativeRoute(fileName) && isAppPath
+              ? NATIVE_ROUTE_EXTENSIONS
               : nextConfig.pageExtensions,
           keepIndex: isAppPath,
           pagesType: isAppPath ? PAGE_TYPES.APP : PAGE_TYPES.PAGES,
@@ -1314,19 +1318,19 @@ async function startWatcher(
         }),
         ...appRouteHandlers.map(({ route, page, filePath }) => {
           return {
-            kind: filePath.endsWith('.go')
-              ? RouteKind.APP_ROUTE_GO
+            kind: isNativeRoute(filePath)
+              ? RouteKind.APP_ROUTE_NATIVE
               : RouteKind.APP_ROUTE,
             pathname: route,
             page,
             bundlePath: path.posix.join('app', normalizePagePath(page)),
             filename: filePath,
-          } satisfies AppRouteRouteDefinition | AppGoRouteRouteDefinition
+          } satisfies AppRouteRouteDefinition | AppNativeRouteRouteDefinition
         }),
       ] satisfies Array<
         | AppPageRouteDefinition
         | AppRouteRouteDefinition
-        | AppGoRouteRouteDefinition
+        | AppNativeRouteRouteDefinition
       >
 
       opts.fsChecker.setRouteDefinitions('pageFile', pageRouteDefinitions)
@@ -1769,6 +1773,13 @@ export async function setupDevBundler(opts: SetupOpts) {
       payload: {
         featureName: 'experimental/goRoutes',
         invocationCount: opts.nextConfig.experimental.goRoutes ? 1 : 0,
+      },
+    },
+    {
+      eventName: EVENT_BUILD_FEATURE_USAGE,
+      payload: {
+        featureName: 'experimental/rustRoutes',
+        invocationCount: opts.nextConfig.experimental.rustRoutes ? 1 : 0,
       },
     },
   ])

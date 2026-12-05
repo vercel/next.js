@@ -1643,11 +1643,13 @@ export async function copyTracedFiles(
   }
 
   if (appPageKeys) {
-    // Go route handlers emit a `.native.json` descriptor instead of a JS
-    // module. Its trace lists the executable, so resolve entries through the
+    // Go and Rust route handlers emit a `.native.json` descriptor instead of a
+    // JS module. Its trace lists the executable, so resolve entries through the
     // app paths manifest to copy it into the standalone output.
     const appPathsManifest: Record<string, string> =
-      serverConfig.experimental.goRoutes && appPageKeys.length
+      (serverConfig.experimental.goRoutes ||
+        serverConfig.experimental.rustRoutes) &&
+      appPageKeys.length
         ? JSON.parse(
             await fs.readFile(
               /* turbopackIgnore: true */ path.join(

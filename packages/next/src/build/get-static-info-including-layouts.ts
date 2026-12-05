@@ -12,6 +12,7 @@ import type { PageExtensions } from './page-extensions-type'
 
 import { PAGE_TYPES } from '../lib/page-types'
 import { isAppPageRoute } from '../lib/is-app-page-route'
+import { isNativeRoute } from '../server/lib/find-page-file'
 
 import { UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY } from '../shared/lib/entry-constants'
 
@@ -47,7 +48,7 @@ export async function getStaticInfoIncludingLayouts({
   if (
     pageStaticInfo.type === PAGE_TYPES.PAGES ||
     !appDir ||
-    /(?:^|[\\/])route\.go$/.test(pageFilePath)
+    isNativeRoute(pageFilePath)
   ) {
     return pageStaticInfo
   }

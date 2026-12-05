@@ -7,6 +7,15 @@ max-threads = 2
 filter = 'package(turbopack-cli) | package(turbopack-go)'
 test-group = 'go-compiler'
 
+# These tests launch cargo and rustc and assert time budgets and cancellation deadlines. Limit
+# concurrent owners so busy CI runners do not starve them.
+[test-groups.cargo-compiler]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(turbopack-rust)'
+test-group = 'cargo-compiler'
+
 [profile.tp-test-linux.junit]
 path = "junit.xml"
 report-name = "Turbopack tests (Linux)"

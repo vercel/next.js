@@ -1,6 +1,8 @@
 import {
   createValidFileMatcher,
   findPageFile,
+  getNativeRouteLanguage,
+  isNativeRoute,
 } from 'next/dist/server/lib/find-page-file'
 import {
   getAppPageStaticInfo,
@@ -21,6 +23,8 @@ describe('native route discovery', () => {
     for (const path of [
       '/app/users/[id]/route.go',
       'app\\users\\[id]\\route.go',
+      '/app/users/[id]/route.rs',
+      'app\\users\\[id]\\route.rs',
     ]) {
       expect(matcher.isAppRouterPage(path)).toBe(true)
       expect(matcher.isAppRouterRoute(path)).toBe(true)
@@ -30,10 +34,26 @@ describe('native route discovery', () => {
       '/app/layout.go',
       '/app/helper.go',
       '/app/proxy.go',
+      '/app/page.rs',
+      '/app/layout.rs',
+      '/app/main.rs',
+      '/app/lib.rs',
+      '/app/proxy.rs',
+      '/app/myroute.rs',
     ]) {
       expect(matcher.isAppRouterPage(path)).toBe(false)
     }
     expect(matcher.isPageFile('/pages/api/route.go')).toBe(false)
+    expect(matcher.isPageFile('/pages/api/route.rs')).toBe(false)
+  })
+  it('tells which language a native route is written in', () => {
+    expect(getNativeRouteLanguage('/app/a/route.go')).toBe('go')
+    expect(getNativeRouteLanguage('/app/a/route.rs')).toBe('rust')
+    expect(getNativeRouteLanguage('app\\a\\route.rs')).toBe('rust')
+    expect(getNativeRouteLanguage('/app/a/route.ts')).toBeUndefined()
+    expect(getNativeRouteLanguage('/app/a/route.rs.ts')).toBeUndefined()
+    expect(isNativeRoute('/app/a/route.rs')).toBe(true)
+    expect(isNativeRoute('/app/a/page.rs')).toBe(false)
   })
   it('maps grouped Go routes without changing page extensions', async () => {
     const mapped = await createPagesMapping({
@@ -46,6 +66,18 @@ describe('native route discovery', () => {
       appDirOnly: false,
     })
     expect(mapped['(group)/[id]/route']).toContain('route.go')
+  })
+  it('maps grouped Rust routes without changing page extensions', async () => {
+    const mapped = await createPagesMapping({
+      isDev: true,
+      pageExtensions: ['tsx', 'ts'],
+      pagePaths: ['(group)/[id]/route.rs'],
+      pagesType: PAGE_TYPES.APP,
+      pagesDir: '/app',
+      appDir: '/app',
+      appDirOnly: false,
+    })
+    expect(mapped['(group)/[id]/route']).toContain('route.rs')
   })
   it('requires Turbopack and leaves opt-in validation to Rust', async () => {
     const saved = process.env.TURBOPACK
@@ -78,6 +110,37 @@ describe('native route discovery', () => {
       else process.env.TURBOPACK = saved
     }
   })
+  it('requires Turbopack for Rust routes and leaves opt-in validation to Rust', async () => {
+    const saved = process.env.TURBOPACK
+    try {
+      delete process.env.TURBOPACK
+      await expect(
+        getAppPageStaticInfo({
+          pageFilePath: '/app/route.rs',
+          nextConfig: { experimental: { rustRoutes: true } },
+          isDev: true,
+          page: '/route',
+          pageType: PAGE_TYPES.APP,
+        })
+      ).rejects.toThrow('route.rs requires Turbopack')
+      process.env.TURBOPACK = '1'
+      await expect(
+        getAppPageStaticInfo({
+          pageFilePath: '/app/route.rs',
+          nextConfig: {},
+          isDev: true,
+          page: '/route',
+          pageType: PAGE_TYPES.APP,
+        })
+      ).resolves.toMatchObject({
+        type: PAGE_TYPES.APP,
+        config: { dynamic: 'force-dynamic' },
+      })
+    } finally {
+      if (saved === undefined) delete process.env.TURBOPACK
+      else process.env.TURBOPACK = saved
+    }
+  })
   it('normalizes the native filesystem ensure fallback', async () => {
     const result = await findPagePathData(
       __dirname,
@@ -89,6 +152,25 @@ describe('native route discovery', () => {
     )
     expect(result.page).toBe('/native/route')
     expect(normalizePathSep(result.filename)).toContain('/app/native/route.go')
+  })
+  it('finds a Rust route through the filesystem ensure fallback', async () => {
+    const result = await findPagePathData(
+      __dirname,
+      '/rust/route',
+      ['ts'],
+      undefined,
+      join(__dirname, 'app'),
+      false
+    )
+    expect(result.page).toBe('/rust/route')
+    expect(normalizePathSep(result.filename)).toContain('/app/rust/route.rs')
+    await expect(
+      findPageFile(join(__dirname, 'app'), '/rust/route', ['ts'], true)
+    ).resolves.toBe('rust/route.rs')
+    // Rust handlers are App Router only, like Go handlers.
+    await expect(
+      findPageFile(join(__dirname, 'app'), '/rust/route', ['ts'], false)
+    ).resolves.toBeNull()
   })
   it('resolves root Go proxies without enabling Go Pages routes', async () => {
     await expect(

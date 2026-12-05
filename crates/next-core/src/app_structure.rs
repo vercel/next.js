@@ -382,7 +382,8 @@ async fn get_directory_tree_internal(
                     continue;
                 }
                 if let Some((stem, ext)) = basename.split_once('.')
-                    && (page_extensions_value.iter().any(|e| e == ext) || basename == "route.go")
+                    && (page_extensions_value.iter().any(|e| e == ext)
+                        || NativeLanguage::from_route_file_name(basename).is_some())
                 {
                     match stem {
                         "page" => modules.page = Some(file.clone()),
@@ -398,7 +399,9 @@ async fn get_directory_tree_internal(
                         "default" => modules.default = Some(file.clone()),
                         "route" => {
                             if let Some(existing) = &modules.route
-                                && (ext == "go" || existing.path.ends_with(".go"))
+                                && (NativeLanguage::from_route_file_name(basename).is_some()
+                                    || NativeLanguage::from_route_file_name(existing.file_name())
+                                        .is_some())
                             {
                                 DirectoryTreeIssue {
                                     app_dir: dir.clone(),
@@ -699,6 +702,34 @@ impl ValueDefault for FileSystemPathVec {
     }
 }
 
+/// The language of a native route handler: a `route.<ext>` file that is compiled to an executable
+/// instead of bundled as a JavaScript module.
+#[turbo_tasks::task_input]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ValueDebugFormat, Debug, Encode, Decode)]
+pub enum NativeLanguage {
+    Go,
+    Rust,
+}
+
+impl NativeLanguage {
+    /// The language of the route handler file named `file_name`, or `None` for a JavaScript route.
+    pub fn from_route_file_name(file_name: &str) -> Option<Self> {
+        match file_name {
+            "route.go" => Some(NativeLanguage::Go),
+            "route.rs" => Some(NativeLanguage::Rust),
+            _ => None,
+        }
+    }
+
+    /// The name the JavaScript side knows the language by.
+    pub fn name(self) -> &'static str {
+        match self {
+            NativeLanguage::Go => "go",
+            NativeLanguage::Rust => "rust",
+        }
+    }
+}
+
 #[turbo_tasks::task_input]
 #[derive(Clone, PartialEq, Eq, Hash, ValueDebugFormat, Debug, Encode, Decode)]
 pub enum Entrypoint {
@@ -713,9 +744,10 @@ pub enum Entrypoint {
         path: FileSystemPath,
         root_params: ResolvedVc<RootParamVecOption>,
     },
-    AppGoRoute {
+    AppNativeRoute {
         page: AppPage,
         path: FileSystemPath,
+        language: NativeLanguage,
         root_params: ResolvedVc<RootParamVecOption>,
     },
     AppMetadata {
@@ -729,7 +761,7 @@ impl Entrypoint {
     pub fn page(&self) -> &AppPage {
         match self {
             Entrypoint::AppPage { pages, .. } => pages.first().unwrap(),
-            Entrypoint::AppRoute { page, .. } | Entrypoint::AppGoRoute { page, .. } => page,
+            Entrypoint::AppRoute { page, .. } | Entrypoint::AppNativeRoute { page, .. } => page,
             Entrypoint::AppMetadata { page, .. } => page,
         }
     }
@@ -737,7 +769,7 @@ impl Entrypoint {
         match self {
             Entrypoint::AppPage { root_params, .. } => *root_params,
             Entrypoint::AppRoute { root_params, .. }
-            | Entrypoint::AppGoRoute { root_params, .. } => *root_params,
+            | Entrypoint::AppNativeRoute { root_params, .. } => *root_params,
             Entrypoint::AppMetadata { root_params, .. } => *root_params,
         }
     }
@@ -859,7 +891,7 @@ fn add_app_page(
             page: existing_page,
             ..
         }
-        | Entrypoint::AppGoRoute {
+        | Entrypoint::AppNativeRoute {
             page: existing_page,
             ..
         } => {
@@ -901,7 +933,7 @@ fn add_app_route(
             page: existing_page,
             ..
         }
-        | Entrypoint::AppGoRoute {
+        | Entrypoint::AppNativeRoute {
             page: existing_page,
             ..
         } => {
@@ -948,7 +980,7 @@ fn add_app_metadata_route(
             page: existing_page,
             ..
         }
-        | Entrypoint::AppGoRoute {
+        | Entrypoint::AppNativeRoute {
             page: existing_page,
             ..
         } => {
@@ -2305,18 +2337,18 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
     if let Some(route) = &modules.route {
         let page = app_page.complete(PageType::Route)?;
-        let entrypoint = if route.path.ends_with("/route.go") {
-            Entrypoint::AppGoRoute {
+        let entrypoint = match NativeLanguage::from_route_file_name(route.file_name()) {
+            Some(language) => Entrypoint::AppNativeRoute {
+                page,
+                path: route.clone(),
+                language,
+                root_params,
+            },
+            None => Entrypoint::AppRoute {
                 page,
                 path: route.clone(),
                 root_params,
-            }
-        } else {
-            Entrypoint::AppRoute {
-                page,
-                path: route.clone(),
-                root_params,
-            }
+            },
         };
         add_app_route(app_dir.clone(), &mut result, entrypoint);
     }
@@ -2702,7 +2734,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                         );
                     }
                 }
-                entrypoint @ (Entrypoint::AppRoute { .. } | Entrypoint::AppGoRoute { .. }) => {
+                entrypoint @ (Entrypoint::AppRoute { .. } | Entrypoint::AppNativeRoute { .. }) => {
                     add_app_route(app_dir.clone(), &mut result, entrypoint.clone());
                 }
                 Entrypoint::AppMetadata {

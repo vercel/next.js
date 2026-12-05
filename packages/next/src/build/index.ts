@@ -126,6 +126,7 @@ import { sortByPageExts } from './sort-by-page-exts'
 import { getConventionFileBaseName } from './get-convention-file-base-name'
 import { getStaticInfoIncludingLayouts } from './get-static-info-including-layouts'
 import { readGoProxyConfig, readGoRouteConfig } from './analysis/go-config'
+import { getNativeRouteLanguage } from '../server/lib/find-page-file'
 import { ensureGoSdk, goSdkOptions } from '../lib/go-sdk'
 import { PAGE_TYPES } from '../lib/page-types'
 import { generateBuildId } from './generate-build-id'
@@ -2436,7 +2437,7 @@ export default async function build(
         const appPathsByPathname = new Map<string, string[]>()
         for (const key in appPathsManifest) {
           if (
-            config.experimental.goRoutes &&
+            (config.experimental.goRoutes || config.experimental.rustRoutes) &&
             appPathsManifest[key].endsWith('.native.json')
           ) {
             nativeAppPaths.add(key)
@@ -2731,9 +2732,11 @@ export default async function build(
 
                 // Go routes carry their static config in the native descriptor
                 // Turbopack emitted, instead of in source-level static info.
-                const nativeEntry = nativeAppEntries.get(
-                  originalAppPath || page
-                )
+                // Other native languages have no static config yet.
+                const nativeEntry =
+                  getNativeRouteLanguage(pageFilePath) === 'go'
+                    ? nativeAppEntries.get(originalAppPath || page)
+                    : undefined
                 const goConfig = nativeEntry
                   ? await readGoRouteConfig(
                       path.join(distDir, SERVER_DIRECTORY, nativeEntry),
@@ -3290,6 +3293,10 @@ export default async function build(
         {
           featureName: 'experimental/goRoutes',
           invocationCount: config.experimental.goRoutes ? 1 : 0,
+        },
+        {
+          featureName: 'experimental/rustRoutes',
+          invocationCount: config.experimental.rustRoutes ? 1 : 0,
         },
         {
           featureName: 'experimental/optimizeCss',

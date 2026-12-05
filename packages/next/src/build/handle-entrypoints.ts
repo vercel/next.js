@@ -30,7 +30,7 @@ export async function rawEntrypointsToEntrypoints(
         break
       }
       case 'app-route':
-      case 'app-route-go': {
+      case 'app-route-native': {
         app.set(route.originalName, route)
         break
       }
@@ -116,7 +116,7 @@ export async function handleRouteType({
       break
     }
     case 'app-route':
-    case 'app-route-go': {
+    case 'app-route-native': {
       const key = getEntryKey('app', 'server', page)
 
       manifestLoader.loadAppPathsManifest(page)
