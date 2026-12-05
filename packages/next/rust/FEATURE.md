@@ -4,7 +4,8 @@
 - **Tier:** experimental. Human-reviewed before merge: the worker runtime checks a token on a
   loopback listener, so a reviewer must read the authentication and routing code
   (`src/server.rs`, `src/http.rs`) before this lands.
-- **Status:** SDK and worker runtime only. Nothing in Next.js calls this crate yet.
+- **Status:** SDK and worker runtime only. Next.js compiles `route.rs` against this crate
+  behind `experimental.rustRoutes`.
 
 ## What this crate is
 

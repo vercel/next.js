@@ -23,8 +23,8 @@ A program generated for Next.js serves these functions. Application code uses on
 calls, so it can be tested with `cargo test` without Next.js present.
 
 This crate is the SDK and the worker runtime only. Finding `route.rs` files, compiling them
-and the `experimental.rustRoutes` flag are separate from it, and nothing in Next.js calls
-the crate yet.
+and the `experimental.rustRoutes` flag are separate from it. With that flag on, Next.js
+compiles each `route.rs` against this crate.
 
 ## API
 
