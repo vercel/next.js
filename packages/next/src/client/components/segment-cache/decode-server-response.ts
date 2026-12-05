@@ -20,6 +20,10 @@ import type {
   TransportSegment,
 } from '../../../shared/lib/rsc-transport'
 import { readFulfilledValue } from '../../../shared/lib/rsc-transport'
+import {
+  type MinLedgerValue,
+  readMinLedger,
+} from '../../../shared/lib/ledger-decoding'
 import type { VaryParamsValue } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import { decodeVaryParams } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import {
@@ -185,10 +189,7 @@ export function createNavigationSeed(
               : transportHead.p
             : readFulfilledIsPartial(transportHead.p),
         varyParams: decodeVaryParams(transportHead.v, rootVaryParams),
-        staleTimeSeconds:
-          transportHead.s !== undefined
-            ? readFulfilledStaleTimeSeconds(transportHead.s)
-            : null,
+        staleTimeSeconds: decodeStaleTimeSeconds(transportHead.s),
       }
     }
   } else {
@@ -646,12 +647,8 @@ function decodeTransportNode(
       // as null ("unknown") when the caller passed no root params — see
       // createNavigationSeed.
       varyParams: decodeVaryParams(nodeData.v, rootVaryParams),
-      // Per-node staleTime, only present in per-segment prefetch responses
-      // (same buffered-read reasoning as `p` above).
-      staleTimeSeconds:
-        nodeData.s !== undefined
-          ? readFulfilledStaleTimeSeconds(nodeData.s)
-          : null,
+      // Per-node staleTime (same buffered-read reasoning as `p` above).
+      staleTimeSeconds: decodeStaleTimeSeconds(nodeData.s),
     }
   }
 
@@ -675,6 +672,34 @@ const notFulfilled = Symbol()
  */
 export function readFulfilledIsPartial(isPartial: Promise<void>): boolean {
   return readFulfilledValue(isPartial, notFulfilled) === notFulfilled
+}
+
+/**
+ * Reads a segment's (or the head's) own staleTime in seconds, or null when
+ * the response-level staleness governs it: the response carries no
+ * per-segment value, or the value isn't available in this decode.
+ *
+ * Without `experimental.ledgers`, the value is the page's iterable forwarded
+ * into a per-segment prefetch response, and reads the same way as
+ * `readFulfilledStaleTimeSeconds`. With them, it's the segment's own Min
+ * total. A total that hasn't settled keeps the response-level fallback. A
+ * settled empty total means the segment's output recorded no stale time, so
+ * it gets the static stale time, regardless of the other segments.
+ */
+function decodeStaleTimeSeconds(
+  staleTime: MinLedgerValue | undefined
+): number | null {
+  if (staleTime === undefined) {
+    return null
+  }
+  const staleTimeSeconds = readMinLedger(staleTime, null)
+  if (staleTimeSeconds === undefined) {
+    return Number(process.env.__NEXT_CLIENT_ROUTER_STATIC_STALETIME)
+  }
+  if (staleTimeSeconds === null || isNaN(staleTimeSeconds)) {
+    return null
+  }
+  return staleTimeSeconds
 }
 
 /**

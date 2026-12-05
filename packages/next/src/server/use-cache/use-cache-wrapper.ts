@@ -37,6 +37,7 @@ import {
   willConsumerServerCache,
 } from '../app-render/work-unit-async-storage.external'
 import { accumulateRootVaryParamForWorkUnit } from '../app-render/vary-params'
+import { accumulateStaleTimeForWorkUnit } from '../app-render/stale-time'
 
 import {
   applyOwnerStack,
@@ -1137,6 +1138,10 @@ function propagateCacheEntryMetadata(
   if (metadata.readRootParamNames) {
     propagateRootVaryParams(cacheContext, metadata.readRootParamNames)
   }
+  accumulateStaleTimeForWorkUnit(
+    cacheContext.outerWorkUnitStore,
+    metadata.stale
+  )
 }
 
 function propagateRootVaryParams(
@@ -1212,15 +1217,15 @@ function shouldPropagateCacheEntryMetadataNow(
 }
 
 /**
- * With built-in Ledgers, a root vary param must be recorded while the
- * consuming render's Flight task is running, so React attributes it to the
- * segment that consumed the entry. `collectResult` propagates a generated
- * entry's metadata from inside the clean async context the entry was
+ * With built-in Ledgers, a root vary param or a stale time must be recorded
+ * while the consuming render's Flight task is running, so React attributes it
+ * to the segment that consumed the entry. `collectResult` propagates a
+ * generated entry's metadata from inside the clean async context the entry was
  * generated in, where there's no such task and the write is dropped. So the
- * invocation that started the generation records the entry's root params
- * again from its own context, once the entry is collected.
+ * invocation that started the generation records the entry's root params and
+ * stale time again from its own context, once the entry is collected.
  */
-function propagateGeneratedRootVaryParams(
+function propagateGeneratedLedgerEntries(
   cacheContext: CacheContext,
   pendingCacheResult: Promise<CollectedCacheResult>
 ): void {
@@ -1229,11 +1234,17 @@ function propagateGeneratedRootVaryParams(
   }
   pendingCacheResult.then((collected) => {
     if (
-      collected.readRootParamNames &&
-      shouldPropagateCacheEntryMetadataNow(cacheContext.outerWorkUnitStore)
+      !shouldPropagateCacheEntryMetadataNow(cacheContext.outerWorkUnitStore)
     ) {
+      return
+    }
+    if (collected.readRootParamNames) {
       propagateRootVaryParams(cacheContext, collected.readRootParamNames)
     }
+    accumulateStaleTimeForWorkUnit(
+      cacheContext.outerWorkUnitStore,
+      collected.entry.stale
+    )
   }, ignoreReject)
 }
 
@@ -3839,7 +3850,7 @@ export async function cache(
           // `collectResult` propagates metadata before `pendingCacheResult`
           // fulfills.
           trackNestedCacheMetadata(cacheContext, pendingCacheResult)
-          propagateGeneratedRootVaryParams(cacheContext, pendingCacheResult)
+          propagateGeneratedLedgerEntries(cacheContext, pendingCacheResult)
 
           let pendingWrite: Promise<void> | undefined
 

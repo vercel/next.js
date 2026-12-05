@@ -22,6 +22,13 @@ export type LedgerValue<Entry, Total> =
 export type SetLedgerValue<T> = LedgerValue<T, Set<T>>
 
 /**
+ * A Min ledger's value on the wire. A built-in total settles with the
+ * smallest entry, or with undefined if there were none. The userspace
+ * iterable yields the running value; its last yield is the total.
+ */
+export type MinLedgerValue = LedgerValue<number, number | undefined>
+
+/**
  * Reads the entries already in a set ledger's value, without waiting. A
  * built-in total reads as null until it settles. A userspace iterable reads
  * every entry yielded up to the point the stream suspends: a normally-closed
@@ -43,5 +50,32 @@ export function readSetLedger<T>(value: SetLedgerValue<T>): Set<T> | null {
       return total
     }
     total.add(step.value)
+  }
+}
+
+/**
+ * Reads a Min ledger's value without waiting. A built-in total reads as
+ * `unresolved` until it settles, and then as its minimum, or undefined if it's
+ * empty. A userspace iterable reads as the last value yielded before the
+ * stream suspends, or `unresolved` if it yielded none.
+ */
+export function readMinLedger<Unresolved>(
+  value: MinLedgerValue,
+  unresolved: Unresolved
+): number | undefined | Unresolved {
+  if (process.env.__NEXT_LEDGERS) {
+    return readFulfilledValue(
+      value as PromiseLike<number | undefined>,
+      unresolved
+    )
+  }
+  const iterator = (value as AsyncIterable<number>)[Symbol.asyncIterator]()
+  let last: number | Unresolved = unresolved
+  while (true) {
+    const step = readFulfilledValue(iterator.next(), undefined)
+    if (step === undefined || step.done) {
+      return last
+    }
+    last = step.value
   }
 }

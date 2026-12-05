@@ -3,7 +3,6 @@ import type {
   PartialTransportData,
   TransportSegmentData,
 } from '../../shared/lib/rsc-transport'
-import { getLedgerValue } from './ledgers'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
   ActionResult,
@@ -170,7 +169,11 @@ import {
   walkTreeWithFlightRouterState,
   createFullTreeForNavigation,
 } from './walk-tree-with-flight-router-state'
-import { createFullComponentTree, getRootParams } from './create-component-tree'
+import {
+  createFullComponentTree,
+  createSegmentData,
+  getRootParams,
+} from './create-component-tree'
 import { getAssetQueryString } from './get-asset-query-string'
 import { getExternalBrowserRuntimeSrc } from './get-external-browser-runtime-src'
 import {
@@ -982,6 +985,7 @@ async function generateStagedDynamicFlightRenderResultNode(
 
   // Initialize stale time tracking on the request store.
   requestStore.stale = INFINITE_CACHE
+  requestStore.staleTimeLedger = ctx.componentMod.StaleTimeLedger
   requestStore.stagedRendering = stageController
 
   // Without built-in Ledgers, no vary params tracking. This response includes
@@ -1824,6 +1828,7 @@ async function finalRuntimeServerPrerender(
     revalidate: 1,
     expire: 0,
     stale: INFINITE_CACHE,
+    staleTimeLedger: ComponentMod.StaleTimeLedger,
     tags: [...implicitTags.tags],
     resumeDataCache,
     hmrRefreshHash: undefined,
@@ -2057,23 +2062,21 @@ function prepareInitialCanonicalUrl(url: RequestStore['url']) {
 /**
  * The head's transport data. Its vary params are the params the metadata and
  * viewport read: a built-in Ledger total captured over the head, or the
- * head's userspace accumulator.
+ * head's userspace accumulator. With built-in Ledgers, the head's stale time
+ * is captured the same way.
  */
 function createHeadData(
   ctx: AppRenderContext,
   head: React.ReactNode,
   isPartial: boolean
 ): TransportSegmentData {
-  const accumulator = getMetadataVaryParamsAccumulator()
-  if (process.env.__NEXT_LEDGERS && accumulator !== null) {
-    const captured = ctx.componentMod.captureLedgers(head, [accumulator])
-    return { r: captured.data, p: isPartial, v: captured.ledgers[0] }
-  }
-  return {
-    r: head,
-    p: isPartial,
-    v: getLedgerValue(accumulator) ?? null,
-  }
+  return createSegmentData(
+    ctx,
+    head,
+    isPartial,
+    getMetadataVaryParamsAccumulator(),
+    undefined
+  )
 }
 
 async function getRSCPayload(
@@ -3925,6 +3928,7 @@ async function renderToStream(
         })
 
         requestStore.stale = INFINITE_CACHE
+        requestStore.staleTimeLedger = ctx.componentMod.StaleTimeLedger
         requestStore.stagedRendering = stageController
         requestStore.asyncApiPromises = createAsyncApiPromises(
           stageController,
@@ -9782,6 +9786,7 @@ async function prerenderToStream(
         revalidate: INFINITE_CACHE,
         expire: INFINITE_CACHE,
         stale: INFINITE_CACHE,
+        staleTimeLedger: ctx.componentMod.StaleTimeLedger,
         tags: [...implicitTags.tags],
         resumeDataCache,
         hmrRefreshHash: undefined,
@@ -9837,6 +9842,7 @@ async function prerenderToStream(
         revalidate: INFINITE_CACHE,
         expire: INFINITE_CACHE,
         stale: INFINITE_CACHE,
+        staleTimeLedger: ctx.componentMod.StaleTimeLedger,
         tags: [...implicitTags.tags],
         resumeDataCache,
         hmrRefreshHash: undefined,

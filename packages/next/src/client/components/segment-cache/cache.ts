@@ -199,8 +199,8 @@ export type RSCSegmentData = {
   varyParams: VaryParams | null
   /**
    * The segment's own staleTime in seconds, when the response carries one
-   * (per-segment prefetch responses only — see TransportSegmentData['s']).
-   * Null means the response-level staleness governs this segment.
+   * (see TransportSegmentData['s']). Null means the response-level staleness
+   * governs this segment.
    */
   staleTimeSeconds: number | null
 }
@@ -3420,8 +3420,9 @@ function writeTreeDataIntoCache(
   // prefetch cache.
   const data = tree.data
   if (data !== null && data.rsc !== null) {
-    // A segment carries its own staleTime only in per-segment prefetch
-    // responses; everywhere else the response-level staleness governs.
+    // A segment carries its own staleTime in per-segment prefetch responses,
+    // and with built-in Ledgers, in any render that tracks stale time.
+    // Everywhere else the response-level staleness governs.
     const entryStaleAt =
       data.staleTimeSeconds !== null
         ? now + getStaleTimeMs(data.staleTimeSeconds)
