@@ -85,10 +85,13 @@ export function createSearchParamsFromClient(
         return makeUntrackedSearchParams(underlyingSearchParams)
       }
       case 'request':
+        // A client page's search params are read on the client, so there's no
+        // server access to record (see createComponentTree).
         return createRenderSearchParams(
           underlyingSearchParams,
           workStore,
-          workUnitStore
+          workUnitStore,
+          null
         )
       default:
         workUnitStore satisfies never
@@ -148,7 +151,8 @@ export function createServerSearchParamsForServerPage(
         return createRenderSearchParams(
           underlyingSearchParams,
           workStore,
-          workUnitStore
+          workUnitStore,
+          varyParamsAccumulator
         )
       default:
         workUnitStore satisfies never
@@ -276,7 +280,8 @@ function createRuntimePrerenderSearchParams(
 function createRenderSearchParams(
   underlyingSearchParams: SearchParams,
   workStore: WorkStore,
-  requestStore: RequestStore
+  requestStore: RequestStore,
+  varyParamsAccumulator: VaryParamsAccumulator | null
 ): Promise<SearchParams> {
   const { asyncApiPromises, validationSamples } = requestStore
 
@@ -287,6 +292,12 @@ function createRenderSearchParams(
         workStore,
         validationSamples,
         underlyingSearchParams
+      )
+    }
+    if (varyParamsAccumulator !== null) {
+      userspaceSearchParams = createVaryingSearchParams(
+        varyParamsAccumulator,
+        userspaceSearchParams
       )
     }
 
@@ -306,17 +317,23 @@ function createRenderSearchParams(
     return Promise.resolve({})
   }
 
+  const userspaceSearchParams =
+    varyParamsAccumulator !== null
+      ? createVaryingSearchParams(varyParamsAccumulator, underlyingSearchParams)
+      : underlyingSearchParams
+
   if (process.env.NODE_ENV === 'development') {
     // Semantically we only need the dev tracking when running in `next dev`
     // but since you would never use next dev with production NODE_ENV we use this
     // as a proxy so we can statically exclude this code from production builds.
     return makeUntrackedSearchParamsWithDevWarnings(
       underlyingSearchParams,
+      userspaceSearchParams,
       workStore,
       requestStore
     )
   } else {
-    return makeUntrackedSearchParams(underlyingSearchParams)
+    return makeUntrackedSearchParams(userspaceSearchParams)
   }
 }
 
@@ -565,15 +582,17 @@ function makeUntrackedSearchParams(
 
 function makeUntrackedSearchParamsWithDevWarnings(
   underlyingSearchParams: SearchParams,
+  userspaceSearchParams: SearchParams,
   workStore: WorkStore,
   requestStore: RequestStore
 ): Promise<SearchParams> {
-  const cachedSearchParams = CachedSearchParams.get(underlyingSearchParams)
+  const cachedSearchParams = CachedSearchParams.get(userspaceSearchParams)
   if (cachedSearchParams) {
     return cachedSearchParams
   }
   const promise = makeUntrackedSearchParamsWithDevWarningsImpl(
     underlyingSearchParams,
+    userspaceSearchParams,
     workStore,
     requestStore
   )
@@ -582,13 +601,16 @@ function makeUntrackedSearchParamsWithDevWarnings(
 }
 
 function makeUntrackedSearchParamsWithDevWarningsImpl(
+  /** The actual search param values, without any instrumentation */
   underlyingSearchParams: SearchParams,
+  /** The object to return to userspace, possibly wrapped in a proxy */
+  userspaceSearchParams: SearchParams,
   workStore: WorkStore,
   requestStore: RequestStore
 ): Promise<SearchParams> {
   const promiseInitialized = { current: false }
   const proxiedUnderlying = instrumentSearchParamsObjectWithDevWarnings(
-    underlyingSearchParams,
+    userspaceSearchParams,
     workStore,
     promiseInitialized
   )

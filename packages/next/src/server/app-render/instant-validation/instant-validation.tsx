@@ -3,7 +3,7 @@ import type {
   InitialRSCPayload,
   Segment,
 } from '../../../shared/lib/app-router-types'
-import type { VaryParamsIterable } from '../../../shared/lib/segment-cache/vary-params-decoding'
+import type { VaryParamsValue } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import { InvariantError } from '../../../shared/lib/invariant-error'
 import {
   transportSegmentToSegment,
@@ -750,7 +750,7 @@ function deserializeFromChunks<T>(
 type SegmentData = {
   node: React.ReactNode | null
   isPartial: boolean
-  varyParams: VaryParamsIterable | null
+  varyParams: VaryParamsValue | null
 }
 
 function createSegmentData(data: TransportSegmentData): SegmentData {

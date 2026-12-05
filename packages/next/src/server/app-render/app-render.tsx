@@ -1,5 +1,9 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
-import type { PartialTransportData } from '../../shared/lib/rsc-transport'
+import type {
+  PartialTransportData,
+  TransportSegmentData,
+} from '../../shared/lib/rsc-transport'
+import { getLedgerValue } from './ledgers'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
   ActionResult,
@@ -704,11 +708,7 @@ async function generateDynamicRSCPayload(
     if (responseTree !== null) {
       transportData = {
         t: responseTree.tree,
-        h: {
-          r: responseTree.head,
-          p: responseTree.isHeadPartial,
-          v: getMetadataVaryParamsAccumulator(),
-        },
+        h: createHeadData(ctx, responseTree.head, responseTree.isHeadPartial),
       }
     }
   }
@@ -984,12 +984,11 @@ async function generateStagedDynamicFlightRenderResultNode(
   requestStore.stale = INFINITE_CACHE
   requestStore.stagedRendering = stageController
 
-  // No vary params tracking. This response includes dynamic data, and param
-  // tracking can't cover the dynamic stage, so the report would be incomplete.
-  // Leaving the accumulator unset sends no vary params, which the client
-  // treats as unknown and keys on every param.
-  // TODO: We can start tracking params during navigations once Ledger support
-  // lands in React.
+  // Without built-in Ledgers, no vary params tracking. This response includes
+  // dynamic data, and userspace param tracking can't cover the dynamic stage,
+  // so the report would be incomplete. Leaving the accumulator unset sends no
+  // vary params, which the client treats as unknown and keys on every param.
+  // With Ledgers, the request store already tracks them (see renderAppPage).
 
   requestStore.asyncApiPromises = createAsyncApiPromises(
     stageController,
@@ -1806,7 +1805,9 @@ async function finalRuntimeServerPrerender(
     finalStage,
   })
 
-  const varyParamsAccumulator = createResponseVaryParamsAccumulator()
+  const varyParamsAccumulator = createResponseVaryParamsAccumulator(
+    ctx.componentMod.VaryParamsLedger
+  )
 
   const finalServerPrerenderStore: PrerenderStoreModernRuntime = {
     type: 'prerender-runtime',
@@ -2053,6 +2054,28 @@ function prepareInitialCanonicalUrl(url: RequestStore['url']) {
 }
 
 // This is the data necessary to render <AppRouter /> when no SSR errors are encountered
+/**
+ * The head's transport data. Its vary params are the params the metadata and
+ * viewport read: a built-in Ledger total captured over the head, or the
+ * head's userspace accumulator.
+ */
+function createHeadData(
+  ctx: AppRenderContext,
+  head: React.ReactNode,
+  isPartial: boolean
+): TransportSegmentData {
+  const accumulator = getMetadataVaryParamsAccumulator()
+  if (process.env.__NEXT_LEDGERS && accumulator !== null) {
+    const captured = ctx.componentMod.captureLedgers(head, [accumulator])
+    return { r: captured.data, p: isPartial, v: captured.ledgers[0] }
+  }
+  return {
+    r: head,
+    p: isPartial,
+    v: getLedgerValue(accumulator) ?? null,
+  }
+}
+
 async function getRSCPayload(
   tree: LoaderTree,
   ctx: AppRenderContext,
@@ -2173,11 +2196,7 @@ async function getRSCPayload(
     i: ctx.couldBeIntercepted,
     t: {
       t: initialTree,
-      h: {
-        r: initialHead,
-        p: isPossiblyPartialHead,
-        v: getMetadataVaryParamsAccumulator(),
-      },
+      h: createHeadData(ctx, initialHead, isPossiblyPartialHead),
     },
     m: missingSlots,
     G: [GlobalError, globalErrorStyles],
@@ -2326,11 +2345,7 @@ async function getErrorRSCPayload(
     i: false,
     t: {
       t: initialTree,
-      h: {
-        r: initialHead,
-        p: isPossiblyPartialHead,
-        v: getMetadataVaryParamsAccumulator(),
-      },
+      h: createHeadData(ctx, initialHead, isPossiblyPartialHead),
     },
     G: [GlobalError, globalErrorStyles],
     // Tells the client whether this route supports per-segment prefetching.
@@ -2901,21 +2916,32 @@ async function renderAppPage(
     postponedState = null
   }
 
-  const createRequestStore = createRequestStoreForRender.bind(
-    null,
-    requestHeaders,
-    res,
-    url,
-    rootParams,
-    implicitTags,
-    renderOpts.onUpdateCookies,
-    renderOpts.previewProps,
-    isHmrRefresh,
-    dev?.serverComponentsHmrCache,
-    renderResumeDataCache,
-    stagedFallbackParamNames,
-    dev?.hmrRefreshHash
-  )
+  const createRequestStore = (): RequestStore => {
+    const store = createRequestStoreForRender(
+      requestHeaders,
+      res,
+      url,
+      rootParams,
+      implicitTags,
+      renderOpts.onUpdateCookies,
+      renderOpts.previewProps,
+      isHmrRefresh,
+      dev?.serverComponentsHmrCache,
+      renderResumeDataCache,
+      stagedFallbackParamNames,
+      dev?.hmrRefreshHash
+    )
+    if (process.env.__NEXT_LEDGERS) {
+      // Built-in Ledgers attribute each param read to the Flight task that
+      // made it, even while the response streams, so every render of this
+      // request reports its segments' vary params: the navigation response,
+      // the document, an action's response.
+      store.varyParamsAccumulator = createResponseVaryParamsAccumulator(
+        ctx.componentMod.VaryParamsLedger
+      )
+    }
+    return store
+  }
   const requestStore = createRequestStore()
 
   const setDevIsrStatus =
@@ -3906,10 +3932,12 @@ async function renderToStream(
           requestStore.mutableCookies,
           requestStore.headers
         )
-        // No vary params tracking. This response includes dynamic data, and
-        // param tracking can't cover the dynamic stage, so the report would be
-        // incomplete. Leaving the accumulator unset sends no vary params,
-        // which the client treats as unknown and keys on every param.
+        // Without built-in Ledgers, no vary params tracking. This response
+        // includes dynamic data, and userspace param tracking can't cover the
+        // dynamic stage, so the report would be incomplete. Leaving the
+        // accumulator unset sends no vary params, which the client treats as
+        // unknown and keys on every param. With Ledgers, the request store
+        // already tracks them (see renderAppPage).
 
         trackStaleTime(
           requestStore as { stale: number },
@@ -9719,7 +9747,9 @@ async function prerenderToStream(
       const finalServerReactController = new AbortController()
       const finalServerRenderController = new AbortController()
 
-      const varyParamsAccumulator = createResponseVaryParamsAccumulator()
+      const varyParamsAccumulator = createResponseVaryParamsAccumulator(
+        ctx.componentMod.VaryParamsLedger
+      )
 
       const finalStageController = new StagedRenderingController({
         abortSignal: finalServerRenderController.signal,

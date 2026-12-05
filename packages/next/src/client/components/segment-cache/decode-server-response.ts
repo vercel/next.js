@@ -20,7 +20,7 @@ import type {
   TransportSegment,
 } from '../../../shared/lib/rsc-transport'
 import { readFulfilledValue } from '../../../shared/lib/rsc-transport'
-import type { VaryParamsIterable } from '../../../shared/lib/segment-cache/vary-params-decoding'
+import type { VaryParamsValue } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import { decodeVaryParams } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import {
   type SegmentRequestKey,
@@ -108,8 +108,10 @@ export function createNavigationSeed(
   // incrementally (navigation and reducer flows): the wire iterables can
   // only be drained completely from a fully-buffered response, so their sets
   // decode as null ("unknown; key on all params") without touching the wire
-  // iterables.
-  rootVaryParams: VaryParamsIterable | null,
+  // iterables. Built-in Ledger totals don't use it: they're kept as the
+  // promises the server sent, so a streaming response still carries
+  // dependency information (see decodeVaryParams).
+  rootVaryParams: VaryParamsValue | null,
   // Whether anything in the response is not fully resolved: dynamic holes, runtime holes, anything suspended.
   // Boolean-form nodes resolve their partiality to this value (their wire
   // boolean is a render-wide constant that carries no per-node information —
@@ -326,7 +328,7 @@ export function decodeTransportTreeIntoRouteTree(
   // The response's root vary params, unioned into every segment's drained
   // set. Pass null when vary params are unavailable or unwanted; see
   // createNavigationSeed.
-  rootVaryParams: VaryParamsIterable | null,
+  rootVaryParams: VaryParamsValue | null,
   // The response-level partiality, which boolean-form nodes resolve their
   // own partiality to; see createNavigationSeed.
   isResponsePartial: boolean,
@@ -433,7 +435,7 @@ function decodeTransportNode(
   // comparison must continue, and keeps it through inactive parallel routes,
   // where the comparison must stop.
   compareBase: FlightRouterState | undefined,
-  rootVaryParams: VaryParamsIterable | null,
+  rootVaryParams: VaryParamsValue | null,
   isResponsePartial: boolean,
   requestKey: SegmentRequestKey,
   parentPartialVaryPath: PartialVaryPath | null,
@@ -637,8 +639,9 @@ function decodeTransportNode(
         typeof nodeData.p === 'boolean'
           ? isResponsePartial
           : readFulfilledIsPartial(nodeData.p),
-      // The source of the params this segment's output depends on: the
-      // segment's wire iterable, drained here, unioning in the response-level
+      // The source of the params this segment's output depends on. A
+      // built-in Ledger total is kept as the promise it arrived as. A
+      // userspace iterable is drained here, unioning in the response-level
       // root params (same buffered-read reasoning as `p` above), or decoded
       // as null ("unknown") when the caller passed no root params — see
       // createNavigationSeed.

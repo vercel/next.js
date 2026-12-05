@@ -21,7 +21,7 @@ import type {
   FlightRouterState,
   Segment,
 } from './app-router-types'
-import type { VaryParamsIterable } from './segment-cache/vary-params-decoding'
+import type { VaryParamsValue } from './segment-cache/vary-params-decoding'
 
 /**
  * Segment identity on the wire. A string for static segments; an object for
@@ -84,13 +84,16 @@ export type TransportSegmentData = {
    */
   p: boolean | Promise<void>
   /**
-   * varyParams — an iterable of the route params this segment's output
-   * depends on (one name per yield, deduped). Used by the client router to
+   * varyParams — the route params this segment's output depends on: a
+   * userspace iterable (one name per yield, deduped), or a built-in Ledger
+   * total with `experimental.ledgers`. Used by the client router to
    * determine cache key specificity: segments that only access certain
    * params can be reused across navigations where unaccessed params change.
    *
-   * Does NOT include root params; those are emitted once at the response
-   * level (`r` on the response wrapper) and unioned in by the consumer.
+   * The userspace iterable does NOT include root params; those are emitted
+   * once at the response level (`r` on the response wrapper) and unioned in
+   * by the consumer. A built-in total includes the root params the
+   * segment's own output read.
    *
    * - null: tracking was not enabled for this render (e.g., not a
    *   prerender). Treat conservatively — assume all params vary.
@@ -100,7 +103,7 @@ export type TransportSegmentData = {
    * - Drains to non-empty: segment depends on those params. Can only be
    *   reused when those specific params match.
    */
-  v: VaryParamsIterable | null
+  v: VaryParamsValue | null
   /**
    * staleTime in seconds — present only in per-segment prefetch responses,
    * where staleness is tracked per node. Navigation responses carry

@@ -1,6 +1,7 @@
 import type { Params } from '../request/params'
 import type { SearchParams } from '../request/search-params'
 import {
+  type WorkUnitStore,
   getVaryParamsAccumulator,
   workUnitAsyncStorage,
 } from './work-unit-async-storage.external'
@@ -8,93 +9,45 @@ import {
   SEARCH_PARAMS_VARY_ID,
   type VaryParamId,
 } from '../../shared/lib/segment-cache/vary-params-decoding'
+import {
+  addToLedger,
+  closeLedger,
+  createSetLedger,
+  emptySetLedger,
+  getLedgerValue,
+  type SetLedger,
+} from './ledgers'
 
 /**
- * Accumulates vary params for a single segment (or for metadata/rootParams).
+ * Records the vary params of a single segment (or of metadata/rootParams).
  *
- * A VaryParamsAccumulator is an `AsyncIterable<VaryParamId>` that can be serialized
- * by React Flight. As params are accessed during render, each newly-seen param
- * name is `add`ed, which yields it into the Flight stream immediately. After
- * rendering, call `close()` (via `finishAccumulatingVaryParams`) to end the
- * iteration.
+ * With `experimental.ledgers`, every segment records into React's one built-in
+ * vary params ledger. React attributes each write to the Flight task that's
+ * running, and the segment's total is read by capturing its output (see
+ * createTransportNode).
  *
- * Because each access is flushed into the stream as it happens, the set of
- * accessed params is built up incrementally, with no step at the end of the
- * render that has to run for the client to read anything. If the prerender is
- * aborted by sync I/O, the params yielded before the abort are already in the
- * stream — and they're exactly the params the partial response depends on.
- * This mirrors how `StaleTimeIterable` works (see stale-time.ts).
- *
- * Each name is emitted at most once: `add` dedupes against the set of
- * already-yielded names, so the stream never contains a duplicate.
- *
- * NOTE: like `StaleTimeIterable`, this supports a single concurrent iteration
- * (Flight iterates it exactly once). The shared empty singleton below is the
- * only instance referenced by more than one segment, and it only ever yields
- * "done", so concurrent iteration of it is safe.
+ * Otherwise, each segment gets its own userspace accumulator: an
+ * `AsyncIterable<VaryParamId>` that Flight serializes into the segment's
+ * output. As params are accessed during render, each newly-seen id is yielded
+ * into the stream immediately. After rendering, `finishAccumulatingVaryParams`
+ * ends the iteration. This mirrors how `StaleTimeIterable` works (see
+ * stale-time.ts).
  */
-export class VaryParamsAccumulator implements AsyncIterable<VaryParamId> {
-  private _resolve: ((result: IteratorResult<VaryParamId>) => void) | null =
-    null
-  private _done = false
-  private _buffer: VaryParamId[] = []
-  // The set of param names already yielded. Doubles as the dedupe guard so the
-  // same name is never emitted twice.
-  private _seen: Set<VaryParamId> = new Set()
-
-  /**
-   * Records that a param was accessed. Yields the name into the stream the
-   * first time it's seen; subsequent accesses of the same name are no-ops.
-   */
-  add(id: VaryParamId): void {
-    if (this._done || this._seen.has(id)) {
-      return
-    }
-    this._seen.add(id)
-    if (this._resolve !== null) {
-      this._resolve({ value: id, done: false })
-      this._resolve = null
-    } else {
-      this._buffer.push(id)
-    }
-  }
-
-  /** Ends the iteration. Best-effort: if skipped (e.g. on a sync-I/O abort),
-   * the consumer simply reads the params yielded so far. */
-  close(): void {
-    if (this._done) {
-      return
-    }
-    this._done = true
-    if (this._resolve !== null) {
-      this._resolve({ value: undefined, done: true })
-      this._resolve = null
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<VaryParamId> {
-    return {
-      next: () => {
-        if (this._buffer.length > 0) {
-          return Promise.resolve({ value: this._buffer.shift()!, done: false })
-        }
-        if (this._done) {
-          return Promise.resolve({ value: undefined, done: true })
-        }
-        return new Promise<IteratorResult<VaryParamId>>((resolve) => {
-          this._resolve = resolve
-        })
-      },
-    }
-  }
-}
+export type VaryParamsAccumulator = SetLedger<VaryParamId>
 
 /**
- * A mutable data structure for accumulating per-segment vary params for an
- * entire server response. It's only used during prerenders. It describes
+ * The per-response vary params target, installed on the work unit store of a
+ * render that tracks vary params.
+ *
+ * With `experimental.ledgers` it's the built-in vary params ledger itself.
+ * Otherwise it's a mutable structure of userspace accumulators that describes
  * metadata about the response itself.
  */
-export type ResponseVaryParamsAccumulator = {
+export type ResponseVaryParamsAccumulator =
+  | VaryParamsAccumulator
+  | UserspaceResponseVaryParamsAccumulator
+
+type UserspaceResponseVaryParamsAccumulator = {
   /** Vary params accumulator for metadata/viewport (the "head" segment) */
   head: VaryParamsAccumulator
   /** Vary params accumulator for root params access */
@@ -104,64 +57,93 @@ export type ResponseVaryParamsAccumulator = {
 }
 
 /**
- * A singleton accumulator that's already closed with no params. Use this for
- * segments where we know upfront that no params will be accessed, such as
- * client components or segments without user code.
+ * A singleton userspace accumulator that's already closed with no params. Use
+ * this for segments where we know upfront that no params will be accessed,
+ * such as client components or segments without user code.
  *
  * Benefits:
  * - No need to accumulate or close later
  * - Resilient: reads as an empty set even if other tracking fails
  * - Memory efficient: reuses the same object
  *
- * It's never added to `ResponseVaryParamsAccumulator.segments` (callers pass it
+ * It's never added to the response accumulator's `segments` (callers pass it
  * directly), so `finishAccumulatingVaryParams` doesn't touch it.
  */
-export const emptyVaryParamsAccumulator: VaryParamsAccumulator =
-  new VaryParamsAccumulator()
-emptyVaryParamsAccumulator.close()
+export const emptyVaryParamsAccumulator: VaryParamsAccumulator = emptySetLedger
 
-export function createResponseVaryParamsAccumulator(): ResponseVaryParamsAccumulator {
+/**
+ * Creates the per-response target. `builtInLedger` is the built-in vary params
+ * ledger read through ComponentMod; it's only used with `experimental.ledgers`.
+ */
+export function createResponseVaryParamsAccumulator(
+  builtInLedger: VaryParamsAccumulator | null
+): ResponseVaryParamsAccumulator {
+  if (process.env.__NEXT_LEDGERS) {
+    return createSetLedger(builtInLedger)
+  }
   // Create the head and rootParams accumulators as top-level fields.
   // Segment accumulators are added to the segments set as they are created.
-  const head = new VaryParamsAccumulator()
-  const rootParams = new VaryParamsAccumulator()
-  const segments = new Set<VaryParamsAccumulator>()
-
   return {
-    head,
-    rootParams,
-    segments,
+    head: createSetLedger<VaryParamId>(null),
+    rootParams: createSetLedger<VaryParamId>(null),
+    segments: new Set(),
   }
 }
 
-/**
- * Allocates a new VaryParamsAccumulator and adds it to the response accumulator
- * associated with the current WorkUnitStore.
- *
- * Returns an iterable that yields the segment's vary params as they're
- * accessed. The iterable can be passed directly to React Flight for
- * serialization.
- */
-export function createVaryParamsAccumulator(): VaryParamsAccumulator | null {
-  const workUnitStore = workUnitAsyncStorage.getStore()
-  if (!workUnitStore) {
+function getVaryParamsTarget(
+  workUnitStore: WorkUnitStore,
+  scope: 'segment' | 'head' | 'rootParams'
+): VaryParamsAccumulator | null {
+  const target = getVaryParamsAccumulator(workUnitStore)
+  if (target === null) {
     return null
   }
-  const responseAccumulator = getVaryParamsAccumulator(workUnitStore)
-  if (!responseAccumulator) {
-    return null
+  if (process.env.__NEXT_LEDGERS) {
+    return target as VaryParamsAccumulator
   }
-  const accumulator = new VaryParamsAccumulator()
+  const responseAccumulator = target as UserspaceResponseVaryParamsAccumulator
+  if (scope !== 'segment') {
+    return responseAccumulator[scope]
+  }
+  const accumulator = createSetLedger<VaryParamId>(null)
   responseAccumulator.segments.add(accumulator)
   return accumulator
 }
 
-export function getMetadataVaryParamsAccumulator(): VaryParamsAccumulator | null {
+function getCurrentVaryParamsTarget(
+  scope: 'segment' | 'head' | 'rootParams'
+): VaryParamsAccumulator | null {
   const workUnitStore = workUnitAsyncStorage.getStore()
   if (!workUnitStore) {
     return null
   }
-  return getVaryParamsAccumulator(workUnitStore)?.head ?? null
+  return getVaryParamsTarget(workUnitStore, scope)
+}
+
+/**
+ * Returns the accumulator a segment records its vary params into, or null if
+ * the current render doesn't track them. Userspace accumulators are added to
+ * the response accumulator associated with the current WorkUnitStore, and can
+ * be passed directly to React Flight for serialization.
+ */
+export function createVaryParamsAccumulator(): VaryParamsAccumulator | null {
+  return getCurrentVaryParamsTarget('segment')
+}
+
+/**
+ * Returns the accumulator for a segment whose output is known upfront to read
+ * no params. Built-in tracking still captures it, so it reports an empty set
+ * only if the render tracks vary params.
+ */
+export function getEmptyVaryParamsAccumulator(): VaryParamsAccumulator | null {
+  if (process.env.__NEXT_LEDGERS) {
+    return createVaryParamsAccumulator()
+  }
+  return emptyVaryParamsAccumulator
+}
+
+export function getMetadataVaryParamsAccumulator(): VaryParamsAccumulator | null {
+  return getCurrentVaryParamsTarget('head')
 }
 
 // The metadata and viewport are always delivered in a single payload, so they
@@ -173,13 +155,12 @@ export const getViewportVaryParamsAccumulator = getMetadataVaryParamsAccumulator
  * Returns the response-level root params iterable for serialization. Root
  * params are emitted once at the top level (not folded into every segment);
  * the client unions them into each segment's set.
+ *
+ * Userspace tracking only. Built-in tracking attributes each root param read
+ * to the segment that made it, so there's nothing to emit at the top level.
  */
-export function getRootParamsVaryParamsAccumulator(): VaryParamsAccumulator | null {
-  const workUnitStore = workUnitAsyncStorage.getStore()
-  if (!workUnitStore) {
-    return null
-  }
-  return getVaryParamsAccumulator(workUnitStore)?.rootParams ?? null
+export function getRootParamsVaryParamsAccumulator(): AsyncIterable<VaryParamId> | null {
+  return getLedgerValue(getCurrentVaryParamsTarget('rootParams')) ?? null
 }
 
 /**
@@ -189,14 +170,34 @@ export function accumulateVaryParam(
   accumulator: VaryParamsAccumulator,
   id: VaryParamId
 ): void {
-  accumulator.add(id)
+  addToLedger(accumulator, id)
 }
 
 /**
  * Records a root param access.
  */
 export function accumulateRootVaryParam(paramName: string): void {
-  const rootParamsAccumulator = getRootParamsVaryParamsAccumulator()
+  const rootParamsAccumulator = getCurrentVaryParamsTarget('rootParams')
+  if (rootParamsAccumulator !== null) {
+    accumulateVaryParam(rootParamsAccumulator, paramName)
+  }
+}
+
+/**
+ * Records a root param access on behalf of a specific work unit: a "use cache"
+ * entry reporting the root params it read to the render that consumed it.
+ *
+ * With built-in tracking, this must run while the consuming render's Flight
+ * task is running, so the read is attributed to that task's segment. A write
+ * made inside the cache's own render lands on the cache's Flight request
+ * instead, and one made from the clean async context a cache entry is
+ * generated in is dropped.
+ */
+export function accumulateRootVaryParamForWorkUnit(
+  workUnitStore: WorkUnitStore,
+  paramName: string
+): void {
+  const rootParamsAccumulator = getVaryParamsTarget(workUnitStore, 'rootParams')
   if (rootParamsAccumulator !== null) {
     accumulateVaryParam(rootParamsAccumulator, paramName)
   }
@@ -289,8 +290,8 @@ export function createVaryingSearchParams(
 }
 
 /**
- * Closes all accumulators in a ResponseVaryParamsAccumulator, ending their
- * iterables. Call this after rendering is complete.
+ * Closes all userspace accumulators in a ResponseVaryParamsAccumulator,
+ * ending their iterables. Call this after rendering is complete.
  *
  * This does NOT merge root params into each segment — root params are
  * serialized separately (at the top level of the response) and unioned in by
@@ -303,11 +304,16 @@ export function createVaryingSearchParams(
  * params.
  */
 export function finishAccumulatingVaryParams(
-  responseAccumulator: ResponseVaryParamsAccumulator
+  target: ResponseVaryParamsAccumulator
 ): void {
-  responseAccumulator.head.close()
-  responseAccumulator.rootParams.close()
+  if (process.env.__NEXT_LEDGERS) {
+    // Built-in totals settle on their own when the response finishes.
+    return
+  }
+  const responseAccumulator = target as UserspaceResponseVaryParamsAccumulator
+  closeLedger(responseAccumulator.head)
+  closeLedger(responseAccumulator.rootParams)
   for (const segmentAccumulator of responseAccumulator.segments) {
-    segmentAccumulator.close()
+    closeLedger(segmentAccumulator)
   }
 }
