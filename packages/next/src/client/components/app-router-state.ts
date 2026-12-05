@@ -1006,7 +1006,9 @@ async function ensurePrefetchThenNavigate(
   const navigationLockPrefetch = beginNavigationLockPrefetch()
   const prefetchTask = schedulePrefetchTask(
     cacheKey,
+    url.href,
     currentRoot,
+    currentUrl.href,
     prefetchStage,
     PrefetchPriority.Default,
     null, // onInvalidate

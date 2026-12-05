@@ -1,5 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import type * as Playwright from 'playwright'
+import { createRouterAct } from 'router-act'
 
 describe('segment cache (MPA navigations)', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -67,4 +69,19 @@ describe('segment cache (MPA navigations)', () => {
       })
     }
   )
+
+  it('does not prefetch the segments of a route with a different root layout', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/link-accordion', {
+      beforePageLoad(p: Playwright.Page) {
+        act = createRouterAct(p)
+      },
+    })
+
+    // The navigation to /foo will be a full-page navigation, so the prefetch
+    // only learns the route, and fetches none of its segments.
+    await act(async () => {
+      await browser.elementByCss('input[data-link-accordion="/foo"]').click()
+    }, [{ includes: 'only changes a root param', block: 'reject' }])
+  })
 })

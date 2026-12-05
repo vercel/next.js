@@ -61,6 +61,7 @@ export function prefetchRoute(href: string, options?: PrefetchOptions): void {
     href,
     state.nextUrl,
     state.root,
+    state.canonicalUrl,
     prefetchStage,
     options?.onInvalidate ?? null
   )
@@ -74,6 +75,8 @@ export function prefetchRoute(href: string, options?: PrefetchOptions): void {
  * Roughly corresponds to the current URL.
  * @param renderTreeAtTimeOfPrefetch - The active render tree and head, and
  * their vary paths.
+ * @param currentUrlAtTimeOfPrefetch - The router state's canonical URL, from
+ * the same state as renderTreeAtTimeOfPrefetch.
  * @param prefetchStage - The stage to prefetch up to.
  * @param onInvalidate - A callback that will be called when the prefetch cache
  * When called, it signals to the listener that the data associated with the
@@ -89,6 +92,7 @@ export function prefetch(
   href: string,
   nextUrl: string | null,
   renderTreeAtTimeOfPrefetch: RootRouteTree<CacheNode>,
+  currentUrlAtTimeOfPrefetch: string,
   prefetchStage: AppStage,
   onInvalidate: null | (() => void)
 ) {
@@ -100,7 +104,9 @@ export function prefetch(
   const cacheKey = createCacheKey(url.href, nextUrl)
   schedulePrefetchTask(
     cacheKey,
+    url.href,
     renderTreeAtTimeOfPrefetch,
+    currentUrlAtTimeOfPrefetch,
     prefetchStage,
     PrefetchPriority.Default,
     onInvalidate,

@@ -15,7 +15,7 @@ describe('segment cache - root params segment prefetch', () => {
   it('does not encode root param placeholders in segment-prefetch responses', async () => {
     let act: ReturnType<typeof createRouterAct>
     const segmentPrefetchBodies: Array<Promise<string>> = []
-    const browser = await next.browser('/root-params', {
+    const browser = await next.browser('/aaa/root-params-links', {
       beforePageLoad(p: Playwright.Page) {
         act = createRouterAct(p)
         p.on('response', (response) => {

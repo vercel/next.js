@@ -1,12 +1,7 @@
 import type { FlightRouterState } from '../../shared/lib/app-router-types'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { ScrollRef } from '../../shared/lib/app-router-types'
-import { PrefetchHint } from '../../shared/lib/app-router-types'
-import {
-  DEFAULT_SEGMENT_KEY,
-  NOT_FOUND_SEGMENT_KEY,
-  PAGE_SEGMENT_KEY,
-} from '../../shared/lib/segment'
+import { DEFAULT_SEGMENT_KEY, PAGE_SEGMENT_KEY } from '../../shared/lib/segment'
 import { HEAD_REQUEST_KEY } from '../../shared/lib/segment-cache/segment-value-encoding'
 import { createHrefFromUrl } from './router-reducer/create-href-from-url'
 import { fetchServerResponse } from './router-reducer/fetch-server-response'
@@ -15,7 +10,7 @@ import {
   ACTION_SERVER_PATCH,
   type ServerPatchAction,
 } from './router-reducer/router-reducer-types'
-import { isNavigatingToNewRootLayout } from './router-reducer/is-navigating-to-new-root-layout'
+import { doesChangedSegmentRequireFullPageNavigation } from './router-reducer/is-navigating-to-new-root-layout'
 import { getLastCommittedTree } from './router-reducer/reducers/committed-state'
 import {
   createNavigationSeed,
@@ -353,47 +348,11 @@ function updateRenderTreeOnNavigation(
 ): NavigationTask | null {
   // Check if the route structure changed. If only the params changed, that's
   // handled further down.
-  const newSegment = newRouteTree.segment
   if (!doesRouteStructureMatch(oldRenderTree, newRouteTree)) {
     // This segment does not match the previous route. We're now entering the
     // new part of the target route. Switch to the "create" path.
     if (
-      // Check if the route tree changed before we reached a layout. (The
-      // highest-level layout in a route tree is referred to as the "root"
-      // layout.) This could mean that we're navigating between two different
-      // root layouts. When this happens, we perform a full-page (MPA-style)
-      // navigation.
-      //
-      // However, the algorithm for deciding where to start rendering a route
-      // (i.e. the one performed in order to reach this function) is stricter
-      // than the one used to detect a change in the root layout. So just
-      // because we're re-rendering a segment outside of the root layout does
-      // not mean we should trigger a full-page navigation.
-      //
-      // Specifically, we handle dynamic parameters differently: two segments
-      // are considered the same even if their parameter values are different.
-      //
-      // Refer to isNavigatingToNewRootLayout for details.
-      //
-      // Note that we only have to perform this extra traversal if this changed
-      // segment is still at or above the root layout (IsRootLayoutOrAbove);
-      // once we've descended past the root layout, a segment change can't alter
-      // the root layout. We also only need to compare the subtree that is not
-      // shared. In the common case, this branch is skipped completely.
-      ((newRouteTree.prefetchHints & PrefetchHint.IsRootLayoutOrAbove) !== 0 &&
-        isNavigatingToNewRootLayout(oldRenderTree, newRouteTree)) ||
-      // The global Not Found route (app/global-not-found.tsx) is a special
-      // case, because it acts like a root layout, but in the router tree, it
-      // is rendered in the same position as app/layout.tsx.
-      //
-      // Any navigation to or from the global Not Found route should trigger a
-      // full-page navigation.
-      //
-      // TODO: We should probably model this by changing the key of the root
-      // segment when this happens. Then the root layout check would work
-      // as expected, without a special case.
-      newSegment === NOT_FOUND_SEGMENT_KEY ||
-      oldRenderTree.segment === NOT_FOUND_SEGMENT_KEY
+      doesChangedSegmentRequireFullPageNavigation(oldRenderTree, newRouteTree)
     ) {
       return null
     }
@@ -1783,10 +1742,16 @@ function dispatchRetryDueToTreeMismatch(
   // the server resolved, its tree is what the server just contradicted, so
   // the retry must re-fetch it rather than navigate with it again. This also
   // triggers re-prefetching of visible links.
-  invalidateRouteCacheEntries(retryNextUrl, {
-    tree: navigation.tree.node,
-    head: navigation.head.node,
-  })
+  invalidateRouteCacheEntries(
+    retryNextUrl,
+    {
+      tree: navigation.tree.node,
+      head: navigation.head.node,
+    },
+    // The URL this navigation's tree was rendered for. The retry commits a
+    // new tree and URL, which reschedules the visible links again.
+    createHrefFromUrl(retryUrl)
+  )
 
   // If this is the second time in a row that a navigation resulted in a
   // mismatch, fall back to a hard (MPA) refresh.
