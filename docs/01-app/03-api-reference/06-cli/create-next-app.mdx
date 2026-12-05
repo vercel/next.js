@@ -48,6 +48,7 @@ The following options are available:
 | `--rspack`                              | Enable Rspack as the bundler                                      |
 | `--import-alias <alias-to-configure>`   | Specify import alias to use (default "@/\*")                      |
 | `--empty`                               | Initialize an empty project                                       |
+| `--output-export`                       | Initialize for [static export](#with-static-export)               |
 | `--use-npm`                             | Explicitly tell the CLI to bootstrap the application using npm    |
 | `--use-pnpm`                            | Explicitly tell the CLI to bootstrap the application using pnpm   |
 | `--use-yarn`                            | Explicitly tell the CLI to bootstrap the application using Yarn   |
@@ -120,6 +121,30 @@ After the prompts, `create-next-app` will create a folder with your project name
 **None**: Skip linter configuration entirely. You can always add a linter later.
 
 Once you've answered the prompts, a new project will be created with your chosen configuration.
+
+### With static export
+
+To create an app that builds to static HTML, CSS, and JavaScript files, use the `--output-export` flag:
+
+```bash package="pnpm"
+pnpm create next-app --output-export [your-project-name]
+```
+
+```bash package="npm"
+npx create-next-app@latest --output-export [your-project-name]
+```
+
+```bash package="yarn"
+yarn create next-app --output-export [your-project-name]
+```
+
+```bash package="bun"
+bun create next-app --output-export [your-project-name]
+```
+
+This sets [`output: 'export'`](/docs/app/guides/static-exports) and [`images.unoptimized: true`](/docs/app/api-reference/components/image#unoptimized) in `next.config`, so `next build` writes the site to the `out` folder. Because Cache Components is not yet supported with `output: 'export'`, `--output-export` disables it, and it can't be combined with `--cache-components` or `--api`. With `--no-app`, the `pages/api` example route is omitted, since API Routes need a server.
+
+`--output-export` has no interactive prompt and is not saved to your preferences. Like the other template options, it is ignored when using `--example`.
 
 ### With an official Next.js example
 
