@@ -423,6 +423,9 @@ jobs:
       - name: Install node-file-trace test dependencies
         if: ${{ inputs.needsRustJsInstall == 'yes' }}
         working-directory: turbopack/crates/turbopack-tracing/tests/node-file-trace
+        env:
+          # The vendored Oniguruma uses pre-C23 function declarations.
+          CFLAGS: -std=gnu17
         run: pnpm install --recursive
 
       # Tests running in /tmp use a separate store for hard links, so we need to copy the cache
