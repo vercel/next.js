@@ -197,6 +197,10 @@ type directAttempt struct {
 	up    *goUpstream
 	// The request as the client sent it, for handing it to Node.
 	request *http.Request
+	// The worker's response headers that Go's proxy removes and Node passes
+	// on (keepWorkerHopHeaders).
+	hopHeaders http.Header
+
 	// Whether the Transport has written the request to a worker, on any
 	// attempt. The Transport sends it on its own goroutine.
 	sent atomic.Bool
@@ -347,11 +351,15 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			ReadBufferSize: 64 << 10,
 		}},
 		ModifyResponse: func(res *http.Response) error {
+			attempt := attemptOf(res.Request.Context())
+			for name, values := range attempt.hopHeaders {
+				res.Header[name] = values
+			}
 			skipCompression(res)
 			// Node passes the worker's Trailer header on but never the trailer
-			// fields themselves. The proxy writes the header from the names in
-			// res.Trailer, and after the body the fields the Transport put
-			// there; trailerDropper clears them first. The Transport reads a
+			// fields themselves. After the body the proxy would write the
+			// fields the Transport put in res.Trailer; trailerDropper clears
+			// them first. The Transport reads a
 			// chunked body's trailer section whether or not the Trailer header
 			// announced it (a handler can send fields under
 			// http.TrailerPrefix), so every chunked body is wrapped.
@@ -450,6 +458,9 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 // no-cache) or drop one (Connection, a duplicate Content-Length, the
 // Content-Length of a chunked body). Like Node, it fails at exactly the
 // limit.
+//
+// Also keep the hop-by-hop headers Node passes on, for ModifyResponse to put
+// back.
 type nodeHeaderLimitTransport struct {
 	transport *http.Transport
 }
@@ -477,7 +488,58 @@ func (t nodeHeaderLimitTransport) RoundTrip(r *http.Request) (*http.Response, er
 		res.Body.Close()
 		return nil, errNodeHeaderLimit(limit)
 	}
+	attempt.hopHeaders = keepWorkerHopHeaders(res.Header)
 	return res, nil
+}
+
+// The hop-by-hop headers Go's proxy removes from every response (hopHeaders
+// in net/http/httputil) that are put back. Not among them: Transfer-Encoding
+// and Connection, which Node drops too, and Trailer. For a chunked response
+// the Transport has already moved Trailer out of the header map, and
+// ModifyResponse writes it back from the trailer names. With Content-Length it stays,
+// the proxy removes it, and it isn't put back: Node can't send that response
+// at all (ServerResponse.end throws ERR_HTTP_TRAILER_INVALID).
+var workerHopHeaders = []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Upgrade"}
+
+// Node parity: keepWorkerHopHeaders returns the response headers Go's proxy
+// is about to remove but Node's worker proxy passes on, since it drops only
+// Connection and Transfer-Encoding (native-route-proxy.ts): the hop-by-hop
+// headers, and any header Connection names. Go's server writes each of them
+// as is.
+//
+// TODO: #102333, which does the same for Switchyard's path to Node, adds
+// keepHopHeaders, hopHeaders and connectionNames in nodehttp.go. Once it
+// lands, use those here and delete workerHopHeaders and this function; the
+// names differ until then so both changes build when they meet.
+//
+// Known difference: Switchyard's proxy to Node still drops these headers, so
+// a request that goes through Node (a route's first request, or one Decide
+// sends to Node) doesn't get them. Putting them back there too would also
+// forward Node's own Keep-Alive: timeout=5.
+func keepWorkerHopHeaders(h http.Header) http.Header {
+	var kept http.Header
+	keep := func(name string) {
+		values, ok := h[name]
+		// Trailer stays out for the reasons above, also when Connection names
+		// it.
+		if !ok || name == "Connection" || name == "Transfer-Encoding" || name == "Trailer" {
+			return
+		}
+		if kept == nil {
+			kept = http.Header{}
+		}
+		kept[name] = values
+	}
+	for _, name := range workerHopHeaders {
+		keep(name)
+	}
+	// Named as Go's proxy reads them (removeHopByHopHeaders).
+	for _, field := range h["Connection"] {
+		for _, name := range strings.Split(field, ",") {
+			keep(textproto.CanonicalMIMEHeaderKey(textproto.TrimString(name)))
+		}
+	}
+	return kept
 }
 
 // nodeHeaderSize counts a response head as Node's parser does: the status
