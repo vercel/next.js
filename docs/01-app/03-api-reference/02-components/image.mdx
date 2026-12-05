@@ -829,7 +829,7 @@ module.exports = {
 
 #### `maximumRedirects`
 
-The default image optimization loader will follow HTTP redirects when fetching remote images up to 3 times.
+The default image optimization loader will follow HTTP redirects when fetching local or remote images up to 3 times.
 
 ```js filename="next.config.js"
 module.exports = {
@@ -841,7 +841,7 @@ module.exports = {
 
 For your convenience, these redirects do not need to satisfy [remotePatterns](#remotepatterns).
 
-You can configure the number of redirects to follow when fetching remote images. Setting the value to `0` will disable following redirects.
+You can configure the number of redirects to follow when fetching images. Setting the value to `0` will disable following redirects.
 
 ```js filename="next.config.js"
 module.exports = {

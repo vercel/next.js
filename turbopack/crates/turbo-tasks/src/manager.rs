@@ -1402,14 +1402,9 @@ impl<B: Backend + 'static> TurboTasks<B> {
             match registry::get_value_type(cell_id.type_id()).get_trait_method(trait_method) {
                 Some(native_fn) => {
                     if let Some(filter) = native_fn.arg_meta.filter_owned {
-                        let (resolved, mut arg) = (filter)(arg);
-                        return self.dynamic_call(
-                            native_fn,
-                            Some(this),
-                            &mut arg,
-                            resolved,
-                            persistence,
-                        );
+                        return (filter)(arg, &mut |resolved, arg| {
+                            self.dynamic_call(native_fn, Some(this), arg, resolved, persistence)
+                        });
                     } else {
                         return self.dynamic_call(
                             native_fn,
@@ -1846,14 +1841,20 @@ struct TurboTasksExecutor;
 /// explains what happened, so it's not reported as a bug.
 ///
 /// [`PersistentCacheUnreadablePanic`]: crate::PersistentCacheUnreadablePanic
-async fn abort_on_panic<F: Future>(f: F) -> F::Output {
-    match AssertUnwindSafe(f).catch_unwind().await {
-        Ok(r) => r,
-        Err(payload) => {
-            eprintln!("\n{}\n\nAborting.", abort_on_panic_message(&*payload));
-            abort();
-        }
-    }
+///
+/// This is a plain function returning a combinator instead of an `async fn`: an `async fn` would
+/// store `f` twice in its state machine, once as the captured argument and once inside the awaited
+/// `CatchUnwind`. This wraps every task execution, so the extra size matters.
+fn abort_on_panic<F: Future>(f: F) -> impl Future<Output = F::Output> {
+    AssertUnwindSafe(f)
+        .catch_unwind()
+        .map(|result| match result {
+            Ok(r) => r,
+            Err(payload) => {
+                eprintln!("\n{}\n\nAborting.", abort_on_panic_message(&*payload));
+                abort();
+            }
+        })
 }
 
 /// The message printed by [`abort_on_panic`] for a panic with `payload`.
