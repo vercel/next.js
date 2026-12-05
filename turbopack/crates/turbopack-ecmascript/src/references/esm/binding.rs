@@ -39,6 +39,10 @@ pub struct EsmBindings {
 }
 
 impl EsmBindingsBuilder {
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
     pub fn add(
         &mut self,
         reference: ResolvedVc<EsmAssetReference>,
