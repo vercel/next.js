@@ -1945,7 +1945,7 @@ describe('native-route-go in src/app', () => {
 })
 
 // These CLI checks mutate the fixture and run multiple build commands.
-// @force-gate !deploy
+// @force-gate turbopack && !deploy
 describe('native route diagnostics', () => {
   const { next } = nextTestSetup({
     files: __dirname,
