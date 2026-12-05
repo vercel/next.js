@@ -302,6 +302,13 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// sent (pr.In). It runs once per request, before anything goes to Node.
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			fw.rewrite(pr)
+			// Node parity: Node gives the app the trailer fields of a chunked
+			// request body (req.trailers). Go's server fills them in on
+			// pr.In.Trailer once the body has been read to its end, but pr.Out
+			// starts with a copy of that map, which stays empty, and the
+			// Transport writes the trailers from pr.Out.Trailer after the body.
+			// Sharing the map sends the values Go's server read.
+			pr.Out.Trailer = pr.In.Trailer
 			// Connect to Node. Node sees the client's address on the socket it reads the request
 			// from (restoreSwitchyardConnection), so a connection to Node must
 			// only ever carry one client's requests. Each client connection has
@@ -387,6 +394,17 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// all of them.
 		if !r.ProtoAtLeast(1, 1) {
 			w.Header().Set("Connection", "close")
+		}
+		// Node parity, with the trailer sharing in Rewrite: Node gives the app
+		// declared and undeclared trailer fields alike. Go's server makes a
+		// trailer map only for the fields a Trailer request header declares,
+		// and puts undeclared ones in a new map of its own at the body's end.
+		// Starting with an empty map makes it fill in that one, which the
+		// request to Node shares. It must go on r itself, before any copy
+		// (WithContext): Go's server fills in the request it read. A chunked
+		// body is the only kind Go's server accepts with a transfer coding.
+		if r.Trailer == nil && len(r.TransferEncoding) > 0 {
+			r.Trailer = http.Header{}
 		}
 		// Go's HTTP/1 server reads the rest of the request body before it
 		// sends any of the response. Node doesn't: it can answer (a 403, or a
