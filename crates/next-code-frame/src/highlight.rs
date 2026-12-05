@@ -768,6 +768,8 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - only `/* */` comments: `//` is plain text, as in CSS (e.g. `url(https://...)`, `--x: http://a`).
 ///   SCSS / Sass / Less `//` line comments are therefore not highlighted; telling them apart from
 ///   `//` in values would need value-position state, which isn't tracked.
+/// - an unquoted `url(...)` body is one unhighlighted token, so digits and `#fragments` in a URL
+///   (`url(a/2x.png#fff)`) aren't highlighted as numbers or colors
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (
         TokenKind::String,
@@ -780,6 +782,14 @@ const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
         ),
     ),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
+    // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside, optionally padded
+    // with whitespace (including newlines). Quoted URLs are matched as `url` + a string instead.
+    // The closing `)` is optional (like the closing quote of a string), so a URL cut off by the
+    // end of the scanned window is still one token up to that edge.
+    (
+        TokenKind::PlainIdent,
+        r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+(?:\s*\))?"#,
+    ),
     (TokenKind::Keyword, r"@-?[A-Za-z_][\w-]*"),
     (TokenKind::Important, r"![ \t]*[\w\-\x80-\xff]*"),
     (TokenKind::Hash, r"#[\w\-\x80-\xff]+"),
@@ -1837,6 +1847,19 @@ pub mod tests {
             .collect()
     }
 
+    /// `(span, token_type)` per line of `source`, with per-line span offsets.
+    fn spans_by_line(
+        source: &str,
+        line_range: Range<usize>,
+        language: Language,
+        visible_window: Option<(usize, usize)>,
+    ) -> Vec<Vec<(Range<usize>, TokenType)>> {
+        extract_highlights(&Lines::new(source), line_range, language, visible_window)
+            .iter()
+            .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
+            .collect()
+    }
+
     #[test]
     fn test_go_numbers() {
         use TokenType::Number;
@@ -1931,6 +1954,46 @@ pub mod tests {
             tokens("/* a // b */ c", Language::Css),
             vec![("/* a // b */", Comment)]
         );
+    }
+
+    #[test]
+    fn test_css_unquoted_url_is_one_token() {
+        use TokenType::{Number, String};
+        // Digits, units and `#fragments` in an unquoted URL (any case, with escapes) are not
+        // numbers or colors; around it, values are highlighted as usual.
+        assert_eq!(
+            tokens(
+                "a { b: url(/img/1.png) URL(a/2x.png#fff) url(x\\)1.png); c: 2px #fff }",
+                Language::Css
+            ),
+            vec![("2px", Number), ("#fff", Number)]
+        );
+        // Padding is allowed, also across lines.
+        assert_eq!(
+            tokens("a: url( 1.png ) 1px", Language::Css),
+            vec![("1px", Number)]
+        );
+        let lines = spans_by_line(
+            "a { b: url(\n1.png\n); c: 1px }",
+            0..usize::MAX,
+            Language::Css,
+            None,
+        );
+        assert_eq!(lines, vec![vec![], vec![], vec![(6..9, Number)]]);
+        // Quoted URLs are strings, not part of the rule.
+        assert_eq!(
+            tokens("a: url('1.png') url(\"2.png\")", Language::Css),
+            vec![("'1.png'", String), ("\"2.png\"", String)]
+        );
+        // The body ends at whitespace, so an unclosed `url(` doesn't swallow later values...
+        assert_eq!(tokens("a: url(x 1px", Language::Css), vec![("1px", Number)]);
+        // ...and a URL whose `)` is beyond the scanned window is one token up to its edge.
+        let source = "a{b:url(/img/1.png#fff)}";
+        assert_eq!(
+            spans_by_line(source, 0..usize::MAX, Language::Css, Some((0, 15))),
+            vec![vec![]]
+        );
+        assert_eq!(tokens("a: url(/img/1.png", Language::Css), vec![]);
     }
 
     #[test]
