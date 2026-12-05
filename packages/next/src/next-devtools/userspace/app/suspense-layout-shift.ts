@@ -139,8 +139,11 @@ export function watchSuspenseLayoutShifts(
 ): () => void {
   const watched = new Map<Comment, Watched>()
 
-  // The browser's own record of what moved, to put a score on a warning.
+  // The browser's own record of what moved, to put a score on a warning. Kept
+  // only while a boundary is pending or a warning waits for its score.
   const shifts: { startTime: number; value: number }[] = []
+  let waitingForScore = 0
+  const scoreInUse = () => watched.size > 0 || waitingForScore > 0
   let shiftObserver: PerformanceObserver | undefined
   // Not every browser reports layout shifts, and one that does not logs a warning of its own
   // when asked to observe them. The warning then has no score.
@@ -149,6 +152,7 @@ export function watchSuspenseLayoutShifts(
     PerformanceObserver.supportedEntryTypes?.includes('layout-shift')
   ) {
     shiftObserver = new PerformanceObserver((list) => {
+      if (!scoreInUse()) return
       for (const entry of list.getEntries() as any[]) {
         if (!entry.hadRecentInput) {
           shifts.push({ startTime: entry.startTime, value: entry.value })
@@ -158,6 +162,20 @@ export function watchSuspenseLayoutShifts(
     shiftObserver.observe({ type: 'layout-shift', buffered: true })
   }
 
+  // The browser reports a shift after the frame that shows it, so the warning
+  // waits a moment for its score.
+  const reportWithScore = (shift: SuspenseLayoutShift, since: number) => {
+    waitingForScore++
+    setTimeout(() => {
+      const score = shifts
+        .filter((entry) => entry.startTime >= since)
+        .reduce((sum, entry) => sum + entry.value, 0)
+      waitingForScore--
+      if (!scoreInUse()) shifts.length = 0
+      report(score > 0 ? { ...shift, score } : shift)
+    }, SCORE_WAIT_MS)
+  }
+
   const measure = () => {
     const comments = document.createNodeIterator(
       document.documentElement,
@@ -165,7 +183,7 @@ export function watchSuspenseLayoutShifts(
     )
     for (let node; (node = comments.nextNode()); ) {
       const comment = node as Comment
-      if (comment.data === '$?' && !watched.has(comment)) {
+      if (PENDING.has(comment.data) && !watched.has(comment)) {
         watched.set(comment, {})
       }
     }
@@ -208,28 +226,25 @@ export function watchSuspenseLayoutShifts(
           moved: describe(moved[0]),
           movedBy: moved[1],
         }
-        const since = state.at ?? 0
-        // The browser reports a shift after the frame that shows it.
-        setTimeout(() => {
-          const score = shifts
-            .filter((entry) => entry.startTime >= since)
-            .reduce((sum, entry) => sum + entry.value, 0)
-          report(score > 0 ? { ...shift, score } : shift)
-        }, SCORE_WAIT_MS)
+        reportWithScore(shift, state.at ?? 0)
       }
     }
+    if (!scoreInUse()) shifts.length = 0
   }
 
   // Measure when the document changes (the stream adding nodes, React
-  // revealing a boundary) and on a slow timer for layout that changes without
-  // a mutation. Not on animation frames: they do not run in a background tab.
+  // revealing a boundary) and, while a boundary is pending, on a slow timer for
+  // layout that changes without a mutation. Not on animation frames: they do
+  // not run in a background tab.
   const observer = new MutationObserver(measure)
   observer.observe(document, {
     childList: true,
     subtree: true,
     characterData: true,
   })
-  const timer = setInterval(measure, 100)
+  const timer = setInterval(() => {
+    if (watched.size > 0) measure()
+  }, 100)
   measure()
 
   return () => {
