@@ -123,6 +123,13 @@ export interface RequestMeta {
   initialHmrVersion?: string
 
   /**
+   * The page's hostname when the dev-origin allowlist would block a page
+   * served from it from accessing dev resources such as the HMR WebSocket (dev
+   * only). Lets the browser explain a failed HMR connection.
+   */
+  blockedDevOriginHost?: string
+
+  /**
    * Equals the segment path that was used for the prefetch RSC request.
    */
   segmentPrefetchRSCRequest?: string

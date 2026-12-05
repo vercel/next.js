@@ -19,6 +19,29 @@ export interface DebugChannelReadableWriterPair {
 const pairs = new Map<string, DebugChannelReadableWriterPair>()
 
 /**
+ * Debug chunks only arrive over the HMR WebSocket. Once that socket has failed
+ * before ever connecting, React would wait forever for the debug info of
+ * responses decoded with a debug channel, blocking every navigation. So from
+ * then on, for the rest of the page load, no debug channels are created and
+ * responses are decoded without React debug info.
+ */
+let debugChannelUnavailable = false
+
+/** Called when the HMR WebSocket failed before it ever connected. */
+export function markDebugChannelUnavailable(): void {
+  debugChannelUnavailable = true
+}
+
+/**
+ * Whether debug chunks should be discarded: no response decoded after
+ * `markDebugChannelUnavailable` reads a debug channel, so buffering chunks that
+ * arrive once the socket connects after all would only retain memory.
+ */
+export function isDebugChannelUnavailable(): boolean {
+  return debugChannelUnavailable
+}
+
+/**
  * Upper bound on the number of in-memory debug-channel pairs we retain, evicted
  * least-recently-used, bounding the live per-request map.
  *
@@ -91,6 +114,11 @@ export function createDebugChannel(
   writable?: WritableStream
   readable?: ReadableStream
 } {
+  if (debugChannelUnavailable) {
+    // No debug chunks can arrive, see `markDebugChannelUnavailable`.
+    return {}
+  }
+
   let requestId: string | undefined
 
   if (requestHeaders) {

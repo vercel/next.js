@@ -296,9 +296,84 @@ if (process.env.NODE_ENV !== 'production') {
   readable.name = 'hydration'
 }
 
-let debugChannel:
-  | { readable?: ReadableStream; writable?: WritableStream }
-  | undefined
+type DebugChannel = { readable?: ReadableStream; writable?: WritableStream }
+
+/** Where the initial Flight payload is read from. */
+type InitialPayloadSources = {
+  readonly readable: ReadableStream<Uint8Array>
+  readonly staticFetch: Promise<Response> | undefined
+  readonly resumeFetch: Promise<Response> | undefined
+}
+
+function decodeInitialServerResponse(
+  sources: InitialPayloadSources,
+  debugChannel: DebugChannel | undefined
+): Promise<InitialRSCPayload> {
+  const { staticFetch, resumeFetch } = sources
+  if (staticFetch) {
+    // Instant Navigation Testing API: hydrate from the static RSC payload
+    // fetch kicked off by an injected <script> tag, instead of the inline
+    // Flight data (which is not present in the static shell).
+    return Promise.resolve(
+      createFromFetch<InitialRSCPayload>(staticFetch, {
+        callServer,
+        findSourceMapURL,
+        debugChannel,
+        // The static fetch response is a partial stream (static-only Flight
+        // data with no dynamic content). Allow it to close without error so
+        // React treats dynamic holes as still-suspended rather than
+        // triggering error recovery.
+        unstable_allowPartialStream: true,
+      })
+    ).then(async (initialRSCPayload) => {
+      return createInitialRSCPayloadFromFallbackPrerender(
+        await staticFetch,
+        initialRSCPayload
+      )
+    })
+  }
+
+  if (resumeFetch) {
+    return Promise.resolve(
+      createFromFetch<InitialRSCPayload>(resumeFetch, {
+        callServer,
+        findSourceMapURL,
+        debugChannel,
+      })
+    ).then(async (fallbackInitialRSCPayload) =>
+      createInitialRSCPayloadFromFallbackPrerender(
+        await resumeFetch,
+        fallbackInitialRSCPayload
+      )
+    )
+  }
+
+  return createFromReadableStream<InitialRSCPayload>(sources.readable, {
+    callServer,
+    findSourceMapURL,
+    debugChannel,
+    startTime: 0,
+  })
+}
+
+const clientResumeFetch: Promise<Response> | undefined =
+  // @ts-expect-error
+  window.__NEXT_CLIENT_RESUME || undefined
+
+let initialPayloadSources: InitialPayloadSources = {
+  readable,
+  staticFetch: instantTestStaticFetch,
+  resumeFetch: clientResumeFetch,
+}
+
+let debugChannel: DebugChannel | undefined
+
+// A copy of the initial payload to decode without a debug channel. The dev
+// server sends the payload's debug info over the HMR WebSocket, and React waits
+// for it before it resolves elements. If that socket can't connect, e.g.
+// because the dev server rejected this page's origin, `hydrate` decodes this
+// copy instead. Otherwise it's released once the socket connects.
+let fallbackPayloadSources: InitialPayloadSources | undefined
 
 if (
   process.env.__NEXT_DEV_SERVER &&
@@ -311,59 +386,76 @@ if (
     require('./dev/debug-channel') as typeof import('./dev/debug-channel')
 
   debugChannel = createDebugChannel(undefined)
+
+  const [primaryReadable, fallbackReadable] = readable.tee()
+  // @ts-expect-error
+  primaryReadable.name = 'hydration'
+  initialPayloadSources = {
+    readable: primaryReadable,
+    staticFetch: instantTestStaticFetch,
+    resumeFetch: clientResumeFetch,
+  }
+  // Clone the responses before the primary decode reads their bodies.
+  fallbackPayloadSources = {
+    readable: fallbackReadable,
+    staticFetch: instantTestStaticFetch?.then((response) => response.clone()),
+    resumeFetch: clientResumeFetch?.then((response) => response.clone()),
+  }
 }
 
-let initialServerResponse: Promise<InitialRSCPayload>
-if (instantTestStaticFetch) {
-  // Instant Navigation Testing API: hydrate from the static RSC payload
-  // fetch kicked off by an injected <script> tag, instead of the inline
-  // Flight data (which is not present in the static shell).
-  initialServerResponse = Promise.resolve(
-    createFromFetch<InitialRSCPayload>(instantTestStaticFetch, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-      // The static fetch response is a partial stream (static-only Flight
-      // data with no dynamic content). Allow it to close without error so
-      // React treats dynamic holes as still-suspended rather than
-      // triggering error recovery.
-      unstable_allowPartialStream: true,
-    })
-  ).then(async (initialRSCPayload) => {
-    return createInitialRSCPayloadFromFallbackPrerender(
-      await instantTestStaticFetch,
-      initialRSCPayload
-    )
-  })
-} else if (
-  // @ts-expect-error
-  window.__NEXT_CLIENT_RESUME
-) {
-  const clientResumeFetch: Promise<Response> =
-    // @ts-expect-error
-    window.__NEXT_CLIENT_RESUME
-  initialServerResponse = Promise.resolve(
-    createFromFetch<InitialRSCPayload>(clientResumeFetch, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-    })
-  ).then(async (fallbackInitialRSCPayload) =>
-    createInitialRSCPayloadFromFallbackPrerender(
-      await clientResumeFetch,
-      fallbackInitialRSCPayload
-    )
-  )
-} else {
-  initialServerResponse = createFromReadableStream<InitialRSCPayload>(
-    readable,
-    {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-      startTime: 0,
+const initialServerResponse = decodeInitialServerResponse(
+  initialPayloadSources,
+  debugChannel
+)
+
+/** Releases the buffered copy of the initial payload. */
+function releasePayloadSources(sources: InitialPayloadSources) {
+  const ignore = () => {}
+  sources.readable.cancel().catch(ignore)
+  for (const response of [sources.staticFetch, sources.resumeFetch]) {
+    response?.then((r) => r.body?.cancel(), ignore).catch(ignore)
+  }
+}
+
+/**
+ * Resolves with the initial payload. Decodes the copy without debug info if
+ * the HMR WebSocket fails before it ever connected, see
+ * `fallbackPayloadSources`.
+ */
+function getInitialServerResponse(): Promise<InitialRSCPayload> {
+  if (process.env.__NEXT_DEV_SERVER) {
+    const fallback = fallbackPayloadSources
+    fallbackPayloadSources = undefined
+    if (fallback) {
+      const { waitForInitialHmrConnection } =
+        require('./dev/hot-reloader/app/web-socket') as typeof import('./dev/hot-reloader/app/web-socket')
+
+      let settled = false
+      initialServerResponse.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        }
+      )
+
+      return Promise.race([
+        initialServerResponse,
+        waitForInitialHmrConnection().then((connected) => {
+          if (connected || settled) {
+            releasePayloadSources(fallback)
+            // Keep waiting for the decode with debug info.
+            return new Promise<InitialRSCPayload>(() => {})
+          }
+          return decodeInitialServerResponse(fallback, undefined)
+        }),
+      ])
     }
-  )
+    return initialServerResponse
+  } else {
+    return initialServerResponse
+  }
 }
 
 function ServerRoot({
@@ -404,6 +496,15 @@ const StrictModeIfEnabled = process.env.__NEXT_STRICT_MODE_APP
   : React.Fragment
 
 function Root({ children }: React.PropsWithChildren<{}>) {
+  if (process.env.__NEXT_DEV_SERVER) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- `__NEXT_DEV_SERVER` is a build-time constant
+    React.useEffect(() => {
+      const { onAppHydrated } =
+        require('./dev/hot-reloader/hmr-connection-error') as typeof import('./dev/hot-reloader/hmr-connection-error')
+      onAppHydrated()
+    }, [])
+  }
+
   if (process.env.__NEXT_TEST_MODE) {
     // eslint-disable-next-line react-hooks/rules-of-hooks
     React.useEffect(() => {
@@ -441,11 +542,15 @@ export async function hydrate(
   if (process.env.__NEXT_DEV_SERVER) {
     const { createWebSocket } =
       require('./dev/hot-reloader/app/web-socket') as typeof import('./dev/hot-reloader/app/web-socket')
+    const { deferHmrConnectionErrorUntilHydrated } =
+      require('./dev/hot-reloader/hmr-connection-error') as typeof import('./dev/hot-reloader/hmr-connection-error')
 
+    deferHmrConnectionErrorUntilHydrated()
     staticIndicatorState = { pathname: null, appIsrManifest: null }
     webSocket = createWebSocket(staticIndicatorState)
   }
-  const initialRSCPayload = await initialServerResponse
+
+  const initialRSCPayload = await getInitialServerResponse()
 
   // Initialize the offline module to register browser event listeners
   // (offline/online) before any components hydrate.

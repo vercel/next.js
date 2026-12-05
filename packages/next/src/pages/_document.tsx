@@ -911,6 +911,7 @@ export class NextScript extends React.Component<OriginProps> {
       disableOptimizedLoading,
       crossOrigin,
       initialHmrVersion,
+      blockedDevOriginHost,
     } = this.context
     const disableRuntimeJS = unstable_runtimeJS === false
 
@@ -939,6 +940,18 @@ export class NextScript extends React.Component<OriginProps> {
             crossOrigin={this.props.crossOrigin || crossOrigin}
             dangerouslySetInnerHTML={{
               __html: `var __nextHmrInitialVersion=${htmlEscapeJsonString(JSON.stringify(initialHmrVersion))};`,
+            }}
+          />
+        ) : null}
+        {!disableRuntimeJS &&
+        this.context.isDevelopment &&
+        blockedDevOriginHost !== undefined ? (
+          // Lets the client explain why the HMR WebSocket couldn't connect.
+          <script
+            nonce={this.props.nonce || this.context.nonce}
+            crossOrigin={this.props.crossOrigin || crossOrigin}
+            dangerouslySetInnerHTML={{
+              __html: `self.__next_blocked_dev_origin=${htmlEscapeJsonString(JSON.stringify(blockedDevOriginHost))};`,
             }}
           />
         ) : null}
