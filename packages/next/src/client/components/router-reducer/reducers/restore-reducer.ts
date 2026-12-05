@@ -114,11 +114,19 @@ export function restoreReducer(
   // returning the panel to "awaiting" — without ending the testing session.
   // No-op when the testing API is disabled or no lock is held.
   resetNavigationLockToPending()
+
+  // If the restored tree represents an internal rewritten route, preserve that canonical path
+  const canonicalUrlOverride =
+    historyState && 'canonicalUrl' in historyState && typeof historyState.canonicalUrl === 'string'
+      ? historyState.canonicalUrl
+      : undefined
+      
   return completeTraverseNavigation(
     state,
     restoredUrl,
     renderedSearch,
     navigation,
-    restoredNextUrl
+    restoredNextUrl,
+    canonicalUrlOverride
   )
 }
