@@ -33,7 +33,7 @@ export function registerHook(swcOptions: SWCOptions) {
       const _compile = mod._compile
 
       mod._compile = function (code: string, filename: string) {
-        const swc = transformSync(code, swcOptions)
+        const swc = transformSync(code, { ...swcOptions, filename })
         return _compile.call(this, swc.code, filename)
       }
 
