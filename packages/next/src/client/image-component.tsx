@@ -360,6 +360,14 @@ function isLoadedCandidate(
   if (!loadedSrc || !srcSet) {
     return false
   }
+  // Cheap early return. `currentSrc` is absolute while the default loader's
+  // candidates are relative, so look for its path and query. This can only
+  // rule a match out (`w=64` is a substring of `w=640`); the exact check
+  // below confirms it.
+  const { pathname, search } = new URL(loadedSrc)
+  if (!srcSet.includes(pathname + search)) {
+    return false
+  }
   // `generateImgAttrs` joins `<url> <descriptor>` candidates with ', '. If a
   // custom loader's URL doesn't split cleanly, nothing matches and the
   // preload is emitted as before.
