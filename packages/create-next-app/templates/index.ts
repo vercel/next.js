@@ -7,6 +7,7 @@ import {
 } from "../helpers/get-pkg-manager";
 
 import { async as glob } from "fast-glob";
+import { readdirSync } from "fs";
 import os from "os";
 import fs from "fs/promises";
 import path from "path";
@@ -113,16 +114,19 @@ const renameTemplateFile = (name: string): string => {
  * Names are compared case-insensitively, since the file system may be
  * case-insensitive.
  */
-export const getTemplateConflictChecker = async ({
-  template,
-  mode,
-  eslint,
-  biome,
-  tailwind,
-  bundler,
-  srcDir,
-  agentsMd,
-}: GetTemplateEntriesArgs): Promise<(name: string) => boolean> => {
+export const getTemplateConflictChecker = async (
+  {
+    template,
+    mode,
+    eslint,
+    biome,
+    tailwind,
+    bundler,
+    srcDir,
+    agentsMd,
+  }: GetTemplateEntriesArgs,
+  root: string,
+): Promise<(name: string) => boolean> => {
   // Entries the template copy writes, derived from the template itself.
   const files = await glob(
     getTemplateCopySource({ eslint, biome, tailwind, bundler }),
@@ -147,6 +151,12 @@ export const getTemplateConflictChecker = async ({
     /^(next|postcss|babel)\.config\./i,
     /^\.(postcssrc|babelrc)/i,
     /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
+    // Configuration that package managers and Next.js load automatically and
+    // that can run code while the app is created or built (e.g. a Yarn
+    // `yarnPath`, a `.pnpmfile.cjs`, or `NODE_OPTIONS` in an env file).
+    /^(\.npmrc|\.yarnrc|\.yarnrc\.yml|bunfig\.toml)$/i,
+    /^\.(pnp\.cjs|pnp\.loader\.mjs|pnpmfile\.cjs|pnpmfile\.mjs)$/i,
+    /^\.env($|\.)/i,
   ];
   if (eslint) alternatives.push(/^eslint\.config\./i, /^\.eslintrc/i);
   if (biome) alternatives.push(/^biome\.jsonc?$/i);
@@ -154,7 +164,31 @@ export const getTemplateConflictChecker = async ({
 
   return (name) =>
     lowerCaseEntries.has(name.toLowerCase()) ||
-    alternatives.some((pattern) => pattern.test(name));
+    alternatives.some((pattern) => pattern.test(name)) ||
+    // Next.js looks for `app`, `pages` and special files such as
+    // `instrumentation` in the root and in `src`, so a `src/` with any of them
+    // conflicts with the root app as well.
+    (!srcDir && name.toLowerCase() === "src" && hasNextEntries(root, name));
+};
+
+const hasNextEntries = (root: string, name: string): boolean => {
+  let entries: string[];
+  try {
+    entries = readdirSync(path.join(root, name));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    // Can't tell what's inside, so don't treat it as unrelated.
+    return true;
+  }
+  // Like Next.js (`fs.existsSync`), any entry counts, including symlinks.
+  return entries.some(
+    (entry) =>
+      /^(app|pages)$/i.test(entry) ||
+      /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i.test(
+        entry,
+      ),
+  );
 };
 
 // Escapes a literal file name for a `.gitignore` pattern.
@@ -198,8 +232,11 @@ const excludePreservedEntries = async ({
   await fs.writeFile(
     configFile,
     config.includes('"exclude": ["node_modules"]')
-      ? config.replace('"exclude": ["node_modules"]', `"exclude": ${exclude}`)
-      : config.replace(/\n}\s*$/, `,\n  "exclude": ${exclude}\n}\n`),
+      ? config.replace(
+          '"exclude": ["node_modules"]',
+          () => `"exclude": ${exclude}`,
+        )
+      : config.replace(/\n}\s*$/, () => `,\n  "exclude": ${exclude}\n}\n`),
   );
 
   // eslint.config.mjs
@@ -216,7 +253,9 @@ const excludePreservedEntries = async ({
       eslintConfigFile,
       eslintConfig.replace(
         '    "next-env.d.ts",\n',
-        '    "next-env.d.ts",\n' +
+        // A function, so `$` in entry names isn't a replacement pattern.
+        () =>
+          '    "next-env.d.ts",\n' +
           "    // Existing entries preserved by create-next-app:\n" +
           ignores,
       ),
