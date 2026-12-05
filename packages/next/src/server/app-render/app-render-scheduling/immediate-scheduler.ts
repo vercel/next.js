@@ -23,6 +23,8 @@ type Execution = {
   pendingTimeout: NodeJS.Timeout | null
 }
 
+export const usesNativeTasks = true
+
 /**
  * Allows scheduling multiple tasks that are guaranteed to run in the same iteration of the event loop.
  * Conceptually equivalent to calling `setImmediate(cb)` for each callback.

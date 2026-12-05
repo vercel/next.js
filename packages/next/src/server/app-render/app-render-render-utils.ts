@@ -1,12 +1,22 @@
 import { InvariantError } from '../../shared/lib/invariant-error'
-import { scheduleSequentialTasks } from './app-render-scheduling/index'
+import {
+  scheduleSequentialTasks,
+  usesNativeTasks,
+} from './app-render-scheduling/index'
 import {
   DANGEROUSLY_runPendingImmediatesAfterCurrentTask,
+  DANGEROUSLY_startCapturingImmediatesInScheduler,
   expectNoPendingImmediates,
 } from '../node-environment-extensions/fast-set-immediate.external'
 import { isThenable } from '../../shared/lib/is-thenable'
 
 function noop() {}
+
+const checkStateBeforeTask = usesNativeTasks ? expectNoPendingImmediates : noop
+
+const startCapturingImmediates = usesNativeTasks
+  ? DANGEROUSLY_runPendingImmediatesAfterCurrentTask
+  : DANGEROUSLY_startCapturingImmediatesInScheduler
 
 /**
  * This is a utility function to make scheduling sequential tasks that run back to back easier.
@@ -24,14 +34,15 @@ export function runInSequentialTasks<R>(
       '`runInSequentialTasks` should not be called in edge runtime.'
     )
   } else {
-    return new Promise((resolve, reject) => {
+    const abortController = new AbortController()
+    return new Promise<Awaited<R>>((resolve, reject) => {
       const tasks: (() => void)[] = []
-      const abortController = new AbortController()
 
       let result: R
       tasks.push(() => {
         try {
-          DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+          checkStateBeforeTask()
+          startCapturingImmediates()
           result = first()
           // If the first function returns a thenable, suppress unhandled
           // rejections. A later task in the sequence (e.g. an abort) may
@@ -52,7 +63,8 @@ export function runInSequentialTasks<R>(
         const fn = rest[i]
         tasks.push(() => {
           try {
-            DANGEROUSLY_runPendingImmediatesAfterCurrentTask()
+            checkStateBeforeTask()
+            startCapturingImmediates()
             fn()
           } catch (err) {
             // clear remaining tasks
@@ -65,7 +77,7 @@ export function runInSequentialTasks<R>(
       // We wait a task before resolving
       tasks.push(() => {
         try {
-          expectNoPendingImmediates()
+          checkStateBeforeTask()
           resolve(result as Awaited<R>)
         } catch (err) {
           reject(err)
@@ -73,6 +85,15 @@ export function runInSequentialTasks<R>(
       })
 
       scheduleSequentialTasks(tasks, abortController.signal)
-    })
+    }).then(
+      (res) => {
+        expectNoPendingImmediates()
+        return res
+      },
+      (err) => {
+        expectNoPendingImmediates()
+        throw err
+      }
+    )
   }
 }

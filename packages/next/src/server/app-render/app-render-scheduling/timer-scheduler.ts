@@ -98,6 +98,8 @@ function warnAboutTimers() {
 
 type Timer = NodeJS.Timeout | number
 
+export const usesNativeTasks = true
+
 /**
  * Allows scheduling multiple tasks that are guaranteed to run in the same iteration of the event loop.
  * Roughly equivalent to calling `setTimeout(cb, 0)` for each callback.
