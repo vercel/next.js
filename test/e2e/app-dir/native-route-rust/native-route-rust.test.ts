@@ -470,3 +470,42 @@ describe('native-route-rust build diagnostics', () => {
     )
   }, 240_000)
 })
+
+// The handler's route pattern includes basePath, while the route ID that selects it does not.
+// @force-gate turbopack && !deploy && !adapter
+describe('native-route-rust with basePath', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+  })
+
+  beforeAll(async () => {
+    await next.patchFile('next.config.ts', (config) =>
+      config.replace('watchOptions:', "basePath: '/base',\n  watchOptions:")
+    )
+    await next.start()
+  })
+
+  it('serves route.rs parameters and the request path under basePath', async () => {
+    const hello = await next.fetch('/base/hello')
+    expect(hello.status).toBe(200)
+    expect(await hello.json()).toEqual({ message: 'Hello from Rust!' })
+
+    const item = await next.fetch('/base/items/42')
+    expect(item.status).toBe(200)
+    expect(await item.json()).toMatchObject({
+      id: '42',
+      path: '/base/items/42',
+    })
+
+    const blog = await next.fetch('/base/blog/a%2Fb/c')
+    expect(blog.status).toBe(200)
+    expect(await blog.json()).toMatchObject({
+      slug: ['a/b', 'c'],
+      path: '/base/blog/a%2Fb/c',
+    })
+
+    // Without the prefix the route does not exist.
+    expect((await next.fetch('/items/42')).status).toBe(404)
+  }, 240_000)
+})
