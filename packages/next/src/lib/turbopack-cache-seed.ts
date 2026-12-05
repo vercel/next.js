@@ -55,7 +55,10 @@ export function seedTurbopackCacheIfNeeded({
     fs.renameSync(tmpDir, targetVersionDir)
     Log.info(`Seeded Turbopack cache from ${sourceVersionDir}.`)
   } catch {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+    // Seeding is best-effort: a failed cleanup must not fail startup.
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {}
     Log.warn(
       `Failed to seed Turbopack cache from ${sourceVersionDir} to ${targetVersionDir}.`
     )
