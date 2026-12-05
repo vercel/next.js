@@ -21,8 +21,15 @@ export type Ledger<Entry, Value> =
 
 export type SetLedger<T> = Ledger<T, AsyncIterable<T>>
 
+/**
+ * A ledger whose total is the smallest number written to it. The userspace
+ * transport is an iterable of the running minimum, like `StaleTimeIterable`.
+ */
+export type MinLedger = Ledger<number, AsyncIterable<number>>
+
 const reactWithLedgers = React as unknown as {
   createSetLedger?: <T>() => SetLedger<T>
+  createMinLedger?: () => MinLedger
   captureLedgers?: unknown
 }
 
@@ -38,6 +45,17 @@ export const VaryParamsLedger: SetLedger<VaryParamId> | null =
     : null
 
 /**
+ * The built-in stale time ledger, in seconds. Created and shared the same way
+ * as `VaryParamsLedger`. It's null when Ledgers are disabled; without them,
+ * stale time is only tracked for the whole response (see stale-time.ts).
+ */
+export const StaleTimeLedger: MinLedger | null =
+  process.env.__NEXT_LEDGERS &&
+  typeof reactWithLedgers.createMinLedger === 'function'
+    ? reactWithLedgers.createMinLedger()
+    : null
+
+/**
  * Wraps `data` so the writes Flight attributes to it while rendering it are
  * totalled per ledger. On the client each total decodes as a promise that
  * settles when the response finishes streaming, with the entries received by
@@ -46,10 +64,19 @@ export const VaryParamsLedger: SetLedger<VaryParamId> | null =
  * Only defined in the react-server copy of this module. Other layers use it
  * through ComponentMod.
  */
-export const captureLedgers = reactWithLedgers.captureLedgers as <T, Entry>(
-  data: T,
-  ledgers: readonly [SetLedger<Entry>]
-) => { data: T; ledgers: [PromiseLike<Set<Entry>>] }
+export const captureLedgers = reactWithLedgers.captureLedgers as {
+  <T, Entry>(
+    data: T,
+    ledgers: readonly [SetLedger<Entry>]
+  ): { data: T; ledgers: [PromiseLike<Set<Entry>>] }
+  <T, Entry>(
+    data: T,
+    ledgers: readonly [SetLedger<Entry>, MinLedger]
+  ): {
+    data: T
+    ledgers: [PromiseLike<Set<Entry>>, PromiseLike<number | undefined>]
+  }
+}
 
 /**
  * The ledger a render records into: the shared built-in identity when Ledgers

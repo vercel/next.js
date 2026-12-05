@@ -5,6 +5,7 @@ import type { ReadonlyHeaders } from '../web/spec-extension/adapters/headers'
 import type { ReadonlyRequestCookies } from '../web/spec-extension/adapters/request-cookies'
 import type { CacheSignal } from './cache-signal'
 import type { ResponseVaryParamsAccumulator } from './vary-params'
+import type { MinLedger } from './ledgers'
 import type { DynamicTrackingState } from './dynamic-rendering'
 import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
 
@@ -75,6 +76,11 @@ export interface RequestStore extends CommonWorkUnitStore {
   resumeDataCache: ResumeDataCache | null
 
   stale?: number
+  /**
+   * The built-in stale time ledger, set alongside `stale` when this render
+   * also tracks each segment's stale time (`experimental.ledgers`).
+   */
+  staleTimeLedger?: MinLedger | null
 
   stagedRendering?: StagedRenderingController | null
   asyncApiPromises?: AsyncApiPromises
@@ -223,6 +229,11 @@ export interface RevalidateStore {
   revalidate: number // in seconds. 0 means dynamic. INFINITE_CACHE and higher means never revalidate.
   expire: number // server expiration time
   stale: number // client expiration time
+  /**
+   * The built-in stale time ledger, when this render tracks each segment's
+   * stale time as well as the response's (`experimental.ledgers`).
+   */
+  staleTimeLedger?: MinLedger | null
   tags: null | string[]
 }
 
@@ -648,6 +659,33 @@ export function getCacheSignal(
       return null
     default:
       return workUnitStore satisfies never
+  }
+}
+
+/**
+ * The stale time ledger of the render this store belongs to, or null if the
+ * render doesn't track each segment's stale time.
+ */
+export function getStaleTimeLedger(
+  workUnitStore: WorkUnitStore
+): MinLedger | null {
+  switch (workUnitStore.type) {
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'request': {
+      return workUnitStore.staleTimeLedger ?? null
+    }
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return null
+    default:
+      workUnitStore satisfies never
+      return null
   }
 }
 

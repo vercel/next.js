@@ -9,6 +9,7 @@ import {
   StaticPrefetchDisabled,
 } from '../../shared/lib/app-router-types'
 import type { VaryParamsValue } from '../../shared/lib/segment-cache/vary-params-decoding'
+import type { MinLedgerValue } from '../../shared/lib/ledger-decoding'
 import type { ManifestNode } from '../../build/webpack/plugins/flight-manifest-plugin'
 
 // eslint-disable-next-line import/no-extraneous-dependencies
@@ -49,13 +50,18 @@ import {
 } from '../../shared/lib/rsc-transport'
 
 /**
- * The RSC data and vary params for a single segment of the page: the
- * requested segment of a response, an ancestor whose data is bundled into a
- * descendant's response, or the head.
+ * The RSC data, vary params and stale time for a single segment of the page:
+ * the requested segment of a response, an ancestor whose data is bundled into
+ * a descendant's response, or the head.
  */
 type SegmentSource = {
   rsc: React.ReactNode
   varyParams: VaryParamsValue | null
+  /**
+   * The segment's own stale time total, forwarded as-is. Undefined when the
+   * page carries none; the response's page-wide stale time is used instead.
+   */
+  staleTime: MinLedgerValue | undefined
 }
 
 /**
@@ -453,10 +459,7 @@ export async function collectPrefetchHints(
   // unions them into each segment's set at read time.
   const rootVaryParamsIterable = initialRSCPayload.r ?? null
 
-  // The page's staleTime iterable, forwarded into each segment response. When
-  // Cache Components is off the page carries no `s`, so wrap the eager value.
-  const staleTimeIterable =
-    initialRSCPayload.s ?? createStaleTimeIterable(staleTime)
+  const pageStaleTime = getPageStaleTime(initialRSCPayload, staleTime)
 
   // The page's runtime-data-access flag, forwarded into each segment
   // response's `needsRuntimeRequest`. This pass only measures sizes, so a
@@ -493,12 +496,16 @@ export async function collectPrefetchHints(
   // can decide whether to inline it into a page's bundle.
   const [, headBuffer] = await renderSegmentPrefetch(
     buildId,
-    staleTimeIterable,
+    pageStaleTime,
     null, // no terminal segment — this is the standalone head response
     HEAD_REQUEST_KEY,
     rootSpine,
     null, // no bundled ancestors
-    { rsc: head, varyParams: initialRSCPayload.t.h.v },
+    {
+      rsc: head,
+      varyParams: initialRSCPayload.t.h.v,
+      staleTime: initialRSCPayload.t.h.s,
+    },
     rootVaryParamsIterable,
     clientModules,
     // Fallback-ness doesn't affect size, so pass false.
@@ -518,7 +525,7 @@ export async function collectPrefetchHints(
     isCacheComponentsEnabled,
     rootNode,
     buildId,
-    staleTimeIterable,
+    pageStaleTime,
     clientModules,
     ROOT_SEGMENT_REQUEST_KEY,
     rootSpine,
@@ -572,7 +579,7 @@ async function collectPrefetchHintsImpl(
   isClientParamParsingEnabled: boolean,
   node: FullTransportNode,
   buildId: string | undefined,
-  staleTimeIterable: AsyncIterable<number>,
+  pageStaleTime: MinLedgerValue,
   clientModules: ManifestNode,
   // TODO: Consider persisting the computed requestKey into the hints output
   // so it doesn't need to be recomputed during the build. This might also
@@ -621,8 +628,8 @@ async function collectPrefetchHintsImpl(
   if (!isStaticPrefetchDisabled && nodeRsc !== null) {
     const [, buffer] = await renderSegmentPrefetch(
       buildId,
-      staleTimeIterable,
-      { rsc: nodeRsc, varyParams: node.d.v },
+      pageStaleTime,
+      { rsc: nodeRsc, varyParams: node.d.v, staleTime: node.d.s },
       requestKey,
       spine,
       null,
@@ -688,7 +695,7 @@ async function collectPrefetchHintsImpl(
         isClientParamParsingEnabled,
         childNode,
         buildId,
-        staleTimeIterable,
+        pageStaleTime,
         clientModules,
         childRequestKey,
         {
@@ -928,10 +935,7 @@ async function PrefetchTreeData({
   // unions them into each segment's set at read time.
   const rootVaryParamsIterable = initialRSCPayload.r ?? null
 
-  // The page's staleTime iterable, forwarded into each segment response. When
-  // Cache Components is off the page carries no `s`, so wrap the eager value.
-  const staleTimeIterable =
-    initialRSCPayload.s ?? createStaleTimeIterable(staleTime)
+  const pageStaleTime = getPageStaleTime(initialRSCPayload, staleTime)
 
   // The page's runtime-data-access flag, forwarded into each segment
   // response's `needsRuntimeRequest`. When the page carries no `u` (e.g.
@@ -955,6 +959,7 @@ async function PrefetchTreeData({
   const headData: SegmentSource = {
     rsc: head,
     varyParams: initialRSCPayload.t.h.v,
+    staleTime: initialRSCPayload.t.h.s,
   }
   const rootSpine: SegmentSpine = {
     segment: createPrefetchTransportSegment(
@@ -969,7 +974,7 @@ async function PrefetchTreeData({
     isClientParamParsingEnabled,
     rootNode,
     buildId,
-    staleTimeIterable,
+    pageStaleTime,
     clientModules,
     ROOT_SEGMENT_REQUEST_KEY,
     rootSpine,
@@ -992,7 +997,7 @@ async function PrefetchTreeData({
       waitAtLeastOneReactRenderTask().then(() =>
         renderSegmentPrefetch(
           buildId,
-          staleTimeIterable,
+          pageStaleTime,
           null, // no terminal segment — this is the standalone head response
           HEAD_REQUEST_KEY,
           rootSpine,
@@ -1024,7 +1029,7 @@ function collectSegmentDataImpl(
   isClientParamParsingEnabled: boolean,
   node: FullTransportNode,
   buildId: string | undefined,
-  staleTimeIterable: AsyncIterable<number>,
+  pageStaleTime: MinLedgerValue,
   clientModules: ManifestNode,
   requestKey: SegmentRequestKey,
   // The identity path from the root down to this segment, used by each
@@ -1065,6 +1070,8 @@ function collectSegmentDataImpl(
   // The params this segment's own output varies on, forwarded into its
   // response as-is. Root params are forwarded separately, once per response.
   const varyParams = node.d.v
+  // Likewise the segment's own stale time, when the page carries one.
+  const ownStaleTime = node.d.s
 
   // If static prefetching is disabled for this segment (prefetch: 'force-disabled'),
   // it still participates in the bundle chain but with null data.
@@ -1093,7 +1100,8 @@ function collectSegmentDataImpl(
     // bundle it into its response.
     if (nodeRsc !== null) {
       childBundle = {
-        data: rsc !== null ? { rsc, varyParams } : null,
+        data:
+          rsc !== null ? { rsc, varyParams, staleTime: ownStaleTime } : null,
         next: parentBundle,
       }
     }
@@ -1119,8 +1127,8 @@ function collectSegmentDataImpl(
         waitAtLeastOneReactRenderTask().then(() =>
           renderSegmentPrefetch(
             buildId,
-            staleTimeIterable,
-            { rsc, varyParams },
+            pageStaleTime,
+            { rsc, varyParams, staleTime: ownStaleTime },
             requestKey,
             spine,
             bundle,
@@ -1158,7 +1166,7 @@ function collectSegmentDataImpl(
         isClientParamParsingEnabled,
         childNode,
         buildId,
-        staleTimeIterable,
+        pageStaleTime,
         clientModules,
         childRequestKey,
         {
@@ -1225,7 +1233,8 @@ function collectSegmentDataImpl(
  */
 async function renderSegmentPrefetch(
   buildId: string | undefined,
-  staleTime: AsyncIterable<number>,
+  // The page-wide stale time, for segments that carry none of their own.
+  staleTime: MinLedgerValue,
   // Data for the requested (terminal) segment. Null for the standalone head
   // response, which has no tree position (its tree is the bare root
   // identity). Disabled segments are skipped by the caller.
@@ -1446,7 +1455,7 @@ async function renderSegmentPrefetch(
 // the result in the stream itself.
 function createStagedSegmentData(
   data: SegmentSource,
-  staleTime: AsyncIterable<number>,
+  pageStaleTime: MinLedgerValue,
   clientModules: ManifestNode,
   // The response's streamInfoStage gate; the completeness probe must not
   // start until it resolves, i.e. until the input stream is fully unblocked.
@@ -1470,8 +1479,26 @@ function createStagedSegmentData(
     r: data.rsc,
     p: contentIsComplete,
     v: data.varyParams,
-    s: staleTime,
+    s: data.staleTime ?? pageStaleTime,
   }
+}
+
+/**
+ * The page-wide stale time, forwarded into each segment response for every
+ * segment that carries no stale time of its own. Without built-in Ledgers
+ * that's every segment: the page's staleTime iterable, or when Cache
+ * Components is off and the page carries no `s`, the eager value wrapped in
+ * the same shape. With them, the client reads a segment's `s` as a built-in
+ * total, so the fallback is the eager value as an already-resolved total.
+ */
+function getPageStaleTime(
+  initialRSCPayload: InitialRSCPayload,
+  staleTime: number
+): MinLedgerValue {
+  if (process.env.__NEXT_LEDGERS) {
+    return Promise.resolve(staleTime)
+  }
+  return initialRSCPayload.s ?? createStaleTimeIterable(staleTime)
 }
 
 // Wraps a known staleTime value in the same async-iterable shape as the page
