@@ -9,8 +9,8 @@ use bincode::{Decode, Encode};
 use next_core::{
     app_structure::{
         AppPageLoaderTree, CollectedRootParams, Entrypoint as AppEntrypoint,
-        Entrypoints as AppEntrypoints, FileSystemPathVec, MetadataItem, collect_root_params,
-        get_entrypoints,
+        Entrypoints as AppEntrypoints, FileSystemPathVec, MetadataItem, NativeLanguage,
+        collect_root_params, get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
     next_app::{
@@ -875,7 +875,15 @@ impl AppProject {
     #[turbo_tasks::function]
     pub async fn has_go_routes(self: Vc<Self>) -> Result<Vc<bool>> {
         Ok(Vc::cell(self.app_entrypoints().await?.values().any(
-            |entry| matches!(entry, AppEntrypoint::AppGoRoute { .. }),
+            |entry| {
+                matches!(
+                    entry,
+                    AppEntrypoint::AppNativeRoute {
+                        language: NativeLanguage::Go,
+                        ..
+                    }
+                )
+            },
         )))
     }
 
@@ -1111,7 +1119,12 @@ pub async fn app_entry_point_to_route(
                 })
                 .collect(),
         ),
-        AppEntrypoint::AppGoRoute { page, path, .. } => {
+        AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language: language @ NativeLanguage::Go,
+            ..
+        } => {
             if !*app_project.project().next_config().go_routes().await? {
                 GoRouteIssue {
                     source: None,
@@ -1121,8 +1134,9 @@ pub async fn app_entry_point_to_route(
                 .resolved_cell()
                 .emit();
             }
-            Route::AppGoRoute {
+            Route::AppNativeRoute {
                 original_name: page.to_string().into(),
+                language,
                 endpoint: ResolvedVc::upcast(
                     GoEndpoint {
                         project: app_project.project().to_resolved().await?,
@@ -2351,7 +2365,13 @@ async fn go_dev_route_warnings(
     };
     let mut routes = vec![];
     for entrypoint in app_project.app_entrypoints().await?.values() {
-        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+        if let AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language: NativeLanguage::Go,
+            ..
+        } = entrypoint
+        {
             routes.push((AppPath::from(page.clone()).to_string(), path.clone()));
         }
     }
@@ -2425,7 +2445,13 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     };
     let mut routes = vec![];
     for entrypoint in app_project.app_entrypoints().await?.values() {
-        if let AppEntrypoint::AppGoRoute { page, path, .. } = entrypoint {
+        if let AppEntrypoint::AppNativeRoute {
+            page,
+            path,
+            language: NativeLanguage::Go,
+            ..
+        } = entrypoint
+        {
             routes.push((page.clone(), path.clone()));
         }
     }

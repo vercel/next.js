@@ -4,7 +4,8 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use itertools::Itertools;
 use next_core::{
-    app_structure::FileSystemPathVec, next_app::ClientReferencesChunks,
+    app_structure::{FileSystemPathVec, NativeLanguage},
+    next_app::ClientReferencesChunks,
     next_client_reference::ClientReferenceGraphResult,
 };
 use turbo_rcstr::RcStr;
@@ -38,8 +39,9 @@ pub enum Route {
         endpoint: ResolvedVc<Box<dyn Endpoint>>,
     },
     AppPage(Vec<AppPageRoute>),
-    AppGoRoute {
+    AppNativeRoute {
         original_name: RcStr,
+        language: NativeLanguage,
         endpoint: ResolvedVc<Box<dyn Endpoint>>,
     },
     AppRoute {

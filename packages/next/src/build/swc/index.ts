@@ -549,7 +549,7 @@ function bindingToApi(
         }[]
       }
     | {
-        type: 'app-route' | 'app-route-go'
+        type: 'app-route' | 'app-route-native'
         originalName: string
         hasActionManifest: boolean
         endpoint: NapiEndpoint
@@ -1273,7 +1273,7 @@ function bindingToApi(
           }
           break
         case 'app-route':
-        case 'app-route-go':
+        case 'app-route-native':
           route = {
             type: nativeRoute.type,
             originalName: nativeRoute.originalName,

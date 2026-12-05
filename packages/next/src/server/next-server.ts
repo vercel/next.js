@@ -1130,7 +1130,7 @@ export default class NextNodeServer extends BaseServer<
 
       if (
         this.nextConfig.experimental.goRoutes &&
-        match.definition.kind === RouteKind.APP_ROUTE_GO
+        match.definition.kind === RouteKind.APP_ROUTE_NATIVE
       ) {
         if (this.dev) {
           await this.ensurePage({

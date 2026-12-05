@@ -81,7 +81,7 @@ describe('switchyard-route-table', () => {
       ],
       appRoute: (pathname) =>
         goPages[pathname]
-          ? { kind: RouteKind.APP_ROUTE_GO, page: goPages[pathname] }
+          ? { kind: RouteKind.APP_ROUTE_NATIVE, page: goPages[pathname] }
           : { kind: RouteKind.APP_PAGE, page: `${pathname}/page` },
       internalHeaders: ['x-matched-path'],
       maxHeaderBytes: 16384,
@@ -184,7 +184,7 @@ describe('switchyard-route-table', () => {
       pageFiles: new Set(),
       getDynamicRoutes: () => [],
       getRouteDefinition: (_type, pathname) => ({
-        kind: RouteKind.APP_ROUTE_GO,
+        kind: RouteKind.APP_ROUTE_NATIVE,
         bundlePath: '',
         filename: '',
         page: `${pathname}/route`,

@@ -9,6 +9,24 @@ import { isMetadataRouteFile } from '../../lib/metadata/is-metadata-route'
 import { escapeStringRegexp } from '../../shared/lib/escape-regexp'
 import type { PageExtensions } from '../../build/page-extensions-type'
 
+/**
+ * File extensions of native Route Handlers: `route.<extension>` files under
+ * `app/` that run outside the JavaScript route module runtime. Every place that
+ * decides whether a file is a native route, or which extension to strip from
+ * its path, reads this table.
+ */
+export const NATIVE_ROUTE_EXTENSIONS: readonly string[] = ['go']
+
+const nativeRouteFileRegex = new RegExp(
+  `(?:^|[\\\\/])route\\.(?:${NATIVE_ROUTE_EXTENSIONS.map((extension) =>
+    escapeStringRegexp(extension)
+  ).join('|')})$`
+)
+
+export function isNativeRoute(filePath: string): boolean {
+  return nativeRouteFileRegex.test(filePath)
+}
+
 async function isTrueCasePagePath(pagePath: string, pagesDir: string) {
   const pageSegments = normalize(pagePath).split(sep).filter(Boolean)
   const segmentExistsPromises = pageSegments.map(async (segment, i) => {
@@ -41,7 +59,9 @@ export async function findPageFile(
 ): Promise<string | null> {
   const pagePaths = getPagePaths(normalizedPagePath, pageExtensions, isAppDir)
   if (isAppDir && normalizedPagePath.endsWith('/route')) {
-    pagePaths.push(normalizedPagePath.slice(1) + '.go')
+    for (const extension of NATIVE_ROUTE_EXTENSIONS) {
+      pagePaths.push(`${normalizedPagePath.slice(1)}.${extension}`)
+    }
   }
   if (
     options?.goProxy &&
@@ -93,8 +113,6 @@ export function createValidFileMatcher(
   pageExtensions: PageExtensions,
   appDirPath: string | undefined
 ) {
-  const isNativeRoute = (filePath: string) =>
-    /(?:^|[\\/])route\.go$/.test(filePath)
   // Helper to create extension regex pattern
   const extPattern = `(?:${pageExtensions
     .map((extension) => escapeStringRegexp(extension))

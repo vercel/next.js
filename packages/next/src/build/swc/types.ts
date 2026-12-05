@@ -420,7 +420,7 @@ export type Route =
       }[]
     }
   | {
-      type: 'app-route' | 'app-route-go'
+      type: 'app-route' | 'app-route-native'
       originalName: string
       hasActionManifest: boolean
       endpoint: Endpoint
@@ -588,7 +588,7 @@ export type AppRoute =
       rscHmrEndpoint: Endpoint
     }
   | {
-      type: 'app-route' | 'app-route-go'
+      type: 'app-route' | 'app-route-native'
       hasActionManifest: boolean
       endpoint: Endpoint
     }

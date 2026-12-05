@@ -106,7 +106,8 @@ export function buildSwitchyardRouteTable(
   const goExact: Record<string, string> = {}
   for (const pathname of input.appFiles) {
     const route = input.appRoute(pathname)
-    if (route?.kind === RouteKind.APP_ROUTE_GO) goExact[pathname] = route.page
+    if (route?.kind === RouteKind.APP_ROUTE_NATIVE)
+      goExact[pathname] = route.page
     else nodeExact.add(pathname)
   }
 
@@ -126,7 +127,7 @@ export function buildSwitchyardRouteTable(
     }
     const app = input.appRoute(route.page)
     dynamic.push(
-      app?.kind === RouteKind.APP_ROUTE_GO
+      app?.kind === RouteKind.APP_ROUTE_NATIVE
         ? { path: pattern, go: app.page }
         : { path: pattern }
     )

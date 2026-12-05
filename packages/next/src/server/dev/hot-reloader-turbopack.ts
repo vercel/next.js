@@ -1411,7 +1411,7 @@ export async function createHotReloaderTurbopack(
       // Original names retain route groups and distinguish Go-to-JS replacement.
       nativeRoutePages = new Set(
         [...routes.values()].flatMap((route) =>
-          route.type === 'app-route-go' ? [route.originalName] : []
+          route.type === 'app-route-native' ? [route.originalName] : []
         )
       )
       for (const listener of nativeRouteListeners) listener(nativeRoutePages)
