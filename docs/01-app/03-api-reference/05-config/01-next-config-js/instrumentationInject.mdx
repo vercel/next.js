@@ -1,0 +1,52 @@
+---
+title: instrumentationInject
+description: Inject additional server-side instrumentation modules before the project's `instrumentation.{js,ts}` file.
+---
+
+The `instrumentationInject` option is a list of modules whose [`register`](/docs/app/api-reference/file-conventions/instrumentation#register-optional) and [`onRequestError`](/docs/app/api-reference/file-conventions/instrumentation#onrequesterror-optional) exports run on the server together with the project's [`instrumentation.{js,ts}`](/docs/app/api-reference/file-conventions/instrumentation) file.
+
+This option is primarily intended for **deployment adapters and `next.config.js` plugins** (for example, an adapter's [`modifyConfig`](/docs/app/api-reference/adapters/api-reference#async-modifyconfigconfig-context), or a wrapper that extends a project's config). It lets them supply default instrumentation, such as OpenTelemetry tracing, without requiring every project to author or modify an `instrumentation` file. Application code should generally continue to use the [`instrumentation.{js,ts}`](/docs/app/api-reference/file-conventions/instrumentation) file convention directly.
+
+A plugin typically appends its own module to whatever the project already has configured:
+
+```js filename="withMyInstrumentation.js"
+module.exports = function withMyInstrumentation(nextConfig = {}) {
+  return {
+    ...nextConfig,
+    instrumentationInject: [
+      ...(nextConfig.instrumentationInject ?? []),
+      'my-instrumentation-package/server',
+    ],
+  }
+}
+```
+
+It can also be set directly:
+
+```js filename="next.config.js"
+/** @type {import('next').NextConfig} */
+module.exports = {
+  instrumentationInject: ['my-tracing-package', './lib/tracing.js'],
+}
+```
+
+Each entry is one of:
+
+- A bare npm package name, resolved from the project root.
+- A path relative to the project root.
+- An absolute path.
+
+## Execution order
+
+The `register` exports run on the server in this order:
+
+1. Each entry in `instrumentationInject`, in array order.
+2. The project's `instrumentation.{js,ts}` file, if present.
+
+The `onRequestError` exports of the injected modules and the project's file run concurrently, so a slow handler does not delay the others. An error thrown by one module's export does not stop the others from running, and Next.js rethrows it after all of them have run.
+
+## Version history
+
+| Version   | Changes                            |
+| --------- | ---------------------------------- |
+| `v16.5.0` | `instrumentationInject` introduced |
