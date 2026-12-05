@@ -129,6 +129,7 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
+import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -231,12 +232,27 @@ export async function propagateServerField(
   await opts.renderServer?.instance?.propagateServerField(opts.dir, field, args)
 }
 
+/**
+ * A dynamic page route that the router is about to compile for a request.
+ */
+export type DynamicPageEnsureEvent = {
+  /** The route's pathname, including dynamic placeholders, e.g. `/[slug]`. */
+  pathname: string
+}
+
 async function startWatcher(
   opts: SetupOpts & {
     isSrcDir: boolean
   }
 ) {
   const { nextConfig, appDir, pagesDir, dir, resetFetch } = opts
+
+  // Notified right before a dynamic page route is compiled for a request, so
+  // the dev server can prepare work that the route will need afterwards (like
+  // starting the static paths worker) while compilation runs.
+  const beforeEnsureDynamicPageListeners = new Set<
+    (event: DynamicPageEnsureEvent) => void
+  >()
   const { useFileSystemPublicRoutes } = nextConfig
 
   const distDir = path.join(opts.dir, opts.nextConfig.distDir)
@@ -410,6 +426,21 @@ async function startWatcher(
     const definition = item.route
     // FsOutput also includes static assets, which do not need compilation.
     if (!definition) return
+
+    if (
+      (definition.kind === RouteKind.APP_PAGE ||
+        definition.kind === RouteKind.PAGES) &&
+      isDynamicRoute(definition.pathname)
+    ) {
+      for (const listener of beforeEnsureDynamicPageListeners) {
+        try {
+          listener({ pathname: definition.pathname })
+        } catch (err) {
+          // Preparation is an optimization; it must never fail compilation.
+          Log.warn('Failed to prepare dynamic route', err)
+        }
+      }
+    }
 
     // Static-info lookup needs the concrete grouped or parallel app path to
     // discover segment configuration such as `runtime = 'edge'`.
@@ -1702,6 +1733,19 @@ async function startWatcher(
     hotReloader,
     requestHandler,
     logErrorWithOriginalStack,
+
+    /**
+     * Subscribe to dynamic page routes that are about to be compiled for a
+     * request. Returns an unsubscribe function.
+     */
+    onBeforeEnsureDynamicPage(
+      listener: (event: DynamicPageEnsureEvent) => void
+    ): () => void {
+      beforeEnsureDynamicPageListeners.add(listener)
+      return () => {
+        beforeEnsureDynamicPageListeners.delete(listener)
+      }
+    },
 
     async ensureMiddleware(requestUrl?: string) {
       if (!serverFields.actualMiddlewareFile) return
