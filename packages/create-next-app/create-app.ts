@@ -14,14 +14,18 @@ import {
 import type { PackageManager } from './helpers/get-pkg-manager'
 import { tryGitInit } from './helpers/git'
 import { install } from './helpers/install'
-import { isFolderEmpty } from './helpers/is-folder-empty'
+import { checkTargetDirectory } from './helpers/is-folder-empty'
 import { getOnline } from './helpers/is-online'
 import { isWriteable } from './helpers/is-writeable'
 import { generateAgentFiles } from './helpers/generate-agent-files'
 import { runTypegen } from './helpers/typegen'
 
 import type { Bundler, TemplateMode, TemplateType } from './templates'
-import { getTemplateFile, installTemplate } from './templates'
+import {
+  getTemplateConflictChecker,
+  getTemplateFile,
+  installTemplate,
+} from './templates'
 
 export class DownloadError extends Error {}
 
@@ -150,7 +154,27 @@ export async function createApp({
   const appName = basename(root)
 
   mkdirSync(root, { recursive: true })
-  if (!isFolderEmpty(root, appName)) {
+  // An example's files are only known after it is downloaded, so any existing
+  // entry could conflict. For a built-in template only the entries it writes
+  // or that Next.js would pick up alongside them conflict; everything else is
+  // preserved.
+  const { ok, preserved } = checkTargetDirectory(
+    root,
+    appName,
+    example
+      ? undefined
+      : await getTemplateConflictChecker({
+          template: api ? 'app-api' : template,
+          mode,
+          eslint,
+          biome,
+          tailwind,
+          bundler,
+          srcDir,
+          agentsMd,
+        })
+  )
+  if (!ok) {
     process.exit(1)
   }
 
@@ -261,6 +285,7 @@ export async function createApp({
       reactCompiler,
       cacheComponents,
       agentFeedback,
+      preservedEntries: preserved,
     })
     hasPackageJson = true
   }
