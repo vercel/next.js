@@ -68,7 +68,7 @@ async function getBuildErrors(
   const seen = new Set<string>()
   const result: FormattedBuildError[] = []
   for (const error of errors) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : formatValue(error)
     // The same issue can be reported for several entries (e.g. client and
     // server compilation of one page).
     if (seen.has(message)) continue
@@ -76,6 +76,17 @@ async function getBuildErrors(
     result.push({ message })
   }
   return result
+}
+
+// Unlike `String(value)`, this never throws (e.g. for `Object.create(null)`)
+// and shows the contents of plain objects instead of "[object Object]".
+function formatValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  try {
+    return inspect(value, { colors: false })
+  } catch {
+    return Object.prototype.toString.call(value)
+  }
 }
 
 function getServerErrors(): FormattedServerError[] {
@@ -100,7 +111,7 @@ function getServerErrors(): FormattedServerError[] {
     }
     return {
       name: 'Error',
-      message: String(error),
+      message: formatValue(error),
       stack: null,
       timestamp: new Date(timestamp).toISOString(),
     }
@@ -126,18 +137,28 @@ export function registerGetErrorsTool(
 
       try {
         const browserConnected = getActiveConnectionCount() > 0
-        let note: string | undefined
+        const notes: string[] = []
         const [buildErrors, routesErrorState] = await Promise.all([
-          getBuildErrors(getCompilationErrors),
+          getBuildErrors(getCompilationErrors).catch((error: unknown) => {
+            // Still report the other errors.
+            notes.push(
+              `Could not collect build errors: ${
+                error instanceof Error ? error.message : formatValue(error)
+              }`
+            )
+            return []
+          }),
           browserConnected
             ? getRoutesErrorState(
                 sendHmrMessage,
                 getActiveConnectionCount
               ).catch((error: unknown) => {
                 // Still report the errors known to the server.
-                note = `Could not collect errors from the connected browser sessions: ${
-                  error instanceof Error ? error.message : String(error)
-                } Errors from their dev overlay are not included.`
+                notes.push(
+                  `Could not collect errors from the connected browser sessions: ${
+                    error instanceof Error ? error.message : formatValue(error)
+                  } Errors from their dev overlay are not included.`
+                )
                 return new Map<string, OverlayState>()
               })
             : new Map<string, OverlayState>(),
@@ -150,7 +171,7 @@ export function registerGetErrorsTool(
 
         const output: GetErrorsOutput = {
           browserConnected,
-          ...(note ? { note } : {}),
+          ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
           ...(browserConnected ? {} : { error: NO_BROWSER_CONNECTED_ERROR }),
           configErrors,
           buildErrors,

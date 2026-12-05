@@ -86,6 +86,26 @@ describe('mcp-server get_errors tool without a browser session', () => {
     })
   })
 
+  it('should return non-Error rejection reasons without failing', async () => {
+    const res = await next.fetch('/unhandled-rejection-non-error')
+    expect(res.status).toBe(200)
+
+    await retry(async () => {
+      const errors = await getErrors('no-browser-non-error-' + Date.now())
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          message: expect.stringContaining('TEST_PLAIN_OBJECT_REJECTION'),
+          stack: null,
+        })
+      )
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          message: expect.stringContaining('[Object: null prototype]'),
+        })
+      )
+    })
+  })
+
   it('should keep only the 20 most recent server runtime errors', async () => {
     for (let i = 0; i < 25; i++) {
       await next.fetch('/runtime-error')

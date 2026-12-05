@@ -1830,7 +1830,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
           moduleTrace: true,
         })
         errors.push(
-          ...formatWebpackMessages({ errors: statsErrors, warnings: [] }).errors
+          // `verbose` keeps all errors; otherwise a syntax error in one route
+          // would hide the errors of every other compiled route.
+          ...formatWebpackMessages({ errors: statsErrors, warnings: [] }, true)
+            .errors
         )
       }
     }
