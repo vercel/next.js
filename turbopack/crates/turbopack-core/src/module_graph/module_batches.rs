@@ -24,7 +24,7 @@ use crate::{
     module::Module,
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::{ChunkGroup, ChunkGroupIdentSet, ChunkGroupKey},
+        chunk_group_info::{ChunkGroup, ChunkGroupIdSet, ChunkGroupKey},
         module_batch::{ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup, ModuleOrBatch},
         traced_di_graph::{TracedDiGraph, iter_neighbors_rev},
     },
@@ -397,7 +397,7 @@ pub async fn compute_module_batches(
     async move {
         let module_graph_vc = module_graph.to_resolved().await?;
         // Batches are keyed by chunk group identity rather than index, see `ModuleBatch::new`.
-        let chunk_group_idents = module_graph.chunk_group_info().chunk_group_idents().await?;
+        let chunk_group_ids = module_graph.chunk_group_info().chunk_group_ids().await?;
         let chunk_group_info = module_graph.chunk_group_info().await?;
         let module_chunk_groups = chunk_group_info.module_chunk_groups.await?;
         let chunk_groups = chunk_group_info.chunk_groups.await?;
@@ -470,7 +470,7 @@ pub async fn compute_module_batches(
 
         let mut queue: VecDeque<(ResolvedVc<Box<dyn Module>>, PreBatchIndex)> = VecDeque::new();
 
-        let mut chunk_group_indices_with_merged_children = FxHashSet::default();
+        let mut chunk_group_ids_with_merged_children = FxHashSet::default();
 
         // Start with the entries...
         for chunk_group in chunk_groups.iter() {
@@ -478,7 +478,7 @@ pub async fn compute_module_batches(
                 pre_batches.ensure_pre_batch_for_module(entry, &module_chunk_groups, &mut queue)?;
             }
             if let Some(parent) = chunk_group.get_merged_parent() {
-                chunk_group_indices_with_merged_children.insert(parent);
+                chunk_group_ids_with_merged_children.insert(parent);
             }
         }
         // ...and all collected modules
@@ -511,7 +511,10 @@ pub async fn compute_module_batches(
         // Figure out the order of all merged groups
         let mut ordered_entries: Vec<Option<EntriesList>> = vec![None; chunk_groups.len()];
         for (i, chunk_group) in chunk_groups.iter().enumerate() {
-            if !chunk_group_indices_with_merged_children.contains(&i) {
+            let chunk_group_id = *chunk_group_ids
+                .get(i)
+                .context("chunk group ids and chunk groups differ in length")?;
+            if !chunk_group_ids_with_merged_children.contains(&chunk_group_id) {
                 continue;
             }
             let mut merged_modules: FxHashMap<ChunkingType, FxIndexSet<_>> = FxHashMap::default();
@@ -562,14 +565,14 @@ pub async fn compute_module_batches(
                             merge_tag: Some(merge_tag),
                             ..
                         } => ChunkGroupKey::IsolatedMerged {
-                            parent: i.into(),
+                            parent: chunk_group_id,
                             merge_tag: merge_tag.clone(),
                         },
                         ChunkingType::Shared {
                             merge_tag: Some(merge_tag),
                             ..
                         } => ChunkGroupKey::SharedMerged {
-                            parent: i.into(),
+                            parent: chunk_group_id,
                             merge_tag: merge_tag.clone(),
                         },
                         _ => unreachable!(),
@@ -831,12 +834,12 @@ pub async fn compute_module_batches(
                         .into_iter()
                         .chain(modules)
                         .collect::<Box<[_]>>();
-                    let chunk_group_ident = ChunkGroupIdentSet::from_bitset(
+                    let chunk_group_set = ChunkGroupIdSet::from_bitset(
                         module_graph_vc,
                         &pre_batch.chunk_groups,
-                        &chunk_group_idents,
+                        &chunk_group_ids,
                     )?;
-                    let batch = ModuleBatch::new(modules, Some(chunk_group_ident));
+                    let batch = ModuleBatch::new(modules, Some(chunk_group_set));
                     Ok(ModuleOrBatch::Batch(batch.to_resolved().await?))
                 } else {
                     Ok(ModuleOrBatch::Module(ResolvedVc::upcast(first)))
@@ -896,12 +899,9 @@ pub async fn compute_module_batches(
                 if items.len() == 1 {
                     anyhow::Ok(Either::Left(std::iter::empty()))
                 } else {
-                    let chunk_group_ident = ChunkGroupIdentSet::from_bitset(
-                        module_graph_vc,
-                        &key,
-                        &chunk_group_idents,
-                    )?;
-                    let batch_group = ModuleBatchGroup::new(items.clone(), chunk_group_ident)
+                    let chunk_group_set =
+                        ChunkGroupIdSet::from_bitset(module_graph_vc, &key, &chunk_group_ids)?;
+                    let batch_group = ModuleBatchGroup::new(items.clone(), chunk_group_set)
                         .to_resolved()
                         .await?;
                     Ok(Either::Right(

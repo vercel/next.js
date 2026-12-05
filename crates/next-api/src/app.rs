@@ -69,7 +69,7 @@ use turbopack_core::{
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
         binding_usage_info::compute_binding_usage_info,
-        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupId, ChunkGroupKey, EntryHeuristics},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference::all_assets_from_entries,
@@ -4053,16 +4053,18 @@ impl AppEndpoint {
                             let derived_group = if !has_server_utils {
                                 None
                             } else {
-                                let entry_index = chunk_group_info
-                                    .get_index_of(entry_chunk_group.clone())
-                                    .await?;
                                 let merged = chunk_group_info
                                     .get_shared_merged_chunk_group(
-                                        entry_index,
+                                        ChunkGroupId::new(entry_chunk_group.clone()).await?,
                                         NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
                                     )
                                     .await?;
-                                merged.as_ref().and_then(|group| group.kind.key())
+                                match &*merged {
+                                    Some(group) => {
+                                        Some(ChunkGroupKey::clone(&*group.id.key().await?))
+                                    }
+                                    None => None,
+                                }
                             };
 
                             ensure!(

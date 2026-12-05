@@ -24,7 +24,7 @@ use crate::{
     module::{Module, Modules},
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::ChunkGroup,
+        chunk_group_info::{ChunkGroup, ChunkGroupKey},
         merged_modules::MergedModuleInfo,
         module_batch::{
             ChunkableModuleBatchGroup, ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup,
@@ -237,8 +237,8 @@ pub struct ChunkGroupContentOptions {
 /// The groups are chunked together, in a single task: the traversal starts from the entries of each
 /// group in list order and shares its state, so a module reached from an earlier group is not
 /// collected again for a later one. The resulting availability includes all of them. The modules
-/// of all [`ChunkGroup::Entry`] groups together form the entry group. Groups listed more than once
-/// are chunked once; an empty list is an error.
+/// of all [`ChunkGroupKey::Entry`] groups together form the entry group. Groups listed more than
+/// once are chunked once; an empty list is an error.
 pub async fn chunk_group_content(
     module_graph: ResolvedVc<ModuleGraph>,
     chunk_groups: SmallVec<[ChunkGroup; 1]>,
@@ -252,7 +252,7 @@ pub async fn chunk_group_content(
 
     let available_chunk_groups = chunk_groups
         .iter()
-        .map(ChunkGroup::key)
+        .map(|chunk_group| chunk_group.key().clone())
         .collect::<SmallVec<[_; 1]>>();
     let chunk_group_content = chunk_group_content_operation(module_graph, chunk_groups, options);
     let mut availability_info = availability_info;
@@ -286,17 +286,17 @@ fn dedup_chunk_groups(
     let mut keys = FxHashSet::default();
     Ok(chunk_groups
         .into_iter()
-        .filter(|chunk_group| keys.insert(chunk_group.key()))
+        .filter(|chunk_group| keys.insert(chunk_group.key().clone()))
         .collect())
 }
 
-/// The modules of all [`ChunkGroup::Entry`] groups in `chunk_groups`, in list order, or `None` if
-/// there are none.
+/// The modules of all [`ChunkGroupKey::Entry`] groups in `chunk_groups`, in list order, or `None`
+/// if there are none.
 fn entry_group_modules(chunk_groups: &[ChunkGroup]) -> Option<Vec<ResolvedVc<Box<dyn Module>>>> {
     let mut modules = FxIndexSet::default();
     let mut has_entry_group = false;
     for chunk_group in chunk_groups {
-        if let ChunkGroup::Entry(entries) = chunk_group {
+        if let ChunkGroupKey::Entry(entries) = chunk_group.key() {
             has_entry_group = true;
             modules.extend(entries.iter().copied());
         }
@@ -336,7 +336,11 @@ async fn chunk_group_content_operation(
     let chunk_group_info = module_graph.chunk_group_info();
     let chunk_group_indices = chunk_groups
         .iter()
-        .map(async |chunk_group| chunk_group_info.get_index_of(chunk_group.key()).await)
+        .map(async |chunk_group| {
+            chunk_group_info
+                .get_index_of(chunk_group.key().clone())
+                .await
+        })
         .try_join()
         .await?;
     // Only the registered chunk groups being chunked, so this doesn't depend on other chunk
@@ -631,7 +635,7 @@ async fn map_module_batch(
     if modified.into_inner() {
         Ok(ModuleBatch::new(
             modules.into_boxed_slice(),
-            batch_ref.chunk_group_ident.clone(),
+            batch_ref.chunk_group_ids.clone(),
         ))
     } else {
         Ok(batch)
@@ -684,7 +688,7 @@ async fn map_module_batch_group(
     if modified.into_inner() {
         Ok(ModuleBatchGroup::new(
             items,
-            group_ref.chunk_group_ident.clone(),
+            group_ref.chunk_group_ids.clone(),
         ))
     } else {
         Ok(group)
@@ -706,7 +710,10 @@ mod tests {
         chunk::{ChunkGroupContentInner, ChunkItem, ChunkableModule, ChunkingContext},
         ident::AssetIdent,
         module::{Module, ModuleSideEffects},
-        module_graph::{ModuleGraph, chunk_group_info::ChunkGroup},
+        module_graph::{
+            ModuleGraph,
+            chunk_group_info::{ChunkGroup, ChunkGroupKey},
+        },
         raw_module::RawModule,
         source::{OptionSource, Source},
         virtual_source::VirtualSource,
@@ -920,8 +927,8 @@ mod tests {
         let b = test_module("b.js").await?;
         let c = test_module("c.js").await?;
 
-        let shared_a = ChunkGroup::Shared(a);
-        let shared_b = ChunkGroup::Shared(b);
+        let shared_a = ChunkGroup::from_key(ChunkGroupKey::Shared(a));
+        let shared_b = ChunkGroup::from_key(ChunkGroupKey::Shared(b));
         let groups = dedup_chunk_groups(smallvec![
             shared_a.clone(),
             shared_b.clone(),
@@ -932,12 +939,15 @@ mod tests {
             vec![shared_a.key(), shared_b.key()]
         );
 
-        assert_eq!(entry_group_modules(&[ChunkGroup::Shared(a)]), None);
+        assert_eq!(
+            entry_group_modules(&[ChunkGroup::from_key(ChunkGroupKey::Shared(a))]),
+            None
+        );
         assert_eq!(
             entry_group_modules(&[
-                ChunkGroup::Entry(vec![a, b]),
-                ChunkGroup::Shared(c),
-                ChunkGroup::Entry(vec![b, c]),
+                ChunkGroup::from_key(ChunkGroupKey::Entry(vec![a, b])),
+                ChunkGroup::from_key(ChunkGroupKey::Shared(c)),
+                ChunkGroup::from_key(ChunkGroupKey::Entry(vec![b, c])),
             ]),
             Some(vec![a, b, c])
         );
