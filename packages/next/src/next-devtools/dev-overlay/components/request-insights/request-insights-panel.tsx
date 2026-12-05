@@ -13,11 +13,9 @@ import {
 } from 'react'
 import { ContextMenu } from '@base-ui-components/react/context-menu'
 import { Menu } from '@base-ui-components/react/menu'
-import {
-  getRequestInsightKey,
-  getRequestInsightKind,
-  type RequestInsight,
-  type RequestInsightFetch,
+import type {
+  RequestInsight,
+  RequestInsightFetch,
 } from '../../../shared/request-insights'
 import { useDevOverlayContext } from '../../../dev-overlay.browser'
 import { ACTION_DEVTOOLS_CONFIG } from '../../shared'
@@ -42,7 +40,7 @@ import {
   getRequestRouteParams,
 } from './request-label'
 import {
-  getActiveRequestKey,
+  getActiveRequestId,
   getRequestInsightRowType,
   getRequestInsightStatusCode,
   getRequestInsightSummaryTypeLabel,
@@ -112,20 +110,15 @@ export function RequestInsightsPanel() {
     () => listEntries.map((entry) => entry.request),
     [listEntries]
   )
-  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
-    () => getActiveRequestKey(visibleRequests, null)
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
+    () => getActiveRequestId(visibleRequests, null)
   )
-  const [contextMenuRequestKey, setContextMenuRequestKey] = useState<
+  const [contextMenuRequestId, setContextMenuRequestId] = useState<
     string | null
   >(null)
-  const activeRequestKey = getActiveRequestKey(
-    visibleRequests,
-    selectedRequestKey
-  )
+  const activeRequestId = getActiveRequestId(visibleRequests, selectedRequestId)
   const selectedRequest =
-    requests.find(
-      (request) => getRequestInsightKey(request) === activeRequestKey
-    ) ?? null
+    requests.find((request) => request.requestId === activeRequestId) ?? null
   const initialRequestId = self.__next_r
   const internalRequests = useMemo(
     () => requests.filter((request) => isInternalRequestInsight(request)),
@@ -285,19 +278,19 @@ export function RequestInsightsPanel() {
           </div>
         ) : (
           <VirtualRequestList
-            activeRequestKey={activeRequestKey}
-            contextMenuRequestKey={contextMenuRequestKey}
+            activeRequestId={activeRequestId}
+            contextMenuRequestId={contextMenuRequestId}
             entries={listEntries}
             initialRequestId={initialRequestId}
-            onContextMenuOpenChange={(requestKey, open) => {
-              setContextMenuRequestKey((openRequestKey) => {
+            onContextMenuOpenChange={(requestId, open) => {
+              setContextMenuRequestId((openRequestId) => {
                 if (open) {
-                  return requestKey
+                  return requestId
                 }
-                return openRequestKey === requestKey ? null : openRequestKey
+                return openRequestId === requestId ? null : openRequestId
               })
             }}
-            onSelect={setSelectedRequestKey}
+            onSelect={setSelectedRequestId}
             shadowRoot={shadowRoot}
           />
         )}
@@ -313,20 +306,20 @@ export function RequestInsightsPanel() {
 }
 
 function VirtualRequestList({
-  activeRequestKey,
-  contextMenuRequestKey,
+  activeRequestId,
+  contextMenuRequestId,
   entries,
   initialRequestId,
   onContextMenuOpenChange,
   onSelect,
   shadowRoot,
 }: {
-  activeRequestKey: string | null
-  contextMenuRequestKey: string | null
+  activeRequestId: string | null
+  contextMenuRequestId: string | null
   entries: readonly RequestListEntry[]
   initialRequestId: string | undefined
-  onContextMenuOpenChange: (requestKey: string, open: boolean) => void
-  onSelect: (requestKey: string) => void
+  onContextMenuOpenChange: (requestId: string, open: boolean) => void
+  onSelect: (requestId: string) => void
   shadowRoot: ShadowRoot
 }) {
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -414,27 +407,27 @@ function VirtualRequestList({
         {entries
           .slice(startIndex, endIndex)
           .map(({ request, nested }, index) => {
-            const requestKey = getRequestInsightKey(request)
+            const requestId = request.requestId
             const itemIndex = startIndex + index
             return (
               <div
                 className="request-insights-list-virtual-row"
-                key={requestKey}
+                key={requestId}
                 style={{
                   transform: `translateY(${itemIndex * REQUEST_ROW_HEIGHT}px)`,
                 }}
               >
                 <RequestRow
-                  contextMenuOpen={requestKey === contextMenuRequestKey}
+                  contextMenuOpen={requestId === contextMenuRequestId}
                   nested={nested}
                   onContextMenuOpenChange={(open) =>
-                    onContextMenuOpenChange(requestKey, open)
+                    onContextMenuOpenChange(requestId, open)
                   }
                   request={request}
                   pageLoad={isPageLoadRequest(request, initialRequestId)}
-                  selected={requestKey === activeRequestKey}
+                  selected={requestId === activeRequestId}
                   shadowRoot={shadowRoot}
-                  onSelect={() => onSelect(requestKey)}
+                  onSelect={() => onSelect(requestId)}
                 />
               </div>
             )
@@ -616,8 +609,7 @@ function RequestRow({
   onContextMenuOpenChange: (open: boolean) => void
   onSelect: () => void
 }) {
-  const isInstantInsights =
-    getRequestInsightKind(request) === 'instant-insights'
+  const isInstantInsights = request.kind === 'instant-insights'
   const requestType = getRequestInsightRowType(request, pageLoad)
   const requestUrl = getRequestListDisplayUrl(
     request,
@@ -845,7 +837,7 @@ function RequestDetails({
         <div className="request-insights-heading">
           <div className="request-insights-title-row">
             <div className="request-insights-title">
-              {getRequestInsightKind(request) === 'instant-insights'
+              {request.kind === 'instant-insights'
                 ? `Instant Insights · ${requestUrl}`
                 : requestUrl}
             </div>
@@ -870,12 +862,7 @@ function RequestDetails({
         <div className="request-insights-diagnosis">{diagnosis}</div>
       ) : null}
 
-      <Trace
-        items={traceItems}
-        key={getRequestInsightKey(request)}
-        request={request}
-      />
-
+      <Trace items={traceItems} key={request.requestId} request={request} />
       <FetchTable fetches={request.fetches} />
     </div>
   )
@@ -1316,8 +1303,7 @@ function FetchTable({ fetches }: { fetches: RequestInsightFetch[] }) {
 }
 
 function getRequestOverview(request: RequestInsight) {
-  const isInstantInsights =
-    getRequestInsightKind(request) === 'instant-insights'
+  const isInstantInsights = request.kind === 'instant-insights'
   const method = isInstantInsights
     ? undefined
     : (getFirstStringAttribute(request, 'http.method') ??
