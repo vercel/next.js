@@ -18,7 +18,6 @@ use turbo_tasks_hash::Xxh3Hash64Hasher;
 use crate::{
     chunk::ChunkingType,
     emit_collect::CollectingModule,
-    ident::AssetIdent,
     module::{ActivatableModule, Module},
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
 };
@@ -47,16 +46,22 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 
 /// The identity of a chunk group, independent of its index in the [`ChunkGroupInfo`].
 ///
-/// An interned [`AssetIdent`] derived from the chunk group's kind, its entry modules, and for a
+/// The interned [`ChunkGroupIdentity`] of the chunk group's kind and entry modules, and for a
 /// merged chunk group its merge tag and the identity of its parent (see [`chunk_group_ident`]).
 /// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; an
-/// identity doesn't, so task inputs that name chunk groups use identities. `AssetIdent`s are
-/// interned by value through `AssetIdent::new_inner`, so two chunk groups have the same identity
-/// exactly when they are the same chunk group: unlike a hash, identities can't collide.
+/// identity doesn't, so task inputs that name chunk groups use identities. A
+/// [`ChunkGroupIdentity`] is interned by its inputs through [`chunk_group_identity`], so two chunk
+/// groups have the same identity exactly when they are the same chunk group: unlike a hash,
+/// identities can't collide.
 ///
-/// Stored as the task id of that `AssetIdent::new_inner` task, 4 bytes instead of the 8 of a
-/// [`ResolvedVc`]. This relies on every `AssetIdent` cell being the only cell of an
-/// `AssetIdent::new_inner` task, which [`ChunkGroupIdent::from_asset_ident`] checks.
+/// The identity refers to the entry modules by `Vc`, like [`ChunkGroupKey`], not by their
+/// [`AssetIdent`](crate::ident::AssetIdent)s: a module keeps its `Vc` when its ident changes (e.g.
+/// an app route entry when the modules it inlines change), and an identity built from idents would
+/// then change for every chunk group of the module, and for everything keyed by those identities.
+///
+/// Stored as the task id of that [`chunk_group_identity`] task, 4 bytes instead of the 8 of a
+/// [`ResolvedVc`]. This relies on [`ChunkGroupIdentity`] being the only cell of a
+/// [`chunk_group_identity`] task, which [`ChunkGroupIdent::from_identity`] checks.
 ///
 /// The ordering of identities (by task id) is only stable within one cache, so nothing observable
 /// may depend on it. Output names use [`ChunkGroupInfo::chunk_group_ident_to_name_hash`] instead.
@@ -65,32 +70,84 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 pub struct ChunkGroupIdent(TaskId);
 
 impl ChunkGroupIdent {
-    /// The cell an `AssetIdent::new_inner` task stores its ident in.
+    /// The cell a [`chunk_group_identity`] task stores its identity in.
     fn cell_id() -> CellId {
-        CellId::new(<AssetIdent as VcValueType>::get_value_type_id(), 0)
+        CellId::new(<ChunkGroupIdentity as VcValueType>::get_value_type_id(), 0)
     }
 
-    /// Errors when `ident` is not the only cell of its task, which would make the task id
+    /// Errors when `identity` is not the only cell of its task, which would make the task id
     /// ambiguous.
-    pub fn from_asset_ident(ident: ResolvedVc<AssetIdent>) -> Result<Self> {
-        match Vc::into_raw(*ident).as_task_cell() {
+    fn from_identity(identity: ResolvedVc<ChunkGroupIdentity>) -> Result<Self> {
+        match Vc::into_raw(*identity).as_task_cell() {
             Some((task, cell)) if cell == Self::cell_id() => {
-                // The `TaskInput` of a `TaskId` doesn't report transience, so a transient ident
-                // would make a persistent task depend on a transient one. Chunk group idents are
-                // created by `ChunkGroupInfo::chunk_group_idents`, a persistent task.
+                // The `TaskInput` of a `TaskId` doesn't report transience, so a transient identity
+                // would make a persistent task depend on a transient one. Chunk group identities
+                // are created by `ChunkGroupInfo::chunk_group_idents`, a persistent task.
                 debug_assert!(
                     !task.is_transient(),
-                    "chunk group idents must be persistent"
+                    "chunk group identities must be persistent"
                 );
                 Ok(Self(task))
             }
-            _ => bail!("an AssetIdent must be the only cell of its task, got {ident:?}"),
+            _ => bail!("a ChunkGroupIdentity must be the only cell of its task, got {identity:?}"),
         }
     }
 
-    pub fn asset_ident(self) -> Result<ResolvedVc<AssetIdent>> {
+    fn identity(self) -> Result<ResolvedVc<ChunkGroupIdentity>> {
         ResolvedVc::try_from(RawVc::task_cell(self.0, Self::cell_id()))
     }
+
+    /// A human-readable description of the chunk group, for error messages.
+    pub async fn describe(self) -> Result<String> {
+        let mut parts = Vec::new();
+        let mut next = Some(self);
+        while let Some(ident) = next {
+            let identity = ident.identity()?.await?;
+            let entries = identity
+                .entries
+                .iter()
+                .map(|module| module.ident().to_string().owned())
+                .try_join()
+                .await?;
+            let mut part = format!("{} chunk group", identity.kind);
+            if let Some(merge_tag) = &identity.merge_tag {
+                part.push_str(&format!(" {merge_tag:?}"));
+            }
+            if !entries.is_empty() {
+                part.push_str(&format!(" of [{}]", entries.join(", ")));
+            }
+            parts.push(part);
+            next = identity.parent;
+        }
+        Ok(parts.join(" in "))
+    }
+}
+
+/// See [`ChunkGroupIdent`]. Only created by [`chunk_group_identity`].
+#[turbo_tasks::value(shared)]
+#[derive(Debug)]
+pub struct ChunkGroupIdentity {
+    kind: RcStr,
+    merge_tag: Option<RcStr>,
+    parent: Option<ChunkGroupIdent>,
+    entries: Vec<ResolvedVc<Box<dyn Module>>>,
+}
+
+/// Interns a [`ChunkGroupIdentity`]: the task (and so its id) is determined by the inputs.
+#[turbo_tasks::function]
+fn chunk_group_identity(
+    kind: RcStr,
+    merge_tag: Option<RcStr>,
+    parent: Option<ChunkGroupIdent>,
+    entries: Vec<ResolvedVc<Box<dyn Module>>>,
+) -> Vc<ChunkGroupIdentity> {
+    ChunkGroupIdentity {
+        kind,
+        merge_tag,
+        parent,
+        entries,
+    }
+    .cell()
 }
 
 /// The [`ChunkGroupIdent`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]. A
@@ -226,7 +283,7 @@ pub async fn chunk_group_idents_to_bitset(
             None => {
                 bail!(
                     "chunk group {} is not part of the module graph",
-                    ident.asset_ident()?.to_string().await?
+                    ident.describe().await?
                 );
             }
         }
@@ -260,47 +317,39 @@ type ChunkGroupEntryModule = ResolvedVc<Box<dyn Module>>;
 
 /// Builds the identity of the chunk group `key`. `parent` is the identity of the parent of a
 /// merged chunk group and must be `None` otherwise.
-///
-/// The identity is based on the path of the first entry module (or of the parent), with the kind
-/// (and merge tag) as modifiers and every entry module (and the parent) as a nested asset, so
-/// different chunk groups always get different idents.
 async fn chunk_group_ident(
     key: &ChunkGroupKey,
     parent: Option<ChunkGroupIdent>,
 ) -> Result<ChunkGroupIdent> {
-    let (kind, modules, merge_tag): (&str, &[ChunkGroupEntryModule], Option<&RcStr>) = match key {
-        ChunkGroupKey::Entry(entries) => ("entry", entries, None),
-        ChunkGroupKey::Async(module) => ("async", std::slice::from_ref(module), None),
-        ChunkGroupKey::Isolated(module) => ("isolated", std::slice::from_ref(module), None),
+    let (kind, modules, merge_tag): (RcStr, &[ChunkGroupEntryModule], Option<&RcStr>) = match key {
+        ChunkGroupKey::Entry(entries) => (rcstr!("entry"), entries, None),
+        ChunkGroupKey::Async(module) => (rcstr!("async"), std::slice::from_ref(module), None),
+        ChunkGroupKey::Isolated(module) => (rcstr!("isolated"), std::slice::from_ref(module), None),
         ChunkGroupKey::IsolatedMerged { merge_tag, .. } => {
-            ("isolated merged", &[], Some(merge_tag))
+            (rcstr!("isolated merged"), &[], Some(merge_tag))
         }
-        ChunkGroupKey::Shared(module) => ("shared", std::slice::from_ref(module), None),
-        ChunkGroupKey::SharedMultiple(entries) => ("shared multiple", entries, None),
-        ChunkGroupKey::SharedMerged { merge_tag, .. } => ("shared merged", &[], Some(merge_tag)),
-        ChunkGroupKey::Collected(module) => ("collected", std::slice::from_ref(module), None),
+        ChunkGroupKey::Shared(module) => (rcstr!("shared"), std::slice::from_ref(module), None),
+        ChunkGroupKey::SharedMultiple(entries) => (rcstr!("shared multiple"), entries, None),
+        ChunkGroupKey::SharedMerged { merge_tag, .. } => {
+            (rcstr!("shared merged"), &[], Some(merge_tag))
+        }
+        ChunkGroupKey::Collected(module) => {
+            (rcstr!("collected"), std::slice::from_ref(module), None)
+        }
     };
-    let entries = modules
-        .iter()
-        .map(|module| module.ident().to_resolved())
-        .try_join()
-        .await?;
-    let path = match (entries.first(), parent) {
-        (Some(first), _) => first.await?.path.clone(),
-        (None, Some(parent)) => parent.asset_ident()?.await?.path.clone(),
-        (None, None) => bail!("a {kind} chunk group needs an entry or a parent"),
-    };
-    let mut ident = AssetIdent::from_path(path).with_modifier(format!("{kind} chunk group").into());
-    if let Some(merge_tag) = merge_tag {
-        ident = ident.with_modifier(merge_tag.clone());
+    if modules.is_empty() && parent.is_none() {
+        bail!("a {kind} chunk group needs an entry or a parent");
     }
-    if let Some(parent) = parent {
-        ident = ident.with_asset(rcstr!("parent"), parent.asset_ident()?);
-    }
-    for entry in entries {
-        ident = ident.with_asset(rcstr!("entry"), entry);
-    }
-    ChunkGroupIdent::from_asset_ident(ident.into_vc().to_resolved().await?)
+    ChunkGroupIdent::from_identity(
+        chunk_group_identity(
+            kind,
+            merge_tag.cloned(),
+            parent,
+            modules.iter().map(|module| **module).collect(),
+        )
+        .to_resolved()
+        .await?,
+    )
 }
 
 /// The hash of a [`ChunkGroupKey::ident_str`], i.e. of the identity of one chunk group.
@@ -707,7 +756,7 @@ impl ChunkGroupInfo {
             if map.insert(ident, index as u32).is_some() {
                 bail!(
                     "two chunk groups have the identity {}",
-                    ident.asset_ident()?.to_string().await?
+                    ident.describe().await?
                 );
             }
         }
