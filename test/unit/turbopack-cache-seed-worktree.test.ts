@@ -106,8 +106,9 @@ describe('turbopack cache seeding from git worktrees', () => {
   })
 
   beforeEach(() => {
-    // realpath: macOS tmpdir is a symlink, and git reports resolved paths.
-    root = fs.realpathSync(
+    // Git writes fully resolved paths: macOS tmpdir is a symlink, and Windows
+    // tmpdir can be an 8.3 short path, which only the native realpath expands.
+    root = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'next-seed-worktree-'))
     )
     main = path.join(root, 'main')
@@ -154,6 +155,8 @@ describe('turbopack cache seeding from git worktrees', () => {
 
     it('a submodule with an absolute gitdir', () => {
       const sub = addSubmodule(main, 'sub')
+      // Git on Windows marks `.git` hidden, which can't be opened for writing.
+      fs.rmSync(path.join(sub, '.git'))
       fs.writeFileSync(
         path.join(sub, '.git'),
         `gitdir: ${path.join(main, '.git', 'modules', 'sub')}\n`
