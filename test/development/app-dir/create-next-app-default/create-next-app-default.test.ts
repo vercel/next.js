@@ -1,4 +1,5 @@
 import { spawn } from 'child_process'
+import { mkdir, writeFile } from 'fs/promises'
 import { findPort, killApp, retry } from 'next-test-utils'
 import webdriver from 'next-webdriver'
 import { join } from 'path'
@@ -37,6 +38,29 @@ describe('create-next-app default template', () => {
         expect(exitCode).toBe(0)
 
         const dir = join(cwd, projectName)
+        if (process.env.IS_TURBOPACK_TEST) {
+          const route = join(dir, 'app', 'css-modules')
+          await mkdir(route)
+          await writeFile(
+            join(route, 'page.tsx'),
+            `import styles from './page.module.css'
+
+export default function Page() {
+  return <p id="styled" className={styles.underlined}>CSS module</p>
+}
+`
+          )
+          await writeFile(
+            join(route, 'page.module.css'),
+            `@reference 'tailwindcss';
+
+.underlined {
+  @apply underline;
+}
+`
+          )
+        }
+
         const nextBin = join(dir, 'node_modules/next/dist/bin/next')
         const port = await findPort()
         const server = spawn(
@@ -119,6 +143,17 @@ describe('create-next-app default template', () => {
               !/was preloaded using link preload but not used/.test(log.message)
           )
           expect(messages).toEqual([])
+
+          if (process.env.IS_TURBOPACK_TEST) {
+            await page.loadPage(`http://127.0.0.1:${port}/css-modules`)
+            await retry(async () => {
+              expect(
+                await page
+                  .elementByCss('#styled')
+                  .getComputedCss('text-decoration-line')
+              ).toBe('underline')
+            })
+          }
         } finally {
           await browser?.close()
           await killApp(server).catch(() => {})
