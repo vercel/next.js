@@ -6,7 +6,8 @@
 
 import { nanoid } from 'next/dist/compiled/nanoid'
 import type {
-  HMR_MESSAGE_SENT_TO_BROWSER,
+  RequestCurrentErrorStateMessage,
+  RequestPageMetadataMessage,
   HmrMessageSentToBrowser,
 } from '../../../dev/hot-reloader-types'
 
@@ -28,17 +29,18 @@ type PendingRequest<T> = {
 const pendingRequests = new Map<string, PendingRequest<unknown>>()
 
 export function createBrowserRequest<T>(
-  messageType: HMR_MESSAGE_SENT_TO_BROWSER,
+  request:
+    | Omit<RequestCurrentErrorStateMessage, 'requestId'>
+    | Omit<RequestPageMetadataMessage, 'requestId'>,
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
-  getActiveConnectionCount: () => number,
+  connectionCount: number,
   timeoutMs: number
 ): Promise<BrowserResponse<T>[]> {
-  const connectionCount = getActiveConnectionCount()
   if (connectionCount === 0) {
     return Promise.resolve([])
   }
 
-  const requestId = `mcp-${messageType}-${nanoid()}`
+  const requestId = `mcp-${request.type}-${nanoid()}`
 
   const responsePromise = new Promise<BrowserResponse<T>[]>(
     (resolve, reject) => {
@@ -66,10 +68,7 @@ export function createBrowserRequest<T>(
     }
   )
 
-  sendHmrMessage({
-    type: messageType,
-    requestId,
-  } as HmrMessageSentToBrowser)
+  sendHmrMessage({ ...request, requestId })
 
   return responsePromise
 }

@@ -61,9 +61,9 @@ export function registerGetErrorsTool(
         }
 
         const responses = await createBrowserRequest<OverlayState>(
-          HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
+          { type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE },
           sendHmrMessage,
-          getActiveConnectionCount,
+          connectionCount,
           DEFAULT_BROWSER_REQUEST_TIMEOUT_MS
         )
 

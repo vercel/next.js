@@ -188,6 +188,7 @@ export interface ErrorsToShowInBrowserMessage {
 export interface RequestCurrentErrorStateMessage {
   type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE
   requestId: string
+  targetUrlHash?: number
 }
 
 export type RuntimeErrorBoundary = {
