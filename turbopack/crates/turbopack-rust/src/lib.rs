@@ -185,6 +185,44 @@ pub async fn read_with_validated_inputs<T, F: Future<Output = Result<T>>>(
     bail!("cargo inputs changed repeatedly during compilation; retry the operation")
 }
 
+/// A [`CargoBuildContext`] that persistent tasks can depend on.
+///
+/// A task whose arguments include the context is transient, and a persistent task cannot call a
+/// transient one. A persistent consumer instead passes this value, whose identity is only the
+/// toolchain and the owner's scope. Keep it resident, so restoring other task data cannot
+/// replace the lifecycle state of an active session, and retain `context` to cancel it.
+#[turbo_tasks::value(evict = "never")]
+pub struct CargoBuildSession {
+    pub context: CargoBuildContext,
+}
+
+impl CargoBuildSession {
+    /// The session for the toolchain `probed` describes. `scope` must name the lifecycle owner
+    /// consistently across restarts, so owners that shut down separately do not share a session.
+    /// The caller retains the returned value's context for cancellation, not `probed`.
+    pub fn persistent(scope: RcStr, probed: &CargoBuildContext) -> Vc<Self> {
+        persistent_session(scope, probed.toolchain.clone(), probed.environment.clone())
+    }
+}
+
+#[turbo_tasks::function]
+fn persistent_session(
+    scope: RcStr,
+    toolchain: CargoToolchain,
+    environment: BTreeMap<RcStr, RcStr>,
+) -> Vc<CargoBuildSession> {
+    // The scope is part of the task key although the session does not use it.
+    let _ = scope;
+    CargoBuildSession {
+        context: CargoBuildContext {
+            toolchain,
+            environment,
+            cancellation: fresh_cancellation(),
+        },
+    }
+    .cell()
+}
+
 /// Compile the generated crate into one executable.
 ///
 /// - `project_root` is the tracked filesystem the user's sources live in. Every source cargo
@@ -199,8 +237,53 @@ pub async fn read_with_validated_inputs<T, F: Future<Output = Result<T>>>(
 /// - `bin_name` names the binary to build.
 ///
 /// Builds use cargo's dev profile (`cargo build`, no `--release`): compile time over run speed.
+///
+/// This entry point is transient, because the context is. Persistent consumers call
+/// [`cargo_bundle_in_session`].
 #[turbo_tasks::function(operation, root)]
 pub async fn cargo_bundle(
+    project_root: FileSystemPath,
+    sources: Vec<FileSystemPath>,
+    crate_dir: RcStr,
+    generated: BTreeMap<RcStr, RcStr>,
+    bin_name: RcStr,
+    context: CargoBuildContext,
+) -> Result<Vc<CargoBundleResult>> {
+    bundle(
+        project_root,
+        sources,
+        crate_dir,
+        generated,
+        bin_name,
+        context,
+    )
+    .await
+}
+
+/// [`cargo_bundle`] for persistent consumers: the same build, with the context taken from a
+/// [`CargoBuildSession`]. Reading a fresh session in a new process re-runs the build.
+#[turbo_tasks::function]
+pub async fn cargo_bundle_in_session(
+    project_root: FileSystemPath,
+    sources: Vec<FileSystemPath>,
+    crate_dir: RcStr,
+    generated: BTreeMap<RcStr, RcStr>,
+    bin_name: RcStr,
+    session: Vc<CargoBuildSession>,
+) -> Result<Vc<CargoBundleResult>> {
+    let context = session.await?.context.clone();
+    bundle(
+        project_root,
+        sources,
+        crate_dir,
+        generated,
+        bin_name,
+        context,
+    )
+    .await
+}
+
+async fn bundle(
     project_root: FileSystemPath,
     sources: Vec<FileSystemPath>,
     crate_dir: RcStr,

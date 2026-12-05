@@ -30,6 +30,14 @@ The public API is in [src/lib.rs](src/lib.rs).
    source.
 5. Cancel the context with `cancel()` when stopping. A cancelled context cannot be reused.
 
+`cargo_bundle` takes the context itself, so it is a transient task and only transient tasks
+can call it (a CLI, a test). A consumer inside the persistent project graph, such as an
+endpoint, cannot. It passes a `CargoBuildSession` to `cargo_bundle_in_session` instead:
+`CargoBuildSession::persistent(scope, &probed)` is a resident value whose identity is only the
+toolchain and the owner's scope. Retain the returned session's own `context` for `cancel()`,
+not the one probed. Create the session from a session-dependent task, so a build restored from
+an earlier process is never trusted without validating its inputs.
+
 `CargoBuildOutcome` separates compiler results from transient invalidation and shutdown:
 
 | Outcome           | Consumer action                                                            |

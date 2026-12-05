@@ -23,7 +23,8 @@ use turbo_tasks::{InvalidationReason, ResolvedVc, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{DiskFileSystem, File, FileContent, FileSystemPath, Permissions};
 use turbopack_rust::{
-    CargoBuildContext, CargoBuildOutcome, cargo_bundle, read_with_validated_inputs,
+    CargoBuildContext, CargoBuildOutcome, CargoBuildSession, CargoBundleResult, cargo_bundle,
+    cargo_bundle_in_session, read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -58,6 +59,66 @@ fn slashed(path: &Path) -> String {
 #[turbo_tasks::function(operation, root)]
 fn project_filesystem(path: RcStr) -> Vc<DiskFileSystem> {
     DiskFileSystem::new(rcstr!("project"), Vc::cell(path))
+}
+
+/// What a persistent consumer, like an endpoint, calls: a task that is not transient. A
+/// transient entry point could not be called from one. The operation is the test's root.
+#[turbo_tasks::function(operation, root)]
+fn persistent_build(
+    project_root: FileSystemPath,
+    sources: Vec<FileSystemPath>,
+    crate_dir: RcStr,
+    generated: BTreeMap<RcStr, RcStr>,
+    probed: CargoBuildContext,
+) -> Vc<CargoBundleResult> {
+    persistent_build_in(
+        project_root,
+        sources,
+        crate_dir,
+        generated,
+        CargoBuildSession::persistent(rcstr!("live-test"), &probed),
+    )
+}
+
+#[turbo_tasks::function]
+fn persistent_build_in(
+    project_root: FileSystemPath,
+    sources: Vec<FileSystemPath>,
+    crate_dir: RcStr,
+    generated: BTreeMap<RcStr, RcStr>,
+    session: Vc<CargoBuildSession>,
+) -> Vc<CargoBundleResult> {
+    cargo_bundle_in_session(
+        project_root,
+        sources,
+        crate_dir,
+        generated,
+        rcstr!("worker"),
+        session,
+    )
+}
+
+async fn read_outcome(result: &CargoBundleResult) -> Result<Built> {
+    Ok(match &result.outcome {
+        CargoBuildOutcome::Success(file) => {
+            let FileContent::Content(file) = &*file.await? else {
+                bail!("missing executable");
+            };
+            ensure!(
+                file.meta()
+                    == File::from(Vec::<u8>::new())
+                        .with_permissions(Permissions::Executable)
+                        .meta(),
+                "the executable must carry executable permissions"
+            );
+            let mut bytes = Vec::new();
+            file.read().read_to_end(&mut bytes)?;
+            Built::Success(bytes)
+        }
+        CargoBuildOutcome::Failed(message) => Built::Failed(message.to_string()),
+        CargoBuildOutcome::Retry => bail!("inputs changed during the build"),
+        CargoBuildOutcome::Cancelled => Built::Cancelled,
+    })
 }
 
 enum Built {
@@ -214,26 +275,28 @@ impl Session {
                     |value| Some(&**value),
                 )
                 .await?;
-                Ok(match &result.outcome {
-                    CargoBuildOutcome::Success(file) => {
-                        let FileContent::Content(file) = &*file.await? else {
-                            bail!("missing executable");
-                        };
-                        ensure!(
-                            file.meta()
-                                == File::from(Vec::<u8>::new())
-                                    .with_permissions(Permissions::Executable)
-                                    .meta(),
-                            "the executable must carry executable permissions"
-                        );
-                        let mut bytes = Vec::new();
-                        file.read().read_to_end(&mut bytes)?;
-                        Built::Success(bytes)
-                    }
-                    CargoBuildOutcome::Failed(message) => Built::Failed(message.to_string()),
-                    CargoBuildOutcome::Retry => bail!("inputs changed during the build"),
-                    CargoBuildOutcome::Cancelled => Built::Cancelled,
-                })
+                read_outcome(&result).await
+            })
+            .await
+    }
+
+    /// The same build as a persistent consumer makes it: through a resident session, from a
+    /// task that is not transient.
+    async fn fetch_in_session(&self) -> Result<Built> {
+        let root = self.project_path("");
+        let sources = vec![self.project_path("app/route.rs")];
+        let crate_dir: RcStr = self.crate_dir.to_string_lossy().into_owned().into();
+        let generated = self.crate_files();
+        let probed = self.context.clone();
+        self.tt
+            .run_once(async move {
+                let operation = persistent_build(root, sources, crate_dir, generated, probed);
+                let result = read_with_validated_inputs(
+                    || operation.read_strongly_consistent(),
+                    |value| Some(&**value),
+                )
+                .await?;
+                read_outcome(&result).await
             })
             .await
     }
@@ -350,6 +413,28 @@ async fn success_returns_an_executable_that_runs() -> Result<()> {
     let session = Session::new().await?;
     assert_eq!(session.output().await?, "hello helper-v1|outside-v1");
     assert_eq!(session.context.builds(), 1);
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persistent_consumer_builds_through_a_resident_session() -> Result<()> {
+    let session = Session::new().await?;
+    let built = session.fetch_in_session().await?.success();
+    assert_eq!(session.run(built).await?, "hello helper-v1|outside-v1");
+
+    session
+        .write(
+            "app/route.rs",
+            "mod helper;\n\npub fn message() -> String {\n    format!(\"edited {} {}\", \
+             sdk::greeting(), helper::name())\n}\n",
+        )
+        .await?;
+    let built = session.fetch_in_session().await?.success();
+    assert_eq!(
+        session.run(built).await?,
+        "edited hello helper-v1|outside-v1"
+    );
     session.stop().await;
     Ok(())
 }
