@@ -1,32 +1,60 @@
 import * as path from 'path'
 import * as fs from 'fs'
+import {
+  DEFAULT_PAGE_EXTENSIONS,
+  normalizePageExtensions,
+} from './get-page-extensions'
 
 // Cache for fs.readdirSync lookup.
 // Prevent multiple blocking IO requests that have already been calculated.
 const fsReadDirSyncCache = {}
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function createPageExtensionMatchers(
+  pageExtensions: string[] = DEFAULT_PAGE_EXTENSIONS
+) {
+  const normalized =
+    normalizePageExtensions(pageExtensions) ?? DEFAULT_PAGE_EXTENSIONS
+  // Match longer extensions first so compound extensions like 'page.tsx'
+  // match before shorter ones like 'tsx'.
+  const sorted = [...normalized].sort((a, b) => b.length - a.length)
+  const extGroup = sorted.map(escapeRegExp).join('|')
+
+  return {
+    fileRegex: new RegExp(`\\.(?:${extGroup})$`),
+    indexRegex: new RegExp(`^index\\.(?:${extGroup})$`),
+    appLeafRegex: new RegExp(`^(?:page|route)\\.(?:${extGroup})$`),
+  }
+}
+
 /**
  * Recursively parse directory for page URLs.
  */
-function parseUrlForPages(urlprefix: string, directory: string) {
+function parseUrlForPages(
+  urlprefix: string,
+  directory: string,
+  matchers: ReturnType<typeof createPageExtensionMatchers>
+) {
   fsReadDirSyncCache[directory] ??= fs.readdirSync(directory, {
     withFileTypes: true,
   })
+  const { fileRegex, indexRegex } = matchers
   const res = []
   fsReadDirSyncCache[directory].forEach((dirent) => {
-    // TODO: this should account for all page extensions
-    // not just js(x) and ts(x)
-    if (/(\.(j|t)sx?)$/.test(dirent.name)) {
-      if (/^index(\.(j|t)sx?)$/.test(dirent.name)) {
-        res.push(
-          `${urlprefix}${dirent.name.replace(/^index(\.(j|t)sx?)$/, '')}`
-        )
+    if (!dirent.isDirectory() && fileRegex.test(dirent.name)) {
+      if (indexRegex.test(dirent.name)) {
+        res.push(`${urlprefix}${dirent.name.replace(indexRegex, '')}`)
       }
-      res.push(`${urlprefix}${dirent.name.replace(/(\.(j|t)sx?)$/, '')}`)
+      res.push(`${urlprefix}${dirent.name.replace(fileRegex, '')}`)
     } else {
       const dirPath = path.join(directory, dirent.name)
       if (dirent.isDirectory() && !dirent.isSymbolicLink()) {
-        res.push(...parseUrlForPages(urlprefix + dirent.name + '/', dirPath))
+        res.push(
+          ...parseUrlForPages(urlprefix + dirent.name + '/', dirPath, matchers)
+        )
       }
     }
   })
@@ -36,25 +64,27 @@ function parseUrlForPages(urlprefix: string, directory: string) {
 /**
  * Recursively parse app directory for URLs.
  */
-function parseUrlForAppDir(urlprefix: string, directory: string) {
+function parseUrlForAppDir(
+  urlprefix: string,
+  directory: string,
+  matchers: ReturnType<typeof createPageExtensionMatchers>
+) {
   fsReadDirSyncCache[directory] ??= fs.readdirSync(directory, {
     withFileTypes: true,
   })
+  const { appLeafRegex, fileRegex } = matchers
   const res = []
   fsReadDirSyncCache[directory].forEach((dirent) => {
-    // TODO: this should account for all page extensions
-    // not just js(x) and ts(x)
-    if (/(\.(j|t)sx?)$/.test(dirent.name)) {
-      if (/^page(\.(j|t)sx?)$/.test(dirent.name)) {
-        res.push(`${urlprefix}${dirent.name.replace(/^page(\.(j|t)sx?)$/, '')}`)
-      } else if (!/^layout(\.(j|t)sx?)$/.test(dirent.name)) {
-        res.push(`${urlprefix}${dirent.name.replace(/(\.(j|t)sx?)$/, '')}`)
-      }
-    } else {
-      const dirPath = path.join(directory, dirent.name)
-      if (dirent.isDirectory(dirPath) && !dirent.isSymbolicLink()) {
-        res.push(...parseUrlForPages(urlprefix + dirent.name + '/', dirPath))
-      }
+    if (dirent.isDirectory() && !dirent.name.startsWith('_')) {
+      res.push(
+        ...parseUrlForAppDir(
+          `${urlprefix}${dirent.name}/`,
+          path.join(directory, dirent.name),
+          matchers
+        )
+      )
+    } else if (!dirent.isDirectory() && appLeafRegex.test(dirent.name)) {
+      res.push(`${urlprefix}${dirent.name.replace(fileRegex, '')}`)
     }
   })
   return res
@@ -136,43 +166,56 @@ export function normalizeAppPath(route: string) {
  */
 export function getUrlFromPagesDirectories(
   urlPrefix: string,
-  directories: string[]
+  directories: string[],
+  pageExtensions: string[] = DEFAULT_PAGE_EXTENSIONS
 ) {
+  const matchers = createPageExtensionMatchers(pageExtensions)
   return Array.from(
     // De-duplicate similar pages across multiple directories.
     new Set(
       directories
-        .flatMap((directory) => parseUrlForPages(urlPrefix, directory))
-        .map(
-          // Since the URLs are normalized we add `^` and `$` to the RegExp to make sure they match exactly.
-          (url) => `^${normalizeURL(url)}$`
+        .flatMap((directory) =>
+          parseUrlForPages(urlPrefix, directory, matchers)
         )
+        .map((url) => normalizeURL(url))
     )
-  ).map((urlReg) => {
-    urlReg = urlReg.replace(/\[.*\]/g, '((?!.+?\\..+?).*?)')
-    return new RegExp(urlReg)
-  })
+  ).map(createRouteRegex)
 }
 
 export function getUrlFromAppDirectory(
   urlPrefix: string,
-  directories: string[]
+  directories: string[],
+  pageExtensions: string[] = DEFAULT_PAGE_EXTENSIONS
 ) {
+  const matchers = createPageExtensionMatchers(pageExtensions)
   return Array.from(
     // De-duplicate similar pages across multiple directories.
     new Set(
       directories
-        .map((directory) => parseUrlForAppDir(urlPrefix, directory))
+        .map((directory) => parseUrlForAppDir(urlPrefix, directory, matchers))
         .flat()
-        .map(
-          // Since the URLs are normalized we add `^` and `$` to the RegExp to make sure they match exactly.
-          (url) => `^${normalizeAppPath(url)}$`
-        )
+        .map((url) => normalizeURL(normalizeAppPath(url)))
     )
-  ).map((urlReg) => {
-    urlReg = urlReg.replace(/\[.*\]/g, '((?!.+?\\..+?).*?)')
-    return new RegExp(urlReg)
-  })
+  ).map(createRouteRegex)
+}
+
+function createRouteRegex(url: string) {
+  const segments = url.slice(1, -1).split('/')
+  const pattern = segments
+    .map((segment) => {
+      if (/^\[\[\.\.\.[^[\]]+\]\]$/.test(segment)) {
+        return '(?:[^/.]+/)*'
+      }
+      if (/^\[\.\.\.[^[\]]+\]$/.test(segment)) {
+        return '(?:[^/.]+/)+'
+      }
+      if (/^\[[^[\]]+\]$/.test(segment)) {
+        return '[^/.]+/'
+      }
+      return segment ? `${escapeRegExp(segment)}/` : ''
+    })
+    .join('')
+  return new RegExp(`^/${pattern}$`)
 }
 
 export function execOnce<TArgs extends any[], TResult>(
