@@ -1,0 +1,38 @@
+---
+title: suspenseLayoutShiftWarning
+description: Warn when streamed Suspense content moves the layout after replacing its loading fallback.
+version: experimental
+---
+
+Use `experimental.suspenseLayoutShiftWarning` to warn when streamed Suspense content changes height and moves the elements below its fallback on the initial page load. The option defaults to `false` and only runs in `next dev`.
+
+```ts filename="next.config.ts" switcher highlight={5}
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    suspenseLayoutShiftWarning: true,
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher highlight={4}
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    suspenseLayoutShiftWarning: true,
+  },
+}
+
+module.exports = nextConfig
+```
+
+## What the warning reports
+
+Open the affected page in a browser while running `next dev`. The warning appears in the browser console and, by default, is [forwarded to the terminal](/docs/app/api-reference/config/next-config-js/logging#browser-console-logs).
+
+The warning reports the fallback and content heights and identifies an element that moved. If a footer jumps when a list streams in, adjust the list's [fallback](/docs/app/guides/streaming#choosing-a-fallback) so it reserves the space the list needs at that viewport. Check narrow and wide viewports if the content wraps or changes columns.
+
+> **Good to know**: The warning is advisory. It doesn't measure the page's total Cumulative Layout Shift (CLS), cover client-side navigations or sideways shifts, or run in `next start`. It can miss boundaries that finish before the dev client starts observing them.
