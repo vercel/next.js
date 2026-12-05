@@ -27,11 +27,13 @@ type Watched = {
   /** When the fallback was last measured, on the performance timeline. */
   at?: number
   height?: number
-  /**
-   * Each element after the boundary with its distance below the top of the
-   * boundary, so that what other boundaries above move is not counted.
-   */
-  followers?: [Element, number][]
+  followers?: {
+    element: Element
+    /** Distance below the boundary, excluding movement from above it. */
+    offset: number
+    /** Position in the document, independent of scrolling. */
+    documentTop: number
+  }[]
   fallback?: string
 }
 
@@ -107,7 +109,11 @@ function followers(end: Comment): Element[] {
         !(sibling as Element).tagName.startsWith('NEXT') &&
         hasBox(sibling as Element)
       ) {
-        found.push(sibling as Element)
+        // The boundary doesn't control the viewport position of these boxes.
+        const { position } = getComputedStyle(sibling as Element)
+        if (position !== 'fixed' && position !== 'sticky') {
+          found.push(sibling as Element)
+        }
       }
     }
   }
@@ -151,7 +157,10 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   const heights =
     shift.fallbackHeight === 0
       ? `its fallback took no space and the content is ${shift.contentHeight}px tall`
-      : `the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and the content is ${shift.contentHeight}px`
+      : `the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and ` +
+        (shift.contentHeight === 0
+          ? 'the content took no space'
+          : `the content is ${shift.contentHeight}px`)
   const others =
     shift.count && shift.count > 1
       ? ` ${shift.count - 1} more ${shift.count === 2 ? 'boundary' : 'boundaries'} on the page did the same.`
@@ -260,7 +269,14 @@ export function watchSuspenseLayoutShifts(
         const boundaryTop = box ? box.top : after[0] ? top(after[0]) : 0
         state.at = performance.now()
         state.height = box ? box.height : 0
-        state.followers = after.map((el) => [el, top(el) - boundaryTop])
+        state.followers = after.map((element) => {
+          const y = top(element)
+          return {
+            element,
+            offset: y - boundaryTop,
+            documentTop: y + window.scrollY,
+          }
+        })
         state.fallback = fallback ? describe(fallback) : 'no element'
         continue
       }
@@ -271,18 +287,34 @@ export function watchSuspenseLayoutShifts(
 
       const box = boxBetween(start, end)
       const contentHeight = box ? box.height : 0
-      // The nearest element that this boundary moved. One further away may
-      // also have been moved by other boundaries in between.
+      const heightChange = contentHeight - state.height
+      if (Math.abs(heightChange) <= MIN_PX) continue
+
+      // Choose the nearest follower that actually moved in the document.
       let moved: [Element, number] | undefined
-      for (const [element, was] of state.followers ?? []) {
-        if (!element.isConnected || !box) continue
-        const by = Math.round(top(element) - box.top - was)
-        if (Math.abs(by) > MIN_PX) {
+      for (const follower of state.followers ?? []) {
+        const { element, offset, documentTop } = follower
+        if (!element.isConnected) continue
+        const rect = element.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) continue
+
+        const observed = rect.top + window.scrollY - documentTop
+        if (Math.abs(observed) <= MIN_PX) continue
+        // When the content has no box there is no local origin. Use the
+        // observed upward motion, limited to the space the fallback released.
+        const by = Math.round(
+          box ? rect.top - box.top - offset : Math.max(observed, heightChange)
+        )
+        if (
+          Math.abs(by) > MIN_PX &&
+          Math.sign(by) === Math.sign(heightChange) &&
+          Math.sign(by) === Math.sign(observed)
+        ) {
           moved = [element, by]
           break
         }
       }
-      if (Math.abs(contentHeight - state.height) > MIN_PX && moved) {
+      if (moved) {
         const shift: SuspenseLayoutShift = {
           fallback: state.fallback ?? 'no element',
           fallbackHeight: Math.round(state.height),

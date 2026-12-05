@@ -1,8 +1,17 @@
 import { connection } from 'next/server'
 
-export async function Rows({ count }: { count: number }) {
+async function waitForRows() {
   await connection()
   await new Promise((resolve) => setTimeout(resolve, 1500))
+}
+
+export async function NoRows() {
+  await waitForRows()
+  return null
+}
+
+export async function Rows({ count }: { count: number }) {
+  await waitForRows()
   return (
     <ul id="rows" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
       {Array.from({ length: count }, (_, i) => (

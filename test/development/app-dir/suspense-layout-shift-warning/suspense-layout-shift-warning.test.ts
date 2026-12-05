@@ -55,6 +55,32 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('warns when a fallback collapses because the content renders nothing', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/content-empty')
+    await browser.waitForElementByCss('#footer')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'the fallback (<ul.fallback>) was 300px tall and the content took no space. <footer#footer> after it moved 300px up.'
+    )
+  })
+
+  it('names the moved content rather than a preceding fixed or sticky element', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/positioned')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> after it moved 400px up.'
+    )
+  })
+
   it('does not warn when the fallback has the height of the content', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/steady')
