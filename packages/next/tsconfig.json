@@ -34,6 +34,9 @@
       // precompile resolves each to one fork per bundle type.
       "#engine-config": ["./src/native-rsc-runtime/forks/engine-config.d.ts"],
       "#engine-http": ["./src/native-rsc-runtime/forks/engine-http.d.ts"],
+      "#engine-native-imports": [
+        "./src/native-rsc-runtime/forks/engine-native-imports.d.ts"
+      ],
       // The SSR layer's Fizz, as native-rsc-runtime's renderer imports it. The vendored
       // module is react-dom/server.
       "next/dist/server/route-modules/app-page/vendored/ssr/react-dom-server": [
@@ -46,6 +49,10 @@
       "next/dist/server/pipe-readable": ["./src/server/pipe-readable.ts"],
       "next/dist/server/web/spec-extension/adapters/next-request": [
         "./src/server/web/spec-extension/adapters/next-request.ts"
+      ],
+      // The native imports addon, as native-rsc-runtime's Node engine fork imports it.
+      "next/dist/server/lib/native-imports-addon.external": [
+        "./src/server/lib/native-imports-addon.external.ts"
       ]
     }
   },
