@@ -11,9 +11,14 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return [
+      { source: '/control/original', destination: '/control/rewritten' },
       { source: '/alias', destination: '/native/123' },
       { source: '/rewritten/:id', destination: '/native/:id' },
       { source: '/native/original', destination: '/native/rewritten' },
+      {
+        source: '/control-catch-alias/:slug*',
+        destination: '/control-catch/:slug*',
+      },
       { source: '/catch-alias/:slug*', destination: '/catch/:slug*' },
       {
         source: '/optional-alias/:slug*',

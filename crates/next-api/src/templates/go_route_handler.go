@@ -16,6 +16,8 @@ import (
 // the platform, or Next.js under next start, sends in x-matched-path after
 // routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
+const nextGoAcceptsAdapterRouteParams = __NEXT_GO_ADAPTER_ROUTE_PARAMS__
+const nextGoRouteParamsHeader = "X-Next-Internal-Go-Route-Params"
 
 type nextGoParamsKey struct{}
 
@@ -79,32 +81,144 @@ func nextGoMatchParams(path string) (map[string][]string, bool, error) {
 	if index != len(segments) {
 		return nil, false, nil
 	}
-	// Match Next's parameter normalization, without changing the request URL.
-	for _, values := range params {
-		for i, value := range values {
-			values[i] = strings.TrimPrefix(value, "_NEXTSEP_")
+	return params, true, nil
+}
+
+// The router adds nxtP (or nxtI for an interception) to the worker's
+// query. Remove those fields without re-encoding the public query.
+func nextGoTakeRouteParams(r *http.Request, trustQuery bool) (map[string][]string, error) {
+	query := r.URL.RawQuery
+	if !strings.Contains(query, "nxt") && !strings.Contains(query, "%") && !strings.Contains(query, "nextInternalLocale") {
+		return nil, nil
+	}
+	var params map[string][]string
+	fields := strings.Split(query, "&")
+	public := fields[:0]
+	for _, field := range fields {
+		key, raw, _ := strings.Cut(field, "=")
+		key, err := url.QueryUnescape(key)
+		prefixed := err == nil && len(key) > 4 && (strings.HasPrefix(key, "nxtP") || strings.HasPrefix(key, "nxtI"))
+		if !prefixed && key != "nextInternalLocale" {
+			public = append(public, field)
+			continue
+		}
+		if prefixed && trustQuery {
+			value, err := url.QueryUnescape(raw)
+			if err != nil || !utf8.ValidString(value) {
+				return nil, fmt.Errorf("invalid route parameters")
+			}
+			if params == nil {
+				params = make(map[string][]string)
+			}
+			params[key[4:]] = append(params[key[4:]], value)
 		}
 	}
-	return params, true, nil
+	if len(public) != len(fields) {
+		r.URL.RawQuery = strings.Join(public, "&")
+		target, _, _ := strings.Cut(r.RequestURI, "?")
+		r.RequestURI = target
+		if r.URL.RawQuery != "" {
+			r.RequestURI += "?" + r.URL.RawQuery
+		}
+	}
+	return params, nil
+}
+
+// Decode the same nxtP values that route.ts receives. Next's local bridge
+// already knows the segments and sends a separate query value for each.
+func nextGoResolveRouteParams(query map[string][]string, fromNextServer bool) (map[string][]string, bool) {
+	params := make(map[string][]string)
+	for _, segment := range nextGoRouteSegments {
+		if !strings.HasPrefix(segment, "[") || !strings.HasSuffix(segment, "]") {
+			continue
+		}
+		optional := strings.HasPrefix(segment, "[[...") && strings.HasSuffix(segment, "]]")
+		name := segment[1 : len(segment)-1]
+		if optional {
+			name = name[1 : len(name)-1]
+		}
+		name, repeat := strings.CutPrefix(name, "...")
+		values := query[name]
+		if len(values) == 0 {
+			if optional {
+				continue
+			}
+			return nil, false
+		}
+		if !fromNextServer {
+			for i, value := range values {
+				// normalizeQueryParams in server-utils attempts another URI decode
+				// after parsing the query, and retains the value when it fails.
+				if decoded, err := url.PathUnescape(value); err == nil && utf8.ValidString(decoded) {
+					value = decoded
+				}
+				// Match normalizeRscURL, including a suffix before a query.
+				if index := strings.Index(value, ".rsc?"); index >= 0 {
+					value = value[:index] + value[index+4:]
+				} else {
+					value = strings.TrimSuffix(value, ".rsc")
+				}
+				values[i] = value
+			}
+		}
+		if optional && len(values) == 1 && (values[0] == "" || (!fromNextServer && (values[0] == "index" || values[0] == segment))) {
+			continue
+		}
+		if (!repeat && len(values) != 1) || (len(values) == 1 && values[0] == "") {
+			return nil, false
+		}
+		if repeat && !fromNextServer && len(values) == 1 {
+			values = strings.Split(values[0], "/")
+		}
+
+		params[name] = values
+	}
+	return params, true
 }
 
 // NextInternalGoHandler is called by the entrypoint that Next.js generates. It is
 // not part of the route API.
 func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
-	// The adapter already selected the handler. Like route.ts, a static Go route
-	// can handle a rewrite even if the adapter forwards the original pathname.
-	// Dynamic handlers still need the destination pathname to resolve params.
-	requiresPathMatch := fromNextServer || slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
+	dynamic := slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
 		return strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]")
 	})
-	return nextGoHandler(requiresPathMatch)
-}
-
-func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
-		if requiresPathMatch {
-			params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
+		// route.ts parses a literal # as a fragment, while Go's HTTP server keeps
+		// it in the request target. A JavaScript proxy may authorize only the
+		// fields before #, so reject the request instead of exposing hidden query
+		// fields to route code.
+		if strings.Contains(r.RequestURI, "#") {
+			http.Error(w, "Invalid request target", http.StatusBadRequest)
+			return
+		}
+		// Switchyard can dispatch an unrewritten request without a Node routing
+		// pass. It strips the internal marker, so only Node can attest to
+		// having replaced client-supplied query parameters.
+		useQuery := (fromNextServer && r.Header.Get(nextGoRouteParamsHeader) == "1") ||
+			(!fromNextServer && nextGoAcceptsAdapterRouteParams)
+		var query map[string][]string
+		var err error
+		if useQuery || fromNextServer {
+			query, err = nextGoTakeRouteParams(r, useQuery)
+		}
+		if err != nil {
+			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
+			return
+		}
+		if dynamic {
+			var params map[string][]string
+			var matched bool
+			// A complete trusted query takes precedence even if the
+			// original pathname also matches, as it does for route.ts.
+			// Without routed parameters, keep the pathname contract.
+			if useQuery && (fromNextServer || len(query) != 0) {
+				params, matched = nextGoResolveRouteParams(query, fromNextServer)
+			}
+			fromPath := !matched
+			if fromPath {
+				params, matched, err = nextGoMatchParams(r.URL.EscapedPath())
+			}
 			if err != nil {
 				http.Error(w, "Invalid route parameters", http.StatusBadRequest)
 				return
@@ -114,13 +228,18 @@ func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 				return
 			}
 			for name, values := range params {
+				if fromPath {
+					for i, value := range values {
+						values[i] = strings.TrimPrefix(value, "_NEXTSEP_")
+					}
+				}
 				r.SetPathValue(name, strings.Join(values, "/"))
 			}
 			r = r.WithContext(context.WithValue(r.Context(), nextGoParamsKey{}, params))
 		}
-		// Handlers do not see the private transport and routing metadata.
 		r.Header.Del("x-next-internal-go-token")
 		r.Header.Del("x-matched-path")
+		r.Header.Del(nextGoRouteParamsHeader)
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				fmt.Fprintln(os.Stderr, "native route panic:", recovered)

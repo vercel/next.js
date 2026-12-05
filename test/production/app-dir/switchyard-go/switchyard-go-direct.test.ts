@@ -128,7 +128,7 @@ describe('switchyard-go direct path', () => {
 
   it('keeps Node’s URL, header and compression handling', async () => {
     expect((await received('/go/users/a%20b')).params.id).toBe('a b')
-    expect((await received('/go/echo?a')).requestURI).toBe('/go/echo?a=')
+    expect((await received('/go/echo?a')).requestURI).toBe('/go/echo?a')
     const repeated = await received('/go/echo', {
       'User-Agent': ['first', 'second'],
     })
