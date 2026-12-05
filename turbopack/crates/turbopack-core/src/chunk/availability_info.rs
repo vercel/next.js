@@ -5,11 +5,15 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, ShrinkToFit, Vc};
 
 use crate::{
-    chunk::available_chunk_groups::AvailableChunkGroups,
+    chunk::available_chunk_groups::{
+        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_of,
+    },
     module::{Module, Modules},
     module_graph::{
         ModuleGraph,
-        chunk_group_info::{AsyncLoaderRelevantChunkGroupsMap, ChunkGroupKey},
+        chunk_group_info::{
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupKey, chunk_group_ident_set_of_indices,
+        },
         module_batch::ChunkableModuleOrBatch,
     },
 };
@@ -50,10 +54,9 @@ impl AvailabilityInfo {
         module_graph: ResolvedVc<ModuleGraph>,
         chunk_group: ChunkGroupKey,
     ) -> Result<Self> {
-        let chunk_group = module_graph
-            .chunk_group_info()
-            .get_index_of(chunk_group)
-            .await? as u32;
+        // Resolve the key to the chunk group's identity here, in the caller, so the availability
+        // tasks are keyed by identity. See `AvailableChunkGroups::new`.
+        let chunk_group = chunk_group_ident_of(module_graph, chunk_group).await?;
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -81,7 +84,6 @@ impl AvailabilityInfo {
         let Some(available_chunk_groups) = self.available_chunk_groups else {
             return Ok(false);
         };
-        let available_chunk_groups = available_chunk_groups.await?;
         let module = match item {
             ChunkableModuleOrBatch::Module(module) => ResolvedVc::upcast(module),
             // All modules of a batch have the same chunk groups, so the first one is
@@ -92,7 +94,7 @@ impl AvailabilityInfo {
             },
             ChunkableModuleOrBatch::None(_) => return Ok(false),
         };
-        let available = available_chunk_groups.chunk_groups(module_graph)?;
+        let available = available_chunk_group_indices(available_chunk_groups, module_graph).await?;
         // A keyed read of the one module's chunk groups, so this neither depends on the whole
         // `ChunkGroupInfo` nor on the chunk groups of other modules.
         Ok(module_graph
@@ -100,7 +102,7 @@ impl AvailabilityInfo {
             .module_chunk_groups()
             .get(&module)
             .await?
-            .is_some_and(|groups| !groups.is_disjoint(available)))
+            .is_some_and(|groups| !groups.is_disjoint(&available)))
     }
 
     pub fn in_async_module(self) -> Self {
@@ -172,17 +174,23 @@ impl AvailabilityInfo {
         };
         let available_chunk_groups = match self.available_chunk_groups {
             Some(available_chunk_groups) => {
-                let available_chunk_groups = available_chunk_groups.await?;
-                let mut canonical =
-                    relevant.canonicalize(available_chunk_groups.chunk_groups(module_graph)?);
+                let available =
+                    available_chunk_group_indices(available_chunk_groups, module_graph).await?;
+                let canonical = relevant.canonicalize(&available);
                 if canonical.is_zero() {
                     None
                 } else {
-                    // The set is stored as a task input, but the set operations in `canonicalize`
-                    // can leave leading and trailing zero blocks.
+                    // The set becomes a task input, so pass it by chunk group identity rather than
+                    // by index: indices shift when chunk groups are added earlier in the order.
+                    // The set operations in `canonicalize` can leave leading and trailing zero
+                    // blocks, which would make equal sets distinct task inputs.
+                    let mut canonical = canonical;
                     canonical.shrink_to_fit();
+                    let members = chunk_group_ident_set_of_indices(*module_graph, canonical)
+                        .owned()
+                        .await?;
                     Some(
-                        AvailableChunkGroups::from_chunk_groups(*module_graph, canonical)
+                        AvailableChunkGroups::from_chunk_groups(members)
                             .to_resolved()
                             .await?,
                     )

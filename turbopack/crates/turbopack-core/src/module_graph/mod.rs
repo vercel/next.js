@@ -2625,7 +2625,11 @@ pub mod tests {
     use super::*;
     use crate::{
         asset::{Asset, AssetContent},
-        chunk::{ChunkItem, availability_info::AvailabilityInfo},
+        chunk::{
+            ChunkItem,
+            availability_info::AvailabilityInfo,
+            available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
+        },
         emit_collect::CollectingModule,
         ident::AssetIdent,
         issue::{CollectibleIssuesExt, IssueSeverity},
@@ -4858,7 +4862,14 @@ pub mod tests {
             {
                 let chunk_groups = async |availability: AvailabilityInfo| -> Result<Bitset> {
                     Ok(match availability.available_chunk_groups() {
-                        Some(available) => available.await?.chunk_groups(module_graph)?.clone(),
+                        Some(available) => {
+                            (*crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                                available,
+                                module_graph,
+                            )
+                            .await?)
+                                .clone()
+                        }
                         None => Bitset::new(),
                     })
                 };
@@ -4873,11 +4884,27 @@ pub mod tests {
                 }
             }
             let available = match result.available_chunk_groups() {
-                Some(available) => describe(available.await?.chunk_groups(module_graph)?),
+                Some(available) => {
+                    let indices =
+                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                            available,
+                            module_graph,
+                        )
+                        .await?;
+                    describe(&indices)
+                }
                 None => vec![],
             };
             narrowed_input.push(match availability.available_chunk_groups() {
-                Some(available) => describe(available.await?.chunk_groups(module_graph)?),
+                Some(available) => {
+                    let indices =
+                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                            available,
+                            module_graph,
+                        )
+                        .await?;
+                    describe(&indices)
+                }
                 None => vec![],
             });
             narrowed.push((availability, result, available));
@@ -5577,6 +5604,114 @@ pub mod tests {
             vec![rcstr!("p1.js")],
             vec![],
         )
+        .await
+    }
+
+    /// `p1.js` loads `a.js` asynchronously. From step 2 on it also loads `x.js` asynchronously.
+    /// The traversal discovers `x.js`'s chunk group before `a.js`'s, which renumbers `a.js`'s (the
+    /// test asserts this premise).
+    #[turbo_tasks::function(operation, root)]
+    async fn renumbering_chunk_group_test_graph(
+        step: ResolvedVc<TestStep>,
+    ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
+        let step = *step.await?.get();
+        let mut dependencies = vec![rcstr!("a.js")];
+        let mut chunking_types = vec![(rcstr!("p1.js"), rcstr!("a.js"), rcstr!("async"))];
+        if step >= 2 {
+            dependencies.push(rcstr!("x.js"));
+            chunking_types.push((rcstr!("p1.js"), rcstr!("x.js"), rcstr!("async")));
+        }
+        build_async_availability_test_graph(
+            vec![(rcstr!("p1.js"), dependencies)],
+            chunking_types,
+            vec![rcstr!("p1.js")],
+            vec![],
+        )
+        .await
+    }
+
+    #[turbo_tasks::value]
+    struct RenumberingTestResult {
+        /// The availability after chunking `p1.js`'s entry group and then `a.js`'s async group.
+        available: Option<ResolvedVc<AvailableChunkGroups>>,
+        /// Its members, by current index.
+        indices: Vec<u32>,
+        /// The current index of `a.js`'s async chunk group.
+        index_of_a: u32,
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn renumbering_availability_operation(
+        module_graph: ResolvedVc<ModuleGraph>,
+        p1: ResolvedVc<Box<dyn Module>>,
+        a: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Vc<RenumberingTestResult>> {
+        let available = AvailabilityInfo::root()
+            .with_chunk_group(module_graph, ChunkGroupKey::Entry(vec![p1]))
+            .await?
+            .with_chunk_group(module_graph, ChunkGroupKey::Async(a))
+            .await?
+            .available_chunk_groups();
+        let indices = match available {
+            Some(available) => available_chunk_group_indices(available, module_graph)
+                .await?
+                .iter()
+                .collect(),
+            None => vec![],
+        };
+        let index_of_a = module_graph
+            .chunk_group_info()
+            .get_index_of(ChunkGroupKey::Async(a))
+            .await? as u32;
+        Ok(RenumberingTestResult {
+            available,
+            indices,
+            index_of_a,
+        }
+        .cell())
+    }
+
+    /// Inserting a chunk group earlier in the order renumbers the later ones, but an availability
+    /// built from them keeps its task identity and resolves to the new indices.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_availability_survives_renumbering() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let graph_op = renumbering_chunk_group_test_graph(step_vc);
+            let graph1 = graph_op.read_strongly_consistent().await?;
+            let module = |graph: &AsyncAvailabilityTestGraph, name: &str| {
+                *graph
+                    .modules
+                    .get(&RcStr::from(name))
+                    .unwrap_or_else(|| panic!("no module {name}"))
+            };
+            let p1 = module(&graph1, "p1.js");
+            let a = module(&graph1, "a.js");
+            let result_op = renumbering_availability_operation(graph1.module_graph, p1, a);
+            let before = result_op.read_strongly_consistent().await?;
+            assert!(before.available.is_some());
+            assert_eq!(before.indices.len(), 2);
+            assert!(before.indices.contains(&before.index_of_a));
+
+            step.set(2);
+            let graph2 = graph_op.read_strongly_consistent().await?;
+            assert!(graph2.modules.contains_key(&RcStr::from("x.js")));
+            assert_eq!(graph2.module_graph, graph1.module_graph);
+            let after = result_op.read_strongly_consistent().await?;
+            // The premise: `a.js`'s chunk group was renumbered.
+            assert_ne!(after.index_of_a, before.index_of_a);
+            assert_eq!(
+                after.available, before.available,
+                "renumbering must not change the availability's task identity"
+            );
+            assert_eq!(after.indices.len(), 2);
+            assert!(after.indices.contains(&after.index_of_a));
+            Ok(())
+        })
         .await
     }
 
