@@ -18,7 +18,6 @@
 mod canonicalized_path_cache;
 mod cell_rope;
 mod content;
-mod created_dirs;
 mod disk;
 pub mod embed;
 mod error;
@@ -50,11 +49,13 @@ use bincode::{Decode, Encode};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, turbobail, turbofmt};
 
+#[cfg(feature = "build_write_test_hooks")]
+pub use crate::disk::build_write_test_hooks;
 pub use crate::{
     cell_rope::{CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope},
     content::{
         File, FileContent, FileJsonContent, FileLine, FileLinesContent, FileMeta, LinkContent,
-        LinkTarget, Permissions, PersistedFileContent, WriteLinkContent, WriteLinkTargetType,
+        LinkTarget, Permissions, WriteLinkContent, WriteLinkTargetType,
     },
     disk::{DiskFileSystem, canonicalize_to_rcstr, validate_path_length},
     fs_map::DiskFileSystemMap,
@@ -68,7 +69,6 @@ pub use crate::{
     watcher::{DiskWatcherConfig, DiskWatcherPathMatcher, DiskWatcherRecursiveMode},
 };
 pub(crate) use crate::{
-    content::FileComparison,
     disk::{DiskFileSystemInner, format_absolute_fs_path},
     error::AnyhowWrapper,
 };

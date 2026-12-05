@@ -466,6 +466,16 @@ export interface NapiProjectOptions {
   serverHmr?: boolean
   /** Retains shallow source maps for `analyze` without changing the emitted source map variant. */
   ensureShallowSourceMaps?: boolean
+  /**
+   * Tracks the dist dir's outputs from the start, see [`project_build_writes`]. Only for
+   * `next build`, which owns the dist dir exclusively (it holds its lock) until `finish`.
+   */
+  trackBuildWrites?: boolean
+  /**
+   * Where the previous build's outputs were moved to, each a directory directly below the dist
+   * dir, with `track_build_writes`.
+   */
+  previousOutputsDirs?: Array<RcStr>
 }
 
 /** Keep in sync with [`next_core::next_config::Rewrite`] */
@@ -760,6 +770,22 @@ export declare function projectUpdateInfoSubscribe(
   aggregationMs: number,
   func: (err: Error, value: UpdateMessage) => void
 ): void
+
+/**
+ * Tracks the dist dir's outputs that `next build` writes before they're published, see
+ * [`DiskFileSystem::begin_build_writes`]. `step` is one of:
+ *
+ * - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
+ *   holds its lock) until `finish`.
+ * - `reconcile`: remove what was written but not published so far, before reading the outputs.
+ *   Writes stay deferred until `resume`.
+ * - `resume`: let writes be written early again, for another phase that publishes outputs.
+ * - `finish`: after the build's last write, reconcile and stop tracking them.
+ */
+export declare function projectBuildWrites(
+  project: { __napiType: 'Project' },
+  step: 'begin' | 'reconcile' | 'resume' | 'finish'
+): Promise<void>
 
 export declare function projectWriteAllEntrypointsToDisk(
   project: { __napiType: 'Project' },

@@ -235,6 +235,13 @@ pub struct NapiProjectOptions {
     pub server_hmr: Option<bool>,
     /// Retains shallow source maps for `analyze` without changing the emitted source map variant.
     pub ensure_shallow_source_maps: Option<bool>,
+
+    /// Tracks the dist dir's outputs from the start, see [`project_build_writes`]. Only for
+    /// `next build`, which owns the dist dir exclusively (it holds its lock) until `finish`.
+    pub track_build_writes: Option<bool>,
+    /// Where the previous build's outputs were moved to, each a directory directly below the dist
+    /// dir, with `track_build_writes`.
+    pub previous_outputs_dirs: Option<Vec<RcStr>>,
 }
 
 /// The subset of [`NapiProjectOptions`] that may change without restarting the process. Used by
@@ -327,6 +334,9 @@ impl NapiProjectOptions {
             next_version,
             server_hmr,
             ensure_shallow_source_maps,
+            // Used when creating the project.
+            track_build_writes: _,
+            previous_outputs_dirs: _,
         } = val;
         ProjectOptions {
             root_path,
@@ -650,6 +660,8 @@ pub fn project_new<'env>(
                 });
             }
 
+            let track_build_writes = options.track_build_writes.unwrap_or(false) && !options.dev;
+            let previous_outputs_dirs = options.previous_outputs_dirs.clone().unwrap_or_default();
             let options = options.into_project_options();
             let is_dev = options.dev;
             let root_path = options.root_path.clone();
@@ -662,6 +674,15 @@ pub fn project_new<'env>(
                         ProjectContainer::initialize(container_op, options).await?;
                     let container = container_op.resolve().strongly_consistent().await?;
                     container.await?.register_shutdown_hooks(&shutdown_hooks);
+                    if track_build_writes {
+                        let output_fs = project_output_fs_operation(container)
+                            .read_strongly_consistent()
+                            .await?;
+                        let node_root = project_node_root_operation(container)
+                            .read_strongly_consistent()
+                            .await?;
+                        output_fs.begin_build_writes(&node_root, &previous_outputs_dirs);
+                    }
                     // Write the files of the dist dir that don't belong to any entrypoint before
                     // anything is executed from the dist dir.
                     read_strongly_consistent_and_apply_effects(
@@ -1608,7 +1629,27 @@ pub async fn project_write_all_entrypoints_to_disk(
         .await?;
 
     if has_deferred_entrypoints {
+        // The callback may read the outputs: remove the ones written early but not published
+        // first, and keep writes deferred while it runs.
+        tt.run(async move {
+            project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?
+                .reconcile_build_writes()
+                .await
+        })
+        .or_else(|e| ctx.throw_turbopack_internal_result(&e.into()))
+        .await?;
         ctx.on_before_deferred_entries().await?;
+        tt.run(async move {
+            project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?
+                .resume_build_writes();
+            Ok(())
+        })
+        .or_else(|e| ctx.throw_turbopack_internal_result(&e.into()))
+        .await?;
 
         // onBeforeDeferredEntries can materialize deferred route source files on disk.
         // Build mode does not run a filesystem watcher, so force invalidation for the
@@ -2964,6 +3005,57 @@ pub fn project_get_source_map_sync(
             module,
         ))
     })
+}
+
+#[turbo_tasks::function(operation, root)]
+fn project_output_fs_operation(container: ResolvedVc<ProjectContainer>) -> Vc<DiskFileSystem> {
+    container.project().output_fs()
+}
+
+#[turbo_tasks::function(operation, root)]
+fn project_node_root_operation(container: ResolvedVc<ProjectContainer>) -> Vc<FileSystemPath> {
+    container.project().node_root()
+}
+
+/// Tracks the dist dir's outputs that `next build` writes before they're published, see
+/// [`DiskFileSystem::begin_build_writes`]. `step` is one of:
+///
+/// - `begin`: start tracking them. Only for `next build`, which owns the dist dir exclusively (it
+///   holds its lock) until `finish`. Usually done when creating the project instead, see
+///   `NapiProjectOptions::track_build_writes`.
+/// - `reconcile`: remove what was written but not published so far, before reading the outputs.
+///   Writes stay deferred until `resume`.
+/// - `resume`: let writes be written early again, for another phase that publishes outputs.
+/// - `finish`: after the build's last write, reconcile and stop tracking them.
+#[napi]
+pub async fn project_build_writes(
+    #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
+    #[napi(ts_arg_type = "'begin' | 'reconcile' | 'resume' | 'finish'")] step: String,
+) -> napi::Result<()> {
+    let container = project.container;
+    project
+        .turbopack_ctx
+        .turbo_tasks()
+        .run_once(async move {
+            let output_fs = project_output_fs_operation(container)
+                .read_strongly_consistent()
+                .await?;
+            match &*step {
+                "begin" => {
+                    let node_root = project_node_root_operation(container)
+                        .read_strongly_consistent()
+                        .await?;
+                    output_fs.begin_build_writes(&node_root, &[]);
+                }
+                "reconcile" => output_fs.reconcile_build_writes().await?,
+                "resume" => output_fs.resume_build_writes(),
+                "finish" => output_fs.finish_build_writes().await?,
+                _ => anyhow::bail!("unknown build writes step {step:?}"),
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| napi::Error::from_reason(PrettyPrintError(&e).to_string()))
 }
 
 #[napi]

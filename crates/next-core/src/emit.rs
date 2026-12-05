@@ -15,6 +15,7 @@ use turbopack_core::{
     output::{ExpandedOutputAssets, OutputAsset, OutputAssets},
     reference::all_assets_from_entries,
 };
+use turbopack_static::output_asset::StaticOutputAsset;
 
 /// Emits all assets transitively reachable from the given chunks, that are
 /// inside the node root or the client root.
@@ -189,13 +190,29 @@ pub async fn emit_assets(
 
 #[turbo_tasks::function]
 async fn emit(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
-    asset
-        .content()
-        .to_resolved()
-        .await?
-        .write(asset.path().owned().await?)
-        .as_side_effect()
-        .await?;
+    write_asset(asset, asset.path().owned().await?).await
+}
+
+/// Writes `asset` to `path`. The caller must be the task that derived `path` from `asset`, so that
+/// the content is bound to the path it's written to, see [`FileSystemPath::write_bound`].
+async fn write_asset(asset: Vc<Box<dyn OutputAsset>>, path: FileSystemPath) -> Result<()> {
+    // A static asset's path includes the hash of its content, which is read separately from the
+    // content written here: after an edit, the two can disagree. Its write is only published.
+    let content_addressed =
+        ResolvedVc::try_downcast_type::<StaticOutputAsset>(asset.to_resolved().await?).is_some();
+    match &*asset.content().await? {
+        AssetContent::File(file) if content_addressed => {
+            path.write(**file).as_side_effect().await?;
+        }
+        AssetContent::File(file) => {
+            path.write_bound(**file).await?.as_side_effect().await?;
+        }
+        AssetContent::Redirect(content) => {
+            path.write_link(content.clone().cell())
+                .as_side_effect()
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -208,14 +225,7 @@ async fn emit_rebase(
     let path = rebase(asset.path().owned().await?, from, to)
         .owned()
         .await?;
-    let content = asset.content();
-    content
-        .to_resolved()
-        .await?
-        .write(path)
-        .as_side_effect()
-        .await?;
-    Ok(())
+    write_asset(asset, path).await
 }
 
 /// Compares two assets that target the same output path. If their content

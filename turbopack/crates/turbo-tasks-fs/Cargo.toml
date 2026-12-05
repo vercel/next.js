@@ -20,6 +20,8 @@ default = []
 dynamic_embed_contents = []
 # Set in CI to ignore timing-sensitive watcher tests that are flaky on CI runners.
 ci = []
+# Exposes `build_write_test_hooks` for integration tests.
+build_write_test_hooks = []
 
 [lints]
 workspace = true
@@ -83,4 +85,9 @@ sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 turbo-tasks-testing = { workspace = true }
-turbo-tasks-backend = { workspace = true }
+turbo-tasks-backend = { workspace = true, features = ["publication_test_hooks"] }
+turbo-tasks = { workspace = true, features = ["publication_test_hooks"] }
+
+[[test]]
+name = "build_writes"
+required-features = ["build_write_test_hooks"]

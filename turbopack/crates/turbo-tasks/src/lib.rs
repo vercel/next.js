@@ -15,6 +15,7 @@
 pub mod backend;
 pub mod cached_task_type;
 mod capture_future;
+mod changes;
 mod collectibles;
 mod completion;
 pub mod debug;
@@ -77,6 +78,10 @@ use rustc_hash::FxHasher;
 pub use shrink_to_fit::ShrinkToFit;
 pub use turbo_tasks_macros::{DeterministicHash, turbobail, turbofmt};
 
+#[doc(hidden)]
+pub use crate::changes::ChangeInProgress;
+#[cfg(feature = "publication_test_hooks")]
+pub use crate::effect::publication_test_hooks;
 #[cfg(feature = "inline_execution_stats")]
 pub use crate::manager::InlineExecutionStats;
 #[cfg(feature = "task_dirty_cause")]
@@ -89,8 +94,8 @@ pub use crate::{
     dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
         ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
-        EffectsError, read_strongly_consistent_and_apply_effects,
-        resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
+        EffectsError, WriteClaim, read_strongly_consistent_and_apply_effects,
+        read_strongly_consistent_and_apply_effects_in_task, take_effects,
     },
     error::PrettyPrintError,
     fixint::{FixintU64, FixintU128},

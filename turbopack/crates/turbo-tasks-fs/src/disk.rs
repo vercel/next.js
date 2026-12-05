@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fmt::{self, Debug, Formatter},
     future::Future,
-    io::{self, BufRead as _, BufWriter, ErrorKind, Write as _},
+    io::{self, ErrorKind, Write as _},
     mem::take,
     ops::ControlFlow,
     path::{Component, MAIN_SEPARATOR, Path, PathBuf, Prefix},
@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use bincode::{Decode, Encode};
 #[cfg(windows)]
 use omnipath::WinPathExt;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{
     runtime::Handle,
     sync::{RwLock, RwLockReadGuard},
@@ -29,18 +29,18 @@ use turbo_tasks::{
     Invalidator, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasksApi, ValueToString, Vc,
     debug::ValueDebugFormat, turbo_tasks_weak, turbobail,
 };
-use turbo_tasks_hash::{hash_xxh3_hash64, hash_xxh3_hash128};
+use turbo_tasks_hash::{
+    DeterministicHasher, Xxh3Hash128Hasher, hash_xxh3_hash64, hash_xxh3_hash128,
+};
 use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
 
 #[cfg(windows)]
 use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
-    AnyhowWrapper, CellRope, ComposedFile, DiskFileSystemMap, File, FileComparison, FileContent,
-    FileMeta, FileSystem, FileSystemEntryType, FileSystemPath, FileSystemPathOption, LinkContent,
-    LinkTarget, PersistedFileContent, RawDirectoryContent, RawDirectoryEntry, WriteLinkContent,
-    WriteLinkTargetType,
+    AnyhowWrapper, ComposedFile, DiskFileSystemMap, File, FileContent, FileMeta, FileSystem,
+    FileSystemEntryType, FileSystemPath, FileSystemPathOption, LinkContent, LinkTarget,
+    RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
-    created_dirs::CreatedDirs,
     invalidation::Write,
     invalidator_map::InvalidatorMap,
     mutex_map::MutexMap,
@@ -155,6 +155,631 @@ pub fn canonicalize_to_rcstr(path: &Path) -> io::Result<RcStr> {
                 anyhow!("canonicalized path {p:?} is not valid unicode"),
             )
         })
+}
+
+/// The content hash of a deleted (or missing) file, used to compare writers of the same path.
+const DELETED_FILE_CONTENT_HASH: u128 = u128::MAX;
+
+/// The permission bits a write of `permissions` sets, included in the content hash. Permissions
+/// are only written on unix.
+fn hashed_permissions(permissions: crate::Permissions) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from(permissions).mode() & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = permissions;
+        0
+    }
+}
+
+/// The permission bits of a file on disk, see [`hashed_permissions`].
+fn disk_permissions(metadata: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        0
+    }
+}
+
+/// Hashes the content (and permissions) of a [`FileContent`]. Must produce the same hash as
+/// [`hash_disk_content`] for the written file.
+pub(crate) fn content_hash_of(content: &FileContent) -> u128 {
+    use std::io::BufRead;
+
+    let FileContent::Content(file) = content else {
+        return DELETED_FILE_CONTENT_HASH;
+    };
+    let mut hasher = Xxh3Hash128Hasher::new();
+    let mut reader = file.read();
+    loop {
+        let Ok(chunk) = reader.fill_buf() else {
+            unreachable!("reading a rope can't fail")
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        let len = chunk.len();
+        hasher.write_bytes(chunk);
+        reader.consume(len);
+    }
+    hasher.write_value(hashed_permissions(file.meta.permissions));
+    hasher.finish()
+}
+
+/// Hashes the content (and permissions) of the regular file at `path`, see
+/// [`content_hash_of`]. Returns [`DELETED_FILE_CONTENT_HASH`] if nothing is at `path`, and `None`
+/// if something other than a regular file is (e.g. a link, which a file write doesn't produce even
+/// when it points to equal bytes).
+fn hash_disk_content(path: &Path) -> io::Result<Option<(u128, Fingerprint)>> {
+    use std::io::Read;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(Some((DELETED_FILE_CONTENT_HASH, Fingerprint::Absent)));
+        }
+        Err(err) => return Err(err),
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(Some((DELETED_FILE_CONTENT_HASH, Fingerprint::Absent)));
+        }
+        Err(err) => return Err(err),
+    };
+    // Both from the open file, so that they describe the same file.
+    let metadata = file.metadata()?;
+    let permissions = disk_permissions(&metadata);
+    let fingerprint = Fingerprint::from_metadata(&metadata)?;
+    let mut hasher = Xxh3Hash128Hasher::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.write_bytes(&buffer[..read]);
+    }
+    hasher.write_value(permissions);
+    Ok(Some((hasher.finish(), fingerprint)))
+}
+
+/// Writes `file` to `path` by writing a temporary file next to it and atomically renaming it into
+/// place. A reader never observes a partially written file, and a running executable at `path` can
+/// keep using the previous file. Creates missing parent directories.
+///
+/// Returns the fingerprint of the installed file, taken from the closed temporary file before it's
+/// moved into place, so that a change at `path` right after the rename isn't taken for this write.
+fn write_file_atomically(path: &Path, file: &File) -> io::Result<Fingerprint> {
+    let write = |output: &mut std::fs::File| {
+        std::io::copy(&mut file.read(), output)?;
+        #[cfg(unix)]
+        output.set_permissions(file.meta.permissions.into())?;
+        output.flush()
+    };
+
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+
+    #[cfg(any(unix, windows))]
+    {
+        let mut temporary = match tempfile::NamedTempFile::new_in(parent) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                std::fs::create_dir_all(parent)?;
+                tempfile::NamedTempFile::new_in(parent)?
+            }
+            result => result?,
+        };
+        write(temporary.as_file_mut())?;
+        // Closed first: Windows only settles the modification time when the handle is closed.
+        let temporary = temporary.into_temp_path();
+        let fingerprint = Fingerprint::of(&temporary)?;
+        temporary.persist(path).map_err(|err| err.error)?;
+        Ok(fingerprint)
+    }
+
+    // `tempfile` isn't available on other targets (e.g. wasi): create a uniquely named temporary
+    // file next to the destination ourselves.
+    #[cfg(not(any(unix, windows)))]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let file_name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+        let (temporary_path, mut output) = loop {
+            let mut temporary_name = OsString::from(".");
+            temporary_name.push(file_name);
+            temporary_name.push(format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let temporary_path = parent.join(temporary_name);
+            let options = || {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                options
+            };
+            match options().open(&temporary_path) {
+                Ok(output) => break (temporary_path, output),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    std::fs::create_dir_all(parent)?;
+                    match options().open(&temporary_path) {
+                        Ok(output) => break (temporary_path, output),
+                        Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                        Err(err) => return Err(err),
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let result = write(&mut output).and_then(|()| {
+            drop(output);
+            let fingerprint = Fingerprint::of(&temporary_path)?;
+            std::fs::rename(&temporary_path, path)?;
+            Ok(fingerprint)
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary_path);
+        }
+        result
+    }
+}
+
+/// The path of the additional copy written for `TURBO_ENGINE_WRITE_VERSION`: the hash of the
+/// [`File`] (content and metadata) inserted before the extension.
+fn versioned_path_for(full_path: &Path, file: &File) -> PathBuf {
+    let hash = hash_xxh3_hash64(file);
+    let mut versioned_path = full_path.to_path_buf();
+    let mut ext = OsString::from(format!("{hash:016x}"));
+    if let Some(orig_ext) = full_path.extension() {
+        ext.push(".");
+        ext.push(orig_ext);
+    }
+    versioned_path.set_extension(ext);
+    versioned_path
+}
+
+/// Also write every file to a path that includes its content hash, for debugging.
+static WRITE_VERSION: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("TURBO_ENGINE_WRITE_VERSION").is_some_and(|v| v == "1" || v == "true")
+});
+
+/// Effect kinds sharing the path key namespace of an [`EffectStateStorage`].
+const WRITE_FILE_EFFECT: &str = "write file";
+const WRITE_LINK_EFFECT: &str = "write link";
+
+/// Writes `content` to `full_path`, replacing the file atomically, or removes it for
+/// [`FileContent::NotFound`]. The caller must hold the path's effect claim. Journaled as installed
+/// by the build, see [`BuildWrites`].
+async fn write_content(
+    inner: &DiskFileSystemInner,
+    full_path: &Arc<PathBuf>,
+    content: &FileContent,
+    content_hash: u128,
+) -> Result<()> {
+    let _lock = inner.lock_path(full_path.clone()).await;
+    let fingerprint = match content {
+        FileContent::Content(file) => retry_blocking_custom(
+            || write_file_atomically(full_path, file),
+            |err| err.kind() == ErrorKind::NotFound || can_retry(err),
+        )
+        .instrument(tracing::info_span!("write file", name = ?**full_path))
+        .concurrency_limited(&inner.write_semaphore)
+        .await
+        .with_context(|| format!("failed to write to {full_path:?}"))?,
+        FileContent::NotFound => {
+            retry_blocking(|| match std::fs::remove_file(&***full_path) {
+                Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            })
+            .instrument(tracing::info_span!("remove file", name = ?**full_path))
+            .concurrency_limited(&inner.write_semaphore)
+            .await
+            .with_context(|| format!("removing {full_path:?} failed"))?;
+            Fingerprint::Absent
+        }
+    };
+    inner.record_installed(full_path, fingerprint);
+    if let Some(build_writes) = inner.build_writes() {
+        build_writes.journal(
+            full_path,
+            Installed {
+                fingerprint,
+                content_hash,
+                owned: true,
+            },
+        );
+    }
+    // Invalidate any read tasks tracking this path so they re-read the new content
+    inner.invalidate_from_write(full_path);
+    Ok(())
+}
+
+/// Identifies one specific file (or link) on disk, or its absence. Every write replaces the file
+/// atomically, so it gets a new identity even with equal content. Used to notice a written output
+/// that was changed or removed afterwards, e.g. outside of turbo-tasks. Equal fingerprints don't
+/// prove equal content: an edit can keep the length, mode, modification time and file identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fingerprint {
+    Absent,
+    Present {
+        /// Whether the entry is a regular file, a symlink, or something else.
+        kind: u8,
+        /// The permission bits on unix, the readonly flag elsewhere.
+        mode: u32,
+        len: u64,
+        modified_ns: i128,
+        /// The device and inode on unix.
+        id: Option<u128>,
+    },
+}
+
+impl Fingerprint {
+    fn of(path: &Path) -> io::Result<Self> {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Self::from_metadata(&metadata),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Fingerprint::Absent),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn from_metadata(metadata: &std::fs::Metadata) -> io::Result<Self> {
+        let file_type = metadata.file_type();
+        let kind = if file_type.is_file() {
+            0
+        } else if file_type.is_symlink() {
+            1
+        } else {
+            2
+        };
+        let modified_ns = match metadata.modified()?.duration_since(std::time::UNIX_EPOCH) {
+            Ok(duration) => duration.as_nanos() as i128,
+            Err(err) => -(err.duration().as_nanos() as i128),
+        };
+        #[cfg(unix)]
+        let (mode, id) = {
+            use std::os::unix::fs::MetadataExt;
+            (
+                metadata.mode(),
+                Some(((metadata.dev() as u128) << 64) | metadata.ino() as u128),
+            )
+        };
+        #[cfg(not(unix))]
+        let (mode, id) = (metadata.permissions().readonly() as u32, None);
+        Ok(Fingerprint::Present {
+            kind,
+            mode,
+            len: metadata.len(),
+            modified_ns,
+            id,
+        })
+    }
+}
+
+/// The fingerprints of the outputs installed in this session, see [`Fingerprint`].
+#[derive(Default)]
+struct InstalledOutputs(parking_lot::Mutex<FxHashMap<PathBuf, Fingerprint>>);
+
+/// The outputs of one build that owns its output directory exclusively, see
+/// [`DiskFileSystem::begin_build_writes`].
+///
+/// A write task that's the only writer of its output writes it when it executes, before anything
+/// decides whether it's published. When the build's outputs are settled,
+/// [`DiskFileSystem::finish_build_writes`] stops early writes, waits for the admitted ones, and
+/// removes every file the build installed that no successful publication selected.
+struct BuildWrites {
+    /// Only outputs below this path are tracked.
+    scope: PathBuf,
+    /// Where the outputs of the previous build were moved to, each with the same layout as
+    /// `scope`. A write whose output is missing takes the previous build's file if it has the
+    /// write's content, instead of computing it again.
+    previous: Vec<PathBuf>,
+    state: parking_lot::Mutex<BuildWritesState>,
+    /// Notified when the last admitted early write finished.
+    drained: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct BuildWritesState {
+    /// No more early writes are admitted.
+    sealed: bool,
+    /// Early writes that were admitted and haven't finished.
+    pending: usize,
+    /// For each path, the files this build installed or verified there.
+    journal: FxHashMap<PathBuf, Vec<Installed>>,
+    /// The content hash that the last successful publication of each path selected, see
+    /// [`CapturedEffect::published`]. Its writes aren't written early anymore.
+    desired: FxHashMap<PathBuf, u128>,
+    /// A publication succeeded without checking that its plan was current, so `desired` may not
+    /// be what the build settled on.
+    unchecked: bool,
+    /// Contents whose previous output didn't have them, so that they're computed instead of
+    /// trying it again. The previous output stays for writes of other content of the same path.
+    previous_misses: FxHashSet<(PathBuf, u128)>,
+}
+
+/// A file [`BuildWrites`] journaled.
+#[derive(Clone, Copy)]
+struct Installed {
+    fingerprint: Fingerprint,
+    content_hash: u128,
+    /// Written by this build. Only these are removed when no successful publication selects
+    /// them. Otherwise only evidence of its content: a file publication kept because it had the
+    /// content already, or a link.
+    owned: bool,
+}
+
+/// Whether a write task may write its output early, see [`BuildWrites::admit`].
+enum Admission {
+    /// No build tracks the output.
+    Untracked,
+    /// Counted as pending until it's dropped.
+    Admitted(EarlyWrite),
+    /// The output is published, or the build's outputs are settled: the write is deferred.
+    Deferred,
+}
+
+struct EarlyWrite {
+    writes: Arc<BuildWrites>,
+}
+
+impl Drop for EarlyWrite {
+    fn drop(&mut self) {
+        let mut state = self.writes.state.lock();
+        state.pending -= 1;
+        if state.pending == 0 {
+            self.writes.drained.notify_waiters();
+        }
+    }
+}
+
+impl BuildWrites {
+    fn admit(self: &Arc<Self>, path: &Path) -> Admission {
+        if !path.starts_with(&self.scope) {
+            return Admission::Untracked;
+        }
+        let mut state = self.state.lock();
+        if state.sealed || state.desired.contains_key(path) {
+            return Admission::Deferred;
+        }
+        state.pending += 1;
+        Admission::Admitted(EarlyWrite {
+            writes: self.clone(),
+        })
+    }
+
+    /// Whether an admitted early write of `path` must be deferred after all, checked once it holds
+    /// the path's claim.
+    fn deferred(&self, path: &Path) -> bool {
+        let state = self.state.lock();
+        state.sealed || state.desired.contains_key(path)
+    }
+
+    /// Where the previous build may have left the output at `path`: for each root of previous
+    /// outputs, the root and the candidate in it. None for an output in one of them.
+    fn previous(&self, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let Ok(relative) = path.strip_prefix(&self.scope) else {
+            return Vec::new();
+        };
+        if self.previous.iter().any(|root| path.starts_with(root)) {
+            return Vec::new();
+        }
+        self.previous
+            .iter()
+            .map(|root| (root.clone(), root.join(relative)))
+            .collect()
+    }
+
+    /// Whether the previous build left something at `path` that may be reused for `content_hash`.
+    fn has_previous(&self, path: &Path, content_hash: u128) -> bool {
+        !self
+            .state
+            .lock()
+            .previous_misses
+            .contains(&(path.to_path_buf(), content_hash))
+            && self
+                .previous(path)
+                .iter()
+                .any(|(_, previous)| std::fs::symlink_metadata(previous).is_ok())
+    }
+
+    fn journal(&self, path: &Path, installed: Installed) {
+        if path.starts_with(&self.scope) {
+            self.state
+                .lock()
+                .journal
+                .entry(path.to_path_buf())
+                .or_default()
+                .push(installed);
+        }
+    }
+
+    /// Records that a successful publication selected `content_hash` for `path`. The caller must
+    /// hold the path's claim.
+    fn published(&self, path: &Path, content_hash: u128, checked: bool) {
+        if path.starts_with(&self.scope) {
+            let mut state = self.state.lock();
+            state.desired.insert(path.to_path_buf(), content_hash);
+            state.unchecked |= !checked;
+        }
+    }
+
+    /// Stops admitting early writes and waits until the admitted ones finished.
+    async fn seal_and_drain(&self) {
+        self.state.lock().sealed = true;
+        loop {
+            let drained = self.drained.notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            if self.state.lock().pending == 0 {
+                return;
+            }
+            drained.await;
+        }
+    }
+}
+
+/// Pauses early writes in tests, see [`DiskFileSystem::begin_build_writes`].
+#[cfg(feature = "build_write_test_hooks")]
+pub mod build_write_test_hooks {
+    use std::sync::Arc;
+
+    use futures::future::BoxFuture;
+    use parking_lot::RwLock;
+
+    pub type Hook = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
+    static HOOK: RwLock<Option<Hook>> = RwLock::new(None);
+
+    /// Runs `hook` when an early write was admitted, before it waits for its output's claim.
+    pub fn set(hook: Option<Hook>) {
+        let previous = std::mem::replace(&mut *HOOK.write(), hook);
+        drop(previous);
+    }
+
+    pub(super) async fn admitted() {
+        let hook = HOOK.read().clone();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+}
+
+/// Keeps the output at `full_path` if it already has `content_hash` (e.g. the build doesn't clean
+/// it), recording it as evidence of the content, not as the build's. The caller must hold the
+/// path's claim.
+async fn adopt_in_place(
+    inner: &DiskFileSystemInner,
+    build_writes: &BuildWrites,
+    full_path: &Arc<PathBuf>,
+    content_hash: u128,
+) -> Result<bool> {
+    let _lock = inner.lock_path(full_path.clone()).await;
+    let on_disk = {
+        let full_path = full_path.clone();
+        retry_blocking(move || hash_disk_content(&full_path)).await
+    };
+    // An output that can't be read is written instead.
+    let Ok(Some((hash, fingerprint))) = on_disk else {
+        return Ok(false);
+    };
+    if hash != content_hash || fingerprint == Fingerprint::Absent {
+        return Ok(false);
+    }
+    inner.record_installed(full_path, fingerprint);
+    build_writes.journal(
+        full_path,
+        Installed {
+            fingerprint,
+            content_hash,
+            owned: false,
+        },
+    );
+    Ok(true)
+}
+
+/// Moves the previous build's output at the same place as `full_path` into place if it has
+/// `content_hash`, see [`BuildWrites::previous`]. The caller must hold the path's claim. `false` if
+/// there's no usable previous output: it's computed again then, and not tried again for this
+/// content.
+async fn reuse_previous(
+    inner: &DiskFileSystemInner,
+    build_writes: &BuildWrites,
+    full_path: &Arc<PathBuf>,
+    content_hash: u128,
+) -> Result<bool> {
+    let candidates = build_writes.previous(full_path);
+    let _lock = inner.lock_path(full_path.clone()).await;
+    let scope = build_writes.scope.clone();
+    let moved = retry_blocking({
+        let full_path = full_path.clone();
+        move || {
+            for (root, previous) in &candidates {
+                // Only a file in the previous outputs themselves: every directory from the scope
+                // down to it is a directory, not a link, which can lead out of them.
+                let Ok(relative) = previous.strip_prefix(&scope) else {
+                    continue;
+                };
+                if !root.starts_with(&scope) {
+                    continue;
+                }
+                let mut ancestor = scope.clone();
+                let mut components = relative.components().peekable();
+                let mut confined = true;
+                while let Some(component) = components.next() {
+                    if components.peek().is_none() {
+                        break;
+                    }
+                    ancestor.push(component);
+                    if !std::fs::symlink_metadata(&ancestor).is_ok_and(|metadata| metadata.is_dir())
+                    {
+                        confined = false;
+                        break;
+                    }
+                }
+                if !confined {
+                    continue;
+                }
+                // Hashed rather than trusted by its metadata: it's from another session.
+                let verified = match hash_disk_content(previous) {
+                    Ok(Some((hash, fingerprint))) if hash == content_hash => fingerprint,
+                    _ => continue,
+                };
+                let parent = full_path.parent().ok_or(ErrorKind::InvalidInput)?;
+                std::fs::create_dir_all(parent)?;
+                std::fs::rename(previous, &*full_path)?;
+                return io::Result::Ok(Some(verified));
+            }
+            Ok(None)
+        }
+    })
+    .instrument(tracing::info_span!("reuse previous output", name = ?full_path))
+    .concurrency_limited(&inner.write_semaphore)
+    .await;
+    let verified = match moved {
+        Ok(Some(verified)) => verified,
+        // Nothing was moved: computed again instead.
+        Ok(None) | Err(_) => {
+            build_writes
+                .state
+                .lock()
+                .previous_misses
+                .insert(((**full_path).clone(), content_hash));
+            return Ok(false);
+        }
+    };
+    // A rename keeps the file's length, mode and modification time, and its identity on Unix: the
+    // output must look like the file that was verified. It cross-checks the move; the previous
+    // outputs aren't changed while the build reuses them.
+    let installed = {
+        let full_path = full_path.clone();
+        retry_blocking(move || Fingerprint::of(&full_path)).await
+    }
+    .with_context(|| format!("failed to read {full_path:?}"))?;
+    if installed != verified {
+        anyhow::bail!("the previous {full_path:?} changed while it was reused");
+    }
+    inner.record_installed(full_path, installed);
+    build_writes.journal(
+        full_path,
+        Installed {
+            fingerprint: installed,
+            content_hash,
+            owned: true,
+        },
+    );
+    inner.invalidate_from_write(full_path);
+    Ok(true)
 }
 
 trait ConcurrencyLimitedExt {
@@ -304,18 +929,67 @@ pub(crate) struct DiskFileSystemInner {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "Handle::current")]
     pub(crate) tokio_handle: Handle,
+    /// Used by [`FileSystem::write_link`] effects.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     effect_state_storage: EffectStateStorage,
-    /// Directories created by write effects of this filesystem in the current session. Writes into
-    /// them skip comparing with the existing file, see [`CreatedDirs`].
+    /// What each output written by an effect in this session looked like right after it was
+    /// written, see [`CapturedEffect::still_applied`].
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
-    created_dirs: CreatedDirs,
+    installed_outputs: InstalledOutputs,
+    /// See [`DiskFileSystem::begin_build_writes`].
+    #[turbo_tasks(debug_ignore, unsafe_ignore)]
+    #[bincode(skip)]
+    build_writes: parking_lot::Mutex<Option<Arc<BuildWrites>>>,
     map: OperationVc<DiskFileSystemMap>,
 }
 
 impl DiskFileSystemInner {
+    fn build_writes(&self) -> Option<Arc<BuildWrites>> {
+        self.build_writes.lock().clone()
+    }
+
+    /// Records `fingerprint` as what the output at `path` looks like now that an effect wrote (or
+    /// verified) it. The caller must hold the path's effect claim.
+    fn record_installed(&self, path: &Path, fingerprint: Fingerprint) {
+        self.installed_outputs
+            .0
+            .lock()
+            .insert(path.to_path_buf(), fingerprint);
+    }
+
+    /// Like [`Self::record_installed`], observing the output's fingerprint now. A change at `path`
+    /// between installing it and this observation is taken for the install; used for links, which
+    /// can't be fingerprinted before they're in place.
+    async fn observe_installed(&self, path: &Arc<PathBuf>) {
+        let fingerprint = {
+            let path = path.clone();
+            retry_blocking(move || Fingerprint::of(&path))
+                .concurrency_limited(&self.read_semaphore)
+                .await
+        };
+        match fingerprint {
+            Ok(fingerprint) => self.record_installed(path, fingerprint),
+            Err(_) => {
+                self.installed_outputs.0.lock().remove(&**path);
+            }
+        }
+    }
+
+    /// Whether the output at `path` still looks like it did when an effect last wrote it in this
+    /// session.
+    async fn still_installed(&self, path: &Arc<PathBuf>) -> bool {
+        let Some(recorded) = self.installed_outputs.0.lock().get(&**path).copied() else {
+            return false;
+        };
+        let path = path.clone();
+        retry_blocking(move || Fingerprint::of(&path))
+            .concurrency_limited(&self.read_semaphore)
+            .await
+            .is_ok_and(|fingerprint| fingerprint == recorded)
+    }
+
     pub(crate) fn root_path(&self) -> &Path {
         Path::new(&*self.root)
     }
@@ -388,7 +1062,6 @@ impl DiskFileSystemInner {
 
     pub(crate) fn invalidate(&self) {
         let _span = tracing::info_span!("invalidate filesystem", name = &*self.root).entered();
-        self.created_dirs.clear();
         let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
             return;
         };
@@ -413,7 +1086,6 @@ impl DiskFileSystemInner {
         reason: impl Fn(&Path) -> R,
     ) {
         let _span = tracing::info_span!("invalidate filesystem", name = &*self.root).entered();
-        self.created_dirs.clear();
         let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
             return;
         };
@@ -949,13 +1621,153 @@ impl DiskFileSystem {
                 turbo_tasks: turbo_tasks_weak(),
                 tokio_handle: Handle::current(),
                 effect_state_storage: EffectStateStorage::default(),
-                created_dirs: CreatedDirs::default(),
+                installed_outputs: InstalledOutputs::default(),
+                build_writes: Default::default(),
                 map,
             }),
         };
 
         Ok(Self::cell(instance))
     }
+}
+
+impl DiskFileSystem {
+    /// Starts tracking the outputs below `scope` for a build that owns `scope` exclusively until
+    /// [`Self::finish_build_writes`]: nothing else may publish or write there in the meantime.
+    ///
+    /// `previous` are directories directly below `scope` that outputs of the previous build were
+    /// moved to before this one, each with the same layout as `scope`. Outputs that this build
+    /// would compute again take the previous build's file if it has the content they want.
+    pub fn begin_build_writes(&self, scope: &FileSystemPath, previous: &[RcStr]) {
+        let scope = self.to_sys_path_raw(scope);
+        // In the same representation as the outputs' paths. Only directories directly below
+        // `scope`, not ones a name like `..` leads elsewhere.
+        let previous = previous
+            .iter()
+            .filter(|previous| {
+                let mut components = Path::new(&***previous).components();
+                matches!(
+                    (components.next(), components.next()),
+                    (Some(Component::Normal(_)), None)
+                )
+            })
+            .map(|previous| scope.join(&**previous))
+            .collect();
+        *self.inner.build_writes.lock() = Some(Arc::new(BuildWrites {
+            scope,
+            previous,
+            state: Default::default(),
+            drained: Default::default(),
+        }));
+    }
+
+    /// Lets writes of outputs that no successful publication selected be written early again,
+    /// after [`Self::reconcile_build_writes`], e.g. for another phase of the build. Selected
+    /// outputs stay deferred.
+    pub fn resume_build_writes(&self) {
+        if let Some(writes) = self.inner.build_writes() {
+            writes.state.lock().sealed = false;
+        }
+    }
+
+    /// Call once everything the build publishes is published, see [`Self::reconcile_build_writes`].
+    /// Afterwards outputs aren't tracked anymore.
+    pub async fn finish_build_writes(&self) -> Result<()> {
+        let result = self.reconcile_build_writes().await;
+        *self.inner.build_writes.lock() = None;
+        result
+    }
+
+    /// Call when everything published so far is what the build wants, before anything reads the
+    /// outputs (e.g. lists or probes them). Stops admitting early writes, waits for the admitted
+    /// ones, and removes every file the build installed that no successful publication selected,
+    /// if it still holds the file the build installed. Fails if a selected output doesn't hold the
+    /// content its last successful publication selected, or if a publication succeeded without
+    /// checking that its plan was current. Writes stay deferred afterwards, so that nothing can
+    /// write an output that isn't selected while the outputs are read, until
+    /// [`Self::resume_build_writes`].
+    pub async fn reconcile_build_writes(&self) -> Result<()> {
+        let Some(writes) = self.inner.build_writes() else {
+            return Ok(());
+        };
+        writes.seal_and_drain().await;
+        let (journal, unchecked) = {
+            let mut state = writes.state.lock();
+            (take(&mut state.journal), state.unchecked)
+        };
+        if unchecked {
+            turbobail!(
+                "inputs kept changing while publishing the build's outputs, so they can't be \
+                 cleaned up"
+            );
+        }
+        let mut changed = Vec::new();
+        for (path, installs) in journal {
+            let key: Box<[u8]> = path.as_os_str().as_encoded_bytes().into();
+            // Like publication: under the path's claim, then its lock.
+            let _claim = self.inner.effect_state_storage.claim(key).await;
+            let path = Arc::new(path);
+            let _lock = self.inner.lock_path(path.clone()).await;
+            let observed = {
+                let path = path.clone();
+                retry_blocking(move || Fingerprint::of(&path)).await
+            }
+            .with_context(|| format!("failed to read {path:?}"))?;
+            let desired = writes.state.lock().desired.get(&*path).copied();
+            match desired {
+                Some(desired) => {
+                    let selected = match installs
+                        .iter()
+                        .find(|installed| installed.fingerprint == observed)
+                    {
+                        Some(installed) => installed.content_hash == desired,
+                        None => {
+                            let on_disk = {
+                                let path = path.clone();
+                                retry_blocking(move || hash_disk_content(&path)).await
+                            }
+                            .with_context(|| format!("failed to read {path:?}"))?;
+                            on_disk.is_some_and(|(content_hash, _)| content_hash == desired)
+                        }
+                    };
+                    if !selected {
+                        changed.push(path);
+                    }
+                }
+                // Not selected by a successful publication, e.g. written by a task that isn't
+                // published, or by an attempt that was rejected.
+                None if installs
+                    .iter()
+                    .any(|installed| installed.owned && installed.fingerprint == observed) =>
+                {
+                    retry_blocking(|| match std::fs::remove_file(&**path) {
+                        Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+                        _ => Ok(()),
+                    })
+                    .await
+                    .with_context(|| format!("removing {path:?} failed"))?;
+                    self.inner.installed_outputs.0.lock().remove(&*path);
+                    self.inner.invalidate_from_write(&path);
+                }
+                // Not installed by this build.
+                None => {}
+            }
+        }
+        if !changed.is_empty() {
+            turbobail!("outputs don't hold what the build published: {changed:?}");
+        }
+        Ok(())
+    }
+}
+
+/// A write that [`FileSystemPath::write_bound`] declared: the path and the hash of the content
+/// that the declaring task read, see [`DiskFileSystem::write_declared`].
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug)]
+pub(crate) struct DeclaredWrite {
+    pub path: FileSystemPath,
+    #[bincode(fixint)]
+    pub content_hash: u128,
 }
 
 impl Debug for DiskFileSystem {
@@ -966,6 +1778,26 @@ impl Debug for DiskFileSystem {
 
 #[turbo_tasks::value_impl]
 impl DiskFileSystem {
+    /// Like [`FileSystem::write`], for a write that [`FileSystemPath::write_bound`] declared with
+    /// the hash of its content. Only such writes are written early.
+    ///
+    /// The declaration is a cell of the declaring task, so that this task stays the same (and the
+    /// only writer of its path) when the content changes. The declaring task may reuse the cell
+    /// for a write of another path: then this write is outdated.
+    #[turbo_tasks::function(fs)]
+    pub(crate) async fn write_declared(
+        self: ResolvedVc<Self>,
+        fs_path: FileSystemPath,
+        content: ResolvedVc<FileContent>,
+        declared: ResolvedVc<DeclaredWrite>,
+    ) -> Result<()> {
+        let declared = declared.await?;
+        if declared.path != fs_path {
+            turbobail!("the write of {fs_path} is outdated: its declaration is for another path");
+        }
+        DiskFileSystem::write_file(self, fs_path, content, Some(declared.content_hash)).await
+    }
+
     /// Tracks changes relevant to an external stat call, including sizes and timestamps.
     /// This registers dependencies; it does not return stat results. `metadata()` returns
     /// `FileMeta`, which omits sizes and timestamps. Metadata-only changes must invalidate stat
@@ -1304,11 +2136,7 @@ impl FileSystem for DiskFileSystem {
         fs_path: FileSystemPath,
         content: ResolvedVc<FileContent>,
     ) -> Result<()> {
-        // Never read `content` here: `FileContent` uses `serialization = "hash"`, so after a
-        // cache restore its value isn't available and reading it would re-execute its producer
-        // (and everything it depends on). `prepare_write` reads it instead; its output is
-        // persisted, so a rerun of this task (e.g. after the project moved) reuses it.
-        declare_write(self, fs_path, prepare_write(*content)).await
+        DiskFileSystem::write_file(self, fs_path, content, None).await
     }
 
     #[turbo_tasks::function(fs)]
@@ -1317,8 +2145,10 @@ impl FileSystem for DiskFileSystem {
         fs_path: FileSystemPath,
         content: ResolvedVc<ComposedFile>,
     ) -> Result<()> {
-        // Like `write`, the content is only read in `prepare_composed_write`.
-        declare_write(self, fs_path, prepare_composed_write(*content)).await
+        // Its bytes aren't bound to the path (see `FileSystemPath::write_bound`): written by
+        // publication.
+        let content = content.content().to_resolved().await?;
+        DiskFileSystem::write_file(self, fs_path, content, None).await
     }
 
     #[turbo_tasks::function(fs)]
@@ -1376,6 +2206,9 @@ impl FileSystem for DiskFileSystem {
             target_type: WriteLinkTargetType,
             #[bincode(fixint)]
             content_hash: u128,
+            /// The write task, registered as a writer of `full_path` when this is captured.
+            #[turbo_tasks(debug_ignore, unsafe_ignore)]
+            writer: Invalidator,
         }
 
         #[async_trait]
@@ -1389,10 +2222,14 @@ impl FileSystem for DiskFileSystem {
                 // Skip the write entirely if the per-key effect state already records
                 // `Applied { value_hash }` matching our hash. See `WriteEffect::capture`.
                 let key_bytes = self.full_path.as_os_str().as_encoded_bytes();
-                let content = if inner
+                inner
                     .effect_state_storage
-                    .matches_applied(key_bytes, self.content_hash)
-                {
+                    .register_writer(key_bytes.into(), self.writer);
+                let content = if inner.effect_state_storage.matches_applied(
+                    key_bytes,
+                    WRITE_LINK_EFFECT,
+                    self.content_hash,
+                ) {
                     None
                 } else {
                     Some((self.target_sys_path.clone(), self.target_type.clone()))
@@ -1425,13 +2262,61 @@ impl FileSystem for DiskFileSystem {
                 self.content_hash
             }
 
+            fn state_storage(&self) -> &EffectStateStorage {
+                &self.inner.effect_state_storage
+            }
+
+            fn kind(&self) -> &'static str {
+                WRITE_LINK_EFFECT
+            }
+
+            fn published(&self, checked: bool) {
+                if let Some(build_writes) = self.inner.build_writes() {
+                    build_writes.published(&self.full_path, self.content_hash, checked);
+                }
+            }
+
+            async fn still_applied(&self) -> bool {
+                self.inner.still_installed(&self.full_path).await
+            }
+
             async fn apply(&self) -> Result<(), turbo_tasks::ApplyError> {
                 let body = self.content.as_ref().map(|content| {
-                    async || self.apply_inner(content).await.map_err(AnyhowWrapper::from)
+                    async || {
+                        self.apply_inner(content).await?;
+                        // Publication holds the claim, so no other effect changed the link since.
+                        self.inner.observe_installed(&self.full_path).await;
+                        let installed = self
+                            .inner
+                            .installed_outputs
+                            .0
+                            .lock()
+                            .get(&*self.full_path)
+                            .copied();
+                        if let Some((build_writes, fingerprint)) =
+                            self.inner.build_writes().zip(installed)
+                        {
+                            // Evidence of the link, see [`BuildWrites`].
+                            build_writes.journal(
+                                &self.full_path,
+                                Installed {
+                                    fingerprint,
+                                    content_hash: self.content_hash,
+                                    owned: false,
+                                },
+                            );
+                        }
+                        Ok(())
+                    }
                 });
                 self.inner
                     .effect_state_storage
-                    .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
+                    .run_apply::<AnyhowWrapper, _, _>(
+                        self.key(),
+                        self.kind(),
+                        self.content_hash,
+                        body,
+                    )
                     .await
             }
         }
@@ -1568,12 +2453,21 @@ impl FileSystem for DiskFileSystem {
             }
         }
 
+        // Links are never written early, but registering makes a file write of the same path
+        // contended, so that it isn't written early either.
+        let writer = turbo_tasks::get_invalidator()
+            .context("DiskFileSystem::write_link must be called from within a turbo-tasks task")?;
+        this.inner
+            .effect_state_storage
+            .register_writer(full_path.as_os_str().as_encoded_bytes().into(), writer);
+
         WriteLinkEffect {
             fs: self,
             full_path,
             target_sys_path,
             target_type,
             content_hash,
+            writer,
         }
         .resolved_cell()
         .emit();
@@ -1633,369 +2527,444 @@ fn remove_symbolic_link_dir_helper(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Declares the write effect for `fs_path` from a prepared write. Shared by
-/// [`DiskFileSystem::write`] and [`DiskFileSystem::write_composed`].
-async fn declare_write(
-    fs: ResolvedVc<DiskFileSystem>,
-    fs_path: FileSystemPath,
-    prepared: Vc<PreparedWrite>,
-) -> Result<()> {
-    let this = fs.await?;
-    // You might be tempted to use `session_dependent` here, but `write` purely declares a side
-    // effect and does not need to be reexecuted in the next session. All side effects are
-    // reexecuted in general.
+impl DiskFileSystem {
+    async fn write_file(
+        self: ResolvedVc<Self>,
+        fs_path: FileSystemPath,
+        content: ResolvedVc<FileContent>,
+        expected_hash: Option<u128>,
+    ) -> Result<()> {
+        let this = self.await?;
+        // You might be tempted to use `session_dependent` here, but `write` purely declares a side
+        // effect and does not need to be reexecuted in the next session. All side effects are
+        // reexecuted in general.
 
-    // Check if path is denied - if so, return an error
-    if this.inner.is_path_denied(&fs_path) {
-        turbobail!("Cannot write to denied path: {fs_path}");
-    }
-    let full_path = this.to_sys_path_raw(&fs_path);
+        // Check if path is denied - if so, return an error
+        if this.inner.is_path_denied(&fs_path) {
+            turbobail!("Cannot write to denied path: {fs_path}");
+        }
+        let full_path = Arc::new(this.to_sys_path_raw(&fs_path));
 
-    // Validate the path length here, when the write is requested, so that any error is
-    // attributed to the caller rather than surfacing later when the effect is applied.
-    validate_path_length(&full_path)?;
+        // Validate the path length here, when the write is requested, so that any error is
+        // attributed to the caller rather than surfacing later when the effect is applied.
+        validate_path_length(&full_path)?;
 
-    let PreparedWrite {
-        content,
-        content_hash,
-    } = prepared.owned().await?;
+        let writer = turbo_tasks::get_invalidator()
+            .context("DiskFileSystem::write must be called from within a turbo-tasks task")?;
+        let key: Box<[u8]> = full_path.as_os_str().as_encoded_bytes().into();
 
-    WriteEffect {
-        full_path: Arc::new(full_path),
-        fs,
-        content,
-        content_hash,
-    }
-    .resolved_cell()
-    .emit();
-
-    Ok(())
-}
-
-/// The content a [`WriteEffect`] writes.
-#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
-enum WriteEffectContent {
-    /// Bytes persisted as a whole ([`DiskFileSystem::write`]).
-    Flat(ResolvedVc<PersistedFileContent>),
-    /// A [`CellRope`] whose bytes are persisted by the cells it references, and the file's meta
-    /// ([`DiskFileSystem::write_composed`]).
-    Composed {
-        rope: ResolvedVc<CellRope>,
-        meta: FileMeta,
-    },
-}
-
-/// What a write declares for a file. See [`prepare_write`] and [`prepare_composed_write`].
-#[turbo_tasks::value]
-#[derive(Clone)]
-struct PreparedWrite {
-    content: WriteEffectContent,
-    #[bincode(fixint)]
-    content_hash: u128,
-}
-
-/// Prepares [`DiskFileSystem::write`]'s effect, in its own task so that it is persisted. See the
-/// comment in [`DiskFileSystem::write`].
-///
-/// Flat files are persisted as a whole ([`FileContent::persist`]), so restoring the cache doesn't
-/// need to recompute them.
-#[turbo_tasks::function]
-async fn prepare_write(content: ResolvedVc<FileContent>) -> Result<Vc<PreparedWrite>> {
-    let persisted = content.persist().to_resolved().await?;
-    let content_hash = hash_xxh3_hash128(&*persisted.await?);
-    Ok(PreparedWrite {
-        content: WriteEffectContent::Flat(persisted),
-        content_hash,
-    }
-    .cell())
-}
-
-/// Prepares [`DiskFileSystem::write_composed`]'s effect, in its own task so that it is persisted.
-///
-/// Only the [`CellRope`] (inline bytes plus references) and the meta are persisted, because the
-/// referenced cells persist the bytes already. Its bytes are read (tracked) to compute the content
-/// hash, so the hash follows the referenced cells; they aren't kept. The hash is the one a flat
-/// write of the same bytes and meta gets, so switching a path between the two doesn't rewrite an
-/// unchanged file, and a meta-only change rewrites it.
-#[turbo_tasks::function]
-async fn prepare_composed_write(content: ResolvedVc<ComposedFile>) -> Result<Vc<PreparedWrite>> {
-    let composed = content.await?;
-    let rope = composed.rope();
-    let file = composed.file(rope.await?.read().await?);
-    let content_hash = composed_content_hash(file);
-    Ok(PreparedWrite {
-        content: WriteEffectContent::Composed {
-            rope,
-            meta: composed.meta().clone(),
-        },
-        content_hash,
-    }
-    .cell())
-}
-
-/// The hash [`DiskFileSystem::write`] computes for `file`, so that composed and flat writes of the
-/// same bytes and meta share effect state.
-fn composed_content_hash(file: File) -> u128 {
-    hash_xxh3_hash128(PersistedFileContent::Content(file))
-}
-
-#[turbo_tasks::value(eq = "manual", cell = "new")]
-struct WriteEffect {
-    full_path: Arc<PathBuf>,
-    fs: ResolvedVc<DiskFileSystem>,
-    content: WriteEffectContent,
-    #[bincode(fixint)]
-    content_hash: u128,
-}
-
-#[async_trait]
-#[turbo_tasks::value_impl]
-impl Effect for WriteEffect {
-    async fn capture(&self) -> Result<Box<dyn CapturedEffect>> {
-        // INVALIDATION: a tracked read of this cell occurred in the write effect so if it
-        // somehow changes the effect will be re-emitted
-        let inner = (*self.fs).untracked().await?.inner.clone();
-
-        // If the per-key effect state already records `Applied { value_hash }` matching
-        // our hash, skip materializing the content (avoids a possible disk read +
-        // decompression via the persistent cache). The apply-time state machine will
-        // dedup-hit before touching content. If state diverged between this read and
-        // apply, `Effects::apply` will fire our producer's invalidator via the Retry
-        // pathway and the producer will rerun with a fresh capture.
-        let key_bytes: Box<[u8]> = self.full_path.as_os_str().as_encoded_bytes().into();
-        let content = if inner
-            .effect_state_storage
-            .matches_applied(&key_bytes, self.content_hash)
+        // A write task executing again in a build, e.g. because the project moved, keeps its output
+        // or takes the previous build's if it has the declared content, without computing the
+        // content.
+        let storage = &this.inner.effect_state_storage;
+        if let Some(expected_hash) = expected_hash
+            && !*WRITE_VERSION
+            && let Some(build_writes) = this.inner.build_writes()
+            && (build_writes.has_previous(&full_path, expected_hash)
+                || std::fs::symlink_metadata(&*full_path).is_ok())
+            && let Admission::Admitted(early) = build_writes.admit(&full_path)
+            && let Some(claim) = storage.claim_sole_writer(key.clone(), writer).await
+            && !early.writes.deferred(&full_path)
         {
+            let inner = this.inner.clone();
+            let reused = turbo_tasks::spawn({
+                let full_path = full_path.clone();
+                let key = key.clone();
+                async move {
+                    let _claim = claim;
+                    let _early = early;
+                    inner
+                        .effect_state_storage
+                        .run_apply_or_retry::<AnyhowWrapper, _, _>(
+                            key,
+                            WRITE_FILE_EFFECT,
+                            expected_hash,
+                            async || {
+                                let kept = adopt_in_place(
+                                    &inner,
+                                    &build_writes,
+                                    &full_path,
+                                    expected_hash,
+                                )
+                                .await;
+                                let reused = match kept {
+                                    Ok(false) => {
+                                        reuse_previous(
+                                            &inner,
+                                            &build_writes,
+                                            &full_path,
+                                            expected_hash,
+                                        )
+                                        .await
+                                    }
+                                    kept => kept,
+                                };
+                                match reused {
+                                    Ok(true) => Some(Ok(())),
+                                    Ok(false) => None,
+                                    Err(err) => Some(Err(AnyhowWrapper::from(err))),
+                                }
+                            },
+                        )
+                        .await
+                }
+            })
+            .await;
+            match reused {
+                Ok(()) => {
+                    WriteEffect {
+                        full_path,
+                        fs: self,
+                        content: None,
+                        content_hash: expected_hash,
+                        writer,
+                    }
+                    .resolved_cell()
+                    .emit();
+                    return Ok(());
+                }
+                Err(turbo_tasks::ApplyError::Retry) => {}
+                Err(turbo_tasks::ApplyError::Failed(err)) => {
+                    turbobail!("failed to reuse the previous {fs_path}: {err}")
+                }
+            }
+        }
+
+        // A bound write of a path that another task writes too is only published: publication
+        // reads the content, after trying the output that the previous build left (see
+        // [`BuildWrites::previous`]), and checks that it still has the declared hash.
+        if let Some(expected_hash) = expected_hash
+            && !*WRITE_VERSION
+            && !storage.register_sole_writer(key.clone(), writer)
+        {
+            WriteEffect {
+                full_path,
+                fs: self,
+                content: Some(content),
+                content_hash: expected_hash,
+                writer,
+            }
+            .resolved_cell()
+            .emit();
+            return Ok(());
+        }
+
+        // Read once: an early write writes exactly the bytes this hash describes, without reading
+        // the cell again while it holds the path's claim.
+        let content_value = content.await?;
+        let content_hash = content_hash_of(&content_value);
+        if let Some(expected_hash) = expected_hash
+            && expected_hash != content_hash
+        {
+            // The content cell holds content for another declaration now (e.g. its producer
+            // executed again): this write is outdated. The declaration is executed again too.
+            turbobail!("the content of {fs_path} changed since its write was declared");
+        }
+
+        // For debugging: a copy at a path that includes the content's hash, published as an
+        // output of its own.
+        let versioned = match &*content_value {
+            FileContent::Content(file) if *WRITE_VERSION => {
+                let path = versioned_path_for(&full_path, file);
+                validate_path_length(&path)?;
+                Some(Arc::new(path))
+            }
+            _ => None,
+        };
+
+        // When this task is the only writer of the path, write it now instead of holding the
+        // content until the effect is published. The effect then only verifies that the write is
+        // still what's on disk.
+        //
+        // Not with `TURBO_ENGINE_WRITE_VERSION`, and not once a build that tracks the path
+        // published it, or settled its outputs (see [`BuildWrites`]).
+        if let Some(versioned) = &versioned {
+            storage.register_writer(versioned.as_os_str().as_encoded_bytes().into(), writer);
+        }
+        let admission = match this.inner.build_writes() {
+            Some(build_writes) => build_writes.admit(&full_path),
+            None => Admission::Untracked,
+        };
+        // Only a write whose content is bound to its path (see [`FileSystemPath::write_bound`]) is
+        // written early.
+        let claim = if *WRITE_VERSION
+            || expected_hash.is_none()
+            || matches!(admission, Admission::Deferred)
+        {
+            storage.register_writer(key.clone(), writer);
             None
         } else {
-            // INVALIDATION: the content cell is already captured via `content_hash`, and
-            // we don't want this `capture` to take a tracked dependency on the content
-            // cell — that would pin it and defeat the eviction this refactor enables.
-            match &self.content {
-                WriteEffectContent::Flat(content) => Some((*content).untracked().await?),
-                WriteEffectContent::Composed { rope, meta } => {
-                    capture_composed(*rope, meta, self.content_hash)
-                        .await
-                        .map(ReadRef::new_owned)
-                }
+            #[cfg(feature = "build_write_test_hooks")]
+            if matches!(admission, Admission::Admitted(_)) {
+                build_write_test_hooks::admitted().await;
             }
+            storage.claim_sole_writer(key.clone(), writer).await
         };
-        Ok(Box::new(CapturedWriteEffect {
-            full_path: self.full_path.clone(),
-            inner,
-            content,
-            content_hash: self.content_hash,
-        }) as Box<dyn CapturedEffect>)
-    }
-}
-
-/// Reads a composed write's bytes for [`WriteEffect::capture`]. The captured bytes only live in
-/// memory until the effect is applied.
-///
-/// The referenced cells may have changed since the effect was declared (a `CellRope` points at the
-/// cells' *current* values) or may fail to read, e.g. while they are being recomputed. Then the
-/// bytes don't match `content_hash` and this returns `None`: no content is captured, so applying
-/// the effect takes the `ApplyError::Retry` path, which invalidates the producer. Stale or mixed
-/// bytes are never written.
-async fn capture_composed(
-    rope: ResolvedVc<CellRope>,
-    meta: &FileMeta,
-    content_hash: u128,
-) -> Option<PersistedFileContent> {
-    let bytes = async {
-        // INVALIDATION: the effect's producer already depends on the rope's content through the
-        // tracked read that computed `content_hash`. Stale bytes fail the hash check below and are
-        // retried.
-        rope.untracked().await?.read_untracked().await
-    }
-    .await
-    .ok()?;
-    let file = File::from(bytes).with_meta(meta.clone());
-    (composed_content_hash(file.clone()) == content_hash)
-        .then(|| PersistedFileContent::Content(file))
-}
-
-/// How much a file write buffers before writing to the file, see [`write_file_content`].
-const WRITE_BUFFER_SIZE: usize = 64 * 1024;
-
-/// Writes `file`'s bytes to `f`, segment by segment through a [`BufWriter`].
-///
-/// A composed file (see [`ComposedFile`]) is made of many segments, some of them tiny (the
-/// scaffolding between referenced chunk items). The buffer coalesces those into large writes,
-/// while segments at least as big as the buffer are written directly, without copying them.
-fn write_file_content(file: &File, f: &mut std::fs::File) -> io::Result<()> {
-    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, f);
-    let mut reader = file.read();
-    loop {
-        let segment = reader.fill_buf()?;
-        if segment.is_empty() {
-            break;
-        }
-        let len = segment.len();
-        writer.write_all(segment)?;
-        reader.consume(len);
-    }
-    writer.flush()
-}
-
-/// Writes `file` to `path` with its permissions.
-fn write_file(path: &Path, file: &File) -> io::Result<()> {
-    let write = |output: &mut std::fs::File| {
-        write_file_content(file, output)?;
-        #[cfg(unix)]
-        output.set_permissions(file.meta.permissions.into())?;
-        Ok(())
-    };
-
-    #[cfg(any(unix, windows))]
-    if file.meta.atomic_write || file.meta.permissions == crate::Permissions::Executable {
-        // Replace the file instead of truncating it, so a concurrent reader sees the previous or
-        // the new content but never a partial file, and a running Unix binary can keep using the
-        // previous file.
-        let mut temporary =
-            tempfile::NamedTempFile::new_in(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
-        write(temporary.as_file_mut())?;
-        return temporary
-            .into_temp_path()
-            .persist(path)
-            .map_err(|error| error.error);
-    }
-
-    write(&mut std::fs::File::create(path)?)
-}
-
-#[derive(NonLocalValue, Clone)]
-struct CapturedWriteEffect {
-    full_path: Arc<PathBuf>,
-    inner: Arc<DiskFileSystemInner>,
-    content: Option<ReadRef<PersistedFileContent>>,
-    content_hash: u128,
-}
-
-#[async_trait]
-impl CapturedEffect for CapturedWriteEffect {
-    fn key(&self) -> Box<[u8]> {
-        self.full_path.as_os_str().as_encoded_bytes().into()
-    }
-
-    fn value_hash(&self) -> u128 {
-        self.content_hash
-    }
-
-    async fn apply(&self) -> Result<(), turbo_tasks::ApplyError> {
-        let body = self
-            .content
-            .as_ref()
-            .map(|content| async || self.apply_inner(content).await.map_err(AnyhowWrapper::from));
-        self.inner
-            .effect_state_storage
-            .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
-            .await
-    }
-}
-
-impl CapturedWriteEffect {
-    async fn apply_inner(&self, content: &ReadRef<PersistedFileContent>) -> anyhow::Result<()> {
-        let full_path = &self.full_path;
-
-        let _lock = self.inner.lock_path(full_path.clone()).await;
-
-        // Files in a directory that this filesystem created in the current session are
-        // normally only written by this filesystem, and then their content differs from
-        // `content` (identical writes are deduplicated by the effect state). Skip the
-        // comparison there: reading a missing file contends with concurrent file creations
-        // in the same directory. See `CreatedDirs`.
-        let parent_created_in_session = full_path
-            .parent()
-            .is_some_and(|parent| self.inner.created_dirs.contains(parent));
-
-        // We perform an untracked comparison here, so that this write is not dependent
-        // on a read's Vc<FileContent> (and the memory it holds). Our untracked read can
-        // be freed immediately. Given this is an output file, it's unlikely any Turbo
-        // code will need to read the file from disk into a Vc<FileContent>, so we're
-        // not wasting cycles.
-        if !parent_created_in_session {
-            let compare = content
-                .streaming_compare(full_path)
-                .instrument(tracing::info_span!(
-                    "read file before write",
-                    name = ?full_path,
-                ))
-                .concurrency_limited(&self.inner.read_semaphore)
-                .await?;
-            if compare == FileComparison::Equal {
-                return Ok(());
-            }
+        // Checked again under the claim, which a publication of the path holds when it commits.
+        let claim = match (&admission, claim) {
+            (Admission::Admitted(early), Some(_)) if early.writes.deferred(&full_path) => None,
+            (_, claim) => claim,
+        };
+        let written_early = claim.is_some();
+        if let Some(claim) = claim {
+            let inner = this.inner.clone();
+            let full_path = full_path.clone();
+            // On its own task, which owns the claim, so that cancelling this task does not
+            // release the claim before the write has finished. The result is recorded in the
+            // effect state and reported when the effect is published.
+            turbo_tasks::spawn(async move {
+                let _claim = claim;
+                let _admission = admission;
+                let _ = inner
+                    .effect_state_storage
+                    .run_apply::<AnyhowWrapper, _, _>(
+                        key,
+                        WRITE_FILE_EFFECT,
+                        content_hash,
+                        Some(async || {
+                            write_content(&inner, &full_path, &content_value, content_hash)
+                                .await
+                                .map_err(AnyhowWrapper::from)
+                        }),
+                    )
+                    .await;
+            })
+            .await;
+        } else {
+            drop(content_value);
         }
 
-        match &**content {
-            PersistedFileContent::Content(..) => {
-                let content = content.clone();
+        #[turbo_tasks::value(eq = "manual", cell = "new")]
+        struct WriteEffect {
+            full_path: Arc<PathBuf>,
+            fs: ResolvedVc<DiskFileSystem>,
+            /// The content to write when the effect is published. `None` if the write task wrote
+            /// it already: the effect then only verifies that it's still on disk.
+            content: Option<ResolvedVc<FileContent>>,
+            /// See [`content_hash_of`].
+            #[bincode(fixint)]
+            content_hash: u128,
+            /// The write task. Registered as a writer of `full_path` when this is captured, and
+            /// invalidated when its early write is no longer on disk.
+            #[turbo_tasks(debug_ignore, unsafe_ignore)]
+            writer: Invalidator,
+        }
 
-                let mut missing_parent_dir = false;
-                let created_dirs = &self.inner.created_dirs;
-                let do_write = || {
-                    if missing_parent_dir && let Some(parent) = full_path.parent() {
-                        created_dirs.create_dir_all(parent)?;
-                        missing_parent_dir = false;
-                    }
-                    let PersistedFileContent::Content(file) = &*content else {
-                        unreachable!()
-                    };
-                    write_file(full_path, file).inspect_err(|err| {
-                        if err.kind() == ErrorKind::NotFound {
-                            // create the parent dirs in the next attempt
-                            missing_parent_dir = true;
-                        }
-                    })?;
+        #[async_trait]
+        #[turbo_tasks::value_impl]
+        impl Effect for WriteEffect {
+            async fn capture(&self) -> Result<Box<dyn CapturedEffect>> {
+                // INVALIDATION: a tracked read of this cell occurred in the write effect so if it
+                // somehow changes the effect will be re-emitted
+                let inner = (*self.fs).untracked().await?.inner.clone();
 
-                    static WRITE_VERSION: LazyLock<bool> = LazyLock::new(|| {
-                        std::env::var_os("TURBO_ENGINE_WRITE_VERSION")
-                            .is_some_and(|v| v == "1" || v == "true")
+                let key: Box<[u8]> = self.full_path.as_os_str().as_encoded_bytes().into();
+                // A write task restored from the persistent cache did not execute in this
+                // session, so it registers here, before its effect can be published.
+                inner
+                    .effect_state_storage
+                    .register_writer(key.clone(), self.writer);
+                // If the per-key effect state already records this content, skip materializing
+                // it. The apply-time state machine will dedup-hit before touching content. If
+                // state diverged between this read and apply, publication fires our producer's
+                // invalidator via the Retry pathway.
+                // A deferred write whose output the previous build left takes that instead of
+                // computing its content, see [`BuildWrites::previous`].
+                let reuse_previous = self.content.is_some()
+                    && inner.build_writes().is_some_and(|build_writes| {
+                        build_writes.has_previous(&self.full_path, self.content_hash)
                     });
-                    if *WRITE_VERSION {
-                        let mut full_path = (**full_path).clone();
-                        let hash = hash_xxh3_hash64(file);
-                        let orig_ext = full_path.extension();
-                        let mut ext = OsString::from(format!("{hash:016x}"));
-                        if let Some(orig_ext) = orig_ext {
-                            ext.push(".");
-                            ext.push(orig_ext);
-                        }
-                        full_path.set_extension(ext);
-                        validate_path_length(&full_path)?;
-                        write_file(&full_path, file)?;
-                    }
-                    Ok::<(), io::Error>(())
-                };
-                fn can_retry_write(err: &io::Error) -> bool {
-                    err.kind() == ErrorKind::NotFound || can_retry(err)
-                }
-                retry_blocking_custom(do_write, can_retry_write)
-                    .instrument(tracing::info_span!("write file", name = ?full_path))
-                    .concurrency_limited(&self.inner.write_semaphore)
-                    .await
-                    .with_context(|| format!("failed to write to {full_path:?}"))?;
-            }
-            PersistedFileContent::NotFound => {
-                retry_blocking(|| std::fs::remove_file(&**full_path))
-                    .instrument(tracing::info_span!("remove file", name = ?full_path))
-                    .concurrency_limited(&self.inner.write_semaphore)
-                    .await
-                    .or_else(|err| {
-                        if err.kind() == ErrorKind::NotFound {
-                            Ok(())
+                let content = match self.content {
+                    Some(content)
+                        if !reuse_previous
+                            && !inner.effect_state_storage.matches_applied(
+                                &key,
+                                WRITE_FILE_EFFECT,
+                                self.content_hash,
+                            ) =>
+                    {
+                        // INVALIDATION: the content cell is already captured via `content_hash`,
+                        // and a tracked dependency would pin the content in memory.
+                        let content = (*content).untracked().await?;
+                        if content_hash_of(&content) == self.content_hash {
+                            Some(content)
                         } else {
-                            Err(err)
+                            // The cell changed since the write task hashed it. Applying without
+                            // content retries, and the write task hashes the new content.
+                            if let Some(turbo_tasks) = inner.turbo_tasks.upgrade() {
+                                self.writer.invalidate(&*turbo_tasks);
+                            }
+                            None
                         }
-                    })
-                    .with_context(|| format!("removing {full_path:?} failed"))?;
+                    }
+                    _ => None,
+                };
+                Ok(Box::new(CapturedWriteEffect {
+                    full_path: self.full_path.clone(),
+                    inner,
+                    content,
+                    verify_only: self.content.is_none() || reuse_previous,
+                    content_hash: self.content_hash,
+                    writer: self.writer,
+                }) as Box<dyn CapturedEffect>)
             }
         }
 
-        // Invalidate any read tasks tracking this path so they re-read the new content
-        self.inner.invalidate_from_write(&self.full_path);
+        #[derive(NonLocalValue, Clone)]
+        struct CapturedWriteEffect {
+            full_path: Arc<PathBuf>,
+            inner: Arc<DiskFileSystemInner>,
+            content: Option<ReadRef<FileContent>>,
+            /// The write task wrote the content itself, there is none to write here.
+            verify_only: bool,
+            content_hash: u128,
+            writer: Invalidator,
+        }
+
+        #[async_trait]
+        impl CapturedEffect for CapturedWriteEffect {
+            fn key(&self) -> Box<[u8]> {
+                self.full_path.as_os_str().as_encoded_bytes().into()
+            }
+
+            fn value_hash(&self) -> u128 {
+                self.content_hash
+            }
+
+            fn state_storage(&self) -> &EffectStateStorage {
+                &self.inner.effect_state_storage
+            }
+
+            fn kind(&self) -> &'static str {
+                WRITE_FILE_EFFECT
+            }
+
+            fn published(&self, checked: bool) {
+                if let Some(build_writes) = self.inner.build_writes() {
+                    build_writes.published(&self.full_path, self.content_hash, checked);
+                }
+            }
+
+            async fn still_applied(&self) -> bool {
+                self.inner.still_installed(&self.full_path).await
+            }
+
+            async fn apply(&self) -> Result<(), turbo_tasks::ApplyError> {
+                let storage = &self.inner.effect_state_storage;
+                // A recorded result for this content, also a failed write, is returned by
+                // `run_apply`.
+                if self.verify_only
+                    && !storage.has_applied(&self.key(), WRITE_FILE_EFFECT, self.content_hash)
+                {
+                    // Not written in this session (e.g. restored from the persistent cache), or
+                    // replaced since. Publication holds this key's claim, so no coordinated write
+                    // can change the file while it's compared.
+                    let failed = |err: anyhow::Error| {
+                        turbo_tasks::ApplyError::Failed(Arc::new(AnyhowWrapper::from(err)))
+                    };
+                    if !self.on_disk().await.map_err(failed)?
+                        && !self.take_previous().await.map_err(failed)?
+                    {
+                        // Re-execute the write task, so that it writes the file again.
+                        if let Some(turbo_tasks) = self.inner.turbo_tasks.upgrade() {
+                            self.writer.invalidate(&*turbo_tasks);
+                        }
+                        return Err(turbo_tasks::ApplyError::Retry);
+                    }
+                    return storage
+                        .run_apply::<AnyhowWrapper, _, _>(
+                            self.key(),
+                            WRITE_FILE_EFFECT,
+                            self.content_hash,
+                            Some(async || Ok(())),
+                        )
+                        .await;
+                }
+                let body = self.content.as_ref().map(|content| {
+                    async || {
+                        write_content(&self.inner, &self.full_path, content, self.content_hash)
+                            .await
+                            .map_err(AnyhowWrapper::from)
+                    }
+                });
+                storage
+                    .run_apply::<AnyhowWrapper, _, _>(
+                        self.key(),
+                        WRITE_FILE_EFFECT,
+                        self.content_hash,
+                        body,
+                    )
+                    .await
+            }
+        }
+
+        impl CapturedWriteEffect {
+            /// Moves the previous build's output into place if it has this effect's content, see
+            /// [`BuildWrites::previous`]. Publication holds this key's claim.
+            async fn take_previous(&self) -> anyhow::Result<bool> {
+                let Some(build_writes) = self.inner.build_writes() else {
+                    return Ok(false);
+                };
+                reuse_previous(
+                    &self.inner,
+                    &build_writes,
+                    &self.full_path,
+                    self.content_hash,
+                )
+                .await
+            }
+
+            /// Whether the file on disk has this effect's content.
+            async fn on_disk(&self) -> anyhow::Result<bool> {
+                let _lock = self.inner.lock_path(self.full_path.clone()).await;
+                let full_path = self.full_path.clone();
+                let hash = retry_blocking(move || hash_disk_content(&full_path))
+                    .instrument(tracing::info_span!("hash output", name = ?self.full_path))
+                    .concurrency_limited(&self.inner.read_semaphore)
+                    .await
+                    .with_context(|| format!("failed to hash {:?}", self.full_path))?;
+                let Some((hash, fingerprint)) = hash else {
+                    return Ok(false);
+                };
+                if hash != self.content_hash {
+                    return Ok(false);
+                }
+                self.inner.record_installed(&self.full_path, fingerprint);
+                if let Some(build_writes) = self.inner.build_writes() {
+                    // It existed already: evidence of its content, not the build's.
+                    build_writes.journal(
+                        &self.full_path,
+                        Installed {
+                            fingerprint,
+                            content_hash: self.content_hash,
+                            owned: false,
+                        },
+                    );
+                }
+                Ok(true)
+            }
+        }
+
+        WriteEffect {
+            full_path,
+            fs: self,
+            content: (!written_early).then_some(content),
+            content_hash,
+            writer,
+        }
+        .resolved_cell()
+        .emit();
+        if let Some(versioned) = versioned {
+            WriteEffect {
+                full_path: versioned,
+                fs: self,
+                content: Some(content),
+                content_hash,
+                writer,
+            }
+            .resolved_cell()
+            .emit();
+        }
 
         Ok(())
     }
@@ -2090,12 +3059,7 @@ mod tests {
         use super::extract_effects_operation;
         use crate::{
             CellRope, CellRopeBuilder, ComposedFile, DiskFileSystem, File, FileContent, FileMeta,
-            FileSystemPath, Permissions, PersistedFileContent,
-            disk::{
-                PreparedWrite, WriteEffectContent, capture_composed, composed_content_hash,
-                prepare_composed_write, prepare_write,
-            },
-            rope::Rope,
+            FileSystemPath, Permissions, rope::Rope,
         };
 
         #[turbo_tasks::value]
@@ -2215,11 +3179,6 @@ mod tests {
             builder.build_cell()
         }
 
-        #[turbo_tasks::function(operation, root)]
-        fn same_rope_operation() -> Vc<CellRope> {
-            same_rope()
-        }
-
         /// A meta for a script: executable, written atomically.
         fn script_meta() -> FileMeta {
             File::from("")
@@ -2235,58 +3194,6 @@ mod tests {
             } else {
                 FileMeta::default()
             }
-        }
-
-        #[turbo_tasks::function(operation, root)]
-        async fn prepare_composed_operation(executable: bool) -> Result<Vc<PreparedWrite>> {
-            let rope = same_rope().to_resolved().await?;
-            Ok(prepare_composed_write(
-                ComposedFile::new(rope, meta(executable)).cell(),
-            ))
-        }
-
-        #[turbo_tasks::function(operation, root)]
-        fn prepare_flat_operation(executable: bool) -> Vc<PreparedWrite> {
-            prepare_write(
-                FileContent::Content(File::from("same").with_meta(meta(executable))).cell(),
-            )
-        }
-
-        /// A composed write persists only the rope, with the hash a flat write of the same bytes
-        /// and meta gets, so switching a path between the two doesn't rewrite an unchanged file,
-        /// while a meta-only change does.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn composed_and_flat_writes_of_the_same_bytes_share_their_hash() {
-            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
-                BackendOptions::default(),
-                noop_backing_storage(),
-            ));
-            tt.run_once(async move {
-                for executable in [false, true] {
-                    let composed = prepare_composed_operation(executable)
-                        .read_strongly_consistent()
-                        .await?;
-                    let flat = prepare_flat_operation(executable)
-                        .read_strongly_consistent()
-                        .await?;
-                    assert!(matches!(
-                        composed.content,
-                        WriteEffectContent::Composed { .. }
-                    ));
-                    assert!(matches!(flat.content, WriteEffectContent::Flat(_)));
-                    assert_eq!(composed.content_hash, flat.content_hash);
-                }
-                let plain = prepare_composed_operation(false)
-                    .read_strongly_consistent()
-                    .await?;
-                let script = prepare_composed_operation(true)
-                    .read_strongly_consistent()
-                    .await?;
-                assert_ne!(plain.content_hash, script.content_hash);
-                anyhow::Ok(())
-            })
-            .await
-            .unwrap();
         }
 
         #[turbo_tasks::value]
@@ -2377,57 +3284,6 @@ mod tests {
                 }
                 assert_ne!(mode("composed.sh"), 0, "the meta-only change is applied");
                 assert_eq!(mode("composed.sh"), mode("flat.sh"));
-                anyhow::Ok(())
-            })
-            .await
-            .unwrap();
-        }
-
-        /// Capturing a composed write whose rope no longer reads the declared bytes captures
-        /// nothing, so applying it retries instead of writing stale bytes.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn mismatched_composed_capture_captures_nothing() {
-            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
-                BackendOptions::default(),
-                noop_backing_storage(),
-            ));
-            tt.run_once(async move {
-                let rope = same_rope_operation()
-                    .resolve()
-                    .strongly_consistent()
-                    .await?;
-
-                let default_meta = FileMeta::default();
-                let Some(PersistedFileContent::Content(file)) = capture_composed(
-                    rope,
-                    &default_meta,
-                    composed_content_hash(File::from("same")),
-                )
-                .await
-                else {
-                    bail!("expected the rope's bytes to be captured");
-                };
-                assert_eq!(file.content().to_str()?, "same");
-
-                assert!(
-                    capture_composed(
-                        rope,
-                        &default_meta,
-                        composed_content_hash(File::from("other"))
-                    )
-                    .await
-                    .is_none()
-                );
-                // The meta is part of the hash: bytes captured for another meta don't match.
-                assert!(
-                    capture_composed(
-                        rope,
-                        &script_meta(),
-                        composed_content_hash(File::from("same"))
-                    )
-                    .await
-                    .is_none()
-                );
                 anyhow::Ok(())
             })
             .await
@@ -2544,183 +3400,6 @@ mod tests {
         );
 
         Ok(())
-    }
-
-    #[cfg(test)]
-    mod created_dirs_tests {
-        use std::{
-            fs::{FileTimes, create_dir_all, read_to_string},
-            path::Path,
-            time::{Duration, SystemTime},
-        };
-
-        use turbo_rcstr::{RcStr, rcstr};
-        use turbo_tasks::{
-            Effects, ResolvedVc, Vc, read_strongly_consistent_and_apply_effects, take_effects,
-        };
-        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-
-        use crate::{DiskFileSystem, File, FileContent, FileSystem};
-
-        #[turbo_tasks::function(operation, root)]
-        fn disk_file_system_operation(root: RcStr) -> Vc<DiskFileSystem> {
-            DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
-        }
-
-        #[turbo_tasks::function(operation, root)]
-        async fn write_operation(
-            fs: ResolvedVc<DiskFileSystem>,
-            path: RcStr,
-            contents: RcStr,
-        ) -> anyhow::Result<()> {
-            fs.root()
-                .await?
-                .join(&path)?
-                .write(
-                    FileContent::Content(File::from_bytes(contents.to_string().into_bytes()))
-                        .cell(),
-                )
-                .await?;
-            Ok(())
-        }
-
-        #[turbo_tasks::function(operation, root)]
-        async fn write_effects_operation(
-            fs: ResolvedVc<DiskFileSystem>,
-            path: RcStr,
-            contents: RcStr,
-        ) -> anyhow::Result<Vc<Effects>> {
-            let write_op = write_operation(fs, path, contents);
-            write_op.read_strongly_consistent().await?;
-            Ok(take_effects(write_op).await?.cell())
-        }
-
-        async fn write(
-            fs: ResolvedVc<DiskFileSystem>,
-            path: &str,
-            contents: &str,
-        ) -> anyhow::Result<()> {
-            read_strongly_consistent_and_apply_effects(
-                write_effects_operation(fs, RcStr::from(path), RcStr::from(contents)),
-                |e| e,
-            )
-            .await?;
-            Ok(())
-        }
-
-        fn set_old_mtime(path: &Path) -> SystemTime {
-            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-            std::fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_times(FileTimes::new().set_modified(old))
-                .unwrap();
-            old
-        }
-
-        fn mtime(path: &Path) -> SystemTime {
-            std::fs::metadata(path).unwrap().modified().unwrap()
-        }
-
-        /// Runs `test` with a [`DiskFileSystem`] for a new temporary directory.
-        macro_rules! run {
-            (async |$fs:ident, $root:ident| $body:block) => {{
-                let scratch = tempfile::tempdir().unwrap();
-                let root_buf = scratch.path().to_owned();
-                let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
-                    BackendOptions::default(),
-                    noop_backing_storage(),
-                ));
-                tt.run_once(async move {
-                    let $root: &Path = &root_buf;
-                    let $fs = disk_file_system_operation(RcStr::from($root.to_str().unwrap()))
-                        .resolve()
-                        .strongly_consistent()
-                        .await?;
-                    $body
-                })
-                .await
-                .unwrap();
-            }};
-        }
-
-        /// Directories created by writes are recorded, and later writes into them write the new
-        /// content.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn writes_into_created_directories() {
-            run!(async |fs, root| {
-                write(fs, "out/a/file.txt", "one").await?;
-                assert_eq!(read_to_string(root.join("out/a/file.txt"))?, "one");
-                let inner = fs.await?.inner.clone();
-                assert!(inner.created_dirs.contains(&root.join("out")));
-                assert!(inner.created_dirs.contains(&root.join("out/a")));
-                assert!(!inner.created_dirs.contains(root));
-
-                write(fs, "out/a/file.txt", "two").await?;
-                assert_eq!(read_to_string(root.join("out/a/file.txt"))?, "two");
-                write(fs, "out/a/other.txt", "three").await?;
-                assert_eq!(read_to_string(root.join("out/a/other.txt"))?, "three");
-                Ok(())
-            });
-        }
-
-        /// Writes into directories that existed before still compare with the existing file and
-        /// don't rewrite it when the content is the same.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn skips_identical_writes_in_existing_directories() {
-            run!(async |fs, root| {
-                create_dir_all(root.join("existing"))?;
-                std::fs::write(root.join("existing/file.txt"), "same")?;
-                let old = set_old_mtime(&root.join("existing/file.txt"));
-
-                write(fs, "existing/file.txt", "same").await?;
-                assert_eq!(mtime(&root.join("existing/file.txt")), old);
-                assert!(
-                    !fs.await?
-                        .inner
-                        .created_dirs
-                        .contains(&root.join("existing"))
-                );
-
-                write(fs, "existing/file.txt", "changed").await?;
-                assert_eq!(read_to_string(root.join("existing/file.txt"))?, "changed");
-                Ok(())
-            });
-        }
-
-        /// A created directory that is removed during the session is created again by the next
-        /// write into it.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn recreates_removed_directories() {
-            run!(async |fs, root| {
-                write(fs, "out/a/file.txt", "one").await?;
-                std::fs::remove_dir_all(root.join("out"))?;
-
-                write(fs, "out/a/file.txt", "two").await?;
-                assert_eq!(read_to_string(root.join("out/a/file.txt"))?, "two");
-                write(fs, "out/a/other.txt", "three").await?;
-                assert_eq!(read_to_string(root.join("out/a/other.txt"))?, "three");
-                let inner = fs.await?.inner.clone();
-                // The directories were created by this filesystem again.
-                assert!(inner.created_dirs.contains(&root.join("out")));
-                assert!(inner.created_dirs.contains(&root.join("out/a")));
-                Ok(())
-            });
-        }
-
-        /// Invalidating the filesystem forgets all created directories.
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn invalidate_forgets_created_directories() {
-            run!(async |fs, root| {
-                write(fs, "out/file.txt", "one").await?;
-                let fs = fs.await?;
-                assert!(fs.inner.created_dirs.contains(&root.join("out")));
-                fs.invalidate();
-                assert!(!fs.inner.created_dirs.contains(&root.join("out")));
-                Ok(())
-            });
-        }
     }
 
     #[cfg(test)]
@@ -3783,7 +4462,7 @@ mod tests {
                 Ok(())
             }
 
-            /// Writes the allowed file and captures effects to be applied at
+            /// Writes the allowed file and takes effects to be applied at
             /// the top level.
             #[turbo_tasks::function(operation, root)]
             async fn write_allowed_file_operation(
@@ -3874,98 +4553,6 @@ mod tests {
                 )
                 .read_strongly_consistent()
                 .await?;
-
-                anyhow::Ok(())
-            })
-            .await
-            .unwrap();
-        }
-    }
-
-    #[cfg(unix)]
-    mod atomic_write_tests {
-        use std::{
-            fs::{metadata, read_to_string},
-            io::{Read, Seek},
-            os::unix::fs::MetadataExt,
-        };
-
-        use turbo_rcstr::{RcStr, rcstr};
-        use turbo_tasks::{Effects, Vc, read_strongly_consistent_and_apply_effects, take_effects};
-        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-
-        use crate::{DiskFileSystem, File as TurboFile, FileContent, FileSystem, FileSystemPath};
-
-        #[turbo_tasks::function(operation, root)]
-        async fn write_file_operation(
-            path: FileSystemPath,
-            contents: RcStr,
-            atomic: bool,
-        ) -> anyhow::Result<()> {
-            let mut file = TurboFile::from_bytes(contents.to_string().into_bytes());
-            if atomic {
-                file = file.with_atomic_write();
-            }
-            path.write(FileContent::Content(file).cell()).await?;
-            Ok(())
-        }
-
-        #[turbo_tasks::function(operation, root)]
-        async fn write_effects_operation(
-            root: RcStr,
-            contents: RcStr,
-            atomic: bool,
-        ) -> anyhow::Result<Vc<Effects>> {
-            let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
-            let path = fs.root().await?.join("file.txt")?;
-            let write_op = write_file_operation(path, contents, atomic);
-            write_op.read_strongly_consistent().await?;
-            Ok(take_effects(write_op).await?.cell())
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn test_atomic_write_replaces_file() {
-            let scratch = tempfile::tempdir().unwrap();
-            let root_path = std::fs::canonicalize(scratch.path()).unwrap();
-            let file_path = root_path.join("file.txt");
-            let root = RcStr::from(root_path.to_str().unwrap());
-
-            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
-                BackendOptions::default(),
-                noop_backing_storage(),
-            ));
-            tt.run_once(async move {
-                let write = async |contents: &str, atomic: bool| {
-                    read_strongly_consistent_and_apply_effects(
-                        write_effects_operation(root.clone(), RcStr::from(contents), atomic),
-                        |e| e,
-                    )
-                    .await
-                };
-
-                write("v1", false).await?;
-                let inode = metadata(&file_path)?.ino();
-
-                // A plain write truncates the file in place.
-                write("v2", false).await?;
-                assert_eq!(metadata(&file_path)?.ino(), inode);
-
-                // An atomic write replaces the file, so a reader that opened the previous file
-                // keeps reading the previous content.
-                let mut reader = std::fs::File::open(&file_path)?;
-                write("v3", true).await?;
-                let replaced_inode = metadata(&file_path)?.ino();
-                assert_ne!(replaced_inode, inode);
-                assert_eq!(read_to_string(&file_path)?, "v3");
-                let mut previous = String::new();
-                reader.rewind()?;
-                reader.read_to_string(&mut previous)?;
-                assert_eq!(previous, "v2");
-
-                // Unchanged content is not rewritten, even though the atomic write flag is not
-                // stored on disk.
-                write("v3", true).await?;
-                assert_eq!(metadata(&file_path)?.ino(), replaced_inode);
 
                 anyhow::Ok(())
             })

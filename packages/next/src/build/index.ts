@@ -224,6 +224,10 @@ import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot
 import type { UseCacheTrackerKey } from './webpack/plugins/telemetry-plugin/use-cache-tracker-utils'
 
 import { turbopackBuild } from './turbopack-build'
+import {
+  moveOutputsAside,
+  retainOutput,
+} from './turbopack-build/previous-outputs'
 import { formatWarningsHeader } from './print-build-errors'
 import { inlineStaticEnv } from '../lib/inline-static-env'
 import { populateStaticEnv } from '../lib/static-env'
@@ -1463,15 +1467,22 @@ export default async function build(
         'next build'
       )
 
+      NextBuildContext.turbopackPreviousOutputsDirs = undefined
       if (config.cleanDistDir && !isGenerateMode) {
-        await nextBuildSpan
-          .traceChild('clean')
-          .traceAsyncFn(() =>
-            recursiveDeleteSyncWithAsyncRetries(
-              distDir,
-              new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
-            )
-          )
+        const keep = new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
+        await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
+          if (
+            bundler === Bundler.Turbopack &&
+            config.experimental.turbopackFileSystemCacheForBuild
+          ) {
+            // Kept aside, so that the build can reuse the outputs that its persistent cache would
+            // otherwise compute again.
+            NextBuildContext.turbopackPreviousOutputsDirs =
+              await moveOutputsAside(distDir, keep)
+          } else {
+            await recursiveDeleteSyncWithAsyncRetries(distDir, keep)
+          }
+        })
       }
 
       const publicDir = path.join(dir, 'public')
@@ -3683,7 +3694,17 @@ export default async function build(
               continue
             }
             const serverBundle = getPagePath(page, distDir, undefined, false)
-            await fs.unlink(serverBundle)
+            if (
+              bundler === Bundler.Turbopack &&
+              config.experimental.turbopackFileSystemCacheForBuild &&
+              config.cleanDistDir
+            ) {
+              // Kept for the next build, which can reuse it instead of computing it again when
+              // it cleans the dist dir.
+              await retainOutput(distDir, serverBundle)
+            } else {
+              await fs.unlink(serverBundle)
+            }
           }
 
           sortedStaticPaths.forEach(([originalAppPath, prerenderedRoutes]) => {

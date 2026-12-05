@@ -24,7 +24,6 @@ use turbopack::global_module_ids::get_global_module_id_strategy;
 use turbopack_browser::{BrowserChunkingContext, CurrentChunkMethod};
 use turbopack_cli_utils::issue::{ConsoleUi, LogOptions};
 use turbopack_core::{
-    asset::Asset,
     chunk::{
         ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing, EmitOption,
         EvaluatableAsset, availability_info::AvailabilityInfo,
@@ -274,7 +273,8 @@ async fn build_internal(
     let all_assets = js_assets.concatenate(go_assets).await?;
     all_assets
         .iter()
-        .map(async |asset| asset.content().write(asset.path().owned().await?).await)
+        // Bound to their paths, so that they're written early, see `FileSystemPath::write_bound`.
+        .map(async |asset| turbopack::emit_asset(**asset).as_side_effect().await)
         .try_join()
         .await?;
     Ok(())
@@ -771,4 +771,176 @@ pub async fn build(args: &BuildArguments, exit: &ExitHandler) -> Result<()> {
     }
 
     result
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use std::{collections::BTreeMap, path::Path, time::Duration};
+
+    use turbo_rcstr::rcstr;
+    use turbo_tasks::{EffectsError, ReadRef};
+    use turbo_tasks_fs::DiskFileSystem;
+
+    use super::*;
+
+    #[turbo_tasks::function(operation, root)]
+    async fn source_fs(root: RcStr) -> Result<Vc<DiskFileSystem>> {
+        let fs = project_fs(root, false, rcstr!("dist"))
+            .to_resolved()
+            .await?;
+        let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(fs)
+            .context("CLI project filesystem must be a disk filesystem")?;
+        Ok(*fs)
+    }
+
+    fn compile(root: RcStr, target: Target) -> OperationVc<Effects> {
+        extract_effects_operation(build_internal(
+            root.clone(),
+            root,
+            vec![EntryRequest::Relative(rcstr!("./src/entry.js"))],
+            rcstr!("last 1 Chrome versions"),
+            None,
+            false,
+            target,
+            false,
+            false,
+            None,
+        ))
+    }
+
+    fn files(dir: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+        fn visit(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    visit(root, &path, files)?;
+                } else {
+                    files.insert(path.strip_prefix(root)?.to_owned(), std::fs::read(path)?);
+                }
+            }
+            Ok(())
+        }
+        let mut result = BTreeMap::new();
+        visit(dir, dir, &mut result)?;
+        Ok(result)
+    }
+
+    async fn run_entry(root: &Path) -> Result<String> {
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new("node")
+                .arg("-e")
+                .arg(
+                    "require(process.argv[1]); \
+                     process.stdout.write(globalThis.__turbopack_publication)",
+                )
+                .arg(root.join("dist/entry.entry.js"))
+                .current_dir(root)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await??;
+        anyhow::ensure!(
+            output.status.success(),
+            "compiled entry failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn publication_keeps_newest_real_turbopack_output() {
+        for target in [Target::Node, Target::Browser] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::write(
+                root.join("src/entry.js"),
+                include_str!("../../tests/fixtures/publication/src/entry.js"),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("src/version.js"),
+                include_str!("../../tests/fixtures/publication/src/version.js"),
+            )
+            .unwrap();
+            let tt = TurboTasks::new(TurboTasksBackend::new(
+                BackendOptions {
+                    storage_mode: None,
+                    ..Default::default()
+                },
+                noop_backing_storage(),
+            ));
+            let result = tokio::time::timeout(
+                Duration::from_secs(90),
+                tt.run_once(async move {
+                    let root_string: RcStr = root.to_str().unwrap().into();
+                    let source_fs = source_fs(root_string.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let op = compile(root_string.clone(), target);
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    let old_plan: ReadRef<Effects> = op.read_strongly_consistent().await?;
+                    let old_files = files(&root.join("dist"))?;
+                    if matches!(target, Target::Node) {
+                        assert_eq!(run_entry(&root).await?, "PUBLICATION_OLD");
+                    }
+
+                    // Republishing an unchanged build is a no-op.
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    assert_eq!(files(&root.join("dist"))?, old_files);
+
+                    std::fs::write(
+                        root.join("src/version.js"),
+                        "export const version = 'PUBLICATION_NEW'\n",
+                    )?;
+                    source_fs.invalidate();
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    let new_files = files(&root.join("dist"))?;
+                    assert!(
+                        new_files.values().any(|bytes| bytes
+                            .windows(b"PUBLICATION_NEW".len())
+                            .any(|part| part == b"PUBLICATION_NEW")),
+                        "the compiler must really emit the changed source"
+                    );
+                    let changed_common = old_files
+                        .iter()
+                        .any(|(path, bytes)| new_files.get(path).is_some_and(|new| new != bytes));
+                    eprintln!(
+                        "publication target={target:?}: old_files={} new_files={} \
+                         changed_common={changed_common}",
+                        old_files.len(),
+                        new_files.len()
+                    );
+                    if matches!(target, Target::Node) {
+                        assert_eq!(run_entry(&root).await?, "PUBLICATION_NEW");
+                        assert!(
+                            changed_common,
+                            "the Node build must exercise a mutable common output path"
+                        );
+                    }
+
+                    // Publishing again validates against the current plan, so the edit stays.
+                    read_strongly_consistent_and_apply_effects(op, |e| e).await?;
+                    assert_eq!(files(&root.join("dist"))?, new_files);
+
+                    // Applying the retained old plan directly bypasses publication. Its outputs
+                    // were written early by their only writers, so it holds no content to
+                    // restore them with: it asks to be retried and leaves the new output.
+                    if changed_common {
+                        let applied = old_plan.apply_for_testing().await;
+                        assert!(
+                            matches!(applied, Err(EffectsError::Retry { .. })),
+                            "the old plan must not apply: {applied:?}"
+                        );
+                        assert_eq!(files(&root.join("dist"))?, new_files);
+                    }
+                    anyhow::Ok(())
+                }),
+            )
+            .await;
+            tt.stop_and_wait().await;
+            result.unwrap().unwrap();
+        }
+    }
 }

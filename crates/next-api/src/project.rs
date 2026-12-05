@@ -1364,14 +1364,17 @@ impl Project {
     #[turbo_tasks::function]
     pub async fn write_dist_dir_files(self: Vc<Self>) -> Result<Vc<()>> {
         let node_root = self.node_root().await?;
-        let marker = node_root
+        // Bound to their paths, so that a build can reuse them, see `FileSystemPath::write_bound`.
+        node_root
             .join("turbopack")?
-            .write(FileContent::Content(File::from(rcstr!(""))).cell());
-        let package_json = node_root
+            .write_bound(FileContent::Content(File::from(rcstr!(""))).cell())
+            .await?
+            .await?;
+        node_root
             .join("package.json")?
-            .write(FileContent::Content(File::from(rcstr!(r#"{"type": "commonjs"}"#))).cell());
-        marker.await?;
-        package_json.await?;
+            .write_bound(FileContent::Content(File::from(rcstr!(r#"{"type": "commonjs"}"#))).cell())
+            .await?
+            .await?;
         Ok(Vc::cell(()))
     }
 

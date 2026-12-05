@@ -12,6 +12,7 @@ use turbopack_core::{
     source_map::{GenerateSourceMap, SourceMapType},
     virtual_output::VirtualOutputAsset,
 };
+use turbopack_static::output_asset::StaticOutputAsset;
 
 mod backend;
 pub mod debug;
@@ -71,11 +72,24 @@ async fn emit(
     intermediate_output_path: FileSystemPath,
 ) -> Result<()> {
     for asset in internal_assets(intermediate_asset, intermediate_output_path).await? {
-        let _ = asset
-            .content()
-            .write(asset.path().owned().await?)
-            .to_resolved()
-            .await?;
+        let path = asset.path().owned().await?;
+        // A static asset's path includes the hash of its content, which is read separately from
+        // the content written here, so its write is only published. Others are bound to their
+        // path, so that a build can reuse them, see `FileSystemPath::write_bound`.
+        let content_addressed = ResolvedVc::try_downcast_type::<StaticOutputAsset>(asset).is_some();
+        match &*asset.content().await? {
+            AssetContent::File(file) if content_addressed => {
+                path.write(**file).as_side_effect().await?;
+            }
+            AssetContent::File(file) => {
+                path.write_bound(**file).await?.as_side_effect().await?;
+            }
+            AssetContent::Redirect(content) => {
+                path.write_link(content.clone().cell())
+                    .as_side_effect()
+                    .await?;
+            }
+        }
     }
     Ok(())
 }
