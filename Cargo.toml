@@ -11,6 +11,8 @@ members = [
   "crates/next-code-frame",
   "crates/next-core",
   "crates/next-custom-transforms",
+  "crates/next-native-imports",
+  "crates/next-native-imports-napi",
   "crates/next-taskless",
   "turbopack/crates/*",
   "turbopack/crates/*/fuzz",
@@ -165,6 +167,7 @@ next-build = { path = "crates/next-build" }
 next-code-frame = { path = "crates/next-code-frame" }
 next-core = { path = "crates/next-core" }
 next-custom-transforms = { path = "crates/next-custom-transforms", default-features = false }
+next-native-imports = { path = "crates/next-native-imports" }
 next-taskless = { path = "crates/next-taskless" }
 
 # Turbopack
