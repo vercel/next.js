@@ -1775,6 +1775,13 @@ export async function setupDevBundler(opts: SetupOpts) {
         invocationCount: opts.nextConfig.experimental.goRoutes ? 1 : 0,
       },
     },
+    {
+      eventName: EVENT_BUILD_FEATURE_USAGE,
+      payload: {
+        featureName: 'experimental/rustRoutes',
+        invocationCount: opts.nextConfig.experimental.rustRoutes ? 1 : 0,
+      },
+    },
   ])
 
   return result

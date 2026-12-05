@@ -512,6 +512,14 @@ function assignDefaultsAndValidate(
     }
   }
 
+  if (result.experimental.rustRoutes) {
+    // Rust handlers execute dynamically too, so they cannot be prerendered
+    // into static export files.
+    if (result.output === 'export') {
+      throw new Error('`route.rs` does not support `output: "export"`')
+    }
+  }
+
   // Normalize prefetchInlining: true | { maxSize?, maxBundleSize? } into a
   // resolved object with concrete defaults, so consumers don't have to
   // resolve the values themselves.

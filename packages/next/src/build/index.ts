@@ -3292,6 +3292,10 @@ export default async function build(
           invocationCount: config.experimental.goRoutes ? 1 : 0,
         },
         {
+          featureName: 'experimental/rustRoutes',
+          invocationCount: config.experimental.rustRoutes ? 1 : 0,
+        },
+        {
           featureName: 'experimental/optimizeCss',
           invocationCount: config.experimental.optimizeCss ? 1 : 0,
         },
