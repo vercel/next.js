@@ -11,6 +11,8 @@ const AGENT_RULES_BLOCK = `<!-- BEGIN:nextjs-agent-rules -->
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in \`node_modules/next/dist/docs/\` (resolved from this file's directory; in monorepos the \`next\` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+If you're unsure which guide to open, search \`llms.txt\` in that directory for matching titles or descriptions.
+
 \`next dev\` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 <!-- END:nextjs-agent-rules -->`
