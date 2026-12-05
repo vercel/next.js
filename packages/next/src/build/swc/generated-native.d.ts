@@ -494,6 +494,8 @@ export interface NapiRoute {
   type: string
   pages?: Array<AppPageNapiRoute>
   hasActionManifest?: boolean
+  /** The language of a native route (`go` or `rust`) */
+  language?: string
   endpoint?: ExternalObject<ExternalEndpoint>
   htmlEndpoint?: ExternalObject<ExternalEndpoint>
   rscHmrEndpoint?: ExternalObject<ExternalEndpoint>

@@ -706,6 +706,13 @@ export async function createHotReloaderTurbopack(
     if (!nextConfig.experimental.goRoutes || result.value.type !== 'native') {
       return
     }
+    // The go.mod mapping only matters to Go endpoints; a Rust route is
+    // another native endpoint that must not trigger a Go SDK sync.
+    const { type, page } = splitEntryKey(key)
+    const route = type === 'app' ? currentEntrypoints.app.get(page) : undefined
+    if (route?.type === 'app-route-native' && route.language !== 'go') {
+      return
+    }
     const state = [
       result.value.entryPath ?? '',
       ...result.issues.map(getIssueKey),

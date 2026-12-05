@@ -104,6 +104,64 @@ describe('switchyard-route-table', () => {
       })
     })
 
+    it('sends Rust routes to Node and only Go routes to their worker', () => {
+      const rustPages: Record<string, string> = {
+        '/api/rust': '/api/rust/route',
+        '/api/rust/[id]': '/api/rust/[id]/route',
+      }
+      const table = buildSwitchyardRouteTable(
+        input({
+          appFiles: ['/', '/api/health', '/api/rust'],
+          dynamicRoutes: [
+            { page: '/api/users/[id]' },
+            { page: '/api/rust/[id]' },
+          ],
+          appRoute: (pathname) =>
+            rustPages[pathname]
+              ? {
+                  kind: RouteKind.APP_ROUTE_NATIVE,
+                  page: rustPages[pathname],
+                  language: 'rust',
+                }
+              : goPages[pathname]
+                ? {
+                    kind: RouteKind.APP_ROUTE_NATIVE,
+                    page: goPages[pathname],
+                    language: 'go',
+                  }
+                : { kind: RouteKind.APP_PAGE, page: `${pathname}/page` },
+        })
+      )
+      expect(table).toMatchObject({
+        nodeExact: expect.arrayContaining(['/api/rust']),
+        goExact: { '/api/health': '/api/health/route' },
+        dynamic: [
+          {
+            path: ['api', 'users', { param: 'id' }],
+            go: '/api/users/[id]/route',
+          },
+          { path: ['api', 'rust', { param: 'id' }] },
+        ],
+      })
+      if (!('goExact' in table)) throw new Error('expected a route table')
+      expect(table.goExact).not.toHaveProperty(['/api/rust'])
+      expect(table.dynamic[1]).not.toHaveProperty('go')
+    })
+
+    it('has no direct routes when every native route is Rust', () => {
+      expect(
+        buildSwitchyardRouteTable(
+          input({
+            appRoute: (pathname) => ({
+              kind: RouteKind.APP_ROUTE_NATIVE,
+              page: `${pathname}/route`,
+              language: 'rust',
+            }),
+          })
+        )
+      ).toEqual({ contract: { version: 1 }, reason: 'no route.go routes' })
+    })
+
     it.each<[string, Partial<SwitchyardRouteTableInput>]>([
       ['experimental.goRoutes is off', { goRoutes: false }],
       ['proxy', { hasMiddleware: true }],
@@ -232,6 +290,40 @@ describe('switchyard-route-table', () => {
       expect(collect()).toEqual({
         contract: { version: 1 },
         reason: 'NEXT_PRIVATE_TEST_HEADERS',
+      })
+    })
+
+    it('reads the language a descriptor declares and keeps Rust routes off the direct table', () => {
+      const descriptor = (pathname: string, language?: string) => {
+        const file = path.join(
+          dir,
+          '.next',
+          'server',
+          'app',
+          `${pathname}.json`
+        )
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, JSON.stringify(language ? { language } : {}))
+        return file
+      }
+      const files: Record<string, string> = {
+        '/api/go': descriptor('go', undefined),
+        '/api/rust': descriptor('rust', 'rust'),
+      }
+      expect(
+        collect({
+          appFiles: new Set(['/api/go', '/api/rust']),
+          getRouteDefinition: (_type, pathname) => ({
+            kind: RouteKind.APP_ROUTE_NATIVE,
+            bundlePath: '',
+            filename: files[pathname],
+            page: `${pathname}/route`,
+            pathname,
+          }),
+        })
+      ).toMatchObject({
+        goExact: { '/api/go': '/api/go/route' },
+        nodeExact: ['/api/rust'],
       })
     })
   })

@@ -407,6 +407,9 @@ export interface Project {
   onExit(): ReturnType<typeof projectOnExit>
 }
 
+/** The language a native Route Handler (`route.<extension>`) is written in. */
+export type NativeRouteLanguage = 'go' | 'rust'
+
 export type Route =
   | {
       type: 'conflict'
@@ -420,8 +423,15 @@ export type Route =
       }[]
     }
   | {
-      type: 'app-route' | 'app-route-native'
+      type: 'app-route'
       originalName: string
+      hasActionManifest: boolean
+      endpoint: Endpoint
+    }
+  | {
+      type: 'app-route-native'
+      originalName: string
+      language: NativeRouteLanguage
       hasActionManifest: boolean
       endpoint: Endpoint
     }
@@ -588,7 +598,13 @@ export type AppRoute =
       rscHmrEndpoint: Endpoint
     }
   | {
-      type: 'app-route' | 'app-route-native'
+      type: 'app-route'
+      hasActionManifest: boolean
+      endpoint: Endpoint
+    }
+  | {
+      type: 'app-route-native'
+      language: NativeRouteLanguage
       hasActionManifest: boolean
       endpoint: Endpoint
     }

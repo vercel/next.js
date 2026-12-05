@@ -8,23 +8,38 @@ import { cyan } from '../../lib/picocolors'
 import { isMetadataRouteFile } from '../../lib/metadata/is-metadata-route'
 import { escapeStringRegexp } from '../../shared/lib/escape-regexp'
 import type { PageExtensions } from '../../build/page-extensions-type'
+import type { NativeRouteLanguage } from '../../build/swc/types'
 
 /**
- * File extensions of native Route Handlers: `route.<extension>` files under
- * `app/` that run outside the JavaScript route module runtime. Every place that
- * decides whether a file is a native route, or which extension to strip from
- * its path, reads this table.
+ * The language of each native Route Handler extension: `route.<extension>`
+ * files under `app/` that run outside the JavaScript route module runtime.
+ * Every place that decides whether a file is a native route, which language it
+ * is written in, or which extension to strip from its path, reads this table.
  */
-export const NATIVE_ROUTE_EXTENSIONS: readonly string[] = ['go']
+const NATIVE_ROUTE_LANGUAGES: Readonly<Record<string, NativeRouteLanguage>> = {
+  go: 'go',
+}
+
+export const NATIVE_ROUTE_EXTENSIONS: readonly string[] = Object.keys(
+  NATIVE_ROUTE_LANGUAGES
+)
 
 const nativeRouteFileRegex = new RegExp(
-  `(?:^|[\\\\/])route\\.(?:${NATIVE_ROUTE_EXTENSIONS.map((extension) =>
+  `(?:^|[\\\\/])route\\.(${NATIVE_ROUTE_EXTENSIONS.map((extension) =>
     escapeStringRegexp(extension)
   ).join('|')})$`
 )
 
+/** The language of a native `route.<extension>` file, or `undefined`. */
+export function getNativeRouteLanguage(
+  filePath: string
+): NativeRouteLanguage | undefined {
+  const extension = nativeRouteFileRegex.exec(filePath)?.[1]
+  return extension ? NATIVE_ROUTE_LANGUAGES[extension] : undefined
+}
+
 export function isNativeRoute(filePath: string): boolean {
-  return nativeRouteFileRegex.test(filePath)
+  return getNativeRouteLanguage(filePath) !== undefined
 }
 
 async function isTrueCasePagePath(pagePath: string, pagesDir: string) {

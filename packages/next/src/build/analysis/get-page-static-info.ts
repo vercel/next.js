@@ -2,8 +2,9 @@ import type { NextConfig } from '../../server/config-shared'
 import type { RouteHas } from '../../lib/load-custom-routes'
 
 import { readFileSync } from 'fs'
-import { relative } from 'path'
+import { basename, relative } from 'path'
 import { LRUCache } from '../../server/lib/lru-cache'
+import { isNativeRoute } from '../../server/lib/find-page-file'
 import { extractExportedConstValue } from './extract-const-value'
 import { parseModule } from './parse-module'
 import * as Log from '../output/log'
@@ -650,9 +651,11 @@ export async function getAppPageStaticInfo({
   isDev,
   page,
 }: GetPageStaticInfoParams): Promise<AppPageStaticInfo> {
-  if (/(?:^|[\\/])route\.go$/.test(pageFilePath)) {
+  if (isNativeRoute(pageFilePath)) {
     if (!process.env.TURBOPACK)
-      throw new Error('route.go requires Turbopack; remove --webpack')
+      throw new Error(
+        `${basename(pageFilePath)} requires Turbopack; remove --webpack`
+      )
     return {
       type: PAGE_TYPES.APP,
       config: { dynamic: 'force-dynamic' },

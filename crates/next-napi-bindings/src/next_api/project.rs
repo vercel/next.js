@@ -980,6 +980,9 @@ pub struct NapiRoute {
 
     pub has_action_manifest: Option<bool>,
 
+    /// The language of a native route (`go` or `rust`)
+    pub language: Option<&'static str>,
+
     // Different representations of the endpoint
     pub endpoint: Option<External<ExternalEndpoint>>,
     pub html_endpoint: Option<External<ExternalEndpoint>>,
@@ -1033,12 +1036,13 @@ impl NapiRoute {
             },
             RouteOperation::AppNativeRoute {
                 original_name,
+                language,
                 endpoint,
-                ..
             } => NapiRoute {
                 pathname,
                 original_name: Some(original_name),
                 r#type: "app-route-native",
+                language: Some(language.name()),
                 endpoint: convert_endpoint(endpoint),
                 has_action_manifest: Some(false),
                 ..Default::default()

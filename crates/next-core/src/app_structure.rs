@@ -716,6 +716,13 @@ impl NativeLanguage {
             _ => None,
         }
     }
+
+    /// The name the JavaScript side knows the language by.
+    pub fn name(self) -> &'static str {
+        match self {
+            NativeLanguage::Go => "go",
+        }
+    }
 }
 
 #[turbo_tasks::task_input]
