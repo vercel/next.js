@@ -27,6 +27,34 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('reports a list of boundaries with the same fallback and heights once', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/list')
+    await browser.waitForElementByCss('#stock-3')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    // Each button is named as moved by its own boundary alone, not by the
+    // boundaries above it.
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'the fallback (<p.stock>) was 20px tall and the content is 40px. <button.add> after it moved 20px down. 2 more boundaries on the page did the same.'
+    )
+  })
+
+  it('says when the fallback took no space', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/empty')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'its fallback took no space and the content is 200px tall. <footer#footer> after it moved 200px down.'
+    )
+  })
+
   it('does not warn when the fallback has the height of the content', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/steady')

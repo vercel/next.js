@@ -27,6 +27,10 @@ type Watched = {
   /** When the fallback was last measured, on the performance timeline. */
   at?: number
   height?: number
+  /**
+   * Each element after the boundary with its distance below the top of the
+   * boundary, so that what other boundaries above move is not counted.
+   */
   followers?: [Element, number][]
   fallback?: string
 }
@@ -42,6 +46,11 @@ export type SuspenseLayoutShift = {
    * recorded one. A background tab renders no frames and records none.
    */
   score?: number
+  /**
+   * How many boundaries on the page had this fallback and these heights, when
+   * more than one. A list of items that each stream a line reports once.
+   */
+  count?: number
 }
 
 /** The comment that closes the boundary `start` opens. */
@@ -60,11 +69,21 @@ function closingComment(start: Comment): Comment | null {
   return null
 }
 
-function heightBetween(start: Comment, end: Comment): number {
+function boxBetween(start: Comment, end: Comment): DOMRect | null {
   const range = document.createRange()
   range.setStartAfter(start)
   range.setEndBefore(end)
-  return range.getBoundingClientRect().height
+  // A boundary with nothing rendered in it has no box, and its rectangle would
+  // be at the top left of the viewport.
+  return range.getClientRects().length > 0
+    ? range.getBoundingClientRect()
+    : null
+}
+
+/** Whether the element takes space on the page. */
+function hasBox(element: Element): boolean {
+  const rect = element.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
 }
 
 /** Elements that follow the boundary in the document, nearest first. */
@@ -83,7 +102,10 @@ function followers(end: Comment): Element[] {
       if (
         sibling.nodeType === Node.ELEMENT_NODE &&
         !NOT_RENDERED.has((sibling as Element).tagName) &&
-        !(sibling as HTMLElement).hidden
+        !(sibling as HTMLElement).hidden &&
+        // The route announcer and the dev overlay's own elements.
+        !(sibling as Element).tagName.startsWith('NEXT') &&
+        hasBox(sibling as Element)
       ) {
         found.push(sibling as Element)
       }
@@ -98,8 +120,7 @@ function describe(element: Element): string {
   return `<${element.tagName.toLowerCase()}${id}${className}>`
 }
 
-const pageTop = (element: Element) =>
-  element.getBoundingClientRect().top + window.scrollY
+const top = (element: Element) => element.getBoundingClientRect().top
 
 function firstRendered(start: Comment, end: Comment): Element | null {
   for (
@@ -122,12 +143,22 @@ const DOCS_URL =
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   const direction = shift.movedBy > 0 ? 'down' : 'up'
-  const score = shift.score
-    ? ` Layout shift score: ${shift.score.toFixed(3)}.`
-    : ''
+  // A score that rounds to zero says nothing.
+  const score =
+    shift.score && shift.score >= 0.0005
+      ? ` Layout shift score: ${shift.score.toFixed(3)}.`
+      : ''
+  const heights =
+    shift.fallbackHeight === 0
+      ? `its fallback took no space and the content is ${shift.contentHeight}px tall`
+      : `the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and the content is ${shift.contentHeight}px`
+  const others =
+    shift.count && shift.count > 1
+      ? ` ${shift.count - 1} more ${shift.count === 2 ? 'boundary' : 'boundaries'} on the page did the same.`
+      : ''
   return (
-    `A Suspense boundary changed height when its content arrived: the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and the content is ${shift.contentHeight}px. ` +
-    `${shift.moved} after it moved ${Math.abs(shift.movedBy)}px ${direction}.${score} ` +
+    `A Suspense boundary changed height when its content arrived: ${heights}. ` +
+    `${shift.moved} after it moved ${Math.abs(shift.movedBy)}px ${direction}.${others}${score} ` +
     `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
     `Learn more: ${DOCS_URL}`
   )
@@ -162,17 +193,44 @@ export function watchSuspenseLayoutShifts(
     shiftObserver.observe({ type: 'layout-shift', buffered: true })
   }
 
-  // The browser reports a shift after the frame that shows it, so the warning
-  // waits a moment for its score.
+  // The browser reports a shift after the frame that shows it, so a warning
+  // waits a moment for its score. Boundaries revealed in that time with the
+  // same fallback and heights, such as one per item of a list, are reported
+  // once with a count.
+  let waiting: { shift: SuspenseLayoutShift; since: number }[] = []
   const reportWithScore = (shift: SuspenseLayoutShift, since: number) => {
-    waitingForScore++
+    waiting.push({ shift, since })
+    if (waitingForScore > 0) return
+    waitingForScore = 1
     setTimeout(() => {
-      const score = shifts
-        .filter((entry) => entry.startTime >= since)
-        .reduce((sum, entry) => sum + entry.value, 0)
-      waitingForScore--
+      const groups = new Map<
+        string,
+        { shift: SuspenseLayoutShift; since: number; count: number }
+      >()
+      for (const item of waiting) {
+        const { fallback, fallbackHeight, contentHeight } = item.shift
+        const key = `${fallback} ${fallbackHeight} ${contentHeight}`
+        const group = groups.get(key)
+        if (group) {
+          group.count++
+          group.since = Math.min(group.since, item.since)
+        } else {
+          groups.set(key, { ...item, count: 1 })
+        }
+      }
+      waiting = []
+      for (const group of groups.values()) {
+        const score = shifts
+          .filter((entry) => entry.startTime >= group.since)
+          .reduce((sum, entry) => sum + entry.value, 0)
+        report({
+          ...group.shift,
+          ...(group.count > 1 ? { count: group.count } : null),
+          ...(score > 0 ? { score } : null),
+        })
+      }
+      waitingForScore = 0
       if (!scoreInUse()) shifts.length = 0
-      report(score > 0 ? { ...shift, score } : shift)
     }, SCORE_WAIT_MS)
   }
 
@@ -196,9 +254,13 @@ export function watchSuspenseLayoutShifts(
       }
       if (PENDING.has(start.data)) {
         const fallback = firstRendered(start, end)
+        const after = followers(end)
+        const box = boxBetween(start, end)
+        // A fallback that takes no space starts where what follows it starts.
+        const boundaryTop = box ? box.top : after[0] ? top(after[0]) : 0
         state.at = performance.now()
-        state.height = heightBetween(start, end)
-        state.followers = followers(end).map((el) => [el, pageTop(el)])
+        state.height = box ? box.height : 0
+        state.followers = after.map((el) => [el, top(el) - boundaryTop])
         state.fallback = fallback ? describe(fallback) : 'no element'
         continue
       }
@@ -207,18 +269,20 @@ export function watchSuspenseLayoutShifts(
       watched.delete(start)
       if (start.data !== '$' || state.height === undefined) continue
 
-      const contentHeight = heightBetween(start, end)
+      const box = boxBetween(start, end)
+      const contentHeight = box ? box.height : 0
+      // The nearest element that this boundary moved. One further away may
+      // also have been moved by other boundaries in between.
       let moved: [Element, number] | undefined
       for (const [element, was] of state.followers ?? []) {
-        if (!element.isConnected) continue
-        const by = Math.round(pageTop(element) - was)
-        if (!moved || Math.abs(by) > Math.abs(moved[1])) moved = [element, by]
+        if (!element.isConnected || !box) continue
+        const by = Math.round(top(element) - box.top - was)
+        if (Math.abs(by) > MIN_PX) {
+          moved = [element, by]
+          break
+        }
       }
-      if (
-        Math.abs(contentHeight - state.height) > MIN_PX &&
-        moved &&
-        Math.abs(moved[1]) > MIN_PX
-      ) {
+      if (Math.abs(contentHeight - state.height) > MIN_PX && moved) {
         const shift: SuspenseLayoutShift = {
           fallback: state.fallback ?? 'no element',
           fallbackHeight: Math.round(state.height),
