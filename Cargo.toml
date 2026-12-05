@@ -195,6 +195,7 @@ turbopack-nft = { path = "turbopack/crates/turbopack-nft" }
 turbopack-cli-utils = { path = "turbopack/crates/turbopack-cli-utils" }
 turbopack-core = { path = "turbopack/crates/turbopack-core" }
 turbopack-go = { path = "turbopack/crates/turbopack-go" }
+turbopack-rust = { path = "turbopack/crates/turbopack-rust" }
 turbopack-create-test-app = { path = "turbopack/crates/turbopack-create-test-app" }
 turbopack-css = { path = "turbopack/crates/turbopack-css" }
 turbopack-analyze = { path = "turbopack/crates/turbopack-analyze" }

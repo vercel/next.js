@@ -10155,6 +10155,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbopack-rust"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "libc",
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "turbo-rcstr",
+ "turbo-tasks",
+ "turbo-tasks-backend",
+ "turbo-tasks-fs",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "turbopack-static"
 version = "0.1.0"
 dependencies = [
