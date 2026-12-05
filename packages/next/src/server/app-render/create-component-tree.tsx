@@ -8,6 +8,7 @@ import type {
   FullTransportNode,
   PartialTransportNode,
   TransportSegment,
+  TransportSegmentData,
 } from '../../shared/lib/rsc-transport'
 import { segmentToTransportSegment } from '../../shared/lib/rsc-transport'
 import {
@@ -40,9 +41,10 @@ import {
 import { InvariantError } from '../../shared/lib/invariant-error'
 import {
   createVaryParamsAccumulator,
-  emptyVaryParamsAccumulator,
+  getEmptyVaryParamsAccumulator,
   type VaryParamsAccumulator,
 } from './vary-params'
+import { getLedgerValue } from './ledgers'
 import type {
   UseCacheLayoutProps,
   UseCachePageProps,
@@ -798,19 +800,28 @@ async function createComponentTreeInternal(
 
       // No user-provided component, so no params will be accessed. Use the
       // pre-resolved empty tracker.
-      emptyVaryParamsAccumulator
+      getEmptyVaryParamsAccumulator()
     )
   }
 
   const Component = MaybeComponent
   const isClientComponent = isClientReference(layoutOrPageMod)
 
-  const varyParamsAccumulator =
-    isClientComponent && cacheComponents
-      ? // Client components with Cache Components enabled don't receive params
-        // from the server, so they have an empty vary params set.
-        emptyVaryParamsAccumulator
-      : createVaryParamsAccumulator()
+  let varyParamsAccumulator: VaryParamsAccumulator | null
+  if (isClientComponent) {
+    if (cacheComponents) {
+      // Client components with Cache Components enabled don't receive params
+      // from the server, so they have an empty vary params set.
+      varyParamsAccumulator = getEmptyVaryParamsAccumulator()
+    } else {
+      // Without Cache Components, the params and search params are serialized
+      // into the segment's output for the client to read, with no access to
+      // record. Report no dependency information rather than an empty set.
+      varyParamsAccumulator = null
+    }
+  } else {
+    varyParamsAccumulator = createVaryParamsAccumulator()
+  }
 
   if (
     process.env.NODE_ENV === 'development' &&
@@ -919,7 +930,9 @@ async function createComponentTreeInternal(
         },
         wrappedPageElement,
         layerAssets,
-        MetadataOutlet ? createElement(MetadataOutlet, { tree }) : null
+        MetadataOutlet
+          ? excludeFromVaryParams(ctx, createElement(MetadataOutlet, { tree }))
+          : null
       ),
       parallelRouteNodes,
       loadingData,
@@ -1315,15 +1328,47 @@ function createTransportNode(
   if (prefetchHints !== 0) {
     node.h = prefetchHints
   }
+  let varyParams: TransportSegmentData['v'] = null
+  if (varyParamsAccumulator !== null) {
+    if (process.env.__NEXT_LEDGERS) {
+      // Every write Flight attributes to this segment's output lands in its
+      // total, including reads that happen after the response starts
+      // streaming.
+      const captured = ctx.componentMod.captureLedgers(rsc, [
+        varyParamsAccumulator,
+      ])
+      rsc = captured.data
+      varyParams = captured.ledgers[0]
+    } else {
+      // The accumulator is itself the AsyncIterable that Flight serializes
+      // into the segment's render output.
+      varyParams = getLedgerValue(varyParamsAccumulator) ?? null
+    }
+  }
   node.d = {
     r: rsc,
     p: isPossiblyPartialResponse,
-    // The accumulator is itself the AsyncIterable<string> that Flight
-    // serializes into the segment's render output.
-    v: varyParamsAccumulator,
+    v: varyParams,
   }
   if (children !== undefined) {
     node.c = children
+  }
+  return node
+}
+
+/**
+ * The metadata outlet resolves the same metadata as the head, which tracks its
+ * own vary params. With built-in tracking, give the outlet a capture of its
+ * own so its reads don't count toward the page segment that renders it. The
+ * total is never sent.
+ */
+function excludeFromVaryParams(
+  ctx: AppRenderContext,
+  node: React.ReactNode
+): React.ReactNode {
+  const VaryParamsLedger = ctx.componentMod.VaryParamsLedger
+  if (process.env.__NEXT_LEDGERS && VaryParamsLedger !== null) {
+    return ctx.componentMod.captureLedgers(node, [VaryParamsLedger]).data
   }
   return node
 }
