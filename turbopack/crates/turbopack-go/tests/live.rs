@@ -611,7 +611,7 @@ async fn directory_replacements_inside_the_module_are_tracked_sources() -> Resul
     // Frameworks map an SDK shipped in node_modules with an ordinary directory replacement,
     // which editors and linters resolve too. No module download or go.sum entry is needed.
     session
-        .write("node_modules/sdk/go.mod", "module next/go\ngo 1.24\n")
+        .write("node_modules/sdk/go.mod", "module nextjs.org/go\ngo 1.24\n")
         .await?;
     session
         .write(
@@ -619,17 +619,17 @@ async fn directory_replacements_inside_the_module_are_tracked_sources() -> Resul
             "package next\nconst Message = \"sdk-v1\"\n",
         )
         .await?;
-    let module = "module example.com/native-fixture\ngo 1.24\nrequire next/go v0.0.0\n";
+    let module = "module example.com/native-fixture\ngo 1.24\nrequire nextjs.org/go v0.0.0\n";
     session
         .write(
             "go.mod",
-            &format!("{module}replace next/go => ./node_modules/sdk\n"),
+            &format!("{module}replace nextjs.org/go => ./node_modules/sdk\n"),
         )
         .await?;
     session
         .write(
             "main.go",
-            "package main\nimport (\n\t\"fmt\"\n\tnext \"next/go\"\n)\nfunc main() { \
+            "package main\nimport (\n\t\"fmt\"\n\tnext \"nextjs.org/go\"\n)\nfunc main() { \
              fmt.Println(next.Message) }\n",
         )
         .await?;
@@ -643,12 +643,12 @@ async fn directory_replacements_inside_the_module_are_tracked_sources() -> Resul
     session
         .write(
             "main.go",
-            "package main\nimport (\n\t\"fmt\"\n\t\"next/go/extra\"\n)\nfunc main() { \
+            "package main\nimport (\n\t\"fmt\"\n\t\"nextjs.org/go/extra\"\n)\nfunc main() { \
              fmt.Println(extra.Value) }\n",
         )
         .await?;
     let error = session.fetch(&["main.go"]).await.unwrap_err().to_string();
-    assert!(error.contains("next/go/extra"), "{error}");
+    assert!(error.contains("nextjs.org/go/extra"), "{error}");
     // Write without invalidating the filesystem: only the tracked inputs reveal the change.
     std::fs::create_dir_all(session.project.join("node_modules/sdk/extra"))?;
     std::fs::write(
@@ -663,7 +663,7 @@ async fn directory_replacements_inside_the_module_are_tracked_sources() -> Resul
         session
             .write(
                 "go.mod",
-                &format!("{module}replace next/go => {replacement}\n"),
+                &format!("{module}replace nextjs.org/go => {replacement}\n"),
             )
             .await?;
         let error = session.fetch(&["main.go"]).await.unwrap_err().to_string();
@@ -679,7 +679,7 @@ async fn directory_replacements_outside_the_module_resolve_within_the_boundary()
     // In a monorepo the application has its own module, while the package manager installs
     // the SDK at the workspace root, which is the source boundary.
     session
-        .write("node_modules/sdk/go.mod", "module next/go\ngo 1.24\n")
+        .write("node_modules/sdk/go.mod", "module nextjs.org/go\ngo 1.24\n")
         .await?;
     session
         .write(
@@ -687,18 +687,18 @@ async fn directory_replacements_outside_the_module_resolve_within_the_boundary()
             "package next\nconst Message = \"sdk-v1\"\n",
         )
         .await?;
-    let module = "module example.com/web\ngo 1.24\nrequire next/go v0.0.0\n";
+    let module = "module example.com/web\ngo 1.24\nrequire nextjs.org/go v0.0.0\n";
     session
         .write(
             "apps/web/go.mod",
-            &format!("{module}replace next/go => ../../node_modules/sdk\n"),
+            &format!("{module}replace nextjs.org/go => ../../node_modules/sdk\n"),
         )
         .await?;
     let directory = "apps/web/app/api";
     session
         .write(
             &format!("{directory}/main.go"),
-            "package main\nimport (\n\t\"fmt\"\n\tnext \"next/go\"\n)\nfunc main() { \
+            "package main\nimport (\n\t\"fmt\"\n\tnext \"nextjs.org/go\"\n)\nfunc main() { \
              fmt.Println(next.Message) }\n",
         )
         .await?;
@@ -773,7 +773,7 @@ async fn directory_replacements_outside_the_module_resolve_within_the_boundary()
         .write(
             "apps/web/go.mod",
             &format!(
-                "{module}require example.com/workspace v0.0.0\nreplace next/go => \
+                "{module}require example.com/workspace v0.0.0\nreplace nextjs.org/go => \
                  ../../node_modules/sdk\nreplace example.com/workspace => ../..\n"
             ),
         )
@@ -782,7 +782,7 @@ async fn directory_replacements_outside_the_module_resolve_within_the_boundary()
         .write(
             &format!("{directory}/main.go"),
             "package main\nimport (\n\t\"fmt\"\n\t\"example.com/workspace/library\"\n\tnext \
-             \"next/go\"\n)\nfunc main() { fmt.Println(next.Message, library.Message) }\n",
+             \"nextjs.org/go\"\n)\nfunc main() { fmt.Println(next.Message, library.Message) }\n",
         )
         .await?;
     assert_eq!(
@@ -800,7 +800,7 @@ async fn directory_replacements_outside_the_module_resolve_within_the_boundary()
     session
         .write(
             "apps/web/go.mod",
-            &format!("{module}replace next/go => ../../../outside\n"),
+            &format!("{module}replace nextjs.org/go => ../../../outside\n"),
         )
         .await?;
     let error = build().await.unwrap_err().to_string();
