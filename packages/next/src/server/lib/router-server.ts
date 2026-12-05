@@ -2,6 +2,7 @@
 import type { WorkerRequestHandler, WorkerUpgradeHandler } from './types'
 import type { DevBundler, ServerFields } from './router-utils/setup-dev-bundler'
 import type { NextUrlWithParsedQuery, RequestMeta } from '../request-meta'
+import type { ServerResponse } from 'http'
 
 // This is required before other imports to ensure the require hook is setup.
 import '../node-environment'
@@ -360,6 +361,24 @@ export async function initialize(opts: {
       config: developmentConfig,
     }
   }
+  /**
+   * In development, a route scan that fails leaves the routing state,
+   * including the Proxy matcher, incomplete. Reject the request instead of
+   * routing it, so that e.g. public files aren't served without the Proxy
+   * running. Returns whether the request was rejected.
+   */
+  function rejectIfRouteScanFailed(res: ServerResponse): boolean {
+    const error = development?.bundler.getRouteScanError()
+    if (!error) {
+      return false
+    }
+    res.statusCode = 500
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    res.end(error.message)
+    return true
+  }
+
   const devMemoryThresholdRestart =
     development?.config.experimental.devMemoryThresholdRestart !== false
 
@@ -613,6 +632,10 @@ export async function initialize(opts: {
         }
 
         req.url = origUrl
+      }
+
+      if (rejectIfRouteScanFailed(res)) {
+        return
       }
 
       const {
@@ -1165,6 +1188,11 @@ export async function initialize(opts: {
             }
           )
         }
+      }
+
+      // See `rejectIfRouteScanFailed`.
+      if (development?.bundler.getRouteScanError()) {
+        return socket.end()
       }
 
       const res = new MockedResponse({
