@@ -1,9 +1,12 @@
 /* eslint-disable import/no-extraneous-dependencies */
-import { lstatSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { readdirSync } from 'node:fs'
 import { green, blue } from 'picocolors'
 
-export function isFolderEmpty(root: string, name: string): boolean {
+export function isFolderEmpty(
+  root: string,
+  name: string,
+  example?: string
+): boolean {
   const validFilesOrFolders = [
     '.claude',
     '.cursor',
@@ -31,11 +34,13 @@ export function isFolderEmpty(root: string, name: string): boolean {
     '.yarn',
   ]
 
-  const conflicts = readdirSync(root).filter(
-    (fileOrFolder) =>
-      !validFilesOrFolders.includes(fileOrFolder) &&
+  const conflicts = readdirSync(root, { withFileTypes: true }).filter(
+    (entry) =>
+      !validFilesOrFolders.includes(entry.name) &&
+      // Built-in templates leave a pre-existing scratch directory alone.
+      (example || entry.name !== 'tmp' || !entry.isDirectory()) &&
       // Support IntelliJ IDEA-based editors
-      !/\.iml$/.test(fileOrFolder)
+      !/\.iml$/.test(entry.name)
   )
 
   if (conflicts.length > 0) {
@@ -43,17 +48,10 @@ export function isFolderEmpty(root: string, name: string): boolean {
       `The directory ${green(name)} contains files that could conflict:`
     )
     console.log()
-    for (const file of conflicts) {
-      try {
-        const stats = lstatSync(join(root, file))
-        if (stats.isDirectory()) {
-          console.log(`  ${blue(file)}/`)
-        } else {
-          console.log(`  ${file}`)
-        }
-      } catch {
-        console.log(`  ${file}`)
-      }
+    for (const entry of conflicts) {
+      console.log(
+        `  ${entry.isDirectory() ? blue(entry.name) + '/' : entry.name}`
+      )
     }
     console.log()
     console.log(

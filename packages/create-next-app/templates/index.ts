@@ -214,6 +214,7 @@ export const installTemplate = async ({
         "tsconfig.json",
         "jsconfig.json",
         ".git/**/*",
+        "tmp/**",
         "**/fonts/**",
         "**/favicon.ico",
       ],

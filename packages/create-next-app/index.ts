@@ -227,11 +227,16 @@ async function run(): Promise<void> {
     process.exit(1)
   }
 
-  if (existsSync(appPath) && !isFolderEmpty(appPath, appName)) {
+  const example = typeof opts.example === 'string' && opts.example.trim()
+  const exampleToDownload =
+    example && example !== 'default' ? example : undefined
+  if (
+    existsSync(appPath) &&
+    !isFolderEmpty(appPath, appName, exampleToDownload)
+  ) {
     process.exit(1)
   }
 
-  const example = typeof opts.example === 'string' && opts.example.trim()
   const preferences = (conf.get('preferences') || {}) as Record<
     string,
     boolean | string
@@ -790,7 +795,7 @@ async function run(): Promise<void> {
     await createApp({
       appPath,
       packageManager,
-      example: example && example !== 'default' ? example : undefined,
+      example: exampleToDownload,
       examplePath: opts.examplePath,
       typescript: opts.typescript,
       tailwind: opts.tailwind,

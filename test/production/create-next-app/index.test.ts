@@ -91,6 +91,47 @@ describe('create-next-app', () => {
     })
   })
 
+  it('preserves a scratch directory when scaffolding a built-in template', async () => {
+    await useTempDir(async (cwd) => {
+      const app = join(cwd, 'scratch')
+      const note = join(app, 'tmp', 'note.txt')
+      await mkdir(join(app, 'tmp'), { recursive: true })
+      await writeFile(note, 'keep @/original')
+      const res = await run(
+        ['scratch', '--yes', '--skip-install', '--import-alias', '~/*'],
+        nextTgzFilename,
+        { cwd }
+      )
+      expect(res.exitCode).toBe(0)
+      expect(await readFile(note, 'utf8')).toBe('keep @/original')
+      expect(await readFile(join(app, '.gitignore'), 'utf8')).toMatch(
+        /^\/tmp\/$/m
+      )
+    })
+  })
+
+  it.each(['file', 'example'])('rejects a tmp conflict: %s', async (kind) => {
+    await useTempDir(async (cwd) => {
+      const app = join(cwd, 'scratch')
+      await mkdir(app)
+      if (kind === 'file') await writeFile(join(app, 'tmp'), 'keep')
+      else await mkdir(join(app, 'tmp'))
+      const res = await run(
+        [
+          'scratch',
+          '--yes',
+          '--skip-install',
+          ...(kind === 'example' ? ['--example', 'basic-css'] : []),
+        ],
+        nextTgzFilename,
+        { cwd, reject: false }
+      )
+      expect(res.exitCode).toBe(1)
+      expect(res.stdout).toMatch(/contains files that could conflict/)
+      expect(res.stdout).toContain('tmp')
+    })
+  })
+
   it('should not create if the target directory is not empty', async () => {
     await useTempDir(async (cwd) => {
       const projectName = 'non-empty-dir'
