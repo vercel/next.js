@@ -21,6 +21,8 @@ export interface McpServerOptions {
   appDir: string | undefined
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void
   getActiveConnectionCount: () => number
+  /** Compilation errors known to the dev server, independent of any browser session. */
+  getCompilationErrors: () => Promise<unknown[]>
   getDevServerUrl: () => string | undefined
   getTurbopackProject?: () => Project | undefined
   compileRoute?: (opts: {
@@ -49,7 +51,8 @@ export const getOrCreateMcpServer = (options: McpServerOptions) => {
   registerGetErrorsTool(
     mcpServer,
     options.sendHmrMessage,
-    options.getActiveConnectionCount
+    options.getActiveConnectionCount,
+    options.getCompilationErrors
   )
   registerGetPageMetadataTool(
     mcpServer,

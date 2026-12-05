@@ -4,44 +4,203 @@ import { retry, debugPrint, getFullUrl } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
 import { chromium, firefox, webkit } from 'playwright'
 import type { Browser } from 'playwright'
+import WebSocket from 'ws'
+
+async function callGetErrorsAt(url: string, id: string) {
+  const response = await fetch(`${url}/_next/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'get_errors', arguments: {} },
+    }),
+  })
+
+  const text = await response.text()
+  const match = text.match(/data: ({.*})/s)
+  const result = JSON.parse(match![1])
+  return result.result?.content?.[0]?.text
+}
+
+describe('mcp-server get_errors tool without a browser session', () => {
+  const { next } = nextTestSetup({
+    files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
+  })
+
+  async function getErrors(id: string) {
+    return JSON.parse(await callGetErrorsAt(next.url, id))
+  }
+
+  it('should report browserConnected: false and no errors for a clean app', async () => {
+    const errors = await getErrors('no-browser-clean')
+    expect(errors).toMatchInlineSnapshot(`
+      {
+        "browserConnected": false,
+        "buildErrors": [],
+        "configErrors": [],
+        "error": "No browser sessions connected. Open the app in a browser to include errors from its dev overlay.",
+        "serverErrors": [],
+        "sessionErrors": [],
+      }
+    `)
+  })
+
+  it('should return server runtime errors', async () => {
+    const res = await next.fetch('/runtime-error')
+    expect(res.status).toBe(500)
+
+    await retry(async () => {
+      const errors = await getErrors('no-browser-server-error-' + Date.now())
+      expect(errors.browserConnected).toBe(false)
+      expect(errors.sessionErrors).toEqual([])
+      // One failed request is recorded once.
+      expect(errors.serverErrors).toHaveLength(1)
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          name: 'Error',
+          message: 'Test runtime error',
+          stack: expect.stringContaining('Test runtime error'),
+          timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        })
+      )
+    })
+  })
+
+  it('should return unhandled rejections as server runtime errors', async () => {
+    const res = await next.fetch('/unhandled-rejection')
+    expect(res.status).toBe(200)
+
+    await retry(async () => {
+      const errors = await getErrors('no-browser-rejection-' + Date.now())
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          message: 'Test unhandled rejection',
+          timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        })
+      )
+    })
+  })
+
+  it('should keep only the 20 most recent server runtime errors', async () => {
+    for (let i = 0; i < 25; i++) {
+      await next.fetch('/runtime-error')
+    }
+
+    await retry(async () => {
+      const errors = await getErrors('no-browser-capacity-' + Date.now())
+      expect(errors.serverErrors).toHaveLength(20)
+      // The oldest errors (including the unhandled rejection) were dropped.
+      expect(
+        errors.serverErrors.every(
+          (e: { message: string }) => e.message === 'Test runtime error'
+        )
+      ).toBe(true)
+    })
+  })
+
+  it('should return build errors of compiled routes and clear them when fixed', async () => {
+    await next.fetch('/build-error')
+
+    await retry(async () => {
+      const errors = await getErrors('no-browser-build-error-' + Date.now())
+      expect(errors.browserConnected).toBe(false)
+      expect(errors.buildErrors.length).toBeGreaterThan(0)
+      expect(
+        errors.buildErrors.some((e: { message: string }) =>
+          stripAnsi(e.message).includes('build-error/page.tsx')
+        )
+      ).toBe(true)
+      // Compilation errors are reported as build errors only.
+      expect(
+        errors.serverErrors.some((e: { message: string; stack: string }) =>
+          stripAnsi(`${e.message}\n${e.stack}`).includes('build-error/page.tsx')
+        )
+      ).toBe(false)
+    })
+
+    await next.patchFile(
+      'app/build-error/page.tsx',
+      `export default function BuildErrorPage() {
+  return <div>Page</div>
+}
+`,
+      async () => {
+        await retry(async () => {
+          await next.fetch('/build-error')
+          const errors = await getErrors('no-browser-build-fixed-' + Date.now())
+          expect(errors.buildErrors).toEqual([])
+        })
+      }
+    )
+  })
+
+  it('should still return server errors when a connected browser does not respond', async () => {
+    // A bare HMR connection counts as a browser session but never answers the
+    // error state request.
+    const socket = new WebSocket(`${next.url.replace(/^http/, 'ws')}/_next/hmr`)
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => resolve())
+      socket.once('error', reject)
+    })
+    try {
+      await retry(async () => {
+        const errors = await getErrors('unresponsive-browser-' + Date.now())
+        expect(errors.browserConnected).toBe(true)
+        expect(errors.error).toBeUndefined()
+        expect(errors.note).toContain(
+          'Could not collect errors from the connected browser sessions'
+        )
+        expect(errors.sessionErrors).toEqual([])
+        expect(errors.serverErrors.length).toBeGreaterThan(0)
+      }, 20_000)
+    } finally {
+      socket.terminate()
+    }
+  })
+
+  it('should return next.config errors and reset server errors on restart', async () => {
+    const originalConfig = await next.readFile('next.config.js')
+    await next.stop()
+    await next.patchFile(
+      'next.config.js',
+      `module.exports = {
+  experimental: {
+    invalidTestProperty: 'this should cause a validation warning',
+  },
+}`
+    )
+    try {
+      await next.start()
+
+      await retry(async () => {
+        const errors = await getErrors('no-browser-config-error-' + Date.now())
+        expect(errors.browserConnected).toBe(false)
+        expect(errors.configErrors.length).toBeGreaterThan(0)
+        expect(errors.configErrors[0].message).toContain('invalidTestProperty')
+        // The server runtime errors of the previous dev server are gone.
+        expect(errors.serverErrors).toEqual([])
+      })
+    } finally {
+      await next.stop()
+      await next.patchFile('next.config.js', originalConfig)
+      await next.start()
+    }
+  })
+})
 
 describe('mcp-server get_errors tool', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
   })
 
-  async function callGetErrors(id: string) {
-    const response = await fetch(`${next.url}/_next/mcp`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        method: 'tools/call',
-        params: { name: 'get_errors', arguments: {} },
-      }),
-    })
-
-    const text = await response.text()
-    const match = text.match(/data: ({.*})/s)
-    const result = JSON.parse(match![1])
-    return result.result?.content?.[0]?.text
+  function callGetErrors(id: string) {
+    return callGetErrorsAt(next.url, id)
   }
-
-  it('should handle no browser sessions gracefully', async () => {
-    const errorsText = await callGetErrors('test-no-session')
-    const errors = JSON.parse(errorsText)
-    expect(errors).toMatchInlineSnapshot(`
-      {
-        "configErrors": [],
-        "error": "No browser sessions connected. Open the app in a browser to include errors from its dev overlay.",
-        "sessionErrors": [],
-      }
-    `)
-  })
 
   it('reports config errors before a browser connects and clears them after a fix', async () => {
     const originalConfig = await next.readFile('next.config.js')
@@ -94,7 +253,10 @@ describe('mcp-server get_errors tool', () => {
     const errors = JSON.parse(errorsText)
     expect(errors).toMatchInlineSnapshot(`
       {
+        "browserConnected": true,
+        "buildErrors": [],
         "configErrors": [],
+        "serverErrors": [],
         "sessionErrors": [],
       }
     `)
