@@ -254,6 +254,7 @@ import {
 import { generateRoutesManifest } from './generate-routes-manifest'
 import { buildCustomRoute } from '../lib/build-custom-route'
 import { validateAppPaths } from './validate-app-paths'
+import { getPrerenderedPathCount } from './prerendered-path-count'
 import { throwMissingGspErrorInStaticRoute } from '../shared/lib/errors/ensure-static-gsp-errors'
 import { isEmptyParams } from '../server/lib/params-utils'
 
@@ -3421,6 +3422,16 @@ export default async function build(
             ([a], [b]) => a.localeCompare(b)
           )
 
+          // `numberOfWorkers` is capped by the route count, which is the right
+          // task count for collecting page data. Static generation instead runs
+          // one task per prerendered path, so it needs its own cap. Otherwise a
+          // single `generateStaticParams` route is exported by two workers
+          // however many paths it produces.
+          const numberOfExportWorkers = getNumberOfWorkers(
+            config,
+            getPrerenderedPathCount(combinedPages, additionalPaths, staticPaths)
+          )
+
           const exportApp = (require('../export') as typeof import('../export'))
             .default as typeof import('../export').default
 
@@ -3593,8 +3604,8 @@ export default async function build(
               debugPrerender,
               pages: combinedPages,
               outdir,
-              statusMessage: `Generating static pages using ${numberOfWorkers} worker${numberOfWorkers > 1 ? 's' : ''}`,
-              numWorkers: numberOfWorkers,
+              statusMessage: `Generating static pages using ${numberOfExportWorkers} worker${numberOfExportWorkers > 1 ? 's' : ''}`,
+              numWorkers: numberOfExportWorkers,
               appDirOnly,
               bundler,
             },
