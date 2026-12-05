@@ -2,6 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import { request, type IncomingMessage } from 'http'
 import { once } from 'events'
+import { join } from 'path'
 import stripAnsi from 'strip-ansi'
 
 // route.rs is an experimental, Turbopack-only convention. Deployments and adapter builds do not
@@ -357,6 +358,24 @@ describe('native-route-rust build diagnostics', () => {
     expect(result.exitCode).not.toBe(0)
     expect(result.cliOutput).toContain('TURBOPACK_CARGO')
     expect(result.cliOutput).not.toContain('panicked')
+  }, 240_000)
+
+  it('reports route.rs as unsupported when an adapter is configured', async () => {
+    await next.patchFile(
+      'next.config.ts',
+      (config) =>
+        config!.replace(
+          'watchOptions:',
+          `adapterPath: ${JSON.stringify(join(next.testDir, 'noop-adapter.mjs'))},\n  watchOptions:`
+        ),
+      async () => {
+        const result = await build()
+        expect(result.exitCode).not.toBe(0)
+        expect(stripAnsi(result.cliOutput)).toContain(
+          'route.rs is not supported with adapters yet'
+        )
+      }
+    )
   }, 240_000)
 
   it('reports a route.rs without handler functions', async () => {
