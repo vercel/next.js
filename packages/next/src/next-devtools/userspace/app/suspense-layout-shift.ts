@@ -1,0 +1,319 @@
+/**
+ * Warns when a streamed Suspense boundary's content has a different height
+ * than its fallback and moves the content after it.
+ *
+ * While its content streams in, React marks a boundary in the document with a
+ * `<!--$?-->` comment, the fallback, and a closing `<!--/$-->` comment. While
+ * a boundary is pending we keep the height of its fallback and the position of
+ * the elements after it. Once React reveals the content we measure again.
+ *
+ * Only boundaries that are still pending when this module runs are seen. The
+ * reveal of a boundary during a client navigation leaves no marker to observe.
+ */
+
+// `$?` is a pending boundary. `$~` is one whose content has arrived and is
+// queued to be revealed.
+const PENDING = new Set(['$?', '$~'])
+// A smaller change is not worth a warning: subpixel text and borders.
+const MIN_PX = 4
+// How many elements after a boundary are compared.
+const MAX_FOLLOWERS = 12
+const NOT_RENDERED = new Set(['SCRIPT', 'TEMPLATE', 'STYLE', 'LINK', 'META'])
+
+// How long after a reveal the browser's layout shift entries are waited for.
+const SCORE_WAIT_MS = 200
+
+type Watched = {
+  /** When the fallback was last measured, on the performance timeline. */
+  at?: number
+  height?: number
+  /**
+   * Each element after the boundary with its distance below the top of the
+   * boundary, so that what other boundaries above move is not counted.
+   */
+  followers?: [Element, number][]
+  fallback?: string
+}
+
+export type SuspenseLayoutShift = {
+  fallback: string
+  fallbackHeight: number
+  contentHeight: number
+  moved: string
+  movedBy: number
+  /**
+   * The layout shift score the browser recorded around the reveal, when it
+   * recorded one. A background tab renders no frames and records none.
+   */
+  score?: number
+  /**
+   * How many boundaries on the page had this fallback and these heights, when
+   * more than one. A list of items that each stream a line reports once.
+   */
+  count?: number
+}
+
+/** The comment that closes the boundary `start` opens. */
+function closingComment(start: Comment): Comment | null {
+  let depth = 0
+  for (let node = start.nextSibling; node; node = node.nextSibling) {
+    if (node.nodeType !== Node.COMMENT_NODE) continue
+    const data = (node as Comment).data
+    if (data === '/$') {
+      if (depth === 0) return node as Comment
+      depth--
+    } else if (data[0] === '$') {
+      depth++
+    }
+  }
+  return null
+}
+
+function boxBetween(start: Comment, end: Comment): DOMRect | null {
+  const range = document.createRange()
+  range.setStartAfter(start)
+  range.setEndBefore(end)
+  // A boundary with nothing rendered in it has no box, and its rectangle would
+  // be at the top left of the viewport.
+  return range.getClientRects().length > 0
+    ? range.getBoundingClientRect()
+    : null
+}
+
+/** Whether the element takes space on the page. */
+function hasBox(element: Element): boolean {
+  const rect = element.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
+
+/** Elements that follow the boundary in the document, nearest first. */
+function followers(end: Comment): Element[] {
+  const found: Element[] = []
+  for (
+    let node: Node | null = end;
+    node && node !== document.body && found.length < MAX_FOLLOWERS;
+    node = node.parentNode
+  ) {
+    for (
+      let sibling = node.nextSibling;
+      sibling && found.length < MAX_FOLLOWERS;
+      sibling = sibling.nextSibling
+    ) {
+      if (
+        sibling.nodeType === Node.ELEMENT_NODE &&
+        !NOT_RENDERED.has((sibling as Element).tagName) &&
+        !(sibling as HTMLElement).hidden &&
+        // The route announcer and the dev overlay's own elements.
+        !(sibling as Element).tagName.startsWith('NEXT') &&
+        hasBox(sibling as Element)
+      ) {
+        found.push(sibling as Element)
+      }
+    }
+  }
+  return found
+}
+
+function describe(element: Element): string {
+  const id = element.id ? `#${element.id}` : ''
+  const className = element.classList[0] ? `.${element.classList[0]}` : ''
+  return `<${element.tagName.toLowerCase()}${id}${className}>`
+}
+
+const top = (element: Element) => element.getBoundingClientRect().top
+
+function firstRendered(start: Comment, end: Comment): Element | null {
+  for (
+    let node = start.nextSibling;
+    node && node !== end;
+    node = node.nextSibling
+  ) {
+    if (
+      node.nodeType === Node.ELEMENT_NODE &&
+      !NOT_RENDERED.has((node as Element).tagName)
+    ) {
+      return node as Element
+    }
+  }
+  return null
+}
+
+const DOCS_URL =
+  'https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback'
+
+export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
+  const direction = shift.movedBy > 0 ? 'down' : 'up'
+  // A score that rounds to zero says nothing.
+  const score =
+    shift.score && shift.score >= 0.0005
+      ? ` Layout shift score: ${shift.score.toFixed(3)}.`
+      : ''
+  const heights =
+    shift.fallbackHeight === 0
+      ? `its fallback took no space and the content is ${shift.contentHeight}px tall`
+      : `the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and the content is ${shift.contentHeight}px`
+  const others =
+    shift.count && shift.count > 1
+      ? ` ${shift.count - 1} more ${shift.count === 2 ? 'boundary' : 'boundaries'} on the page did the same.`
+      : ''
+  return (
+    `A Suspense boundary changed height when its content arrived: ${heights}. ` +
+    `${shift.moved} after it moved ${Math.abs(shift.movedBy)}px ${direction}.${others}${score} ` +
+    `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
+    `Learn more: ${DOCS_URL}`
+  )
+}
+
+export function watchSuspenseLayoutShifts(
+  report: (shift: SuspenseLayoutShift) => void = (shift) =>
+    console.warn(formatSuspenseLayoutShift(shift))
+): () => void {
+  const watched = new Map<Comment, Watched>()
+
+  // The browser's own record of what moved, to put a score on a warning. Kept
+  // only while a boundary is pending or a warning waits for its score.
+  const shifts: { startTime: number; value: number }[] = []
+  let waitingForScore = 0
+  const scoreInUse = () => watched.size > 0 || waitingForScore > 0
+  let shiftObserver: PerformanceObserver | undefined
+  // Not every browser reports layout shifts, and one that does not logs a warning of its own
+  // when asked to observe them. The warning then has no score.
+  if (
+    typeof PerformanceObserver !== 'undefined' &&
+    PerformanceObserver.supportedEntryTypes?.includes('layout-shift')
+  ) {
+    shiftObserver = new PerformanceObserver((list) => {
+      if (!scoreInUse()) return
+      for (const entry of list.getEntries() as any[]) {
+        if (!entry.hadRecentInput) {
+          shifts.push({ startTime: entry.startTime, value: entry.value })
+        }
+      }
+    })
+    shiftObserver.observe({ type: 'layout-shift', buffered: true })
+  }
+
+  // The browser reports a shift after the frame that shows it, so a warning
+  // waits a moment for its score. Boundaries revealed in that time with the
+  // same fallback and heights, such as one per item of a list, are reported
+  // once with a count.
+  let waiting: { shift: SuspenseLayoutShift; since: number }[] = []
+  const reportWithScore = (shift: SuspenseLayoutShift, since: number) => {
+    waiting.push({ shift, since })
+    if (waitingForScore > 0) return
+    waitingForScore = 1
+    setTimeout(() => {
+      const groups = new Map<
+        string,
+        { shift: SuspenseLayoutShift; since: number; count: number }
+      >()
+      for (const item of waiting) {
+        const { fallback, fallbackHeight, contentHeight } = item.shift
+        const key = `${fallback} ${fallbackHeight} ${contentHeight}`
+        const group = groups.get(key)
+        if (group) {
+          group.count++
+          group.since = Math.min(group.since, item.since)
+        } else {
+          groups.set(key, { ...item, count: 1 })
+        }
+      }
+      waiting = []
+      for (const group of groups.values()) {
+        const score = shifts
+          .filter((entry) => entry.startTime >= group.since)
+          .reduce((sum, entry) => sum + entry.value, 0)
+        report({
+          ...group.shift,
+          ...(group.count > 1 ? { count: group.count } : null),
+          ...(score > 0 ? { score } : null),
+        })
+      }
+      waitingForScore = 0
+      if (!scoreInUse()) shifts.length = 0
+    }, SCORE_WAIT_MS)
+  }
+
+  const measure = () => {
+    const comments = document.createNodeIterator(
+      document.documentElement,
+      NodeFilter.SHOW_COMMENT
+    )
+    for (let node; (node = comments.nextNode()); ) {
+      const comment = node as Comment
+      if (PENDING.has(comment.data) && !watched.has(comment)) {
+        watched.set(comment, {})
+      }
+    }
+
+    for (const [start, state] of watched) {
+      const end = closingComment(start)
+      if (!start.isConnected || !end) {
+        watched.delete(start)
+        continue
+      }
+      if (PENDING.has(start.data)) {
+        const fallback = firstRendered(start, end)
+        const after = followers(end)
+        const box = boxBetween(start, end)
+        // A fallback that takes no space starts where what follows it starts.
+        const boundaryTop = box ? box.top : after[0] ? top(after[0]) : 0
+        state.at = performance.now()
+        state.height = box ? box.height : 0
+        state.followers = after.map((el) => [el, top(el) - boundaryTop])
+        state.fallback = fallback ? describe(fallback) : 'no element'
+        continue
+      }
+
+      // Revealed, or failed and client rendered. Either way it is done.
+      watched.delete(start)
+      if (start.data !== '$' || state.height === undefined) continue
+
+      const box = boxBetween(start, end)
+      const contentHeight = box ? box.height : 0
+      // The nearest element that this boundary moved. One further away may
+      // also have been moved by other boundaries in between.
+      let moved: [Element, number] | undefined
+      for (const [element, was] of state.followers ?? []) {
+        if (!element.isConnected || !box) continue
+        const by = Math.round(top(element) - box.top - was)
+        if (Math.abs(by) > MIN_PX) {
+          moved = [element, by]
+          break
+        }
+      }
+      if (Math.abs(contentHeight - state.height) > MIN_PX && moved) {
+        const shift: SuspenseLayoutShift = {
+          fallback: state.fallback ?? 'no element',
+          fallbackHeight: Math.round(state.height),
+          contentHeight: Math.round(contentHeight),
+          moved: describe(moved[0]),
+          movedBy: moved[1],
+        }
+        reportWithScore(shift, state.at ?? 0)
+      }
+    }
+    if (!scoreInUse()) shifts.length = 0
+  }
+
+  // Measure when the document changes (the stream adding nodes, React
+  // revealing a boundary) and, while a boundary is pending, on a slow timer for
+  // layout that changes without a mutation. Not on animation frames: they do
+  // not run in a background tab.
+  const observer = new MutationObserver(measure)
+  observer.observe(document, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+  const timer = setInterval(() => {
+    if (watched.size > 0) measure()
+  }, 100)
+  measure()
+
+  return () => {
+    observer.disconnect()
+    shiftObserver?.disconnect()
+    clearInterval(timer)
+  }
+}

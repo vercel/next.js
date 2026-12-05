@@ -346,6 +346,7 @@ export const experimentalSchema = {
   rootParams: z.boolean().optional(),
   mcpServer: z.boolean().optional(),
   exposeRuntimeErrorsToHMR: z.boolean().optional(),
+  suspenseLayoutShiftWarning: z.boolean().optional(),
   removeUncaughtErrorAndRejectionListeners: z.boolean().optional(),
   validateRSCRequestHeaders: z.boolean().optional(),
   scrollRestoration: z.boolean().optional(),
