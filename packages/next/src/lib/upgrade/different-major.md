@@ -15,11 +15,11 @@ Canary installations support `latest` and `experimental-future` without advisory
 
 ## 1. Make a checklist
 
-- [ ] Read `../docs/01-app/02-guides/upgrading/codemods.md` and
-      `../docs/01-app/02-guides/upgrading/version-<major>.md` for each crossed major
+- [ ] Read `../docs/app/guides/upgrading/codemods.md` and
+      `../docs/app/guides/upgrading/version-<major>.md` for each crossed major
       from version 14 onward. Include each **Review migration checklist**.
 - [ ] For crossed majors through version 13, read the Pages Router guide under
-      `../docs/02-pages/02-guides/upgrading/` and derive the checklist from it.
+      `../docs/pages/guides/upgrading/` and derive the checklist from it.
 - [ ] Stop if a required guide is missing.
 
 ## 2. Upgrade and repair
@@ -37,9 +37,11 @@ Canary installations support `latest` and `experimental-future` without advisory
 - [ ] Complete the codemod's manual steps, resolve its review markers, and
       complete every applicable migration item. Keep only changes required by
       the final target.
-- [ ] Set `experimental.agentUpgrade` to the policy specified in the
-      prompt, preserving unrelated configuration. If the target Next.js version
-      does not support this option, skip the setting and report why.
+- [ ] For interactive upgrades, set `experimental.agentUpgrade` to the policy
+      specified in the prompt, preserving unrelated configuration. If the target
+      Next.js version does not support this option, skip the setting and report
+      why. For scheduled upgrades, keep the policy in the workflow and leave
+      this setting unchanged.
 
 ## 3. Verify
 
@@ -54,5 +56,7 @@ Canary installations support `latest` and `experimental-future` without advisory
 
 ## Deliver
 
-- [ ] After verifying the migration and any requested Future Defaults adoption,
-      return to `shared.md` and complete its delivery checklist.
+- [ ] For a scheduled upgrade, skip delivery and leave the changes in the
+      checkout for the workflow. Otherwise, after verifying the migration and
+      any requested Future Defaults adoption, return to `shared.md` and
+      complete its delivery checklist.

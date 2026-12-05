@@ -47,11 +47,16 @@ use next_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tracing::{Instrument, field::Empty};
+use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, Completions, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue,
-    OperationVc, OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TryFlatJoinIterExt,
-    TryJoinIterExt, Vc, debug::ValueDebugFormat, fxindexmap, message_queue::TraceEvent,
+    FixintU64, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue, OperationVc,
+    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TryFlatJoinIterExt,
+    TryJoinIterExt, Vc,
+    debug::ValueDebugFormat,
+    fxindexmap,
+    graph::{AdjacencyMap, GraphTraversal},
+    message_queue::TraceEvent,
     turbo_tasks,
 };
 use turbo_tasks_env::{EnvMap, ProcessEnv};
@@ -59,6 +64,7 @@ use turbo_tasks_fs::{
     DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, File, FileContent, FileSystem,
     FileSystemPath, VirtualFileSystem, invalidation,
 };
+use turbo_tasks_hash::{HashAlgorithm, Xxh3Hash64Hasher};
 use turbo_unix_path::join_path;
 use turbopack::{
     ModuleAssetContext, evaluate_context::node_build_environment, externals_tracing_module_context,
@@ -66,8 +72,7 @@ use turbopack::{
 };
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME,
-    asset::AssetContent,
-    changed::content_changed,
+    asset::{AssetContent, no_hash_salt},
     chunk::{
         ChunkType, ChunkingContext, EvaluatableAssets, UnusedReferences,
         chunk_id_strategy::{ModuleIdFallback, ModuleIdStrategy},
@@ -93,7 +98,7 @@ use turbopack_core::{
     },
     output::{
         ExpandOutputAssetsInput, ExpandedOutputAssets, OutputAsset, OutputAssets,
-        expand_output_assets,
+        get_referenced_assets,
     },
     reference::all_assets_from_entries,
     reference_type::{CommonJsReferenceSubType, ReferenceType},
@@ -110,9 +115,9 @@ use turbopack_ecmascript::async_chunk::proxy::{
 };
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 use turbopack_node::child_process_backend;
-use turbopack_node::execution_context::ExecutionContext;
 #[cfg(feature = "worker_pool")]
 use turbopack_node::worker_threads_backend;
+use turbopack_node::{NodePoolOptions, execution_context::ExecutionContext};
 use turbopack_nodejs::{NodeJsChunkingContext, fs::NodeModulesPathMatcher};
 
 pub use crate::additional_roots::{AdditionalRootConfig, AdditionalRootName, BuiltinRootKind};
@@ -120,7 +125,7 @@ use crate::{
     additional_roots::{
         AdditionalDiskFileSystem, BuiltinRootsConfig, create_additional_root_file_systems,
     },
-    aggregate_hmr::ServerHmrChunkLists,
+    aggregate_hmr::{ServerHmrChunkLists, ServerHmrLoadedState},
     app::{AppProject, CLIENT_TRANSITION_NAME, OptionAppProject},
     empty::EmptyEndpoint,
     entrypoints::Entrypoints,
@@ -135,6 +140,10 @@ use crate::{
     },
     versioned_content_map::VersionedContentMap,
 };
+
+/// How long a Node.js process (e.g. one running webpack loaders) may stay idle before it is
+/// stopped. Matches the default keep-alive of tokio's blocking threads.
+const NODE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[turbo_tasks::task_input]
 #[derive(
@@ -469,6 +478,8 @@ pub struct ProjectContainer {
     options_state: State<Option<ProjectOptions>>,
     file_systems_state: State<Option<ProjectFileSystemState>>,
     additional_roots_state: State<Vec<(RcStr, AdditionalDiskFileSystem)>>,
+    /// What the server runtimes have loaded, for server HMR.
+    server_hmr_loaded_state: State<ServerHmrLoadedState>,
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     fs_map_init_lock: tokio::sync::Mutex<()>,
@@ -493,6 +504,7 @@ impl ProjectContainer {
             options_state: State::new(None),
             file_systems_state: State::new(None),
             additional_roots_state: State::new(Vec::new()),
+            server_hmr_loaded_state: State::new(ServerHmrLoadedState::default()),
             fs_map_init_lock: tokio::sync::Mutex::new(()),
         }
         .cell())
@@ -500,6 +512,12 @@ impl ProjectContainer {
 }
 
 impl ProjectContainer {
+    /// What the server runtimes have loaded, for server HMR. It must be cleared whenever all
+    /// server modules are re-evaluated.
+    pub fn server_hmr_loaded_state(&self) -> &State<ServerHmrLoadedState> {
+        &self.server_hmr_loaded_state
+    }
+
     /// Attach process-local cleanup after resolving the container. Shutdown hooks must not be
     /// task inputs: making the container transient also prevents its project graph from persisting.
     pub fn register_shutdown_hooks(&self, shutdown: &crate::shutdown::ShutdownHooks) {
@@ -1285,6 +1303,7 @@ impl Project {
             include_mergeable: *self.next_config().turbo_scope_hoisting(next_mode).await?,
             include_traced: *self.should_trace().await?,
             include_binding_usage: self.next_mode().await?.is_production(),
+            force_activated: false,
         })
     }
 }
@@ -1552,11 +1571,21 @@ impl Project {
             .next_config()
             .turbopack_plugin_runtime_strategy()
             .await?;
+        let pool_options = NodePoolOptions {
+            idle_timeout: NODE_POOL_IDLE_TIMEOUT,
+            // In watch mode (dev), keep one process per pool so that the next change doesn't
+            // have to wait for one to boot. In builds, stop all of them once they are idle.
+            min_idle: if *self.is_watch_enabled().await? {
+                1
+            } else {
+                0
+            },
+        };
         let node_backend = match strategy {
             #[cfg(feature = "worker_pool")]
-            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(),
+            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(pool_options),
             #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
-            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(),
+            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(pool_options),
         };
 
         let node_execution_chunking_context = Vc::upcast(
@@ -1841,9 +1870,7 @@ impl Project {
         self: ResolvedVc<Self>,
     ) -> Result<Vc<BaseAndFullModuleGraph>> {
         let module_graphs_op = whole_app_module_graph_operation(self);
-        let module_graphs_vc = module_graphs_op.connect();
-        scale_down_node_pool(self).await?;
-        Ok(module_graphs_vc)
+        Ok(module_graphs_op.connect())
     }
 
     /// Computes the whole app module graph, dropping issues in development mode so that
@@ -1860,7 +1887,6 @@ impl Project {
             module_graphs_op.drop_issues();
             *vc
         };
-        scale_down_node_pool(self).await?;
         Ok(module_graphs_vc)
     }
 
@@ -1930,7 +1956,6 @@ impl Project {
             source_map_generation_options: self.client_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), true),
@@ -2032,7 +2057,6 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), false),
@@ -2084,7 +2108,6 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            minify_before_chunking: self.next_config().turbopack_minify_before_chunking(),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), false),
@@ -2979,25 +3002,18 @@ impl Project {
         }
     }
 
-    /// Server entry chunks shared by all pull baselines.
+    /// The server entry chunk lists of `entry_paths` (relative to the server HMR root) that a
+    /// server HMR pull diffs.
     #[turbo_tasks::function]
-    pub async fn server_hmr_chunks(self: Vc<Self>) -> Result<Vc<ServerHmrChunkLists>> {
+    pub async fn server_hmr_chunks_for_entries(
+        self: Vc<Self>,
+        entry_paths: FrozenSet<RcStr>,
+    ) -> Result<Vc<ServerHmrChunkLists>> {
         let Some(map) = self.await?.versioned_content_map else {
             bail!("must be in dev mode to hmr")
         };
         let root = self.server_hmr_root_path().owned().await?;
-        Ok(map.server_hmr_chunks_in_path(root))
-    }
-
-    #[turbo_tasks::function]
-    pub async fn server_hmr_chunks_for_entries(
-        self: Vc<Self>,
-        entry_paths: Vec<RcStr>,
-    ) -> Result<Vc<ServerHmrChunkLists>> {
-        let mut chunk_lists =
-            ServerHmrChunkLists::new(self.server_hmr_chunks().await?.as_slice().to_vec());
-        chunk_lists.retain_entry_paths(&entry_paths.into_iter().collect());
-        Ok(chunk_lists.cell())
+        Ok(map.server_hmr_chunks_in_path(root, entry_paths))
     }
 
     /// Gets a list of all client HMR chunk names that can be subscribed to.
@@ -3010,20 +3026,46 @@ impl Project {
         }
     }
 
-    /// Completion when server side changes are detected in output assets
+    /// Changes when server side changes are detected in output assets
     /// referenced from the roots
     #[turbo_tasks::function]
-    pub async fn server_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<Completion>> {
+    pub async fn server_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
         let path = self.node_root().owned().await?;
         Ok(any_output_changed(roots, path, true))
     }
 
-    /// Completion when client side changes are detected in output assets
+    /// Changes when client side changes are detected in output assets
     /// referenced from the roots
     #[turbo_tasks::function]
-    pub async fn client_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<Completion>> {
+    pub async fn client_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
         let path = self.client_root().owned().await?;
         Ok(any_output_changed(roots, path, false))
+    }
+
+    /// Changes when server side changes are detected in the output assets of the lazily
+    /// compiled dynamic import `key` that `roots` reference. [`Project::server_changed`] doesn't
+    /// include them.
+    #[turbo_tasks::function]
+    pub async fn lazy_server_changed(
+        self: Vc<Self>,
+        roots: Vc<OutputAssets>,
+        key: RcStr,
+    ) -> Result<Vc<FixintU64>> {
+        let path = self.node_root().owned().await?;
+        Ok(lazy_output_changed(roots, path, true, key))
+    }
+
+    /// Changes when client side changes are detected in the output assets of the lazily
+    /// compiled dynamic import `key` that `roots` reference. [`Project::client_changed`] doesn't
+    /// include them.
+    #[turbo_tasks::function]
+    pub async fn lazy_client_changed(
+        self: Vc<Self>,
+        roots: Vc<OutputAssets>,
+        key: RcStr,
+    ) -> Result<Vc<FixintU64>> {
+        let path = self.client_root().owned().await?;
+        Ok(lazy_output_changed(roots, path, false, key))
     }
 
     /// Whether Pages Router endpoints are emitted, which is exactly when `get_all_endpoint_groups`
@@ -3191,18 +3233,6 @@ impl Project {
                 .collect(),
         ))
     }
-}
-
-/// Scales down or shuts down the Node.js process pool after module graph computation.
-async fn scale_down_node_pool(project: ResolvedVc<Project>) -> Result<()> {
-    let execution_context = project.execution_context().await?;
-    let node_backend = execution_context.node_backend.into_trait_ref().await?;
-    if *project.is_watch_enabled().await? {
-        node_backend.scale_down()?;
-    } else {
-        node_backend.scale_zero()?;
-    }
-    Ok(())
 }
 
 /// Computes the client style groups of the whole-app module graph, so that they are ready by the
@@ -3384,42 +3414,198 @@ pub struct BaseAndFullModuleGraph {
     pub binding_usage_info: Option<OperationVc<BindingUsageInfo>>,
 }
 
+/// The [`activation_key`][turbopack_ecmascript::async_chunk::proxy::activation_key] of the lazily
+/// compiled dynamic import whose manifest chunk or chunk list `asset` is.
+async fn lazy_compilation_boundary_key(
+    asset: ResolvedVc<Box<dyn OutputAsset>>,
+) -> Result<Option<RcStr>> {
+    Ok(activation_key_from_chunk_path(&asset.path().await?.path))
+}
+
+/// The output assets reachable from some roots, split at the manifest chunks of lazily compiled
+/// dynamic imports. Activating an import changes only what is behind its manifest chunk, so
+/// `entry` is unaffected by activations.
+type OutputAssetList = Vec<ResolvedVc<Box<dyn OutputAsset>>>;
+
+#[turbo_tasks::value(shared)]
+struct LazyPartition {
+    /// The assets reached without crossing a manifest chunk of a lazily compiled import.
+    entry: OutputAssetList,
+    /// For each lazily compiled import, wherever it is reached (also nested in another import),
+    /// its manifest chunks and the assets behind them, without crossing the manifest chunks of
+    /// other imports.
+    lazy: Vec<(RcStr, OutputAssetList)>,
+}
+
+/// Expands `roots` once, like [`turbopack_core::output::expand_output_assets`], and partitions
+/// the result.
 #[turbo_tasks::function]
-async fn any_output_changed(
+async fn lazy_partition(roots: Vc<OutputAssets>) -> Result<Vc<LazyPartition>> {
+    let roots = roots
+        .await?
+        .iter()
+        .map(|&asset| ExpandOutputAssetsInput::Asset(asset))
+        .collect::<Vec<_>>();
+    let graph = AdjacencyMap::new()
+        .visit(roots.iter().copied(), |input: ExpandOutputAssetsInput| {
+            get_referenced_assets(true, input)
+        })
+        .await
+        .completed()?;
+
+    let keys = graph
+        .postorder_topological()
+        .filter_map(|node| match node {
+            ExpandOutputAssetsInput::Asset(asset) => Some(*asset),
+            ExpandOutputAssetsInput::Reference(_) => None,
+        })
+        .map(async |asset| {
+            Ok(lazy_compilation_boundary_key(asset)
+                .await?
+                .map(|key| (ExpandOutputAssetsInput::Asset(asset), key)))
+        })
+        .try_flat_join()
+        .await?
+        .into_iter()
+        .collect::<FxHashMap<_, _>>();
+
+    // The assets reached from `starts` without visiting the manifest chunks of imports other than
+    // `key`.
+    let collect = |starts: Vec<ExpandOutputAssetsInput>, key: Option<&RcStr>| {
+        let mut visited = turbo_tasks::FxIndexSet::default();
+        let mut stack = starts;
+        stack.reverse();
+        while let Some(node) = stack.pop() {
+            if keys
+                .get(&node)
+                .is_some_and(|node_key| Some(node_key) != key)
+                || !visited.insert(node)
+            {
+                continue;
+            }
+            if let Some(children) = graph.get(&node) {
+                let children = children.map(|(child, _)| *child).collect::<Vec<_>>();
+                stack.extend(children.into_iter().rev());
+            }
+        }
+        visited
+            .into_iter()
+            .filter_map(|node| match node {
+                ExpandOutputAssetsInput::Asset(asset) => Some(asset),
+                ExpandOutputAssetsInput::Reference(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut boundaries = FxIndexMap::<RcStr, Vec<ExpandOutputAssetsInput>>::default();
+    for node in graph.postorder_topological() {
+        if let Some(key) = keys.get(node) {
+            boundaries.entry(key.clone()).or_default().push(*node);
+        }
+    }
+    let lazy = boundaries
+        .into_iter()
+        .map(|(key, starts)| {
+            let assets = collect(starts, Some(&key));
+            (key, assets)
+        })
+        .collect();
+
+    Ok(LazyPartition {
+        entry: collect(roots, None),
+        lazy,
+    }
+    .cell())
+}
+
+/// Changes when the output behind the manifest chunk of the lazily compiled dynamic import
+/// `key` changes, as reached from `roots`. It is computed for the first time when the import is
+/// activated, so a subscriber that reads it then only observes changes made after that.
+#[turbo_tasks::function]
+fn lazy_output_changed(
     roots: Vc<OutputAssets>,
     path: FileSystemPath,
     server: bool,
-) -> Result<Vc<Completion>> {
-    let all_assets = expand_output_assets(
-        roots.await?.into_iter().map(ExpandOutputAssetsInput::Asset),
-        true,
-    )
-    .await?;
-    let completions = all_assets
-        .into_iter()
-        .map(|m| {
-            let path = path.clone();
+    key: RcStr,
+) -> Vc<FixintU64> {
+    output_assets_version(changed_output_assets(roots, path, server, Some(key)))
+}
 
+#[turbo_tasks::function]
+fn any_output_changed(
+    roots: Vc<OutputAssets>,
+    path: FileSystemPath,
+    server: bool,
+) -> Vc<FixintU64> {
+    output_assets_version(changed_output_assets(roots, path, server, None))
+}
+
+/// The output assets that [`any_output_changed`] (for `key: None`) or [`lazy_output_changed`]
+/// observe. A separate cell, so that recomputing it without a different result doesn't report a
+/// change.
+#[turbo_tasks::function]
+async fn changed_output_assets(
+    roots: Vc<OutputAssets>,
+    path: FileSystemPath,
+    server: bool,
+    key: Option<RcStr>,
+) -> Result<Vc<OutputAssets>> {
+    let partition = lazy_partition(roots).await?;
+    let assets = match &key {
+        Some(key) => partition
+            .lazy
+            .iter()
+            .find(|(lazy_key, _)| lazy_key == key)
+            .map(|(_, assets)| assets.clone())
+            .unwrap_or_default(),
+        None => partition.entry.clone(),
+    };
+    let assets = assets
+        .into_iter()
+        .map(|asset| {
+            let path = path.clone();
             async move {
-                let asset_path = m.path().await?;
-                if !asset_path.path.ends_with(".map")
+                let asset_path = asset.path().await?;
+                Ok((!asset_path.path.ends_with(".map")
                     && (!server || !asset_path.path.ends_with(".css"))
-                    && asset_path.is_inside_ref(&path)
-                {
-                    anyhow::Ok(Some(
-                        content_changed(*ResolvedVc::upcast(m))
-                            .to_resolved()
-                            .await?,
-                    ))
-                } else {
-                    Ok(None)
-                }
+                    && asset_path.is_inside_ref(&path))
+                .then_some(asset))
             }
         })
         .try_flat_join()
         .await?;
+    Ok(Vc::cell(assets))
+}
 
-    Ok(Vc::<Completions>::cell(completions).completed())
+/// A version of the paths and contents of `assets`. It doesn't change when they are recomputed with
+/// the same output, e.g. as new cells after the module graph changed.
+#[turbo_tasks::function]
+async fn output_assets_version(assets: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
+    let mut versions = assets
+        .await?
+        .iter()
+        .map(async |asset| {
+            anyhow::Ok((
+                asset.path().await?.path.clone(),
+                turbopack_core::asset::Asset::content(**asset)
+                    .content_hash(no_hash_salt(), HashAlgorithm::default())
+                    .owned()
+                    .await?,
+            ))
+        })
+        .try_join()
+        .await?;
+    // While the graph is recomputed, an asset can briefly be reached both as its old and its new
+    // cell. With the same path and content, they are the same output.
+    versions.sort_unstable();
+    versions.dedup();
+    let mut hasher = Xxh3Hash64Hasher::new();
+    hasher.write_value(versions.len());
+    for (path, hash) in versions {
+        hasher.write_value(path.as_str());
+        hasher.write_value(hash.as_deref().unwrap_or_default());
+    }
+    Ok(Vc::cell(hasher.finish()))
 }
 
 #[turbo_tasks::function(operation, root)]

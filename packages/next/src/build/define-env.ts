@@ -153,7 +153,8 @@ export function getDefineEnv({
       : process.env.NEXT_RSPACK
         ? 'Rspack'
         : 'Webpack',
-    // TODO: enforce `NODE_ENV` on `process.env`, and add a test:
+    // Unless development builds are explicitly allowed, `next build` fails
+    // early when the runtime `process.env.NODE_ENV` is 'development'.
     'process.env.NODE_ENV':
       dev || config.experimental.allowDevelopmentBuild
         ? 'development'
@@ -193,6 +194,8 @@ export function getDefineEnv({
       dev && !!config.experimental.requestInsights,
     'process.env.__NEXT_USE_CACHE': isUseCacheEnabled,
     'process.env.__NEXT_USE_NODE_STREAMS': isEdgeServer ? false : true,
+    'process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING':
+      config.experimental.sequentialTaskScheduling ?? 'unstable_timer',
 
     'process.env.NEXT_SUPPORTS_IMMUTABLE_ASSETS':
       config.supportsImmutableAssets || false,

@@ -27,6 +27,8 @@ pub struct WebpackLoaderItem {
 }
 
 impl TaskInput for WebpackLoaderItem {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         false
     }
@@ -40,6 +42,8 @@ pub struct ResolvedWebpackLoaderItem {
 }
 
 impl TaskInput for ResolvedWebpackLoaderItem {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         false
     }

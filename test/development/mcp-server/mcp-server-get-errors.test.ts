@@ -36,9 +36,56 @@ describe('mcp-server get_errors tool', () => {
     const errors = JSON.parse(errorsText)
     expect(errors).toMatchInlineSnapshot(`
       {
-        "error": "No browser sessions connected. Please open your application in a browser to retrieve error state.",
+        "configErrors": [],
+        "error": "No browser sessions connected. Open the app in a browser to include errors from its dev overlay.",
+        "sessionErrors": [],
       }
     `)
+  })
+
+  it('reports config errors before a browser connects and clears them after a fix', async () => {
+    const originalConfig = await next.readFile('next.config.js')
+    await next.stop()
+    try {
+      await next.patchFile(
+        'next.config.js',
+        'module.exports = { experimental: { invalidTestProperty: true } }'
+      )
+      await next.start()
+
+      const disconnected = JSON.parse(await callGetErrors('test-config-error'))
+      expect(disconnected).toMatchObject({
+        configErrors: [
+          { message: expect.stringContaining('invalidTestProperty') },
+        ],
+        error: expect.stringContaining('No browser sessions connected'),
+        sessionErrors: [],
+      })
+
+      const browser = await next.browser('/')
+      try {
+        await retry(async () => {
+          const connected = JSON.parse(
+            await callGetErrors('test-config-connected')
+          )
+          expect(connected.error).toBeUndefined()
+          expect(connected.configErrors).toEqual(disconnected.configErrors)
+        })
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      await next.stop()
+      await next.patchFile('next.config.js', originalConfig)
+      await next.start()
+    }
+
+    const fixed = JSON.parse(await callGetErrors('test-config-fixed'))
+    expect(fixed).toMatchObject({
+      configErrors: [],
+      error: expect.stringContaining('No browser sessions connected'),
+      sessionErrors: [],
+    })
   })
 
   it('should return no errors for clean page', async () => {
@@ -181,59 +228,6 @@ describe('mcp-server get_errors tool', () => {
       await s1.close()
       await s2.close()
     }
-  })
-
-  it('should capture next.config errors and clear when fixed', async () => {
-    // Read the original config
-    const originalConfig = await next.readFile('next.config.js')
-
-    // Stop server, write invalid config, and restart
-    await next.stop()
-    await next.patchFile(
-      'next.config.js',
-      `module.exports = {
-  experimental: {
-    invalidTestProperty: 'this should cause a validation warning',
-  },
-}`
-    )
-    await next.start()
-
-    // Open a browser session
-    await next.browser('/')
-
-    // Check that the config error is captured
-    let errors: any = null
-    await retry(async () => {
-      const sessionId = 'test-config-error-' + Date.now()
-      const errorsText = await callGetErrors(sessionId)
-      errors = JSON.parse(errorsText)
-      expect(errors.configErrors.length).toBeGreaterThan(0)
-    })
-
-    expect(errors.configErrors[0]).toMatchObject({
-      message: expect.stringContaining(
-        'Invalid next.config.js options detected'
-      ),
-    })
-    expect(errors.configErrors[0].message).toContain('invalidTestProperty')
-
-    // Stop server, fix the config, and restart
-    await next.stop()
-    await next.patchFile('next.config.js', originalConfig)
-    await next.start()
-
-    // Open a browser session
-    await next.browser('/')
-
-    // Verify the config error is now gone
-    await retry(async () => {
-      const sessionId = 'test-config-fixed-' + Date.now()
-      const fixedErrorsText = await callGetErrors(sessionId)
-      const fixedErrors = JSON.parse(fixedErrorsText)
-      expect(fixedErrors.configErrors).toHaveLength(0)
-      expect(fixedErrors.sessionErrors).toHaveLength(0)
-    })
   })
 })
 
