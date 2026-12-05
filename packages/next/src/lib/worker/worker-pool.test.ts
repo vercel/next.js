@@ -233,6 +233,33 @@ describe('WorkerPool', () => {
       pool.shutdownNow()
     })
 
+    it('probes available workers by slot without replacing a worker that exits', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 4,
+      })
+      const render = pool.dispatch('render', [], 2)
+      const [worker] = spawnedProcesses
+      replyReady(worker)
+      const renderCall = worker.sent.find(
+        (message) => message[0] === CHILD_MESSAGE_CALL
+      )!
+      replyOk(worker, renderCall[1] as number, 'rendered')
+      await render
+
+      const probe = pool.dispatchToAvailableWorkers('probe', [])
+      const [method, requestId, name] = worker.sent.at(-1)!
+      expect([method, name]).toEqual([CHILD_MESSAGE_CALL, 'probe'])
+      replyOk(worker, requestId as number, 'sample')
+      await expect(probe).resolves.toEqual(new Map([[2, 'sample']]))
+
+      const probeBeforeExit = pool.dispatchToAvailableWorkers('probe', [])
+      worker.emit('exit', null, 'SIGKILL')
+      await expect(probeBeforeExit).resolves.toEqual(new Map())
+      expect(spawnedProcesses).toHaveLength(1)
+      pool.shutdownNow()
+    })
+
     it('reuses existing worker when it has capacity', () => {
       const pool = new WorkerPool({
         workerPath: '/fake/worker.js',

@@ -46,7 +46,9 @@ import {
   FUNCTIONS_CONFIG_MANIFEST,
   PREVIEW_PROPS_MANIFEST,
 } from '../shared/lib/constants'
-import loadConfig from '../server/config'
+import loadConfig, {
+  getAdaptiveStaticGenerationMaxConcurrency,
+} from '../server/config'
 import type { ExportPathMap } from '../server/config-shared'
 import { parseMaxPostponedStateSize } from '../server/config-shared'
 import { eventCliSession } from '../telemetry/events'
@@ -75,7 +77,24 @@ import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import type { Params } from '../server/request/params'
 import { Bundler } from '../lib/bundler'
-import { getBuildDistDir, getExportPathPageKey } from './utils'
+import {
+  formatLoggedExportPath,
+  getBuildDistDir,
+  getExportPathPageKey,
+} from './utils'
+import { runAdaptiveStaticGeneration } from './adaptive/orchestrator'
+import type { AdaptiveWorkerMemory } from './adaptive/types'
+import os from 'os'
+import v8 from 'v8'
+import { getStaticGenerationChunkSize } from './helpers/static-generation-chunk-size'
+import {
+  formatStaticGenerationSummary,
+  getConstrainedMemory,
+  isStaticGenerationProfileEnabled,
+  prepareStaticGenerationProfile,
+  writeStaticGenerationSummary,
+  type StaticGenerationPhase,
+} from './static-generation-profile'
 
 export class ExportError extends Error {
   code = 'NEXT_EXPORT_ERROR'
@@ -692,11 +711,38 @@ async function exportAppImpl(
     )
   }
 
+  // Identifies this export run so workers can scope per-run state to it.
+  const sessionId = `${process.pid}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2)}`
+
   const exportPagesInBatches = async (
     worker: StaticWorker,
     exportPaths: ExportPathEntry[],
+    phase: StaticGenerationPhase,
     renderResumeDataCachesByPage?: Record<string, string>
   ): Promise<ExportPagesResult> => {
+    // The parent owns the trace writer and assigns span IDs across all slots.
+    const recordPageTraces = (results: ExportPagesResult) => {
+      for (const result of results) {
+        for (const trace of result.pageTraces ?? []) {
+          const startTime = BigInt(trace.startTime) * BigInt(1_000_000)
+          span.manualTraceChild(
+            'export-page-worker',
+            startTime,
+            startTime + BigInt(trace.duration),
+            {
+              page: result.page,
+              workerId: trace.workerId,
+              phase,
+              ...(trace.failed ? { failed: true } : undefined),
+            }
+          )
+        }
+        result.pageTraces = undefined
+      }
+    }
+
     // Batch filtered pages into smaller batches, and call the export worker on
     // each batch. We've set a default minimum of 25 pages per batch to ensure
     // that even setups with only a few static pages can leverage a shared
@@ -710,6 +756,138 @@ async function exportAppImpl(
       options.numWorkers,
       Math.ceil(exportPaths.length / minPageCountPerBatch)
     )
+
+    const exportBatch = async (batch: ExportPathEntry[]) => {
+      // Only send the seeds this batch needs. Sending the whole map to
+      // every worker can exceed the maximum IPC message size.
+      let batchRenderResumeDataCaches: Record<string, string> | undefined
+      if (renderResumeDataCachesByPage) {
+        batchRenderResumeDataCaches = {}
+        for (const exportPath of batch) {
+          const pageKey = getExportPathPageKey(exportPath)
+          if (Object.hasOwn(renderResumeDataCachesByPage, pageKey)) {
+            batchRenderResumeDataCaches[pageKey] =
+              renderResumeDataCachesByPage[pageKey]
+          }
+        }
+      }
+
+      const results = await worker.exportPages({
+        buildId,
+        deploymentId: nextConfig.deploymentId,
+        clientAssetToken: nextConfig.supportsImmutableAssets
+          ? ''
+          : nextConfig.deploymentId,
+        exportPaths: batch,
+        pagesDataDir,
+        renderOpts,
+        options,
+        dir,
+        distDir,
+        outDir: options.buildExport ? join(distDir, 'server', 'pages') : outDir,
+        nextConfig,
+        cacheHandler: nextConfig.cacheHandler,
+        cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
+        fetchCache: true,
+        fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
+        renderResumeDataCachesByPage: batchRenderResumeDataCaches,
+        profileStaticGeneration,
+        phase,
+      })
+      recordPageTraces(results)
+      return results
+    }
+
+    if (nextConfig.experimental.staticGenerationAdaptive) {
+      // Adaptive scheduling: each worker claims a route and pulls chunks of
+      // it, helps other routes from their end once every route is owned, and
+      // picks its own concurrency from its event loop utilization and memory
+      // headroom. See `export/adaptive/orchestrator.ts`.
+      // Analysis and earlier export phases can leave memory in workers this
+      // phase doesn't use. Probe the ready pool without filling empty slots.
+      const workerMemory =
+        await worker.callOnAvailableWorkers<AdaptiveWorkerMemory>(
+          'getStaticWorkerMemoryUsage'
+        )
+      const idleMemory = { allocated: 0, rss: 0 }
+      for (const [slot, usage] of workerMemory) {
+        if (slot >= numWorkers) {
+          idleMemory.allocated += usage.allocated
+          idleMemory.rss += usage.rss
+        }
+      }
+      return runAdaptiveStaticGeneration({
+        exportPaths,
+        phase,
+        sessionId,
+        session: {
+          buildId,
+          deploymentId: nextConfig.deploymentId,
+          clientAssetToken: nextConfig.supportsImmutableAssets
+            ? ''
+            : nextConfig.deploymentId,
+          pagesDataDir,
+          renderOpts,
+          options,
+          profileStaticGeneration,
+          dir,
+          distDir,
+          outDir: options.buildExport
+            ? join(distDir, 'server', 'pages')
+            : outDir,
+          nextConfig,
+          cacheHandler: nextConfig.cacheHandler,
+          cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
+          fetchCache: true,
+          fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
+          sessionId,
+        },
+        renderResumeDataCachesByPage,
+        getPageKey: getExportPathPageKey,
+        // Fetch deduplication is process-local, so more workers than the
+        // page-count limit allows would duplicate requests.
+        numSlots: numWorkers,
+        chunkSize: getStaticGenerationChunkSize(
+          exportPaths.length,
+          numWorkers,
+          nextConfig.experimental.staticGenerationChunkSize
+        ),
+        maxConcurrency: getAdaptiveStaticGenerationMaxConcurrency(nextConfig),
+        // A container limit can be larger than the machine's memory.
+        machineMemoryLimit: Math.min(
+          getConstrainedMemory() ?? Infinity,
+          os.totalmem()
+        ),
+        memory: nextConfig.experimental.workerThreads
+          ? {
+              mode: 'threads',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              getParentAllocated: () => {
+                const heap = v8.getHeapStatistics()
+                return heap.used_heap_size + heap.external_memory
+              },
+            }
+          : {
+              mode: 'processes',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              getIdleRss: () => idleMemory.rss,
+            },
+        callStep: async (_slot, input) => {
+          const result = await worker.exportPagesAdaptive(input)
+          recordPageTraces(result.results)
+          return result
+        },
+        // Experimental knob, off by default while it's being measured: keep
+        // a second heavy route off other workers while light routes wait.
+        heavyRouteLimit:
+          process.env.__NEXT_STATIC_GENERATION_HEAVY_ROUTE_LIMIT === '1',
+        log: (message) => Log.warn(message),
+      })
+    }
 
     // Calculate the page count per batch based on the number of workers.
     const pageCountPerBatch = Math.ceil(exportPaths.length / numWorkers)
@@ -725,47 +903,7 @@ async function exportAppImpl(
     })
 
     return (
-      await Promise.all(
-        batches.map(async (batch) => {
-          // Only send the seeds this batch needs. Sending the whole map to
-          // every worker can exceed the maximum IPC message size.
-          let batchRenderResumeDataCaches: Record<string, string> | undefined
-          if (renderResumeDataCachesByPage) {
-            batchRenderResumeDataCaches = {}
-            for (const exportPath of batch) {
-              const pageKey = getExportPathPageKey(exportPath)
-              if (Object.hasOwn(renderResumeDataCachesByPage, pageKey)) {
-                batchRenderResumeDataCaches[pageKey] =
-                  renderResumeDataCachesByPage[pageKey]
-              }
-            }
-          }
-
-          return worker.exportPages({
-            buildId,
-            deploymentId: nextConfig.deploymentId,
-            clientAssetToken: nextConfig.supportsImmutableAssets
-              ? ''
-              : nextConfig.deploymentId,
-            exportPaths: batch,
-            parentSpanId: span.getId(),
-            pagesDataDir,
-            renderOpts,
-            options,
-            dir,
-            distDir,
-            outDir: options.buildExport
-              ? join(distDir, 'server', 'pages')
-              : outDir,
-            nextConfig,
-            cacheHandler: nextConfig.cacheHandler,
-            cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
-            fetchCache: true,
-            fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
-            renderResumeDataCachesByPage: batchRenderResumeDataCaches,
-          })
-        })
-      )
+      await Promise.all(batches.map((batch) => exportBatch(batch)))
     ).flat()
   }
 
@@ -802,6 +940,24 @@ async function exportAppImpl(
   let worker: StaticWorker | null = null
   let results: ExportPagesResult = []
 
+  // `output: export` calls exportApp again to copy the prerendered output.
+  // Keep that pass from replacing the profile of the actual generation work.
+  // This also removes stale artifacts when profiling is disabled.
+  let profileStaticGeneration = false
+  if (options.buildExport) {
+    const profile = prepareStaticGenerationProfile(
+      distDir,
+      isStaticGenerationProfileEnabled()
+    )
+    profileStaticGeneration = profile.enabled
+    if (profile.error) {
+      // Profiling must never fail the build.
+      Log.warn(
+        `Failed to reset the static generation profile: ${profile.error}`
+      )
+    }
+  }
+
   if (totalExportPaths > 0) {
     const progress = createProgress(
       totalExportPaths,
@@ -824,7 +980,11 @@ async function exportAppImpl(
       })
     }
 
-    results = await exportPagesInBatches(worker, initialPhaseExportPaths)
+    results = await exportPagesInBatches(
+      worker,
+      initialPhaseExportPaths,
+      'initial'
+    )
 
     if (finalPhaseExportPaths.length > 0) {
       const renderResumeDataCachesByPage = buildRDCCacheByPage(
@@ -835,10 +995,23 @@ async function exportAppImpl(
       const finalPhaseResults = await exportPagesInBatches(
         worker,
         finalPhaseExportPaths,
+        'final',
         renderResumeDataCachesByPage
       )
 
       results.push(...finalPhaseResults)
+    }
+
+    if (profileStaticGeneration) {
+      try {
+        const summary = writeStaticGenerationSummary(distDir)
+        if (summary && !options.silent) {
+          Log.info(formatStaticGenerationSummary(summary))
+        }
+      } catch (err) {
+        // Profiling must never fail the build.
+        Log.warn(`Failed to write the static generation profile: ${err}`)
+      }
     }
   }
 
@@ -1071,6 +1244,7 @@ async function exportAppImpl(
     throw new ExportError(
       `Export encountered errors on ${failedPages.length} ${failedPages.length === 1 ? 'path' : 'paths'}:\n\t${failedPages
         .sort()
+        .map(formatLoggedExportPath)
         .join('\n\t')}`
     )
   }

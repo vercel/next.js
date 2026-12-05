@@ -84,6 +84,11 @@ export interface WorkerOptions {
   onRestart?: (method: string, args: any[], attempts: number) => void
   /** Method names exported by the worker module to expose on this Worker instance */
   exposedMethods: ReadonlyArray<string>
+  /** Keep stateful calls on a particular pool slot across dispatches. */
+  getWorkerSlot?: (
+    method: string,
+    args: readonly unknown[]
+  ) => number | undefined
   /** Use worker_threads instead of child_process (default: false) */
   enableWorkerThreads?: boolean
   /**
@@ -306,6 +311,7 @@ export class Worker {
       onActivity,
       onActivityAbort,
       exposedMethods,
+      getWorkerSlot,
       enableWorkerThreads,
       sanitizeArgs,
       maxWorkers: maxWorkersOption,
@@ -390,6 +396,7 @@ export class Worker {
       method: string,
       args: unknown[]
     ): Promise<unknown> => {
+      const slot = getWorkerSlot?.(method, args)
       for (let attempt = 0; ; attempt++) {
         const currentPool = this._pool
         if (!currentPool) {
@@ -398,7 +405,9 @@ export class Worker {
           )
         }
         try {
-          return await currentPool.dispatch(method, args)
+          return await (slot === undefined
+            ? currentPool.dispatch(method, args)
+            : currentPool.dispatch(method, args, slot))
         } catch (error) {
           if (error instanceof WorkerExitError) {
             if (attempt < maxRetries) {
@@ -425,6 +434,18 @@ export class Worker {
         return dispatchWithRetry(method, args)
       }
     }
+  }
+
+  callOnAvailableWorkers<T>(
+    method: string,
+    ...args: unknown[]
+  ): Promise<Map<number, T>> {
+    if (!this._pool) {
+      throw new Error('Worker is shut down, no more calls can be done to it')
+    }
+    return this._pool.dispatchToAvailableWorkers(method, args) as Promise<
+      Map<number, T>
+    >
   }
 
   setOnActivity(onActivity: (() => void) | undefined): void {
