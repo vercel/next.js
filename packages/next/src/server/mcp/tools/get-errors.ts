@@ -85,7 +85,8 @@ function formatValue(value: unknown): string {
   try {
     return inspect(value, { colors: false })
   } catch {
-    return Object.prototype.toString.call(value)
+    // e.g. a custom inspect function that throws
+    return `[unformattable ${value === null ? 'null' : typeof value}]`
   }
 }
 

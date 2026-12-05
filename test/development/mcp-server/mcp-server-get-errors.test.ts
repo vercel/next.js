@@ -159,6 +159,58 @@ describe('mcp-server get_errors tool without a browser session', () => {
     )
   })
 
+  // webpack drops the other errors of a compiler when one of them looks like a
+  // syntax error, unless formatted verbosely. Turbopack reports issues per
+  // route and doesn't report this unclosed CSS block as an error.
+  // @force-gate webpack
+  it('should return the build errors of all compiled routes when one has a syntax error', async () => {
+    await next.patchFile(
+      'app/css-syntax-error/broken.css',
+      '.broken { color: red;\n',
+      () =>
+        next.patchFile(
+          'app/css-syntax-error/page.tsx',
+          `import './broken.css'
+export default function Page() {
+  return <p>css syntax error</p>
+}
+`,
+          () =>
+            next.patchFile(
+              'app/missing-module/missing-import.css',
+              "@import './this-file-does-not-exist-mcp.css';\n",
+              () =>
+                next.patchFile(
+                  'app/missing-module/page.tsx',
+                  // CSS is only compiled by the client compiler, so this
+                  // error and the syntax error are reported together.
+                  `import './missing-import.css'
+export default function Page() {
+  return <p>missing module</p>
+}
+`,
+                  async () => {
+                    await retry(async () => {
+                      await next.fetch('/css-syntax-error')
+                      await next.fetch('/missing-module')
+                      const errors = await getErrors(
+                        'no-browser-multiple-build-errors-' + Date.now()
+                      )
+                      const messages = errors.buildErrors
+                        .map((e: { message: string }) => stripAnsi(e.message))
+                        .join('\n')
+                      expect(messages).toContain('broken.css')
+                      expect(messages).toContain(
+                        'this-file-does-not-exist-mcp.css'
+                      )
+                    })
+                  }
+                )
+            )
+        )
+    )
+  })
+
   it('should still return server errors when a connected browser does not respond', async () => {
     // A bare HMR connection counts as a browser session but never answers the
     // error state request.
