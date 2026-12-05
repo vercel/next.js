@@ -1,7 +1,7 @@
 use std::{
     fs::{canonicalize, metadata},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use rustc_hash::FxHashMap;
@@ -26,6 +26,7 @@ pub struct MockFileSystem {
     pub dir_invalidator_map: InvalidatorMap,
     pub metadata_invalidator_map: InvalidatorMap,
     pub invalidation_lock: RwLock<()>,
+    pub invalidation_apply_lock: Mutex<()>,
     pub run_counts: Mutex<FxHashMap<Arc<PathBuf>, u64>>,
     /// Tracked reads wait for a read lock on this before reading. Tests can hold the write lock to
     /// delay re-executions of invalidated reads, e.g. to simulate a filesystem change happening
@@ -53,6 +54,7 @@ impl MockFileSystem {
             dir_invalidator_map: InvalidatorMap::new(),
             metadata_invalidator_map: InvalidatorMap::new(),
             invalidation_lock: RwLock::new(()),
+            invalidation_apply_lock: Mutex::new(()),
             run_counts: Mutex::new(FxHashMap::default()),
             read_gate: RwLock::new(()),
             transient_handle: TransientInstance::new(MockFsHandle(weak.clone())),
@@ -139,6 +141,12 @@ impl DiskFileSystemWatcherApi for MockFileSystem {
 
     fn invalidation_lock(&self) -> &RwLock<()> {
         &self.invalidation_lock
+    }
+
+    fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()> {
+        self.invalidation_apply_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn invalidate_all(&self) {}

@@ -9,7 +9,7 @@ use std::{
     mem::take,
     ops::ControlFlow,
     path::{Component, MAIN_SEPARATOR, Path, PathBuf, Prefix},
-    sync::{Arc, LazyLock, Weak},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -281,6 +281,11 @@ pub(crate) struct DiskFileSystemInner {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     pub(crate) invalidation_lock: RwLock<()>,
+    /// Held while invalidators removed from the invalidator maps are being applied, see
+    /// [`DiskFileSystemInner::lock_invalidation_apply`].
+    #[turbo_tasks(debug_ignore, unsafe_ignore)]
+    #[bincode(skip)]
+    invalidation_apply_lock: Mutex<()>,
     /// Semaphore to limit the maximum number of concurrent file operations.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip, default = "create_read_semaphore")]
@@ -354,6 +359,7 @@ impl DiskFileSystemInner {
     /// re-read the updated content. This is necessary because the file watcher may not be active
     /// (e.g., in tests or build-only scenarios).
     fn invalidate_from_write(&self, full_path: &Path) {
+        let _apply = self.lock_invalidation_apply();
         for map in [&self.invalidator_map, &self.metadata_invalidator_map] {
             if let Some(invalidators) = map.lock().unwrap().remove(full_path) {
                 let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
@@ -386,6 +392,22 @@ impl DiskFileSystemInner {
         PathLockGuard(lock1, lock2)
     }
 
+    /// Serializes removing invalidators from the invalidator maps with applying them.
+    ///
+    /// Every path that removes invalidators from the maps must hold this guard until it has
+    /// applied them. A removed invalidator no longer exists for a concurrent invalidation of the
+    /// same path, which can only rely on the invalidation that removed it. Without the guard, that
+    /// concurrent invalidation could return before the tasks are dirty, and a following strongly
+    /// consistent read would observe stale results. Applying invalidators only marks tasks as dirty
+    /// and schedules them, so this never waits for task execution.
+    ///
+    /// Lock order: `invalidation_lock` (if held), then this guard, then the invalidator maps.
+    pub(crate) fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()> {
+        self.invalidation_apply_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn invalidate(&self) {
         let _span = tracing::info_span!("invalidate filesystem", name = &*self.root).entered();
         self.created_dirs.clear();
@@ -394,6 +416,7 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
+        let _apply = self.lock_invalidation_apply();
         let invalidator_map = take(&mut *self.invalidator_map.lock().unwrap());
         let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock().unwrap());
         let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock().unwrap());
@@ -419,6 +442,7 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
+        let _apply = self.lock_invalidation_apply();
         let invalidator_map = take(&mut *self.invalidator_map.lock().unwrap());
         let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock().unwrap());
         let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock().unwrap());
@@ -461,6 +485,7 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
+        let _apply = self.lock_invalidation_apply();
         let paths = paths.into_iter();
         let path_count = paths.size_hint().0;
         let mut invalidator_map = self.invalidator_map.lock().unwrap();
@@ -939,6 +964,7 @@ impl DiskFileSystem {
                 root_prefixes: Default::default(),
                 mutex_map: Default::default(),
                 invalidation_lock: Default::default(),
+                invalidation_apply_lock: Default::default(),
                 invalidator_map: InvalidatorMap::new(),
                 dir_invalidator_map: InvalidatorMap::new(),
                 metadata_invalidator_map: InvalidatorMap::new(),
@@ -2720,6 +2746,88 @@ mod tests {
                 assert!(!fs.inner.created_dirs.contains(&root.join("out")));
                 Ok(())
             });
+        }
+    }
+
+    #[cfg(test)]
+    mod concurrent_invalidation_tests {
+        use std::{mem::take, sync::mpsc, time::Duration};
+
+        use turbo_rcstr::{RcStr, rcstr};
+        use turbo_tasks::{Invalidator, ResolvedVc, Vc};
+        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+
+        use crate::{DiskFileSystem, FileContent, FileSystem};
+
+        #[turbo_tasks::function(operation, root)]
+        fn disk_file_system_operation(root: RcStr) -> Vc<DiskFileSystem> {
+            DiskFileSystem::new(rcstr!("test"), Vc::cell(root))
+        }
+
+        #[turbo_tasks::function(operation, root)]
+        async fn read_operation(
+            fs: ResolvedVc<DiskFileSystem>,
+            path: RcStr,
+        ) -> anyhow::Result<Vc<RcStr>> {
+            let content = fs.root().await?.join(&path)?.read().await?;
+            let FileContent::Content(file) = &*content else {
+                anyhow::bail!("missing file");
+            };
+            Ok(Vc::cell(file.content().to_str()?.into()))
+        }
+
+        /// An invalidation that runs while another invalidation of the same paths has removed
+        /// their invalidators, but not applied them yet, must not return before they are applied.
+        /// Otherwise a strongly consistent read after it observes stale content.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn invalidate_waits_for_concurrent_invalidation() {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().to_owned();
+            std::fs::write(root.join("file.txt"), "one").unwrap();
+            let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+                BackendOptions::default(),
+                noop_backing_storage(),
+            ));
+            tt.run_once(async move {
+                let fs = disk_file_system_operation(RcStr::from(root.to_str().unwrap()))
+                    .resolve()
+                    .strongly_consistent()
+                    .await?;
+                let read = || read_operation(fs, rcstr!("file.txt")).read_strongly_consistent();
+                assert_eq!(&**read().await?, "one");
+                let inner = fs.await?.inner.clone();
+
+                // Start a concurrent invalidation the way `invalidate()` does, and pause it after
+                // it has removed the invalidators.
+                let apply = inner.lock_invalidation_apply();
+                let removed = take(&mut *inner.invalidator_map.lock().unwrap());
+
+                std::fs::write(root.join("file.txt"), "two").unwrap();
+                let (done_tx, done_rx) = mpsc::channel();
+                let invalidating = std::thread::spawn({
+                    let inner = inner.clone();
+                    move || {
+                        inner.invalidate();
+                        done_tx.send(()).unwrap();
+                    }
+                });
+                assert!(
+                    done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+                    "invalidate() returned before the concurrent invalidation was applied"
+                );
+
+                // Finish the concurrent invalidation.
+                let turbo_tasks = inner.turbo_tasks.upgrade().unwrap();
+                Invalidator::invalidate_all(removed.into_values().flatten(), &*turbo_tasks);
+                drop(apply);
+                done_rx.recv_timeout(Duration::from_secs(10))?;
+                invalidating.join().unwrap();
+
+                assert_eq!(&**read().await?, "two");
+                Ok(())
+            })
+            .await
+            .unwrap();
         }
     }
 

@@ -759,6 +759,9 @@ impl DiskWatcher {
             let _guard = fs.tokio_handle().enter();
 
             let _lock = fs.invalidation_lock().blocking_write();
+            // Removed invalidators must be applied before a concurrent invalidation can observe
+            // their absence, see `DiskFileSystemInner::lock_invalidation_apply`.
+            let _apply = fs.lock_invalidation_apply();
             // All invalidators of the batch are invalidated together, with one reason per path.
             let mut invalidators = Vec::new();
             // The changed paths, for the span and (when enabled) the invalidation reasons.
