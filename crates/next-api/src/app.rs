@@ -166,6 +166,15 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
+    fn native_rsc_runtime_ty(&self) -> Vc<ServerContextType> {
+        ServerContextType::NativeRscRuntime {
+            app_dir: self.app_dir.clone(),
+            ecmascript_client_reference_transition_name: Some(CLIENT_TRANSITION_NAME.clone()),
+        }
+        .cell()
+    }
+
+    #[turbo_tasks::function]
     async fn route_ty(self: Vc<Self>) -> Result<Vc<ServerContextType>> {
         let this = self.await?;
         Ok(ServerContextType::AppRoute {
@@ -252,6 +261,26 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
+    async fn native_rsc_runtime_module_options_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<ModuleOptionsContext>> {
+        let project = self.project();
+        Ok(get_server_module_options_context(
+            project.project_path().owned().await?,
+            project.execution_context(),
+            self.native_rsc_runtime_ty().owned().await?,
+            project.next_mode(),
+            project.next_config(),
+            NextRuntime::NodeJs,
+            project.encryption_key(),
+            project.server_compile_time_info().environment(),
+            project.client_compile_time_info().environment(),
+            *project.should_trace().await?,
+            project.server_source_map_generation_options(),
+        ))
+    }
+
+    #[turbo_tasks::function]
     async fn edge_rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
         Ok(get_server_module_options_context(
@@ -312,6 +341,20 @@ impl AppProject {
         Ok(get_server_resolve_options_context(
             self.project().project_path().owned().await?,
             self.rsc_ty().owned().await?,
+            self.project().next_mode(),
+            self.project().next_config(),
+            self.project().execution_context(),
+            Some(self.collected_root_params()),
+        ))
+    }
+
+    #[turbo_tasks::function]
+    async fn native_rsc_runtime_resolve_options_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<ResolveOptionsContext>> {
+        Ok(get_server_resolve_options_context(
+            self.project().project_path().owned().await?,
+            self.native_rsc_runtime_ty().owned().await?,
             self.project().next_mode(),
             self.project().next_config(),
             self.project().execution_context(),
@@ -467,6 +510,30 @@ impl AppProject {
             self.rsc_module_options_context(),
             self.rsc_resolve_options_context(),
             Layer::new_with_user_friendly_name(rcstr!("app-rsc"), rcstr!("Server Component")),
+        ))
+    }
+
+    /// The context of pages on the native RSC runtime: their entry, root layout, and page, and
+    /// everything those import. It has the RSC context's transitions, in a layer of its own, so
+    /// that only these pages can import native code. A module that an App Router page imports
+    /// too compiles once per layer.
+    #[turbo_tasks::function]
+    pub(crate) fn native_rsc_runtime_module_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<ModuleAssetContext>> {
+        Ok(ModuleAssetContext::new(
+            self.get_rsc_transitions(
+                self.ecmascript_client_reference_transition(),
+                Vc::upcast(self.ssr_transition()),
+                self.shared_transition(),
+            ),
+            self.project().server_compile_time_info(),
+            self.native_rsc_runtime_module_options_context(),
+            self.native_rsc_runtime_resolve_options_context(),
+            Layer::new_with_user_friendly_name(
+                rcstr!("app-native-rsc"),
+                rcstr!("Native RSC Runtime"),
+            ),
         ))
     }
 
@@ -3173,7 +3240,7 @@ impl AppEndpoint {
         let this = self.await?;
         if *self.is_native_rsc_runtime_page(loader_tree).await? {
             let entry = get_app_page_native_rsc_runtime_entry(
-                this.app_project.rsc_module_context(),
+                this.app_project.native_rsc_runtime_module_context(),
                 loader_tree,
                 this.page.clone(),
                 this.app_project.project().project_path().owned().await?,
