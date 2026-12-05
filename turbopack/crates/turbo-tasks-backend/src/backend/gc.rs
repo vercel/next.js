@@ -25,13 +25,13 @@ use std::{
 
 use bincode::{Decode, Encode};
 use rustc_hash::{FxHashMap, FxHashSet};
-use turbo_tasks::{TaskId, TurboTasks, scope_unbounded::scope_unbounded_with};
+use turbo_tasks::{FxIndexMap, TaskId, TurboTasks, scope_unbounded::scope_unbounded_with};
 
 use crate::{
     backend::{
         TurboTasksBackend,
         operation::{
-            AggregationUpdateQueue, ExecuteContext, capture_all_edges,
+            AggregationUpdateQueue, ExecuteContext, TaskGuard, capture_all_edges,
             cleanup_old_edges_deletions_only,
         },
         snapshot_coordinator::SnapshotPhase,
@@ -176,6 +176,21 @@ impl GcPassResult {
     }
 }
 
+/// Restores `tasks` (the prefetch set of the locked `task`) with batched reads, then reopens
+/// `task`. Returns `None` when it is no longer collectible: the lock was released meanwhile.
+#[inline(never)]
+fn prefetch_and_reopen<'e>(
+    ctx: &mut ExecuteContext<'e>,
+    task: TaskGuard<'e>,
+    task_id: TaskId,
+    tasks: FxIndexMap<TaskId, TaskDataCategory>,
+) -> Option<TaskGuard<'e>> {
+    drop(task);
+    ctx.prepare_tasks(tasks, "gc prefetch");
+    let task = ctx.task(task_id, TaskDataCategory::All);
+    task.is_gc_collectible().then_some(task)
+}
+
 impl TurboTasksBackend {
     /// Collect all garbage from the task-cache
     ///
@@ -265,6 +280,16 @@ impl TurboTasksBackend {
                 // task is re-enqueued by a later pass.
                 if !task.is_gc_collectible() {
                     return ControlFlow::Continue(());
+                }
+                // Tearing down the edges below opens the dependencies and children, and the
+                // cascade collects children that become unreferenced. Those may not be resident,
+                // so restore them in one batched read instead of one read per edge.
+                if let Some(tasks) = task.prefetch() {
+                    // Kept out of line: most collected tasks were already prefetched.
+                    let Some(reopened) = prefetch_and_reopen(&mut ctx, task, task_id, tasks) else {
+                        return ControlFlow::Continue(());
+                    };
+                    task = reopened;
                 }
 
                 let old_edges = capture_all_edges(&task);

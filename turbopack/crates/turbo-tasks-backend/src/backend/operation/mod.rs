@@ -778,7 +778,11 @@ impl<'e> ExecuteContext<'e> {
             if !entry.self_restored || entry.failed {
                 continue;
             }
-            if let Some(task_type) = entry.task_type.clone() {
+            // GC must not repopulate the task cache after releasing a restored task's lock: a peer
+            // GC job may collect that task and remove its mapping before this insert runs.
+            if self.gc_collectible.is_none()
+                && let Some(task_type) = entry.task_type.clone()
+            {
                 // Insert into the task cache to avoid future lookups
                 self.backend()
                     .storage
@@ -2874,6 +2878,101 @@ mod task_by_type_tests {
         resident(&tt, deleted, true);
         resident(&tt, replacement, false);
         assert_eq!(task_by_type(&tt), Some(replacement));
+    }
+
+    /// A backend over a store holding both categories of `ids`, each of type `test_fn((n,))` for
+    /// its id `n`. None of the tasks is resident.
+    fn persisted_typed_tasks(ids: &[TaskId]) -> (Arc<TurboTasks<TurboTasksBackend>>, TempDir) {
+        use turbo_bincode::{TurboBincodeBuffer, new_turbo_bincode_encoder};
+
+        use crate::backing_storage::SnapshotItem;
+
+        let tempdir = test_temp_dir().unwrap();
+        let db = TurboKeyValueDatabase::new(
+            tempdir.path().to_path_buf(),
+            BackingStorageOptions {
+                is_ci: false,
+                is_short_session: true,
+                skip_compaction: true,
+            },
+        )
+        .unwrap();
+        let backing = TurboBackingStorage::new_in_memory(db);
+        let items = ids
+            .iter()
+            .map(|&task_id| {
+                let mut storage = TaskStorage::default();
+                storage.set_persistent_task_type(CachedTaskTypeArc::new(
+                    &TEST_FN,
+                    None,
+                    (*task_id as i32,),
+                ));
+                let mut data = TurboBincodeBuffer::new();
+                let mut meta = TurboBincodeBuffer::new();
+                storage
+                    .encode(
+                        SpecificTaskDataCategory::Data,
+                        &mut new_turbo_bincode_encoder(&mut data),
+                    )
+                    .unwrap();
+                storage
+                    .encode(
+                        SpecificTaskDataCategory::Meta,
+                        &mut new_turbo_bincode_encoder(&mut meta),
+                    )
+                    .unwrap();
+                SnapshotItem::Put {
+                    task_id,
+                    data: Some(Box::from(&data[..])),
+                    meta: Some(Box::from(&meta[..])),
+                    task_type_hash: None,
+                    #[cfg(feature = "print_cache_item_size")]
+                    stats: Default::default(),
+                }
+            })
+            .collect::<Vec<_>>();
+        backing.save_snapshot(None, vec![items]).unwrap();
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions {
+                storage_mode: Some(StorageMode::ReadOnly),
+                num_workers: Some(1),
+                small_preallocation: true,
+                ..Default::default()
+            },
+            backing,
+        ));
+        (tt, tempdir)
+    }
+
+    /// Batched restores populate `task_cache`, except under GC. A GC job prefetches dependencies
+    /// that a peer job may collect after their locks are released (which removes their mappings).
+    /// A later insert would map a type to a deleted task.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gc_batch_restore_does_not_populate_task_cache() {
+        let ids = [persistent(1), persistent(2)];
+        let cached = |tt: &TurboTasks<TurboTasksBackend>| {
+            ids.map(|id| {
+                let task_type = CachedTaskTypeArc::new(&TEST_FN, None, (*id as i32,));
+                tt.backend()
+                    .storage
+                    .task_cache
+                    .get(task_type.as_ref())
+                    .map(|entry| *entry.value())
+            })
+        };
+
+        let (tt, _tempdir) = persisted_typed_tasks(&ids);
+        let collector = |_| {};
+        let mut ctx = ExecuteContext::new_with_gc_collectible_for_testing(&tt, &collector);
+        ctx.prepare_tasks(ids.map(|id| (id, TaskDataCategory::All)), "gc restore");
+        drop(ctx);
+        assert_eq!(cached(&tt), [None, None]);
+
+        let (tt, _tempdir) = persisted_typed_tasks(&ids);
+        let mut ctx = ExecuteContext::new(&tt);
+        ctx.prepare_tasks(ids.map(|id| (id, TaskDataCategory::All)), "restore");
+        drop(ctx);
+        assert_eq!(cached(&tt), ids.map(Some));
     }
 }
 
