@@ -199,21 +199,28 @@ type directAttempt struct {
 	// Whether any of the body has been written, so Flush has something
 	// to send.
 	wrote bool
+	// Whether the request went to Node after all (the worker couldn't be
+	// reached).
+	handedToNode bool
 }
 
 func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
 	if !s.compress {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, w)
 		return
 	}
 	// The compressor sits between the attempt and the client, so the
 	// attempt's choices (which headers and when) apply before it.
+	client := w
 	compressDirect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, client)
 	}))(w, r)
 }
 
-func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
+// serveAttempt sends r to the worker up. client is Go's server's own
+// ResponseWriter for the request, under any compressor (finishRequestBody
+// needs it).
+func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream, client http.ResponseWriter) {
 	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r}
 	ctx := context.WithValue(r.Context(), directAttemptKey{}, attempt)
 	// Go's Transport can send a request again on a new connection, so a
@@ -225,7 +232,29 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	})
 	// Node never guesses a Content-Type (see newProxy).
 	w.Header()["Content-Type"] = nil
-	f.direct.ServeHTTP(attempt, r.WithContext(ctx))
+	// As in newProxy: Node's proxy to the worker lets the worker answer while
+	// the client is still uploading; Go's server doesn't unless asked.
+	_ = http.NewResponseController(w).EnableFullDuplex()
+	out, body := withRequestBody(r, ctx)
+	if body != nil {
+		// As in newProxy: stop reading the body on a panic, and decide what
+		// happens to the rest of it once the response is done. A request
+		// handed to Node gets its own body wrapper there, which does this.
+		defer func() {
+			if p := recover(); p != nil {
+				if !attempt.handedToNode {
+					stopReadingBody(body, out)
+				}
+				panic(p)
+			}
+		}()
+		f.direct.ServeHTTP(attempt, out)
+		if !attempt.handedToNode {
+			finishRequestBody(body, client, out)
+		}
+		return
+	}
+	f.direct.ServeHTTP(attempt, out)
 }
 
 func attemptOf(ctx context.Context) *directAttempt {
@@ -294,15 +323,48 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		},
 		ModifyResponse: func(res *http.Response) error {
 			skipCompression(res)
+			noteUpstreamCloses(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			attempt := attemptOf(r.Context())
+			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
+				body.sendingDone()
+			}
+			// The client's upload failed: it hit the request timeout, or the
+			// body ended early or had broken chunked framing (reading it then
+			// cancels the request). Node answers these itself, before the
+			// worker: 408 Request Timeout or 400 Bad Request, with the
+			// connection closed and no body. They are Switchyard's answers,
+			// not the worker's, so they aren't logged as worker failures and
+			// get no Vary from the compressor.
+			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
+				status := 0
+				// timedOut waits a moment for the body's read to end, so it
+				// runs only once the request was cancelled.
+				if r.Context().Err() != nil && body.timedOut() {
+					status = http.StatusRequestTimeout
+				} else if body.broken.Load() {
+					status = http.StatusBadRequest
+				}
+				if status != 0 {
+					attempt.Header().Del("Vary")
+					attempt.Header().Set("Connection", "close")
+					attempt.WriteHeader(status)
+					return
+				}
+			}
+			// Any other cancellation means the client went away, and nobody
+			// reads an answer.
 			if r.Context().Err() != nil {
 				return
 			}
-			attempt := attemptOf(r.Context())
 			// The worker is gone and never saw the request (Node hasn't told
-			// us yet): hand it to Node, as if the worker weren't ready.
+			// us yet): hand it to Node, as if the worker weren't ready. No
+			// attempt wrote the request, so none of its body was read either:
+			// the Transport sends a request again only without a body, and the
+			// body (requestBody) ignores the Transport's Close, so Node can
+			// still read it.
 			//
 			// Known difference: if a new worker for another route has already
 			// taken the exited worker's port, the dial succeeds and the new
@@ -313,9 +375,11 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 				if attempt.state.compress {
 					keepNodesCompression(attempt.Header())
 				}
+				attempt.handedToNode = true
 				f.node.ServeHTTP(attempt.ResponseWriter, attempt.request)
 				return
 			}
+			closeIfBodyRemains(attempt.Header(), r)
 			proxyErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
 			// TODO: answer with Node's error page, as without Switchyard. Node
 			// renders that page per request, so Switchyard would have to hand

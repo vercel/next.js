@@ -330,9 +330,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// a "Connection: close" out of the response's headers (res.Close);
 		// finishRequestBody needs to know it was there.
 		ModifyResponse: func(res *http.Response) error {
-			if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && res.Close {
-				body.upstreamCloses.Store(true)
-			}
+			noteUpstreamCloses(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -353,9 +351,7 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 			// would read the rest of the body as the next request. Closing the
 			// connection avoids that, as Go's server does by itself without
 			// full-duplex mode.
-			if r.ContentLength != 0 {
-				w.Header().Set("Connection", "close")
-			}
+			closeIfBodyRemains(w.Header(), r)
 			// When the client's upload hit the request timeout, answer as Node
 			// does: 408 Request Timeout. Every other failure is a 502.
 			status := http.StatusBadGateway
@@ -380,18 +376,8 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// mode lets the response go out as Node sends it. It fails only for
 		// HTTP/2, which Switchyard doesn't serve, so the error is ignored.
 		_ = http.NewResponseController(w).EnableFullDuplex()
-		if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
-			// Track whether the body is read to its end before Node answers;
-			// ModifyResponse closes the connection if it isn't.
-			body := newRequestBody(r.Body)
-			ctx := context.WithValue(r.Context(), requestBodyKey{}, body)
-			// The Transport reports when it is done sending the request
-			// (finishRequestBody waits for it).
-			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-				WroteRequest: func(httptrace.WroteRequestInfo) { body.sendingDone() },
-			})
-			r = r.WithContext(ctx)
-			r.Body = body
+		r, body := withRequestBody(r, r.Context())
+		if body != nil {
 			// The proxy panics when a response breaks off (Node went away
 			// mid-response). On a panic Go's server cuts off reads still
 			// running and then reads up to 256 KB more of the body itself,
@@ -463,8 +449,11 @@ type requestBody struct {
 	io.ReadCloser
 	readToEnd atomic.Bool
 	deadline  atomic.Bool
-	ended     chan struct{} // closed once a read returns any error, io.EOF included
-	endOnce   sync.Once
+	// The read failed on the client's side for another reason: the body
+	// ended before its Content-Length, or its chunked framing is broken.
+	broken  atomic.Bool
+	ended   chan struct{} // closed once a read returns any error, io.EOF included
+	endOnce sync.Once
 	// Closed once the Transport is done with the request: it has written all
 	// of it, given up writing it, or failed (finishRequestBody).
 	sent     chan struct{}
@@ -475,11 +464,49 @@ type requestBody struct {
 	upstreamCloses atomic.Bool
 }
 
+// withRequestBody wraps r's body, if it has one, in a requestBody that the
+// proxy's handlers can find in ctx, and returns the request to send on. The
+// Transport reports through it when it is done sending the request
+// (finishRequestBody waits for that). Both of Switchyard's proxies use it.
+func withRequestBody(r *http.Request, ctx context.Context) (*http.Request, *requestBody) {
+	if r.ContentLength == 0 || r.Body == nil || r.Body == http.NoBody {
+		return r.WithContext(ctx), nil
+	}
+	body := newRequestBody(r.Body)
+	ctx = context.WithValue(ctx, requestBodyKey{}, body)
+	// httptrace adds this hook to any the context already has.
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { body.sendingDone() },
+	})
+	out := r.WithContext(ctx)
+	out.Body = body
+	return out, body
+}
+
+// noteUpstreamCloses records in the request's body that the upstream's
+// response said "Connection: close". Go's Transport takes that header out of
+// the response (res.Close), and finishRequestBody needs to know it was there.
+func noteUpstreamCloses(res *http.Response) {
+	if body, ok := res.Request.Context().Value(requestBodyKey{}).(*requestBody); ok && res.Close {
+		body.upstreamCloses.Store(true)
+	}
+}
+
+// closeIfBodyRemains closes the client connection after Switchyard's own
+// answer when the proxy fails: part of the body may still be unread, and in
+// full-duplex mode Go's server keeps the connection open after the answer.
+func closeIfBodyRemains(h http.Header, r *http.Request) {
+	if r.ContentLength != 0 {
+		h.Set("Connection", "close")
+	}
+}
+
 func newRequestBody(body io.ReadCloser) *requestBody {
 	return &requestBody{
 		ReadCloser:     body,
 		readToEnd:      atomic.Bool{},
 		deadline:       atomic.Bool{},
+		broken:         atomic.Bool{},
 		ended:          make(chan struct{}),
 		endOnce:        sync.Once{},
 		sent:           make(chan struct{}),
@@ -496,7 +523,8 @@ func (b *requestBody) sendingDone() { b.sentOnce.Do(func() { close(b.sent) }) }
 // still waiting for the client's upload. The proxy would not return, and a
 // response without a length would not end, until the upload did.
 // finishRequestBody decides what happens to the rest of the body, and Go's
-// server closes the body after the handler returns.
+// server closes the body after the handler returns. Because the Transport
+// can't close it, a request the direct path hands to Node keeps its body.
 func (b *requestBody) Close() error { return nil }
 
 // finishRequestBody decides what happens to the part of the client's request
@@ -650,6 +678,8 @@ func (b *requestBody) Read(p []byte) (int, error) {
 			b.readToEnd.Store(true)
 		} else if errors.Is(err, os.ErrDeadlineExceeded) {
 			b.deadline.Store(true)
+		} else {
+			b.broken.Store(true)
 		}
 		b.endOnce.Do(func() { close(b.ended) })
 	}
