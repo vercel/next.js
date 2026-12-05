@@ -67,6 +67,26 @@ describe('adapter-config', () => {
     ).toBeUndefined()
   })
 
+  it('resolves the emitted entry file for routes below an index directory', async () => {
+    const { outputs }: Parameters<NextAdapter['onBuildComplete']>[0] =
+      await next.readJSON('build-complete.json')
+
+    const pagesOutput = outputs.pages.find(
+      (output) => output.pathname === '/docs/index/[slug]'
+    )
+    const appRouteOutput = outputs.appRoutes.find(
+      (output) => output.pathname === '/docs/index/handler'
+    )
+
+    for (const output of [pagesOutput, appRouteOutput]) {
+      expect(output).toBeDefined()
+      expect(fs.existsSync(output!.filePath)).toBe(true)
+      expect(Object.keys(output!.assets).length).toBeGreaterThan(0)
+    }
+    expect(next.cliOutput).not.toContain('Failed to locate traced assets')
+    expect(next.cliOutput).not.toContain('Failed to copy traced files')
+  })
+
   it('should call onBuildComplete with correct context', async () => {
     expect(next.cliOutput).toContain('onBuildComplete called')
 

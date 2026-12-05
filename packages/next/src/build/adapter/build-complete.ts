@@ -6,6 +6,7 @@ import * as Log from '../output/log'
 import { isMiddlewareFilename } from '../utils'
 import { RenderingMode } from '../rendering-mode'
 import { interopDefault } from '../../lib/interop-default'
+import isError from '../../lib/is-error'
 import type { RouteHas } from '../../lib/load-custom-routes'
 import { recursiveReadDir } from '../../lib/recursive-readdir'
 import { isDynamicRoute } from '../../shared/lib/router/utils'
@@ -18,6 +19,7 @@ import {
 } from '../../shared/lib/router/utils/app-paths'
 import {
   APP_PATHS_MANIFEST,
+  PAGES_MANIFEST,
   AdapterOutputType,
   type PHASE_TYPE,
 } from '../../shared/lib/constants'
@@ -1072,6 +1074,38 @@ export async function handleBuildComplete({
         edgeFunctionHandlers.push(handleEdgeFunction(page))
       }
       const pagesDistDir = path.join(distDir, 'server', 'pages')
+      const serverDistDir = path.join(distDir, 'server')
+      const readServerManifest = async (
+        name: string
+      ): Promise<Record<string, string>> => {
+        try {
+          return JSON.parse(
+            await fs.readFile(path.join(serverDistDir, name), 'utf8')
+          )
+        } catch (err) {
+          if (isError(err) && err.code === 'ENOENT') return {}
+          throw err
+        }
+      }
+      // The bundlers name some entries differently from normalizePagePath
+      // (e.g. routes below an `index/` directory), so the entry file of each
+      // output comes from the manifests the bundler wrote.
+      const pagesManifest: Record<string, string> = pageKeys.length
+        ? await readServerManifest(PAGES_MANIFEST)
+        : {}
+      const appPathsManifest: Record<string, string> = appPageKeys?.length
+        ? await readServerManifest(APP_PATHS_MANIFEST)
+        : {}
+      const getEntryFile = (
+        manifest: Record<string, string>,
+        page: string,
+        fallback: string
+      ) => {
+        const entry = manifest[page]
+        return entry?.endsWith('.js')
+          ? path.join(serverDistDir, entry)
+          : fallback
+      }
       const pageOutputMap: Record<
         string,
         AdapterOutput['PAGES'] | AdapterOutput['PAGES_API']
@@ -1095,7 +1129,8 @@ export async function handleBuildComplete({
         }
 
         const route = normalizePagePath(page)
-        const pageFile = path.join(pagesDistDir, `${route}.js`)
+        const derivedPageFile = path.join(pagesDistDir, `${route}.js`)
+        const pageFile = getEntryFile(pagesManifest, page, derivedPageFile)
 
         // if it's an auto static optimized page it's just
         // a static file
@@ -1134,7 +1169,7 @@ export async function handleBuildComplete({
               id: page,
               pathname: route,
               type: AdapterOutputType.STATIC_FILE,
-              filePath: pageFile.replace(/\.js$/, '.html'),
+              filePath: derivedPageFile.replace(/\.js$/, '.html'),
               immutableHash: undefined,
             } satisfies AdapterOutput['STATIC_FILE']
 
@@ -1336,16 +1371,6 @@ export async function handleBuildComplete({
         AdapterOutput['APP_PAGE'] | AdapterOutput['APP_ROUTE']
       > = {}
       const appDistDir = path.join(distDir, 'server', 'app')
-      const serverDistDir = path.join(distDir, 'server')
-      const appPathsManifest: Record<string, string> =
-        config.experimental.goRoutes && appPageKeys?.length
-          ? JSON.parse(
-              await fs.readFile(
-                path.join(serverDistDir, APP_PATHS_MANIFEST),
-                'utf8'
-              )
-            )
-          : {}
 
       // Decide which metadata prerenders can become static files once, so
       // omitting their runtime routes agrees with emitting their responses.
@@ -1510,7 +1535,11 @@ export async function handleBuildComplete({
             goRouteOutputs.push(output)
             continue
           }
-          const pageFile = path.join(appDistDir, `${page}.js`)
+          const pageFile = getEntryFile(
+            appPathsManifest,
+            page,
+            path.join(appDistDir, `${page}.js`)
+          )
           let { assets, assetsHashes } = await handleTraceFiles(
             pageFile,
             'app'
