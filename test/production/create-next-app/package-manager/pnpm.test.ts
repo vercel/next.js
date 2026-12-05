@@ -117,6 +117,11 @@ describe('create-next-app with package manager pnpm', () => {
       )
 
       expect(res.exitCode).toBe(0)
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
+      )
+      expect(manifest.packageManager).toBeUndefined()
+      expect(manifest.engines.pnpm).toBe('10.x')
       projectFilesShouldExist({
         cwd,
         projectName,
@@ -157,6 +162,11 @@ describe('create-next-app with package manager pnpm', () => {
       )
 
       expect(res.exitCode).toBe(0)
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
+      )
+      expect(manifest.packageManager).toBeUndefined()
+      expect(manifest.engines.pnpm).toBe('11.x')
       projectFilesShouldExist({
         cwd,
         projectName,
@@ -197,6 +207,11 @@ describe('create-next-app with package manager pnpm', () => {
       )
 
       expect(res.exitCode).toBe(0)
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
+      )
+      expect(manifest.packageManager).toBeUndefined()
+      expect(manifest.engines.pnpm).toBe('9.x')
       projectFilesShouldNotExist({
         cwd,
         projectName,

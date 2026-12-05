@@ -451,6 +451,10 @@ export const installTemplate = async ({
     // If we can't determine the version, assume latest (v10+) since we already
     // know pnpm is being used at this point.
     const pnpmMajorVersion = getPnpmMajorVersion();
+    // The workspace format depends on the major, not the exact pnpm that ran dlx.
+    if (pnpmMajorVersion !== null) {
+      packageJson.engines = { pnpm: `${pnpmMajorVersion}.x` };
+    }
     if (pnpmMajorVersion === null || pnpmMajorVersion >= 11) {
       // In pnpm v11, `ignoredBuiltDependencies` (and the other build-script
       // settings) were removed in favor of a single `allowBuilds` map where
@@ -493,13 +497,7 @@ export const installTemplate = async ({
     }
   }
 
-  // Pin the package manager version via corepack so the project always uses the
-  // same version the project was created with. This avoids subtle differences
-  // between the pnpm/yarn/bun version on a contributor's PATH and the one used
-  // to scaffold the project (e.g. a pnpm-workspace.yaml written for pnpm v10+
-  // but installed with pnpm v9 on PATH).
-  // See: https://nodejs.org/api/packages.html#packagemanager
-  if (packageManager !== "npm") {
+  if (packageManager === "yarn" || packageManager === "bun") {
     const packageManagerVersion = getPackageManagerVersion(packageManager);
     if (packageManagerVersion) {
       packageJson.packageManager = `${packageManager}@${packageManagerVersion}`;
