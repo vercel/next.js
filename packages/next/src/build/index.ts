@@ -566,39 +566,83 @@ function getPagesFallbackClassification(
 export type SubresourceIntegrityManifest = Record<string, string>
 export type PreviewPropsManifest = __ApiPreviewProps
 
-export type PrerenderManifestRouteRuntime = Pick<
-  PrerenderManifestRoute,
-  | 'renderingMode'
-  | 'initialRevalidateSeconds'
-  | 'initialExpireSeconds'
-  // prefetchDataRoute is only checked for existence, in packages/next/src/build/templates/app-page-runtime.ts
-  | 'prefetchDataRoute'
-  // srcRoute and dataRoute identify the route's cache owner, see isRouteCacheOwner
-  | 'srcRoute'
-  | 'dataRoute'
-  | 'response'
-  | 'compute'
-  | '_isEnsureStaticPage'
->
+export type PrerenderManifestRouteRuntime =
+  // Needed in adapter/minimal mode and next start.
+  Pick<
+    PrerenderManifestRoute,
+    // Collecting page info: route kind and Cache Components/PPR configuration.
+    | 'renderingMode'
+    // Compile: the source page's route identity (see isRouteCacheOwner).
+    | 'srcRoute'
+    // Compile/collecting page info: derived from the output pathname and router kind,
+    // including paths returned by generateStaticParams/getStaticPaths.
+    | 'dataRoute'
+    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+    | '_isEnsureStaticPage'
+  > &
+    // Only needed in next start mode.
+    Pick<
+      PrerenderManifestRoute,
+      // Prerendering: classifies the output as static or requiring dynamic/resume work.
+      | 'compute'
+      // Prerendering: classifies the emitted response as empty, initial, or complete.
+      | 'response'
+      // Prerendering: presence depends on whether a complete static RSC payload was emitted.
+      // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
+      | 'prefetchDataRoute'
+      // Prerendering: collected cache lifetimes, with route-config defaults.
+      | 'initialRevalidateSeconds'
+      // Prerendering: collected cache expiration, with the expireTime config fallback.
+      | 'initialExpireSeconds'
+    >
 
-export type DynamicPrerenderManifestRouteRuntime = Pick<
-  DynamicPrerenderManifestRoute,
-  | 'renderingMode'
-  | 'fallback'
-  | 'fallbackRevalidate'
-  | 'fallbackExpire'
-  | 'fallbackSourceRoute'
-  | 'fallbackRouteParams'
-  | 'fallbackRootParams'
-  | 'remainingPrerenderableParams'
-  | 'dataRoute'
-  | 'response'
-  | 'compute'
-  | 'isExplicitlyBlocking'
-  | 'notFoundParams'
-  | 'prefetchDataRoute'
-  | '_isEnsureStaticPage'
->
+export type DynamicPrerenderManifestRouteRuntime =
+  // Needed in adapter/minimal mode and next start.
+  Pick<
+    DynamicPrerenderManifestRoute,
+    // Collecting page info: route kind and Cache Components/PPR configuration.
+    | 'renderingMode'
+    // Collecting page info: fallback/param policy is sufficient for minimal mode.
+    // Prerendering can change an empty shell's inferred fallback from a pathname
+    // to null (blocking), but only next start needs that distinction. Minimal-mode
+    // policy checks only distinguish false; shell keys use the matched route key
+    // when fallback is null, equivalent to the pathname before this adjustment.
+    | 'fallback'
+    // Collecting page info: associates a generated fallback matcher with its source page.
+    | 'fallbackSourceRoute'
+    // Collecting page info: route-tree params left unresolved by generateStaticParams.
+    | 'fallbackRouteParams'
+    // Collecting page info: unresolved params eligible for specialization, derived
+    // from generateStaticParams results and explicit param-matching policy.
+    | 'remainingPrerenderableParams'
+    // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
+    | 'dataRoute'
+    // Collecting page info: params restricted by the route's param-matching policy.
+    | 'notFoundParams'
+    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+    | '_isEnsureStaticPage'
+  > &
+    // Only needed in next start mode.
+    Pick<
+      DynamicPrerenderManifestRoute,
+      // Prerendering: shell execution requirements; collecting page info supplies the
+      // static/dynamic/blocking policy for matchers without a prerendered shell.
+      | 'compute'
+      // Prerendering: shell completeness; collecting page info supplies the classification
+      // for blocking matchers without a prerendered shell and Pages Router fallbacks.
+      | 'response'
+      // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
+      | 'prefetchDataRoute'
+      // Prerendering: the fallback shell's collected cache lifetime.
+      | 'fallbackRevalidate'
+      // Prerendering: the fallback shell's collected expiration, with config defaults.
+      | 'fallbackExpire'
+      // Collecting page info: root params left unresolved by generateStaticParams.
+      | 'fallbackRootParams'
+      // Collecting page info: explicit blocking param policy, combined with the
+      // final fallback mode (which can also depend on prerendering).
+      | 'isExplicitlyBlocking'
+    >
 
 // A version of PrerenderManifest that is only used internally at runtime, not for a builder.
 export type PrerenderManifestRuntime = {
