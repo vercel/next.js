@@ -772,10 +772,11 @@ const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
     (
         TokenKind::String,
         concat!(
-            // A hex escape (1-6 digits, plus one optional whitespace terminator, which may be a
-            // newline), or any other escaped character (including a newline, CRLF as one).
-            r#""(?:[^"\\\r\n\x0C]|\\(?:[\da-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*"?"#,
-            r#"|'(?:[^'\\\r\n\x0C]|\\(?:[\da-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*'?"#,
+            // A hex escape (1-6 ASCII hex digits, plus one optional whitespace terminator, which
+            // may be a newline), or any other escaped character (including a newline, CRLF as
+            // one).
+            r#""(?:[^"\\\r\n\x0C]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*"?"#,
+            r#"|'(?:[^'\\\r\n\x0C]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*'?"#,
         ),
     ),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
@@ -2000,6 +2001,13 @@ pub mod tests {
                     token_types(&hex_unterminated),
                     vec![String, TokenType::Number],
                     "unterminated hex escape {quote} with {newline:?}"
+                );
+                // A non-ASCII digit isn't a hex digit, so its escape doesn't take a terminator.
+                let non_hex = format!("a {{ b: {quote}\\١{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&non_hex),
+                    vec![String, TokenType::Number],
+                    "escaped non-ASCII digit {quote} with {newline:?}"
                 );
             }
         }
