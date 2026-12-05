@@ -10,15 +10,13 @@ import type { AppRouteRouteDefinition } from '../../route-definitions/app-route-
 import type { AppGoRouteRouteDefinition } from '../../route-definitions/app-go-route-route-definition'
 import type { LocaleRouteDefinition } from '../../route-definitions/locale-route-definition'
 
-import { createDefineEnv } from '../../../build/swc'
 import { installBindings } from '../../../build/swc/install-bindings'
 import fs from 'fs'
 import path from 'path'
-import qs from 'querystring'
 import Watchpack from 'next/dist/compiled/watchpack'
 import findUp from 'next/dist/compiled/find-up'
 import { cyan } from '../../../lib/picocolors'
-import { buildCustomRoute } from './filesystem'
+import { getExportPathMapRoutes } from './filesystem'
 import * as Log from '../../../build/output/log'
 import { setGlobal } from '../../../trace/shared'
 import type { Telemetry } from '../../../telemetry/storage'
@@ -44,7 +42,6 @@ import { normalizePagePath } from '../../../shared/lib/page-path/normalize-page-
 import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-sep'
 import { createClientRouterFilter } from '../../../lib/create-client-router-filter'
 import { absolutePathToPage } from '../../../shared/lib/page-path/absolute-path-to-page'
-import { generateInterceptionRoutesRewrites } from '../../../lib/generate-interception-routes-rewrites'
 
 import {
   CLIENT_STATIC_FILES_PATH,
@@ -70,7 +67,6 @@ import {
   getPossibleMiddlewareFilenames,
   getPossibleInstrumentationHookFilenames,
 } from '../../../build/utils'
-import { devPageFiles } from '../../../build/webpack/plugins/next-types-plugin/shared'
 import type { LazyRenderServerInstance } from '../router-server'
 import { HMR_MESSAGE_SENT_TO_BROWSER } from '../../dev/hot-reloader-types'
 import { PAGE_TYPES } from '../../../lib/page-types'
@@ -129,6 +125,7 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
+import { createTurbopackRoutePublisher } from './turbopack-dev-routes'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -161,6 +158,14 @@ export interface DevRoutesManifest {
   skipProxyUrlNormalize: RoutesManifest['skipProxyUrlNormalize']
 }
 
+/** The env files `next dev` loads and watches. */
+export const DEV_ENV_FILES = [
+  '.env.development.local',
+  '.env.local',
+  '.env.development',
+  '.env',
+] as const
+
 export type ServerFields = {
   actualMiddlewareFile?: string | undefined
   actualInstrumentationHookFile?: string | undefined
@@ -179,29 +184,7 @@ export type ServerFields = {
   goProxyConfigError?: string
 }
 
-/**
- * Whether a route has a segment after a catch-all segment, e.g.
- * `/blog/[...slug]/opengraph-image`. A catch-all segment must be the last
- * segment of a route, so such a route can never be matched.
- */
-function isNestedInCatchAllSegment(route: string): boolean {
-  const segments = route
-    .split('/')
-    .filter(
-      (segment) =>
-        segment !== '' &&
-        !(segment.startsWith('(') && segment.endsWith(')')) &&
-        !segment.startsWith('@')
-    )
-  const catchAllIndex = segments.findIndex(
-    (segment) =>
-      (segment.startsWith('[[...') && segment.endsWith(']]')) ||
-      (segment.startsWith('[...') && segment.endsWith(']'))
-  )
-  return catchAllIndex !== -1 && catchAllIndex < segments.length - 1
-}
-
-async function verifyTypeScript(opts: SetupOpts) {
+export async function verifyTypeScript(opts: SetupOpts) {
   const verifyResult = await verifyAndRunTypeScript({
     dir: opts.dir,
     distDir: opts.nextConfig.distDir,
@@ -285,6 +268,31 @@ async function startWatcher(
     logging: nextConfig.logging !== false,
   })
 
+  const distTypesDir = path.join(distDir, 'types')
+  await writeRouteTypesManifest(
+    {
+      appRoutes: {},
+      pageRoutes: {},
+      layoutRoutes: {},
+      appRouteHandlerRoutes: {},
+      redirectRoutes: {},
+      rewriteRoutes: {},
+      appPagePaths: new Set(),
+      pagesRouterPagePaths: new Set(),
+      layoutPaths: new Set(),
+      appRouteHandlers: new Set(),
+      pageApiRoutes: new Set(),
+      filePathToRoute: new Map(),
+      rootParams: new Map(),
+    },
+    path.join(distTypesDir, 'routes.d.ts'),
+    opts.nextConfig
+  )
+
+  const routePublisher = opts.turbo
+    ? await createTurbopackRoutePublisher(opts, serverFields, distDir)
+    : undefined
+
   const hasInstrumentationInject =
     (nextConfig.instrumentationInject?.length ?? 0) > 0
   // Turbopack reports instrumentation through its entrypoints
@@ -304,7 +312,8 @@ async function startWatcher(
           distDir,
           resetFetch,
           lockfile,
-          opts.serverFastRefresh
+          opts.serverFastRefresh,
+          routePublisher!
         )
       })()
     : await (async () => {
@@ -338,27 +347,6 @@ async function startWatcher(
       })()
 
   await hotReloader.start()
-
-  const distTypesDir = path.join(distDir, 'types')
-  await writeRouteTypesManifest(
-    {
-      appRoutes: {},
-      pageRoutes: {},
-      layoutRoutes: {},
-      appRouteHandlerRoutes: {},
-      redirectRoutes: {},
-      rewriteRoutes: {},
-      appPagePaths: new Set(),
-      pagesRouterPagePaths: new Set(),
-      layoutPaths: new Set(),
-      appRouteHandlers: new Set(),
-      pageApiRoutes: new Set(),
-      filePathToRoute: new Map(),
-      rootParams: new Map(),
-    },
-    path.join(distTypesDir, 'routes.d.ts'),
-    opts.nextConfig
-  )
 
   const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
   const routesManifest: DevRoutesManifest = {
@@ -428,7 +416,7 @@ async function startWatcher(
 
   const pages = pagesDir ? [pagesDir] : []
   const app = appDir ? [appDir] : []
-  const directories = [...pages, ...app]
+  const directories = opts.turbo ? [] : [...pages, ...app]
 
   // Snapshot the route directories before watching starts. Watchpack can report
   // its first aggregation while a directory scan is still in flight, so route
@@ -452,6 +440,11 @@ async function startWatcher(
   const initialPageFiles = initialFiles.filter(validFileMatcher.isPageFile)
 
   await new Promise<void>(async (resolve, reject) => {
+    // Native discovery has already published the initial Turbopack snapshot.
+    if (opts.turbo) {
+      resolve()
+      return
+    }
     if (initialFiles.length === 0) {
       // Watchpack doesn't emit an event when all route directories are empty.
       resolve()
@@ -472,12 +465,7 @@ async function startWatcher(
     ]
     let nestedMiddleware: string[] = []
 
-    const envFiles = [
-      '.env.development.local',
-      '.env.local',
-      '.env.development',
-      '.env',
-    ].map((file) => path.join(dir, file))
+    const envFiles = DEV_ENV_FILES.map((file) => path.join(dir, file))
 
     files.push(...envFiles)
 
@@ -507,11 +495,6 @@ async function startWatcher(
     let previousRouteMatchingErrors: string | null = null
     let hadInitialScan = false
     let previousDuplicatePagePaths: Set<string> = new Set()
-    // The interception rewrites generated by the previous watcher pass. They are
-    // removed from `fsChecker.rewrites.beforeFiles` before the current set is
-    // added, so the rewrites are regenerated rather than accumulated.
-    let previousInterceptionRoutes: Set<ReturnType<typeof buildCustomRoute>> =
-      new Set()
 
     const routeTypesFilePath = path.join(distDir, 'types', 'routes.d.ts')
     const validatorFilePath = path.join(distDir, 'types', 'validator.ts')
@@ -570,12 +553,9 @@ async function startWatcher(
       let conflictingPageChange = 0
       let hasRootAppNotFound = false
 
-      const { appFiles, pageFiles, staticMetadataFiles } = opts.fsChecker
-
-      appFiles.clear()
-      pageFiles.clear()
-      staticMetadataFiles.clear()
-      devPageFiles.clear()
+      const appFiles = new Set<string>()
+      const pageFiles = new Set<string>()
+      const staticMetadataFiles = new Map<string, string>()
 
       const sortedKnownFiles: string[] = [...knownFiles.keys()].sort(
         sortByPageExts(nextConfig.pageExtensions)
@@ -771,9 +751,6 @@ async function startWatcher(
           continue
         }
 
-        // Collect all current filenames for the TS plugin to use
-        devPageFiles.add(fileName)
-
         let pageName = absolutePathToPage(fileName, {
           dir: isAppPath ? appDir! : pagesDir!,
           extensions:
@@ -861,9 +838,7 @@ async function startWatcher(
           const originalPageName = pageName
           pageName = normalizeAppPath(pageName).replace(/%5F/g, '_')
           const appRoute = normalizePathSep(pageName)
-          const appPath = opts.turbo
-            ? originalPageName.replace(/%5F/g, '_')
-            : originalPageName
+          const appPath = originalPageName
 
           if (!appPaths[pageName]) {
             appPaths[pageName] = []
@@ -922,7 +897,6 @@ async function startWatcher(
 
           if (useFileSystemPublicRoutes) {
             pageFiles.add(pageName)
-            opts.fsChecker.nextDataRoutes.add(pageName)
           }
 
           const route = normalizePathSep(pageName)
@@ -1025,134 +999,106 @@ async function startWatcher(
           ])
         }
 
-        if (hotReloader.turbopackProject) {
+        let tsconfigResult:
+          | UnwrapPromise<
+              ReturnType<typeof import('../../../build/load-jsconfig').default>
+            >
+          | undefined
+        if (tsconfigChange) {
+          try {
+            const loadJsConfig = (
+              require('../../../build/load-jsconfig') as typeof import('../../../build/load-jsconfig')
+            ).default
+            tsconfigResult = await loadJsConfig(dir, nextConfig)
+          } catch (_) {
+            /* do we want to log if there are syntax errors in tsconfig while editing? */
+          }
+        }
+
+        hotReloader.activeWebpackConfigs?.forEach((config, idx) => {
+          const isClient = idx === 0
+          const isNodeServer = idx === 1
+          const isEdgeServer = idx === 2
           const hasRewrites =
             opts.fsChecker.rewrites.afterFiles.length > 0 ||
             opts.fsChecker.rewrites.beforeFiles.length > 0 ||
             opts.fsChecker.rewrites.fallback.length > 0
 
-          await hotReloader.turbopackProject.update({
-            defineEnv: createDefineEnv({
-              isTurbopack: true,
-              clientRouterFilters,
-              config: nextConfig,
-              dev: true,
-              distDir,
-              fetchCacheKeyPrefix:
-                opts.nextConfig.experimental.fetchCacheKeyPrefix,
-              hasRewrites,
-              // TODO: Implement
-              middlewareMatchers: undefined,
-              projectPath: opts.dir,
-              rewrites: opts.fsChecker.rewrites,
-            }),
-          })
-        } else {
-          let tsconfigResult:
-            | UnwrapPromise<
-                ReturnType<
-                  typeof import('../../../build/load-jsconfig').default
-                >
-              >
-            | undefined
-          // This is not relevant for Turbopack because tsconfig/jsconfig is handled internally.
           if (tsconfigChange) {
-            try {
-              const loadJsConfig = (
-                require('../../../build/load-jsconfig') as typeof import('../../../build/load-jsconfig')
-              ).default
-              tsconfigResult = await loadJsConfig(dir, nextConfig)
-            } catch (_) {
-              /* do we want to log if there are syntax errors in tsconfig while editing? */
-            }
+            config.resolve?.plugins?.forEach((plugin: any) => {
+              // look for the JsConfigPathsPlugin and update with
+              // the latest paths/baseUrl config
+              if (plugin instanceof JsConfigPathsPlugin && tsconfigResult) {
+                const { resolvedBaseUrl, jsConfig } = tsconfigResult
+                const currentResolvedBaseUrl = plugin.resolvedBaseUrl
+                const resolvedUrlIndex = config.resolve?.modules?.findIndex(
+                  (item) => item === currentResolvedBaseUrl?.baseUrl
+                )
+
+                if (resolvedBaseUrl) {
+                  if (
+                    resolvedBaseUrl.baseUrl !== currentResolvedBaseUrl?.baseUrl
+                  ) {
+                    // remove old baseUrl and add new one
+                    if (resolvedUrlIndex && resolvedUrlIndex > -1) {
+                      config.resolve?.modules?.splice(resolvedUrlIndex, 1)
+                    }
+
+                    // If the resolvedBaseUrl is implicit we only remove the previous value.
+                    // Only add the baseUrl if it's explicitly set in tsconfig/jsconfig
+                    if (!resolvedBaseUrl.isImplicit) {
+                      config.resolve?.modules?.push(resolvedBaseUrl.baseUrl)
+                    }
+                  }
+                }
+
+                if (jsConfig?.compilerOptions?.paths && resolvedBaseUrl) {
+                  Object.keys(plugin.paths).forEach((key) => {
+                    delete plugin.paths[key]
+                  })
+                  Object.assign(plugin.paths, jsConfig.compilerOptions.paths)
+                  plugin.resolvedBaseUrl = resolvedBaseUrl
+                }
+              }
+            })
           }
 
-          hotReloader.activeWebpackConfigs?.forEach((config, idx) => {
-            const isClient = idx === 0
-            const isNodeServer = idx === 1
-            const isEdgeServer = idx === 2
-            const hasRewrites =
-              opts.fsChecker.rewrites.afterFiles.length > 0 ||
-              opts.fsChecker.rewrites.beforeFiles.length > 0 ||
-              opts.fsChecker.rewrites.fallback.length > 0
+          if (envFileChange || clientRouterFiltersChange) {
+            config.plugins?.forEach((plugin: any) => {
+              // we look for the DefinePlugin definitions so we can
+              // update them on the active compilers
+              if (
+                plugin &&
+                typeof plugin.definitions === 'object' &&
+                plugin.definitions.__NEXT_DEFINE_ENV
+              ) {
+                const newDefine = getDefineEnv({
+                  isTurbopack: false,
+                  clientRouterFilters,
+                  config: nextConfig,
+                  dev: true,
+                  distDir,
+                  fetchCacheKeyPrefix:
+                    opts.nextConfig.experimental.fetchCacheKeyPrefix,
+                  hasRewrites,
+                  isClient,
+                  isEdgeServer,
+                  isNodeServer,
+                  middlewareMatchers: undefined,
+                  projectPath: opts.dir,
+                  rewrites: opts.fsChecker.rewrites,
+                })
 
-            if (tsconfigChange) {
-              config.resolve?.plugins?.forEach((plugin: any) => {
-                // look for the JsConfigPathsPlugin and update with
-                // the latest paths/baseUrl config
-                if (plugin instanceof JsConfigPathsPlugin && tsconfigResult) {
-                  const { resolvedBaseUrl, jsConfig } = tsconfigResult
-                  const currentResolvedBaseUrl = plugin.resolvedBaseUrl
-                  const resolvedUrlIndex = config.resolve?.modules?.findIndex(
-                    (item) => item === currentResolvedBaseUrl?.baseUrl
-                  )
-
-                  if (resolvedBaseUrl) {
-                    if (
-                      resolvedBaseUrl.baseUrl !==
-                      currentResolvedBaseUrl?.baseUrl
-                    ) {
-                      // remove old baseUrl and add new one
-                      if (resolvedUrlIndex && resolvedUrlIndex > -1) {
-                        config.resolve?.modules?.splice(resolvedUrlIndex, 1)
-                      }
-
-                      // If the resolvedBaseUrl is implicit we only remove the previous value.
-                      // Only add the baseUrl if it's explicitly set in tsconfig/jsconfig
-                      if (!resolvedBaseUrl.isImplicit) {
-                        config.resolve?.modules?.push(resolvedBaseUrl.baseUrl)
-                      }
-                    }
+                Object.keys(plugin.definitions).forEach((key) => {
+                  if (!(key in newDefine)) {
+                    delete plugin.definitions[key]
                   }
-
-                  if (jsConfig?.compilerOptions?.paths && resolvedBaseUrl) {
-                    Object.keys(plugin.paths).forEach((key) => {
-                      delete plugin.paths[key]
-                    })
-                    Object.assign(plugin.paths, jsConfig.compilerOptions.paths)
-                    plugin.resolvedBaseUrl = resolvedBaseUrl
-                  }
-                }
-              })
-            }
-
-            if (envFileChange || clientRouterFiltersChange) {
-              config.plugins?.forEach((plugin: any) => {
-                // we look for the DefinePlugin definitions so we can
-                // update them on the active compilers
-                if (
-                  plugin &&
-                  typeof plugin.definitions === 'object' &&
-                  plugin.definitions.__NEXT_DEFINE_ENV
-                ) {
-                  const newDefine = getDefineEnv({
-                    isTurbopack: false,
-                    clientRouterFilters,
-                    config: nextConfig,
-                    dev: true,
-                    distDir,
-                    fetchCacheKeyPrefix:
-                      opts.nextConfig.experimental.fetchCacheKeyPrefix,
-                    hasRewrites,
-                    isClient,
-                    isEdgeServer,
-                    isNodeServer,
-                    middlewareMatchers: undefined,
-                    projectPath: opts.dir,
-                    rewrites: opts.fsChecker.rewrites,
-                  })
-
-                  Object.keys(plugin.definitions).forEach((key) => {
-                    if (!(key in newDefine)) {
-                      delete plugin.definitions[key]
-                    }
-                  })
-                  Object.assign(plugin.definitions, newDefine)
-                }
-              })
-            }
-          })
-        }
+                })
+                Object.assign(plugin.definitions, newDefine)
+              }
+            })
+          }
+        })
         await hotReloader.invalidate({
           // A router-filter change only requires the updated define to be
           // compiled into the bundles; unlike env, it can't affect rendered
@@ -1242,15 +1188,11 @@ async function startWatcher(
           Log.warnOnce(warning)
         }
       }
-      // Turbopack reports route-matching failures as app-structure issues.
-      // Webpack needs an HMR server error so dev can finish booting and surface
-      // the problem to connected clients instead of throwing from this watcher.
-      if (!opts.turbo) {
-        if (numConflicting === 0 && routeMatchingError) {
-          hotReloader.setHmrServerError(routeMatchingError)
-        } else if (numConflicting === 0 && previousRouteMatchingErrors) {
-          hotReloader.clearHmrServerError()
-        }
+      // Surface route-matching errors without blocking dev startup.
+      if (numConflicting === 0 && routeMatchingError) {
+        hotReloader.setHmrServerError(routeMatchingError)
+      } else if (numConflicting === 0 && previousRouteMatchingErrors) {
+        hotReloader.clearHmrServerError()
       }
       previousRouteMatchingErrors = routeMatchingErrorsKey
       for (const pageAppPaths of Object.values(appPagePaths)) {
@@ -1329,9 +1271,6 @@ async function startWatcher(
         | AppGoRouteRouteDefinition
       >
 
-      opts.fsChecker.setRouteDefinitions('pageFile', pageRouteDefinitions)
-      opts.fsChecker.setRouteDefinitions('appFile', appRouteDefinitions)
-
       const routeKinds = new Map(
         [...pageRouteDefinitions, ...appRouteDefinitions].map((definition) => [
           definition.pathname,
@@ -1365,84 +1304,18 @@ async function startWatcher(
         ? getMatcher(serverFields.middleware.matchers)
         : undefined
 
-      const interceptionRoutes = generateInterceptionRoutesRewrites(
-        Object.keys(appPaths),
-        opts.nextConfig.basePath
-      ).map((item) =>
-        buildCustomRoute(
-          'before_files_rewrite',
-          item,
-          opts.nextConfig.basePath,
-          opts.nextConfig.experimental.caseSensitiveRoutes
-        )
-      )
-
-      // This runs on every watcher pass (i.e. every file change). Drop the
-      // interception rewrites from the previous pass before adding the new
-      // ones: a duplicated dynamic interception rewrite matches its own output
-      // (e.g. `/list/:id` matches `/list/(.)1`), so every stale copy would add
-      // another `(.)` marker to the rewritten path and the intercepted params.
-      // Mutate in place to keep the user-defined `beforeFiles` rewrites first.
-      const { beforeFiles } = opts.fsChecker.rewrites
-      if (previousInterceptionRoutes.size > 0) {
-        let writeIndex = 0
-        for (const route of beforeFiles) {
-          if (!previousInterceptionRoutes.has(route)) {
-            beforeFiles[writeIndex++] = route
-          }
-        }
-        beforeFiles.length = writeIndex
-      }
-      beforeFiles.push(...interceptionRoutes)
-      previousInterceptionRoutes = new Set(interceptionRoutes)
-
-      const exportPathMap =
-        (typeof nextConfig.exportPathMap === 'function' &&
-          (await nextConfig.exportPathMap?.(
-            {},
-            {
-              dev: true,
-              dir: opts.dir,
-              outDir: null,
-              distDir: distDir,
-              buildId: 'development',
-            }
-          ))) ||
-        {}
-
-      const exportPathMapEntries = Object.entries(exportPathMap || {})
-
-      if (exportPathMapEntries.length > 0) {
-        opts.fsChecker.exportPathMapRoutes = exportPathMapEntries.map(
-          ([key, value]) =>
-            buildCustomRoute(
-              'before_files_rewrite',
-              {
-                source: key,
-                destination: `${value.page}${
-                  value.query ? '?' : ''
-                }${qs.stringify(value.query)}`,
-              },
-              opts.nextConfig.basePath,
-              opts.nextConfig.experimental.caseSensitiveRoutes
-            )
-        )
-      }
+      opts.fsChecker.replaceInterceptionRewrites(Object.keys(appPaths))
 
       try {
         // we serve a separate manifest with all pages for the client in
         // dev mode so that we can match a page after a rewrite on the client
         // before it has been built and is populated in the _buildManifest
-        const sortedRoutes = getSortedRoutes(
-          // Turbopack reports routes nested inside a catch-all segment as an
-          // error and doesn't create entrypoints for them. Leave them out here
-          // so they don't stop the dev server from starting.
-          opts.turbo
-            ? routedPages.filter((page) => !isNestedInCatchAllSegment(page))
-            : routedPages
-        )
+        // This watcher only runs for Webpack and Rspack. Turbopack dev takes
+        // its routes from native discovery, which already skips routes nested
+        // inside a catch-all segment.
+        const sortedRoutes = getSortedRoutes(routedPages)
 
-        opts.fsChecker.dynamicRoutes = sortedRoutes.map(
+        const dynamicRoutes = sortedRoutes.map(
           (page): FilesystemDynamicRoute => {
             const regex = getNamedRouteRegex(page, {
               prefixRouteKeys: true,
@@ -1462,7 +1335,7 @@ async function startWatcher(
           }
         )
 
-        const dataRoutes: typeof opts.fsChecker.dynamicRoutes = []
+        const dataRoutes: FilesystemDynamicRoute[] = []
 
         for (const page of sortedRoutes) {
           const route = buildDataRoute(page, 'development')
@@ -1492,49 +1365,59 @@ async function startWatcher(
               : RouteKind.PAGES,
           })
         }
-        opts.fsChecker.dynamicRoutes.unshift(...dataRoutes)
+        dynamicRoutes.unshift(...dataRoutes)
 
-        // For Turbopack ADDED_PAGE and REMOVED_PAGE are implemented in hot-reloader-turbopack.ts
-        // in order to avoid a race condition where ADDED_PAGE and REMOVED_PAGE are sent before Turbopack picked up the file change.
-        if (!opts.turbo) {
-          const sortedRoutesChanged =
-            prevSortedRoutes.length !== sortedRoutes.length ||
-            prevSortedRoutes.some((route, idx) => route !== sortedRoutes[idx])
+        opts.fsChecker.replaceDevRoutes({
+          pageRoutes: pageRouteDefinitions,
+          appRoutes: appRouteDefinitions,
+          appFiles,
+          pageFiles,
+          staticMetadataFiles,
+          nextDataRoutes: new Set(
+            useFileSystemPublicRoutes
+              ? pageRouteDefinitions.map((route) => route.pathname)
+              : []
+          ),
+          dynamicRoutes,
+        })
 
-          // The first aggregation has nothing to compare against, so every
-          // route would look added to a client that is already connected.
-          if (hasComputedSortedRoutes && sortedRoutesChanged) {
-            const addedRoutes = sortedRoutes.filter(
-              (route) => !prevSortedRoutes.includes(route)
-            )
-            const removedRoutes = prevSortedRoutes.filter(
-              (route) => !sortedRoutes.includes(route)
-            )
+        const sortedRoutesChanged =
+          prevSortedRoutes.length !== sortedRoutes.length ||
+          prevSortedRoutes.some((route, idx) => route !== sortedRoutes[idx])
 
-            // emit the change so clients fetch the update
+        // The first aggregation has nothing to compare against, so every
+        // route would look added to a client that is already connected.
+        if (hasComputedSortedRoutes && sortedRoutesChanged) {
+          const addedRoutes = sortedRoutes.filter(
+            (route) => !prevSortedRoutes.includes(route)
+          )
+          const removedRoutes = prevSortedRoutes.filter(
+            (route) => !sortedRoutes.includes(route)
+          )
+
+          // emit the change so clients fetch the update
+          hotReloader.send({
+            type: HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE,
+            data: [
+              {
+                devPagesManifest: true,
+              },
+            ],
+          })
+
+          addedRoutes.forEach((route) => {
             hotReloader.send({
-              type: HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE,
-              data: [
-                {
-                  devPagesManifest: true,
-                },
-              ],
+              type: HMR_MESSAGE_SENT_TO_BROWSER.ADDED_PAGE,
+              data: [route],
             })
+          })
 
-            addedRoutes.forEach((route) => {
-              hotReloader.send({
-                type: HMR_MESSAGE_SENT_TO_BROWSER.ADDED_PAGE,
-                data: [route],
-              })
+          removedRoutes.forEach((route) => {
+            hotReloader.send({
+              type: HMR_MESSAGE_SENT_TO_BROWSER.REMOVED_PAGE,
+              data: [route],
             })
-
-            removedRoutes.forEach((route) => {
-              hotReloader.send({
-                type: HMR_MESSAGE_SENT_TO_BROWSER.REMOVED_PAGE,
-                data: [route],
-              })
-            })
-          }
+          })
         }
         prevSortedRoutes = sortedRoutes
         hasComputedSortedRoutes = true
@@ -1616,6 +1499,17 @@ async function startWatcher(
           )
         }
 
+        // exportPathMap is user code. Call it after the routes are published,
+        // so a callback that throws is logged below without blocking them.
+        const exportPathMapRoutes = await getExportPathMapRoutes({
+          dir: opts.dir,
+          distDir,
+          nextConfig,
+        })
+        if (exportPathMapRoutes?.length) {
+          opts.fsChecker.exportPathMapRoutes = exportPathMapRoutes
+        }
+
         if (!resolved) {
           resolve()
           resolved = true
@@ -1633,6 +1527,8 @@ async function startWatcher(
 
     wp.watch({ directories: [dir], startTime: 0 })
   })
+
+  await routePublisher?.watchConfig(hotReloader)
 
   const clientPagesManifestPath = `/_next/${CLIENT_STATIC_FILES_PATH}/development/${DEV_CLIENT_PAGES_MANIFEST}`
   opts.fsChecker.devVirtualFsItems.add(clientPagesManifestPath)
@@ -1652,7 +1548,7 @@ async function startWatcher(
       res.setHeader('Content-Type', JSON_CONTENT_TYPE_HEADER)
       res.end(
         JSON.stringify({
-          pages: prevSortedRoutes.filter(
+          pages: (routePublisher?.sortedRoutes ?? prevSortedRoutes).filter(
             (route) => !opts.fsChecker.appFiles.has(route)
           ),
         })
@@ -1704,7 +1600,9 @@ async function startWatcher(
     logErrorWithOriginalStack,
 
     async ensureMiddleware(requestUrl?: string) {
-      if (!serverFields.actualMiddlewareFile) return
+      if (hotReloader.hasPage) {
+        if (!(await hotReloader.hasPage('/middleware'))) return
+      } else if (!serverFields.actualMiddlewareFile) return
       // An invalid proxy.go Config fails the request, like a proxy that does
       // not compile, rather than skipping the proxy and serving routes it may
       // protect. `next build` fails on the same Config.
@@ -1715,7 +1613,7 @@ async function startWatcher(
         throw new ModuleBuildError(serverFields.goProxyConfigError)
       }
       return hotReloader.ensurePage({
-        page: serverFields.actualMiddlewareFile,
+        page: serverFields.actualMiddlewareFile || '/middleware',
         clientOnly: false,
         definition: undefined,
         url: requestUrl,
