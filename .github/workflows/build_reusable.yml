@@ -520,6 +520,8 @@ jobs:
       # from a cold cache, which can take minutes on a loaded runner.
       - name: Warm Go build cache
         if: ${{ inputs.goBuildCacheTestMode != '' && inputs.goBuildCacheTestGroup != '' }}
+        # Cache setup is an optimization; it must not skip the tests.
+        continue-on-error: true
         uses: ./.github/actions/warm-go-build-cache
         with:
           mode: ${{ inputs.goBuildCacheTestMode }}

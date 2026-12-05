@@ -5,8 +5,8 @@ description: >
   that native Go routes compile. On a miss it compiles them once with the
   flags turbopack-go uses, then saves the result. The cache is only saved
   right after that warm-up, never after tests, so its content is the same for
-  a given key. Points GOCACHE at a fresh directory for the rest of the job, so
-  nothing compiled earlier ends up in the saved cache.
+  a given key. Points GOCACHE at the restored or warmed directory only when
+  it is ready, so tests can use their normal cache if setup fails.
 inputs:
   mode:
     description: 'Test mode passed to scripts/test-new-tests.mjs (dev or start)'
@@ -44,8 +44,6 @@ runs:
         set -euo pipefail
         cache="$RUNNER_TEMP/go-build-native-routes"
         mkdir -p "$cache"
-        # turbopack-go reads GOCACHE from `go env`, so later steps use it.
-        echo "GOCACHE=$cache" >> "$GITHUB_ENV"
         # Query the toolchain the way turbopack-go does.
         export GOENV=off GOTOOLCHAIN=local GOWORK=off
         go version
@@ -66,11 +64,20 @@ runs:
         key: go-build-native-routes-${{ runner.os }}-${{ steps.go.outputs.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('crates/next-api/src/templates/go_*.go', 'turbopack/crates/turbopack-go/src/lib.rs', 'turbopack/crates/turbopack-go/src/analysis.rs', 'turbopack/crates/turbopack-go/src/declarations.go', '.github/actions/warm-go-build-cache/*') }}
 
     - name: Warm Go build cache
+      id: warm
       if: ${{ steps.select.outputs.needed == 'true' && steps.restore.outputs.cache-hit != 'true' }}
       shell: bash
       env:
         GO_BUILD_CACHE: ${{ steps.go.outputs.cache }}
       run: bash "$GITHUB_ACTION_PATH/warm.sh" "$GO_BUILD_CACHE"
+
+    - name: Use Go build cache
+      if: ${{ steps.restore.outputs.cache-hit == 'true' || steps.warm.outcome == 'success' }}
+      shell: bash
+      env:
+        GO_BUILD_CACHE: ${{ steps.go.outputs.cache }}
+      # turbopack-go reads GOCACHE from `go env`.
+      run: echo "GOCACHE=$GO_BUILD_CACHE" >> "$GITHUB_ENV"
 
     - name: Save Go build cache
       if: ${{ steps.select.outputs.needed == 'true' && steps.restore.outputs.cache-hit != 'true' }}
