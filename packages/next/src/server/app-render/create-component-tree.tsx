@@ -314,7 +314,9 @@ async function createComponentTreeInternal(
     }
   }
 
-  if (typeof dynamic === 'string') {
+  // `auto` is the default and must not override dynamic config inherited
+  // from a parent segment.
+  if (typeof dynamic === 'string' && dynamic !== 'auto') {
     // the nested most config wins so we only force-static
     // if it's configured above any parent that configured
     // otherwise
