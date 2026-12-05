@@ -33,7 +33,7 @@ Before upgrading, point `AGENTS.md` at version-matched Next.js docs so a coding 
 npx @next/codemod@canary agents-md
 ```
 
-After upgrading, check that `AGENTS.md` points at the docs bundled with the installed version in `node_modules/next/dist/docs/`. On Next.js 16.2 and later, `next dev` keeps this block up to date when it detects a coding agent. If the setup downloaded docs into `.next-docs/`, remove that directory once nothing references it. See [Version-matched documentation](/docs/app/guides/ai-agents#version-matched-documentation) for the managed block and setup details.
+After upgrading, check that `AGENTS.md` points at the docs bundled with the installed version in `node_modules/next/dist/docs/`. Running `next dev` keeps this block up to date. If the setup downloaded docs into `.next-docs/`, remove that directory once nothing references it. See [Version-matched documentation](/docs/app/guides/ai-agents#version-matched-documentation) for the managed block and setup details.
 
 ## Using the codemod
 
@@ -1271,6 +1271,7 @@ The following experimental flags were removed in later Next.js 16 minor releases
 | ---------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `experimental.viewTransition`      | Introduced in 15.2.0 and removed in 16.3.0.                                | Remove the flag. View transitions work in the App Router without configuration.                                                                        |
 | `experimental.appNewScrollHandler` | Introduced in 16.2.0, enabled by default in 16.3.0, and removed in 16.4.0. | Remove the flag. The `true` value already matched the default. The `false` opt-out is no longer available, and the new handler leaves focus unchanged. |
+| `experimental.lockDistDir`         | Introduced in 16.0.0 and removed in 16.5.0.                                | Remove the flag. The `true` value already matched the default, and the `false` opt-out is no longer available.                                         |
 
 </AppOnly>
 

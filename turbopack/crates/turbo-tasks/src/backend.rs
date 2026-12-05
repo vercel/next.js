@@ -1,10 +1,9 @@
 use std::{
-    borrow::{Borrow, Cow},
+    borrow::Cow,
     error::Error,
     fmt::{self, Debug, Display},
     future::Future,
-    hash::{BuildHasher, BuildHasherDefault, Hash},
-    ops::Deref,
+    hash::{BuildHasherDefault, Hash},
     pin::Pin,
     sync::Arc,
 };
@@ -21,18 +20,14 @@ use bincode::{
 use rustc_hash::FxHasher;
 use smallvec::SmallVec;
 use tracing::Span;
-use turbo_bincode::{
-    TurboBincodeDecode, TurboBincodeDecoder, TurboBincodeEncode, TurboBincodeEncoder,
-    impl_decode_for_turbo_bincode_decode, impl_encode_for_turbo_bincode_encode, new_hash_encoder,
-};
+use turbo_bincode::{TurboBincodeDecoder, TurboBincodeEncoder};
 use turbo_rcstr::RcStr;
-use turbo_tasks_hash::DeterministicHasher;
 
 use crate::{
     CellId, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef, SharedReference,
     TaskId, TaskIdSet, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi, TurboTasksPanic,
     ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
-    dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage},
+    dyn_task_inputs::DynTaskInputsStorage,
     macro_helpers::NativeFunction,
     manager::{TaskPersistence, TurboTasks},
     registry,
@@ -70,205 +65,6 @@ impl Debug for TransientTaskType {
             Self::Root(_) => f.debug_tuple("Root").finish(),
             Self::Once(_) => f.debug_tuple("Once").finish(),
         }
-    }
-}
-
-/// A normal task execution containing a native (rust) function. This type is passed into the
-/// backend either to execute a function or to look up a cached result.
-#[derive(Debug, Eq)]
-pub struct CachedTaskType {
-    pub native_fn: &'static NativeFunction,
-    pub this: Option<RawVc>,
-    pub arg: Box<dyn DynTaskInputs>,
-}
-
-impl CachedTaskType {
-    /// Get the name of the function. Equivalent to the
-    /// [`Display`]/[`ToString::to_string`] implementation, but does not allocate a [`String`].
-    pub fn get_name(&self) -> &'static str {
-        self.native_fn.ty.name
-    }
-
-    /// Encodes this task type directly to a hasher, avoiding buffer allocation.
-    ///
-    /// This uses the same encoding logic as [`TurboBincodeEncode`] but writes
-    /// directly to a [`DeterministicHasher`] instead of a buffer.
-    pub fn hash_encode<H: DeterministicHasher>(&self, hasher: &mut H) {
-        Self::hash_encode_components(self.native_fn, self.this, &*self.arg, hasher);
-    }
-}
-
-impl TurboBincodeEncode for CachedTaskType {
-    fn encode(&self, encoder: &mut TurboBincodeEncoder) -> Result<(), EncodeError> {
-        Encode::encode(&registry::get_function_id(self.native_fn), encoder)?;
-
-        let (encode_arg_any, _) = self.native_fn.arg_meta.bincode;
-        Encode::encode(&self.this, encoder)?;
-        encode_arg_any(&*self.arg, encoder)?;
-
-        Ok(())
-    }
-}
-
-impl<Context> TurboBincodeDecode<Context> for CachedTaskType {
-    fn decode(decoder: &mut TurboBincodeDecoder) -> Result<Self, DecodeError> {
-        let native_fn = registry::get_native_function(Decode::decode(decoder)?);
-
-        let (_, decode_arg_any) = native_fn.arg_meta.bincode;
-        let this = Decode::decode(decoder)?;
-        let arg = decode_arg_any(decoder)?;
-
-        Ok(Self {
-            native_fn,
-            this,
-            arg,
-        })
-    }
-}
-
-impl_encode_for_turbo_bincode_encode!(CachedTaskType);
-impl_decode_for_turbo_bincode_decode!(CachedTaskType);
-impl_borrow_decode!(CachedTaskType);
-
-/// A reference-counted pointer to a [`CachedTaskType`] using `triomphe::Arc`.
-///
-/// `triomphe::Arc` saves one `usize` per allocation (no weak count) and avoids the weak-count
-/// CAS in `drop_slow` compared to `std::sync::Arc`. We never need `Weak<CachedTaskType>`, so
-/// the trade-off is favorable.
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct CachedTaskTypeArc(pub triomphe::Arc<CachedTaskType>);
-
-impl CachedTaskTypeArc {
-    pub fn new(value: CachedTaskType) -> Self {
-        Self(triomphe::Arc::new(value))
-    }
-
-    pub fn count(&self) -> usize {
-        triomphe::Arc::count(&self.0)
-    }
-}
-
-impl AsRef<CachedTaskType> for CachedTaskTypeArc {
-    fn as_ref(&self) -> &CachedTaskType {
-        &self.0
-    }
-}
-
-impl Deref for CachedTaskTypeArc {
-    type Target = CachedTaskType;
-    #[inline]
-    fn deref(&self) -> &CachedTaskType {
-        &self.0
-    }
-}
-
-impl Borrow<CachedTaskType> for CachedTaskTypeArc {
-    #[inline]
-    fn borrow(&self) -> &CachedTaskType {
-        &self.0
-    }
-}
-
-impl Display for CachedTaskTypeArc {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(&**self, f)
-    }
-}
-
-impl Encode for CachedTaskTypeArc {
-    fn encode<E: Encoder>(&self, encoder: &mut E) -> Result<(), EncodeError> {
-        <CachedTaskType as Encode>::encode(self, encoder)
-    }
-}
-
-impl<Context> Decode<Context> for CachedTaskTypeArc {
-    fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
-        Ok(Self::new(<CachedTaskType as Decode<Context>>::decode(
-            decoder,
-        )?))
-    }
-}
-
-impl<'de, Context> bincode::BorrowDecode<'de, Context> for CachedTaskTypeArc {
-    fn borrow_decode<D: bincode::de::BorrowDecoder<'de, Context = Context>>(
-        decoder: &mut D,
-    ) -> Result<Self, DecodeError> {
-        Ok(Self::new(<CachedTaskType as bincode::BorrowDecode<
-            'de,
-            Context,
-        >>::borrow_decode(decoder)?))
-    }
-}
-
-// Manual implementation is needed because of a borrow issue with `Box<dyn Trait>`:
-// https://github.com/rust-lang/rust/issues/31740
-impl PartialEq for CachedTaskType {
-    #[expect(clippy::op_ref)]
-    fn eq(&self, other: &Self) -> bool {
-        self.native_fn == other.native_fn && self.this == other.this && &self.arg == &other.arg
-    }
-}
-
-// Manual implementation because we have to have a manual `PartialEq` implementation, and clippy
-// complains if we have a derived `Hash` impl, but manual `PartialEq` impl.
-impl Hash for CachedTaskType {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.native_fn.hash(state);
-        self.this.hash(state);
-        self.arg.hash(state);
-    }
-}
-
-impl Display for CachedTaskType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.get_name())
-    }
-}
-
-impl CachedTaskType {
-    /// Compute the hash of a task type from its individual components, matching the Hash impl.
-    /// This avoids constructing a full CachedTaskType just to compute the hash.
-    pub fn hash_from_components(
-        hasher: &impl BuildHasher,
-        native_fn: &'static NativeFunction,
-        this: Option<RawVc>,
-        arg: &dyn DynTaskInputs,
-    ) -> u64 {
-        use std::hash::Hasher;
-        let mut state = hasher.build_hasher();
-        native_fn.hash(&mut state);
-        this.hash(&mut state);
-        arg.hash(&mut state);
-        state.finish()
-    }
-
-    /// Compute the deterministic hash for backing storage from components.
-    ///
-    /// This mirrors the logic in [`CachedTaskType::hash_encode`] but works with
-    /// borrowed components, avoiding the need to construct a full [`CachedTaskType`].
-    pub fn hash_encode_components<H: DeterministicHasher>(
-        native_fn: &'static NativeFunction,
-        this: Option<RawVc>,
-        arg: &dyn DynTaskInputs,
-        hasher: &mut H,
-    ) {
-        let fn_id = registry::get_function_id(native_fn);
-        {
-            let mut encoder = new_hash_encoder(hasher);
-            Encode::encode(&fn_id, &mut encoder).expect("fn_id encoding should not fail");
-            Encode::encode(&this, &mut encoder).expect("this encoding should not fail");
-        }
-        (native_fn.arg_meta.hash_encode)(arg, hasher);
-    }
-
-    /// Check equality of components against this CachedTaskType.
-    pub fn eq_components(
-        &self,
-        native_fn: &'static NativeFunction,
-        this: Option<RawVc>,
-        arg: &dyn DynTaskInputs,
-    ) -> bool {
-        std::ptr::eq(self.native_fn, native_fn) && self.this == this && &*self.arg == arg
     }
 }
 
@@ -523,6 +319,23 @@ impl TurboTasksExecutionError {
             source: Some(self),
         }))
     }
+
+    /// Finds the panic that caused this error, if that panic was caused by the persistent cache
+    /// being unreadable (see [`crate::PersistentCacheUnreadablePanic`]).
+    pub fn persistent_cache_unreadable_panic(&self) -> Option<&TurboTasksPanic> {
+        let mut current = self;
+        loop {
+            let source = match current {
+                TurboTasksExecutionError::Panic(panic) => {
+                    return panic.is_persistent_cache_unreadable().then_some(&**panic);
+                }
+                TurboTasksExecutionError::Error(error) => &error.source,
+                TurboTasksExecutionError::TaskContext(context_error) => &context_error.source,
+                TurboTasksExecutionError::LocalTaskContext(context_error) => &context_error.source,
+            };
+            current = source.as_ref()?;
+        }
+    }
 }
 
 impl Error for TurboTasksExecutionError {
@@ -683,17 +496,24 @@ pub trait Backend: Sized + Sync + Send {
     /// [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] dependencies on each of the `key_hashes`, in
     /// a single operation. With no `key_hashes`, the dependency is removed.
     ///
+    /// `key_hashes` must not contain duplicates. It can be iterated multiple times (by cloning
+    /// the iterator), so an implementation can process them in several passes without buffering
+    /// them.
+    ///
     /// Must only be called from within the same execution of `reader` that created the
     /// dependency.
+    ///
+    /// Fails when `task` no longer exists because it was garbage collected while `reader` was
+    /// executing. The caller fails that execution with the error.
     fn refine_provisional_cell_dependency(
         &self,
         task: TaskId,
         index: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: &mut dyn Iterator<Item = u64>,
+        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
-    );
+    ) -> Result<()>;
 
     /// INVALIDATION: Be careful with this, it will not track dependencies, so
     /// using it could break cache invalidation.
@@ -708,8 +528,9 @@ pub trait Backend: Sized + Sync + Send {
     /// backend may drop it to free memory. A later read of a dropped cell recomputes the owning
     /// task, like after a `final_read_hint` read.
     ///
-    /// The task must exist. The cell content doesn't need to be present (e.g. it was already
-    /// dropped); this never reads or recomputes it.
+    /// The cell content doesn't need to be present (e.g. it was already dropped); this never
+    /// reads or recomputes it. Fails, like a read would, when the task no longer exists because it
+    /// was garbage collected.
     ///
     /// This doesn't track any dependency. The default implementation does nothing.
     fn drop_task_cell_content_hint(
@@ -717,7 +538,8 @@ pub trait Backend: Sized + Sync + Send {
         _task_id: TaskId,
         _cell: CellId,
         _turbo_tasks: &TurboTasks<Self>,
-    ) {
+    ) -> Result<()> {
+        Ok(())
     }
 
     /// INVALIDATION: Be careful with this, when reader is None, it will not track dependencies, so
@@ -821,7 +643,7 @@ mod cached_task_type_tests {
 
     use crate::{
         RawVc, TaskId,
-        backend::CachedTaskType,
+        cached_task_type::{CachedTaskType, CachedTaskTypeArc},
         dyn_task_inputs::DynTaskInputs,
         macro_helpers::{ArgMeta, NativeFunction, into_task_fn},
     };
@@ -876,11 +698,7 @@ mod cached_task_type_tests {
     fn hash_from_components_matches_hash_impl_no_this() {
         let rs = RandomState::new();
         let arg = make_arg(42);
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: None,
-            arg: make_arg(42),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, None, (42i32,));
         let expected = hash_task(&rs, &task);
         let actual = CachedTaskType::hash_from_components(&rs, &FN_A, None, &*arg);
         assert_eq!(actual, expected);
@@ -891,11 +709,7 @@ mod cached_task_type_tests {
         let rs = RandomState::new();
         let this = make_this(1);
         let arg = make_arg(99);
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this,
-            arg: make_arg(99),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, this, (99i32,));
         let expected = hash_task(&rs, &task);
         let actual = CachedTaskType::hash_from_components(&rs, &FN_A, this, &*arg);
         assert_eq!(actual, expected);
@@ -907,22 +721,14 @@ mod cached_task_type_tests {
 
     #[test]
     fn eq_components_returns_true_when_all_match() {
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: None,
-            arg: make_arg(7),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, None, (7i32,));
         assert!(task.eq_components(&FN_A, None, &(7i32,)));
     }
 
     #[test]
     fn eq_components_returns_true_with_matching_this() {
         let this = make_this(1);
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this,
-            arg: make_arg(7),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, this, (7i32,));
         assert!(task.eq_components(&FN_A, this, &(7i32,)));
     }
 
@@ -932,11 +738,7 @@ mod cached_task_type_tests {
 
     #[test]
     fn eq_components_returns_false_when_native_fn_differs() {
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: None,
-            arg: make_arg(7),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, None, (7i32,));
         // FN_B is a different static, so ptr::eq will be false
         assert!(!task.eq_components(&FN_B, None, &(7i32,)));
     }
@@ -947,22 +749,14 @@ mod cached_task_type_tests {
 
     #[test]
     fn eq_components_returns_false_when_this_differs() {
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: None,
-            arg: make_arg(7),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, None, (7i32,));
         // Task has this=None, but we check with Some(...)
         assert!(!task.eq_components(&FN_A, make_this(1), &(7i32,)));
     }
 
     #[test]
     fn eq_components_returns_false_when_this_has_different_task_id() {
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: make_this(1),
-            arg: make_arg(7),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, make_this(1), (7i32,));
         assert!(!task.eq_components(&FN_A, make_this(2), &(7i32,)));
     }
 
@@ -972,11 +766,7 @@ mod cached_task_type_tests {
 
     #[test]
     fn eq_components_returns_false_when_arg_differs() {
-        let task = CachedTaskType {
-            native_fn: &FN_A,
-            this: None,
-            arg: make_arg(1),
-        };
+        let task = CachedTaskTypeArc::new(&FN_A, None, (1i32,));
         // Same function and this, but different arg value
         assert!(!task.eq_components(&FN_A, None, &(2i32,)));
     }

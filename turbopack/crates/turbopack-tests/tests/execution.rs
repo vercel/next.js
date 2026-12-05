@@ -5,7 +5,7 @@
 
 mod util;
 
-use std::{env, fs::canonicalize, path::PathBuf};
+use std::{env, fs::canonicalize, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
@@ -33,7 +33,7 @@ use turbopack::{
 };
 use turbopack_core::{
     asset::AssetContent,
-    chunk::{ChunkingConfig, MangleType, MinifyType},
+    chunk::ChunkingConfig,
     compile_time_defines,
     compile_time_info::CompileTimeInfo,
     condition::ContextCondition,
@@ -58,11 +58,11 @@ use turbopack_core::{
     },
     virtual_source::VirtualSource,
 };
-use turbopack_css::chunk::CssChunkType;
-use turbopack_ecmascript::chunk::EcmascriptChunkType;
+use turbopack_css::{chunk::CssChunkType, emit_options::CssEmitOptions};
+use turbopack_ecmascript::{chunk::EcmascriptChunkType, emit_options::EcmascriptEmitOptions};
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_node::{
-    child_process_backend,
+    NodePoolOptions, child_process_backend,
     debug::should_debug,
     evaluate::{evaluate, get_evaluate_entries},
 };
@@ -254,7 +254,8 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
         snapshot_mode: IssueSnapshotMode,
     ) -> Result<Vc<JsResultWithEffects>> {
         let op = run_inner_operation(resource, snapshot_mode);
-        let result = op.connect().await?.clone();
+        // Collectibles are only stable after a strongly consistent read of their source.
+        let result = op.read_strongly_consistent().await?.clone();
         let effects = take_effects(op).await?;
         Ok(JsResultWithEffects { result, effects }.cell())
     }
@@ -296,12 +297,24 @@ struct TestOptions {
     cjs_scope_hoisting: bool,
     #[serde(default)]
     minify: bool,
-    /// Minify each module factory on its own instead of the assembled chunk. Only has an effect
-    /// together with `minify`.
-    #[serde(default)]
-    minify_before_chunking: bool,
     #[serde(default)]
     production_chunking: bool,
+    /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` is enabled.
+    #[serde(default)]
+    max_chunk_size: usize,
+    /// Overrides `min_chunk_size` (default `2000`) when `production_chunking` is enabled.
+    #[serde(default)]
+    min_chunk_size: Option<usize>,
+    /// Overrides `max_chunk_count_per_group` (default `40`) for production chunking.
+    #[serde(default)]
+    max_chunk_count_per_group: Option<usize>,
+    /// A tiny request cost makes merging different chunk groups unbeneficial.
+    #[serde(default)]
+    request_cost: Option<u64>,
+    #[serde(default)]
+    generate_component_chunks: bool,
+    #[serde(default)]
+    min_component_chunk_size: usize,
     #[serde(default)]
     global_module_ids: bool,
     /// Assign numeric module ids, as production builds do, instead of the
@@ -338,8 +351,13 @@ impl Default for TestOptions {
             cross_module_constants: true,
             infer_module_side_effects: default_true(),
             minify: false,
-            minify_before_chunking: false,
             production_chunking: false,
+            max_chunk_size: 0,
+            min_chunk_size: None,
+            max_chunk_count_per_group: None,
+            request_cost: None,
+            generate_component_chunks: false,
+            min_component_chunk_size: 0,
             global_module_ids: false,
             numeric_module_ids: false,
             side_effect_free_packages: Vec::new(),
@@ -589,7 +607,11 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         )
         .module();
 
-    let node_backend = child_process_backend();
+    // Keep a process per pool, like in dev, so that the tests don't wait for processes to boot.
+    let node_backend = child_process_backend(NodePoolOptions {
+        idle_timeout: Duration::from_secs(1),
+        min_idle: 1,
+    });
 
     let entries = get_evaluate_entries(jest_entry_asset, asset_context, node_backend, None);
 
@@ -639,14 +661,6 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     )
     .source_map_source_type(turbopack_core::chunk::SourceMapSourceType::RelativeUri)
     .module_merging(options.scope_hoisting)
-    .minify_type(if options.minify {
-        MinifyType::Minify {
-            mangle: Some(MangleType::OptimalSize),
-        }
-    } else {
-        MinifyType::NoMinify
-    })
-    .minify_before_chunking(options.minify_before_chunking)
     .export_usage(if options.remove_unused_exports {
         Some(binding_usage.unwrap().connect().to_resolved().await?)
     } else {
@@ -662,6 +676,16 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
                 .to_resolved()
                 .await?,
         );
+    }
+
+    if options.minify {
+        let ecma_opts = EcmascriptEmitOptions::builder()
+            .preset_minify_optimal_size()
+            .build();
+        let css_opts = CssEmitOptions::builder().preset_minify().build();
+        builder = builder
+            .emit_option(ResolvedVc::upcast(ecma_opts.resolved_cell()))
+            .emit_option(ResolvedVc::upcast(css_opts.resolved_cell()));
     }
 
     if options.remove_unused_imports {
@@ -680,9 +704,13 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
             .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
                 ChunkingConfig {
-                    min_chunk_size: 2_000,
-                    max_chunk_count_per_group: 40,
+                    min_chunk_size: options.min_chunk_size.unwrap_or(2_000),
+                    max_chunk_count_per_group: options.max_chunk_count_per_group.unwrap_or(40),
                     max_merge_chunk_size: 200_000,
+                    max_chunk_size: options.max_chunk_size,
+                    request_cost: options.request_cost,
+                    generate_component_chunks: options.generate_component_chunks,
+                    min_component_chunk_size: options.min_component_chunk_size,
                     ..Default::default()
                 },
             )
