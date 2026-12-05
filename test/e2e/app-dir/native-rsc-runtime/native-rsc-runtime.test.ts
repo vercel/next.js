@@ -289,6 +289,20 @@ describe('native-rsc-runtime build errors', () => {
         '  return "Hello, " + name + "!"',
         '}',
       ].join('\n'),
+      'greet/shout.go': [
+        'package greet',
+        '',
+        'import "strings"',
+        '',
+        'type Message struct {',
+        '  Text string   `json:"text"`',
+        '  Tags []string `json:"tags"`',
+        '}',
+        '',
+        'func Shout(m Message) (*Message, error) {',
+        '  return &Message{Text: strings.ToUpper(m.Text), Tags: m.Tags}, nil',
+        '}',
+      ].join('\n'),
     }
     // The root layout no longer opts in, so each page chooses its runtime.
     const layoutOnAppRouter = {
@@ -310,16 +324,227 @@ describe('native-rsc-runtime build errors', () => {
         '}',
       ].join('\n')
 
-    it("aren't implemented yet on the runtime", async () => {
+    // The build scans the package but doesn't compile it yet. Files that `go build`
+    // would exclude by their build constraints aren't scanned either. A function
+    // whose first parameter is a context.Context, imported under any name, is async.
+    it("aren't implemented yet for a package that can be imported", async () => {
       const output = await expectBuildErrors(
         {
           ...goPackage,
           ...layoutOnAppRouter,
+          'greet/fetch.go': [
+            'package greet',
+            '',
+            'import "context"',
+            '',
+            'func Fetch(ctx context.Context, id string) (string, error) {',
+            '  return id, nil',
+            '}',
+          ].join('\n'),
+          'greet/ping.go': [
+            'package greet',
+            '',
+            'import gocontext "context"',
+            '',
+            'func Ping(_ gocontext.Context) {}',
+          ].join('\n'),
+          'greet/greet_windows.go': [
+            'package greet',
+            '',
+            'func Watch(ch chan string) {}',
+          ].join('\n'),
+          'greet/generate.go': [
+            '//go:build ignore',
+            '',
+            'package main',
+            '',
+            'func main() {}',
+          ].join('\n'),
           'app/page.tsx': pageImporting('../greet/greet.go', true),
         },
-        [notImplemented, 'app/page.tsx']
+        [
+          'greet/greet.go',
+          notImplemented,
+          'The Go package `greet` exports `Fetch`, `Greet`, `Ping`, `Shout`.',
+        ]
       )
-      expect(output).not.toContain(onlyOnRuntime)
+      expect(output).not.toContain('`Watch`')
+      expect(output).not.toContain("can't be imported")
+    })
+
+    // Every exported function is importable, so one the JSON calling
+    // convention can't support is an error at its Go file, not a skip.
+    it("rejects exported functions that JSON calls can't support", async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'greet/watch.go': [
+            'package greet',
+            '',
+            'func Watch(ch chan string) {}',
+            '',
+            'func Each(names ...string) map[int]string {',
+            '  return nil',
+            '}',
+            '',
+            'func Upload(data []byte) {}',
+          ].join('\n'),
+          // A misspelled type isn't the scan's to report: only a type written
+          // with another package's name is.
+          'greet/more.go': [
+            'package greet',
+            '',
+            'import "time"',
+            '',
+            'func Pair[T any](a, b T) []T {',
+            '  return nil',
+            '}',
+            '',
+            'func Split(s string) (string, string, error) {',
+            '  return s, s, nil',
+            '}',
+            '',
+            'func Parse(s string) (error, string) {',
+            '  return nil, s',
+            '}',
+            '',
+            'func Since(t time.Time) string {',
+            '  return t.String()',
+            '}',
+            '',
+            'func Typo(x Fooo) string {',
+            '  return ""',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          'greet/watch.go:3:12',
+          "The Go function `Watch` can't be imported",
+          "Parameter ch has type chan string: channels aren't supported.",
+          'greet/watch.go:5:11',
+          "The Go function `Each` can't be imported",
+          "Parameter names: variadic parameters aren't supported.",
+          'greet/watch.go:5:28',
+          'Its result has type map[int]string: map keys must be strings.',
+          'greet/watch.go:9:13',
+          "The Go function `Upload` can't be imported",
+          "Parameter data has type []byte: byte slices aren't supported, since JSON carries them as base64 strings.",
+          'greet/more.go:5:6',
+          "Generic functions aren't supported.",
+          'greet/more.go:9:39',
+          'It returns 3 results; it can return (), (T), (error) or (T, error).',
+          'greet/more.go:13:23',
+          'Only its last result can be an error.',
+          'greet/more.go:17:12',
+          "Parameter t has type time.Time: types from other packages aren't supported yet.",
+        ]
+      )
+      expect(output).not.toContain('`Greet` can')
+      expect(output).not.toContain('`Typo` can')
+      expect(output).not.toContain(notImplemented)
+    })
+
+    // Calls don't pass the context, so it can only come first.
+    it("rejects a context.Context that isn't the first parameter", async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'greet/later.go': [
+            'package greet',
+            '',
+            'import "context"',
+            '',
+            'func Later(name string, ctx context.Context) string {',
+            '  return name',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          'greet/later.go:5:25',
+          "The Go function `Later` can't be imported",
+          'Parameter ctx has type context.Context: only the first parameter can be a context.Context.',
+        ]
+      )
+      expect(output).not.toContain('`Greet` can')
+    })
+
+    it('rejects a package without exported functions', async () => {
+      const output = await expectBuildErrors(
+        {
+          ...layoutOnAppRouter,
+          'go.d.ts': goPackage['go.d.ts'],
+          'greet/greet.go': [
+            'package greet',
+            '',
+            'func greet(name string) string {',
+            '  return "Hello, " + name + "!"',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          'greet/greet.go:1:9',
+          "The Go package `greet` can't be imported",
+          'Package greet has no exported functions',
+        ]
+      )
+      expect(output).not.toContain(notImplemented)
+    })
+
+    it("rejects packages that can't be scanned", async () => {
+      const output = await expectBuildErrors(
+        {
+          ...layoutOnAppRouter,
+          'go.d.ts': goPackage['go.d.ts'],
+          'cmd/cmd.go': ['package main', '', 'func Run() {}'].join('\n'),
+          'mixed/one.go': ['package one', '', 'func One() {}'].join('\n'),
+          'mixed/two.go': ['package two', '', 'func Two() {}'].join('\n'),
+          'broken/broken.go': [
+            'package broken',
+            '',
+            'func Broken( {',
+            '}',
+          ].join('\n'),
+          'dotted/dotted.go': [
+            'package dotted',
+            '',
+            'import . "net/http"',
+            '',
+            'func Fetch(c Client) {}',
+          ].join('\n'),
+          'app/page.tsx': [
+            "import * as cmd from '../cmd/cmd.go'",
+            "import * as mixed from '../mixed/one.go'",
+            "import * as broken from '../broken/broken.go'",
+            "import * as dotted from '../dotted/dotted.go'",
+            '',
+            'export const experimental_nativeRscRuntime = true',
+            '',
+            'export default function Page() {',
+            '  return <p>{[cmd, mixed, broken, dotted].length}</p>',
+            '}',
+          ].join('\n'),
+        },
+        [
+          'cmd/cmd.go:1:9',
+          "The Go package `main` can't be imported",
+          "An imported package can't be package main",
+          'mixed/two.go:1:9',
+          "The Go package `one` can't be imported",
+          'Found packages one and two in one directory',
+          'broken/broken.go:3:14',
+          "The Go package in broken can't be imported",
+          "Expected ')', found '{'",
+          'dotted/dotted.go:3:8',
+          "The Go package `dotted` can't be imported",
+          "Dot imports aren't supported: the scanner can't tell which package a dot-imported type comes from",
+        ]
+      )
+      expect(output).not.toContain(notImplemented)
     })
 
     it('are a build error everywhere else', async () => {
@@ -391,7 +616,7 @@ describe('native-rsc-runtime build errors', () => {
           'app/page.tsx': pageImporting('../lib/shared', true),
           'app/other/page.tsx': pageImporting('../../lib/shared', false),
         },
-        [onlyOnRuntime, notImplemented, 'lib/shared.ts']
+        [onlyOnRuntime, 'lib/shared.ts', notImplemented]
       )
     })
   })
