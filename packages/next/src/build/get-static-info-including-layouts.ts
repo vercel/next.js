@@ -13,7 +13,10 @@ import type { PageExtensions } from './page-extensions-type'
 import { PAGE_TYPES } from '../lib/page-types'
 import { isAppPageRoute } from '../lib/is-app-page-route'
 
-import { UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY } from '../shared/lib/entry-constants'
+import {
+  UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY,
+  UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
+} from '../shared/lib/entry-constants'
 
 export async function getStaticInfoIncludingLayouts({
   isInsideAppDir,
@@ -98,5 +101,12 @@ export async function getStaticInfoIncludingLayouts({
     runtime: config.runtime,
     preferredRegion: config.preferredRegion,
     maxDuration: config.maxDuration,
+    // `/_not-found` and `/_global-error` stay on App Router, matched by route as
+    // Turbopack matches them, whichever file the page comes from. `/_global-error`
+    // returns above.
+    nativeRscRuntime:
+      page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY
+        ? undefined
+        : config.experimental_nativeRscRuntime,
   }
 }
