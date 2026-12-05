@@ -71,6 +71,21 @@ Modules implementing the [`MergeableModule`] trait can be merged together (scope
 
 [`MergeableModule`]: crate::chunk::MergeableModule
 
+### Known gaps
+
+- **Namespace member calls lose their receiver.** With `import * as ns from './ns'`, the call
+  `ns.method()` should pass the namespace object as `this` to `method`. Namespace member accesses
+  are rewritten to direct binding accesses so that tree shaking only keeps the used exports. When
+  the target module is merged into the same scope hoisting group, the binding becomes a local
+  variable and the call becomes a plain `method()` call, so `this` is `undefined` (ES modules are
+  strict). This also applies to optional calls (`ns.method?.()`) and tagged templates
+  (`` ns.tag`...` ``). Without merging, the call keeps the namespace (exports) object as its
+  receiver. Treating such modules as non-mergeable would require knowing which exports can be
+  called with a caller-provided `this`, across all sources of exports including re-exports.
+  The execution tests `scope-hoisting/namespace-member-this` (current behavior) and
+  `scope-hoisting/namespace-member-this-no-hoisting` (expected behavior) cover this. The
+  user-facing note is in `docs/01-app/03-api-reference/08-turbopack.mdx`.
+
 ## Chunk Item Creation
 
 Modules (or module batches) are converted into [`ChunkItem`]s via [`ChunkableModule::as_chunk_item()`].
