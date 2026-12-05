@@ -51,7 +51,7 @@ When you start your development server, `next-devtools-mcp` discovers and connec
 
 Through `nextjs_call`, agents can use the tools the Next.js development server exposes at `/_next/mcp`:
 
-- **`get_errors`**: Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Errors the dev server knows about are available even when no browser is connected: warnings about invalid `next.config` options, build errors of compiled routes, and the most recent server runtime errors (up to 20 since the dev server started, with timestamps). The `browserConnected` field indicates whether dev overlay errors could be included.
+- **`get_errors`**: Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Config warnings, build errors, and recent server errors are available even when no browser is connected.
 - **`get_logs`**: Get the path to the development log file, which contains browser console logs and server output.
 - **`get_page_metadata`**: Get runtime metadata about what contributes to the current page render. Requires the page to be open in a browser.
 - **`get_project_metadata`**: Get the project path and dev server URL.
