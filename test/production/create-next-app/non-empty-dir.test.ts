@@ -1,6 +1,6 @@
 import execa from 'execa'
 import { existsSync } from 'fs'
-import { mkdir, readFile, writeFile } from 'fs/promises'
+import { mkdir, readFile, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { resolveNextTgzFilename, run, tryNextDev, useTempDir } from './utils'
 
@@ -175,12 +175,11 @@ describe('create-next-app in a non-empty directory', () => {
     })
   })
 
-  it.each([
-    { srcDir: true, conflict: true },
-    { srcDir: false, conflict: false },
-  ])(
-    'treats an existing src/ as a conflict only with --src-dir ($srcDir)',
-    async ({ srcDir, conflict }) => {
+  // `src/` is always a conflict: without `--src-dir`, Next.js would still pick
+  // up routes and special files from it. Its contents are never inspected.
+  it.each([{ srcDir: true }, { srcDir: false }])(
+    'treats an existing src/ as a conflict (--src-dir: $srcDir)',
+    async ({ srcDir }) => {
       await useTempDir(async (cwd) => {
         const projectName = 'existing-src'
         const app = join(cwd, projectName)
@@ -202,16 +201,43 @@ describe('create-next-app in a non-empty directory', () => {
           nextTgzFilename,
           { cwd, reject: false }
         )
-        if (conflict) {
-          expect(res.exitCode).toBe(1)
-          expect(res.stdout).toMatch(/^\s+src\/$/m)
-        } else {
-          expect(res.exitCode).toBe(0)
-          expect(existsSync(join(app, 'app', 'page.tsx'))).toBe(true)
-        }
+        expect(res.exitCode).toBe(1)
+        expect(res.stdout).toMatch(/^\s+src\/$/m)
+        expect(existsSync(join(app, 'package.json'))).toBe(false)
       })
     }
   )
+
+  // Windows needs extra privileges to create symlinks.
+  if (process.platform !== 'win32') {
+    it('refuses a src symlink by name without following it', async () => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'src-symlink'
+        const app = join(cwd, projectName)
+        await mkdir(app, { recursive: true })
+        await symlink(join(cwd, 'does-not-exist'), join(app, 'src'))
+
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            '--app',
+            '--no-src-dir',
+            '--no-linter',
+            '--no-import-alias',
+            '--skip-install',
+            '--disable-git',
+            ...baseFlags,
+          ],
+          nextTgzFilename,
+          { cwd, reject: false }
+        )
+        expect(res.exitCode).toBe(1)
+        expect(res.stdout).toMatch(/^\s+src\/?$/m)
+        expect(existsSync(join(app, 'package.json'))).toBe(false)
+      })
+    })
+  }
 
   // Next.js finds `app`, `pages` and special files such as `instrumentation`
   // in `src` independently of the generated root router, so they must not be

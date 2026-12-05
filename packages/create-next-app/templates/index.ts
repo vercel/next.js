@@ -7,7 +7,6 @@ import {
 } from "../helpers/get-pkg-manager";
 
 import { async as glob } from "fast-glob";
-import { readdirSync } from "fs";
 import os from "os";
 import fs from "fs/promises";
 import path from "path";
@@ -114,19 +113,16 @@ const renameTemplateFile = (name: string): string => {
  * Names are compared case-insensitively, since the file system may be
  * case-insensitive.
  */
-export const getTemplateConflictChecker = async (
-  {
-    template,
-    mode,
-    eslint,
-    biome,
-    tailwind,
-    bundler,
-    srcDir,
-    agentsMd,
-  }: GetTemplateEntriesArgs,
-  root: string,
-): Promise<(name: string) => boolean> => {
+export const getTemplateConflictChecker = async ({
+  template,
+  mode,
+  eslint,
+  biome,
+  tailwind,
+  bundler,
+  srcDir,
+  agentsMd,
+}: GetTemplateEntriesArgs): Promise<(name: string) => boolean> => {
   // Entries the template copy writes, derived from the template itself.
   const files = await glob(
     getTemplateCopySource({ eslint, biome, tailwind, bundler }),
@@ -148,6 +144,10 @@ export const getTemplateConflictChecker = async (
   // their conventions rather than the template, so they are listed here.
   const alternatives = [
     /^(app|pages|public|tsconfig\.json|jsconfig\.json)$/i,
+    // Next.js also loads routes and special files from `src/`, even when the
+    // template writes them to the root. Only the name is checked; the
+    // contents of existing entries are never read.
+    /^src$/i,
     /^(next|postcss|babel)\.config\./i,
     /^\.(postcssrc|babelrc)/i,
     /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
@@ -164,31 +164,7 @@ export const getTemplateConflictChecker = async (
 
   return (name) =>
     lowerCaseEntries.has(name.toLowerCase()) ||
-    alternatives.some((pattern) => pattern.test(name)) ||
-    // Next.js looks for `app`, `pages` and special files such as
-    // `instrumentation` in the root and in `src`, so a `src/` with any of them
-    // conflicts with the root app as well.
-    (!srcDir && name.toLowerCase() === "src" && hasNextEntries(root, name));
-};
-
-const hasNextEntries = (root: string, name: string): boolean => {
-  let entries: string[];
-  try {
-    entries = readdirSync(path.join(root, name));
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return false;
-    // Can't tell what's inside, so don't treat it as unrelated.
-    return true;
-  }
-  // Like Next.js (`fs.existsSync`), any entry counts, including symlinks.
-  return entries.some(
-    (entry) =>
-      /^(app|pages)$/i.test(entry) ||
-      /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i.test(
-        entry,
-      ),
-  );
+    alternatives.some((pattern) => pattern.test(name));
 };
 
 // Escapes a literal file name for a `.gitignore` pattern.
