@@ -57,7 +57,10 @@ import { normalizedAssetPrefix } from '../../shared/lib/normalized-asset-prefix'
 import { NEXT_PATCH_SYMBOL } from './patch-fetch-symbol'
 import type { ServerInitResult } from './render-server'
 import { filterInternalHeaders } from './server-ipc/utils'
-import { blockCrossSiteDEV } from './router-utils/block-cross-site-dev'
+import {
+  blockCrossSiteDEV,
+  getBlockedDevOriginHost,
+} from './router-utils/block-cross-site-dev'
 import { traceGlobals } from '../../trace/shared'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import {
@@ -376,6 +379,19 @@ export async function initialize(opts: {
     }
 
     if (opts.dev && req.url) {
+      if (development) {
+        // Lets dev HTML explain why the HMR WebSocket can't connect when the
+        // page's host isn't allowed to access dev resources.
+        const blockedDevOriginHost = getBlockedDevOriginHost(
+          req,
+          development.config.allowedDevOrigins,
+          opts.hostname
+        )
+        if (blockedDevOriginHost) {
+          addRequestMeta(req, 'blockedDevOriginHost', blockedDevOriginHost)
+        }
+      }
+
       if (config.experimental.requestInsights) {
         process.env.__NEXT_REQUEST_INSIGHTS = 'true'
         filterInvalidDevRequestIdHeaders(req.headers)

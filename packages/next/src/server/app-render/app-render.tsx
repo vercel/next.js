@@ -3651,6 +3651,13 @@ async function renderToStream(
         JSON.stringify(initialHmrVersion)
       )};`
     }
+    const blockedDevOriginHost = devContext?.blockedDevOriginHost
+    if (blockedDevOriginHost !== undefined) {
+      // Lets the client explain why the HMR WebSocket couldn't connect.
+      bootstrapScriptContent += `;self.__next_blocked_dev_origin=${htmlEscapeJsonString(
+        JSON.stringify(blockedDevOriginHost)
+      )};`
+    }
   } else {
     turbopackBootstrap = getTurbopackBootstrap(
       buildManifest,
@@ -9185,7 +9192,10 @@ async function prerenderToStream(
   // must carry the debug-channel request id (self.__next_r) itself for
   // app-index to initialize the HMR/debug channel. renderToStream provides this
   // for dynamic renders; prepend it here so it runs before the bootstrap
-  // module.
+  // module. Unlike renderToStream, it doesn't set
+  // `self.__next_blocked_dev_origin`: this shell is prerendered without a
+  // request, so there's no page host to check. A failed HMR connection then
+  // shows the generic error.
   if (process.env.__NEXT_DEV_SERVER && bootstrapScriptContent) {
     bootstrapScriptContent =
       `self.__next_r=${JSON.stringify(ctx.requestId ?? crypto.randomUUID())};` +

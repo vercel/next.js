@@ -16,9 +16,25 @@ import { logQueue } from '../../../../next-devtools/userspace/app/forward-logs'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
 import { assetPrefix } from './asset-prefix'
+import { reportHmrConnectionFailure } from '../hmr-connection-error'
+import { markDebugChannelUnavailable } from '../../debug-channel'
 
 let reconnections = 0
 let reloading = false
+// Whether the socket has connected at least once during this page load.
+let hasConnected = false
+let settleInitialConnection: ((connected: boolean) => void) | undefined
+const initialConnection = new Promise<boolean>((resolve) => {
+  settleInitialConnection = resolve
+})
+
+/**
+ * Resolves with `true` once the HMR WebSocket opened for the first time during
+ * this page load, or with `false` if the first attempt failed before opening.
+ */
+export function waitForInitialHmrConnection(): Promise<boolean> {
+  return initialConnection
+}
 let serverSessionId: number | null = null
 let mostRecentCompilationHash: string | null = null
 
@@ -65,6 +81,9 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       logQueue.onSocketReady(newWebSocket)
       runtimeErrorStateReporter?.reportCurrent()
 
+      hasConnected = true
+      settleInitialConnection?.(true)
+      settleInitialConnection = undefined
       reconnections = 0
       window.console.log('[HMR] connected')
     }
@@ -130,8 +149,22 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       newWebSocket.close()
       reconnections++
 
+      if (!hasConnected) {
+        // The socket never connected during this page load, e.g. because the
+        // dev server rejected this page's origin. Explain it, and stop waiting
+        // for React debug info, which only arrives over this socket.
+        reportHmrConnectionFailure()
+        if (process.env.__NEXT_REACT_DEBUG_CHANNEL) {
+          markDebugChannelUnavailable()
+        }
+        settleInitialConnection?.(false)
+        settleInitialConnection = undefined
+      }
+
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
-      if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
+      // If the socket never connected, a reload would fail the same way and
+      // dismiss the error, so keep retrying instead.
+      if (hasConnected && reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
         reloading = true
         window.location.reload()
         return

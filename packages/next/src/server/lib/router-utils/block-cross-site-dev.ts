@@ -112,12 +112,15 @@ function isInternalEndpoint(req: IncomingMessage): boolean {
   return !isIgnoredRequest && (isInternalAsset || isMiddlewareRequest)
 }
 
-export const blockCrossSiteDEV = (
-  req: IncomingMessage,
-  res: ServerResponse | Duplex,
+/**
+ * The hostnames that may access Next.js dev resources: `localhost`, its
+ * subdomains, the hostname the dev server was started with, and the configured
+ * `allowedDevOrigins`.
+ */
+function getAllowedDevOrigins(
   allowedDevOrigins: string[] | undefined,
   hostname: string | undefined
-): boolean => {
+): string[] {
   const allowedOrigins = [
     '**.localhost',
     'localhost',
@@ -126,6 +129,49 @@ export const blockCrossSiteDEV = (
   if (hostname) {
     allowedOrigins.push(hostname)
   }
+  return allowedOrigins
+}
+
+/**
+ * Returns the hostname of the page's `Host` when the dev-origin allowlist would
+ * block a page served from that host from accessing dev resources, such as the
+ * HMR WebSocket. Returns `undefined` when the host is allowed or unknown.
+ *
+ * This is only a hint for the browser to explain a failed HMR connection. It
+ * doesn't grant or deny anything: the actual check runs in `blockCrossSiteDEV`
+ * against the `Origin` of each dev resource request, which can differ from the
+ * document's `Host`, e.g. behind a proxy.
+ */
+export function getBlockedDevOriginHost(
+  req: IncomingMessage,
+  allowedDevOrigins: string[] | undefined,
+  hostname: string | undefined
+): string | undefined {
+  const hostHeader = req.headers['host']
+  if (!hostHeader) {
+    return undefined
+  }
+
+  const pageHostname = parseUrl(`http://${hostHeader}`)?.hostname.toLowerCase()
+  if (!pageHostname) {
+    return undefined
+  }
+
+  return isCsrfOriginAllowed(
+    pageHostname,
+    getAllowedDevOrigins(allowedDevOrigins, hostname)
+  )
+    ? undefined
+    : pageHostname
+}
+
+export const blockCrossSiteDEV = (
+  req: IncomingMessage,
+  res: ServerResponse | Duplex,
+  allowedDevOrigins: string[] | undefined,
+  hostname: string | undefined
+): boolean => {
+  const allowedOrigins = getAllowedDevOrigins(allowedDevOrigins, hostname)
 
   // only process internal URLs/middleware
   if (!isInternalEndpoint(req)) {
