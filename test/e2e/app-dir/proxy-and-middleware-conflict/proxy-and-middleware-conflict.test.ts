@@ -9,10 +9,10 @@ describe('proxy-and-middleware-conflict', () => {
 
   if (isNextDev) {
     beforeAll(async () => {
-      // The dev bundler discovers both files during its first compile,
-      // logs the conflict to stderr, and surfaces it as an unhandled
-      // rejection but keeps the server process alive. Starting succeeds;
-      // we just need the boot-time scan to have run.
+      // The dev bundler discovers both files during its first route scan,
+      // logs the conflict to stderr, and keeps the server process alive so
+      // it can recover once a file is removed. Starting succeeds; we just
+      // need the boot-time scan to have run.
       await next.start()
     })
   }
