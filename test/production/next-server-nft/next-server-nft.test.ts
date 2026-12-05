@@ -335,6 +335,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/static-env.js",
            "/node_modules/next/dist/lib/try-to-parse-path.js",
            "/node_modules/next/dist/lib/turbopack-cache-seed.js",
+           "/node_modules/next/dist/lib/turbopack-root.js",
            "/node_modules/next/dist/lib/turbopack-warning.js",
            "/node_modules/next/dist/lib/typescript/diagnosticFormatter.js",
            "/node_modules/next/dist/lib/typescript/getTypeScriptConfiguration.js",
