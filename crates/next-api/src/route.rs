@@ -384,8 +384,8 @@ pub struct EndpointOutput {
     pub output_assets: ResolvedVc<OutputAssets>,
     pub output_paths: ResolvedVc<EndpointOutputPaths>,
     pub project: ResolvedVc<Project>,
-    /// Live Go input validation is independent of stable endpoint path metadata.
-    pub native_build: Option<turbopack_go::GoBundleResult>,
+    /// Live native input validation is independent of stable endpoint path metadata.
+    pub native_build: Option<NativeBuild>,
     /// The chunks the endpoint's page loads on first load, for the route bundle stats of
     /// production builds. `None` for endpoints that don't render a page, and outside of production
     /// builds.
@@ -432,14 +432,50 @@ pub enum EndpointOutputPaths {
 #[derive(Debug, Clone)]
 pub struct WrittenEndpoint {
     pub output_paths: EndpointOutputPaths,
-    pub native_build: Option<turbopack_go::GoBundleResult>,
+    pub native_build: Option<NativeBuild>,
 }
 
 impl WrittenEndpoint {
     pub fn native_build_succeeded(&self) -> bool {
         self.native_build
             .as_ref()
-            .is_some_and(|build| matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_)))
+            .is_some_and(NativeBuild::succeeded)
+    }
+}
+
+/// The compiler run behind a native route, which its compiler's input validation watches. Each
+/// language has its own compiler crate and result type.
+#[turbo_tasks::value(shared)]
+#[derive(Debug, Clone)]
+pub enum NativeBuild {
+    Go(turbopack_go::GoBundleResult),
+    Rust(turbopack_rust::CargoBundleResult),
+}
+
+impl NativeBuild {
+    pub fn succeeded(&self) -> bool {
+        match self {
+            NativeBuild::Go(build) => {
+                matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_))
+            }
+            NativeBuild::Rust(build) => {
+                matches!(build.outcome, turbopack_rust::CargoBuildOutcome::Success(_))
+            }
+        }
+    }
+
+    fn go(&self) -> Option<&turbopack_go::GoBundleResult> {
+        match self {
+            NativeBuild::Go(build) => Some(build),
+            NativeBuild::Rust(_) => None,
+        }
+    }
+
+    fn rust(&self) -> Option<&turbopack_rust::CargoBundleResult> {
+        match self {
+            NativeBuild::Rust(build) => Some(build),
+            NativeBuild::Go(_) => None,
+        }
     }
 }
 
@@ -450,12 +486,32 @@ pub struct Routes(OrderedAutoMap<RcStr, Route>);
 
 /// Accept endpoint output using the native compiler's live-input validation contract.
 /// JavaScript and edge output require no additional validation.
+///
+/// Each compiler validates the builds it produced and accepts the others' results, so the two
+/// validations nest: a build that went stale invalidates itself and the outer read starts over.
 pub async fn read_with_validated_endpoint<T, F: Future<Output = Result<T>>>(
     read: impl FnMut() -> F,
     get_output: impl Fn(&T) -> Option<&WrittenEndpoint>,
 ) -> Result<T> {
-    turbopack_go::read_with_validated_inputs(read, |value| {
-        get_output(value).and_then(|output| output.native_build.as_ref())
-    })
+    let read = std::sync::Arc::new(std::sync::Mutex::new(read));
+    let get_output = &get_output;
+    turbopack_go::read_with_validated_inputs(
+        || {
+            let read = read.clone();
+            turbopack_rust::read_with_validated_inputs(
+                move || (read.lock().unwrap())(),
+                move |value| {
+                    get_output(value)
+                        .and_then(|output| output.native_build.as_ref())
+                        .and_then(NativeBuild::rust)
+                },
+            )
+        },
+        |value| {
+            get_output(value)
+                .and_then(|output| output.native_build.as_ref())
+                .and_then(NativeBuild::go)
+        },
+    )
     .await
 }

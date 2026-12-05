@@ -475,6 +475,7 @@ struct ProjectFileSystemState {
 pub struct ProjectContainer {
     name: RcStr,
     go_sessions: ResolvedVc<turbopack_go::GoSessionPool>,
+    rust_sessions: ResolvedVc<crate::rust_routes::RustSessionPool>,
     options_state: State<Option<ProjectOptions>>,
     file_systems_state: State<Option<ProjectFileSystemState>>,
     additional_roots_state: State<Vec<(RcStr, AdditionalDiskFileSystem)>>,
@@ -491,9 +492,11 @@ impl ProjectContainer {
     #[turbo_tasks::function(operation, root)]
     pub fn new_operation(name: RcStr, dev: bool) -> Result<Vc<Self>> {
         let go_sessions = turbopack_go::GoSessionPool::new();
+        let rust_sessions = crate::rust_routes::RustSessionPool::new();
         Ok(ProjectContainer {
             name,
             go_sessions,
+            rust_sessions,
             // we only need to enable versioning in dev mode, since build
             // is assumed to be operating over a static snapshot
             versioned_content_map: if dev {
@@ -528,6 +531,15 @@ impl ProjectContainer {
                     .shutdown()
                     .await
                     .context("shutting down Go compiler sessions")
+            })
+        });
+        shutdown.on_shutdown(self.rust_sessions, |sessions| {
+            Box::pin(async move {
+                sessions
+                    .await?
+                    .shutdown()
+                    .await
+                    .context("shutting down Rust compiler sessions")
             })
         });
     }
@@ -1051,6 +1063,11 @@ impl ProjectContainer {
             } else {
                 None
             },
+            rust_sessions: if *next_config.rust_routes().await? {
+                Some(self.rust_sessions)
+            } else {
+                None
+            },
             root_path,
             project_path,
             watch,
@@ -1125,6 +1142,7 @@ impl ProjectContainer {
 #[turbo_tasks::value]
 pub struct Project {
     pub(crate) go_sessions: Option<ResolvedVc<turbopack_go::GoSessionPool>>,
+    pub(crate) rust_sessions: Option<ResolvedVc<crate::rust_routes::RustSessionPool>>,
     /// An absolute root path (Windows or Unix path) from which all files must be nested under.
     /// Trying to access a file outside this root will fail, so think of this as a chroot.
     /// E.g. `/home/user/projects/my-repo`.

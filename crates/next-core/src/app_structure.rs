@@ -399,7 +399,9 @@ async fn get_directory_tree_internal(
                         "default" => modules.default = Some(file.clone()),
                         "route" => {
                             if let Some(existing) = &modules.route
-                                && (ext == "go" || existing.path.ends_with(".go"))
+                                && (NativeLanguage::from_route_file_name(basename).is_some()
+                                    || NativeLanguage::from_route_file_name(existing.file_name())
+                                        .is_some())
                             {
                                 DirectoryTreeIssue {
                                     app_dir: dir.clone(),
@@ -706,6 +708,7 @@ impl ValueDefault for FileSystemPathVec {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ValueDebugFormat, Debug, Encode, Decode)]
 pub enum NativeLanguage {
     Go,
+    Rust,
 }
 
 impl NativeLanguage {
@@ -713,6 +716,7 @@ impl NativeLanguage {
     pub fn from_route_file_name(file_name: &str) -> Option<Self> {
         match file_name {
             "route.go" => Some(NativeLanguage::Go),
+            "route.rs" => Some(NativeLanguage::Rust),
             _ => None,
         }
     }
@@ -721,6 +725,7 @@ impl NativeLanguage {
     pub fn name(self) -> &'static str {
         match self {
             NativeLanguage::Go => "go",
+            NativeLanguage::Rust => "rust",
         }
     }
 }
