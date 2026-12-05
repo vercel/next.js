@@ -222,6 +222,7 @@ describe('create-next-app ESLint configuration', () => {
         expect(exitCode).toBe(0)
         const projectDir = join(cwd, projectName)
         const workspace = await readWorkspaceYaml(projectDir)
+        expect(workspace.packages).toEqual(['.'])
         expect(workspace).toHaveProperty(buildSetting)
         expect(workspace.overrides).toEqual(transitiveTestPkgOverrides)
         expect((await readProjectJson(projectDir)).pnpm).toBeUndefined()

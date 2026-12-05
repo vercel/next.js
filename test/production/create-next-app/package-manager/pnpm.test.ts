@@ -90,14 +90,16 @@ describe('create-next-app with package manager pnpm', () => {
   })
 
   it.each([
-    ['9.13.2', null],
-    ['10.25.0', 'ignoredBuiltDependencies'],
-    ['10.26.0', 'allowBuilds'],
-    ['11.0.0', 'allowBuilds'],
-    ['12.1.0', 'allowBuilds'],
+    ['9.13.2', null, undefined],
+    ['10.0.0', null, undefined],
+    ['10.1.0', 'ignoredBuiltDependencies', '>=10.1.0 <11'],
+    ['10.25.0', 'ignoredBuiltDependencies', '>=10.1.0 <11'],
+    ['10.26.0', 'allowBuilds', '>=10.26.0'],
+    ['11.0.0', 'allowBuilds', '>=10.26.0'],
+    ['12.1.0', 'allowBuilds', '>=10.26.0'],
   ] as const)(
     'uses the workspace format for pnpm %s on PATH',
-    async (version, setting) => {
+    async (version, setting, range) => {
       await useTempDir(async (cwd) => {
         const projectName = 'pnpm-workspace'
         await run([projectName, '--yes', '--skip-install'], nextTgzFilename, {
@@ -108,7 +110,7 @@ describe('create-next-app with package manager pnpm', () => {
           fs.readFileSync(path.join(cwd, projectName, 'package.json'), 'utf8')
         )
         expect(manifest.packageManager).toBeUndefined()
-        expect(manifest.engines?.pnpm).toBeUndefined()
+        expect(manifest.engines?.pnpm).toBe(range)
         const workspace = path.join(cwd, projectName, 'pnpm-workspace.yaml')
         if (setting === null) {
           expect(fs.existsSync(workspace)).toBe(false)

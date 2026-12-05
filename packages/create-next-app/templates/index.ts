@@ -444,14 +444,18 @@ export const installTemplate = async ({
     // Only create pnpm-workspace.yaml for pnpm v10+.
     // In v9, having a pnpm-workspace.yaml (even with packages: []) causes
     // ERR_PNPM_ADDING_TO_ROOT errors when running `pnpm add`.
-    // In v10, the packages field can be omitted entirely.
-    // If we can't determine the version, assume latest (v10+) since we already
-    // know pnpm is being used at this point.
+    // pnpm 10.0 predates both build settings. If the version is unknown,
+    // generate the current format and declare its minimum version.
+    // Spell out the default root project so pnpm 9 can parse this file and
+    // report the engine requirement when someone installs with an older CLI.
+    const workspacePackages = 'packages: ["."]';
     const version = getPackageManagerVersion("pnpm");
     const [major, minor] = version?.split(".").map(Number) ?? [];
     // pnpm 10.26 introduced allowBuilds; pnpm 11 removed the older settings.
     if (!version || major > 10 || (major === 10 && minor >= 26)) {
+      packageJson.engines = { pnpm: ">=10.26.0" };
       const pnpmWorkspaceYaml = [
+        workspacePackages,
         "allowBuilds:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.
         // If it needs to build binaries from source, next-swc wouldn't work either.
@@ -466,8 +470,10 @@ export const installTemplate = async ({
         path.join(root, "pnpm-workspace.yaml"),
         pnpmWorkspaceYaml,
       );
-    } else if (major === 10) {
+    } else if (major === 10 && minor >= 1) {
+      packageJson.engines = { pnpm: ">=10.1.0 <11" };
       const pnpmWorkspaceYaml = [
+        workspacePackages,
         "ignoredBuiltDependencies:",
         // Sharp has prebuilt binaries for the platforms next-swc has binaries.
         // If it needs to build binaries from source, next-swc wouldn't work either.
@@ -483,7 +489,7 @@ export const installTemplate = async ({
         pnpmWorkspaceYaml,
       );
     } else if (hasTestPkgOverrides) {
-      // pnpm v9 gets no `pnpm-workspace.yaml`, so use package.json instead.
+      // Without a workspace file, put the test overrides in package.json.
       packageJson.pnpm = { overrides: sorted(testPkgOverrides) };
     }
   }
