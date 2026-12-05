@@ -123,7 +123,7 @@ export async function GET() {
 }
 ```
 
-> **Good to know**: Prerendering stops if the `GET` handler accesses network requests, database queries, async file system operations, request object properties (like `req.url`, `request.headers`, `request.cookies`, `request.body`), runtime APIs like [`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers), [`connection()`](/docs/app/api-reference/functions/connection), or [random values and timestamps](/docs/app/getting-started/caching#random-values-and-timestamps).
+> **Good to know**: Prerendering stops if the `GET` handler accesses network requests, database queries, async file system operations, request object properties (like `req.url`, `request.headers`, `request.cookies`, `request.body`), runtime APIs like [`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers), [`connection()`](/docs/app/api-reference/functions/connection), or [random values and timestamps](/docs/app/getting-started/caching#random-values-and-timestamps). If paths of the same route are prerendered in some builds and not others, check for a promise shared through module-level state. See [Sharing promises across renders](/docs/app/getting-started/caching#sharing-promises-across-renders).
 
 **Cached example** - accesses uncached data (database query) but caches it with `use cache`, allowing it to be included in the prerendered response:
 

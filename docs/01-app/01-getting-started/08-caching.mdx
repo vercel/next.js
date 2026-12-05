@@ -415,7 +415,7 @@ export default async function Page() {
 
 > **Good to know:** This includes queries to embedded databases with synchronous APIs, such as `better-sqlite3` or Node.js's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html). If you need per-request data from a synchronous source, call [`connection()`](/docs/app/api-reference/functions/connection) before the query.
 
-Some asynchronous APIs read local resources that don't depend on the incoming request, such as fonts or configuration files. When those resources are expected to be the same for every request, read them once at module scope instead of during rendering
+Some asynchronous APIs read local resources that don't depend on the incoming request, such as fonts or configuration files. When those resources are expected to be the same for every request, read them once at module scope instead of during rendering.
 
 If the data should instead be computed during rendering and reused across requests, wrap the read in [`use cache`](/docs/app/api-reference/directives/use-cache). If the data depends on the incoming request or is expected to change over time, read it during request-time rendering.
 
@@ -437,6 +437,42 @@ export default function Page() {
 ```
 
 In this example, the configuration file is expected to be the same for every request, so it is read once at module scope. Calling `await readFile()` inside the component would be treated as uncached data that must be either accessed within `use cache` or behind a `<Suspense>` boundary. Since this file does not depend on the request and is not expected to change, module scope is the simplest option.
+
+> **Good to know:** Prerendering checks whether a promise has settled when it's awaited, not where the promise came from. Awaiting a promise that has already resolved doesn't stop prerendering, but awaiting a pending promise from uncached I/O does. Top-level `await` at module scope is reliable because the module finishes evaluating before any render starts. Starting the read lazily, the first time a render needs it, is not the same. See [Sharing promises across renders](#sharing-promises-across-renders).
+
+### Sharing promises across renders
+
+Don't store a promise for uncached data in a module-level variable that a render fills on first use:
+
+```tsx filename="lib/fonts.ts"
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+let interSemiBold: Promise<Buffer> | undefined
+
+export function getInterSemiBold() {
+  interSemiBold ??= readFile(join(process.cwd(), 'assets/Inter-SemiBold.ttf'))
+  return interSemiBold
+}
+```
+
+The first render that calls `getInterSemiBold()` starts the read, and every later render in the same process reuses the promise, including renders of other routes and other [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) paths. If the promise is still pending when a render awaits it, prerendering stops. If it has already resolved, prerendering continues. The outcome depends on disk speed, machine load, and the order routes are rendered in, so the same code can give different results between builds:
+
+- For pages, the build can fail with an [uncached data error](/docs/messages/blocking-prerender-dynamic) on one machine and pass on another.
+- For [Route Handlers](/docs/app/getting-started/route-handlers#with-cache-components), including [generated images](/docs/app/api-reference/file-conventions/metadata/opengraph-image), some paths can be prerendered in one build and rendered at request time (`ƒ`) in the next, without an error.
+
+To fix it, read the data with top-level `await` at module scope, use a synchronous API such as `fs.readFileSync`, or move the read into a [`use cache`](/docs/app/api-reference/directives/use-cache) function and call that function on every render:
+
+```tsx filename="lib/fonts.ts"
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export const interSemiBold = await readFile(
+  join(process.cwd(), 'assets/Inter-SemiBold.ttf')
+)
+```
+
+Adding `use cache` to the function behind the shared variable doesn't help, because later renders still await a promise that another render created.
 
 ## Prerendering
 

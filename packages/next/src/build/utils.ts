@@ -1840,7 +1840,7 @@ export class NestedMiddlewareError extends Error {
           path.relative(mainDir, path.resolve(pagesOrAppDir, '..')),
           'middleware'
         )} instead.\n` +
-        `Read More - https://nextjs.org/docs/messages/nested-middleware`
+        `Read More - https://nextjs.org/docs/messages/nested-proxy`
     )
   }
 }
