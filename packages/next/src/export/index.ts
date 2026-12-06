@@ -948,16 +948,22 @@ async function exportAppImpl(
           const orig = join(distPagesDir, route)
           const htmlSrc = `${orig}.html`
 
-          // write 404.html at root
-          const htmlDest404 = join(outDir, '404.html')
-          await fs.mkdir(dirname(htmlDest404), { recursive: true })
-          await fs.copyFile(htmlSrc, htmlDest404)
+          // A user-defined `/404` route owns both 404.html and 404/index.html,
+          // so only write the not-found page when the app doesn't export one.
+          // Writing it unconditionally would let a direct load of the route
+          // render something different from a client-side navigation to it.
+          if (!mapAppRouteToPage.has('/404')) {
+            // write 404.html at root
+            const htmlDest404 = join(outDir, '404.html')
+            await fs.mkdir(dirname(htmlDest404), { recursive: true })
+            await fs.copyFile(htmlSrc, htmlDest404)
 
-          // When trailingSlash, also write 404/index.html
-          if (subFolders) {
-            const htmlDest404Index = join(outDir, '404', 'index.html')
-            await fs.mkdir(dirname(htmlDest404Index), { recursive: true })
-            await fs.copyFile(htmlSrc, htmlDest404Index)
+            // When trailingSlash, also write 404/index.html
+            if (subFolders) {
+              const htmlDest404Index = join(outDir, '404', 'index.html')
+              await fs.mkdir(dirname(htmlDest404Index), { recursive: true })
+              await fs.copyFile(htmlSrc, htmlDest404Index)
+            }
           }
         }
         // Skip 500.html in static export
@@ -1032,6 +1038,13 @@ async function exportAppImpl(
 
         await fs.copyFile(htmlSrc, htmlDest)
         await fs.copyFile(jsonSrc, jsonDest)
+
+        // A static host serves 404.html for unknown URLs, so the app's own
+        // /404 route also has to be written there when pages are exported
+        // into their own directories.
+        if (subFolders && route === '/404') {
+          await fs.copyFile(htmlDest, join(outDir, '404.html'))
+        }
 
         const segmentsDir = `${orig}${RSC_SEGMENTS_DIR_SUFFIX}`
 
