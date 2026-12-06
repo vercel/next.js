@@ -238,7 +238,7 @@ async function getPost(slug: string) {
 }
 ```
 
-> **Good to know**: `generateStaticParams` doesn't exempt a route from instant-navigation validation. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching) enabled, awaiting `params` outside `<Suspense>` reports the [URL data outside of Suspense](/docs/messages/instant-shell-url-data) insight, because a param value belongs to one URL and can't be part of the shared App Shell. Await `params` inside `<Suspense>`, as above, or export [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) from the segment.
+> **Good to know**: With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>` even when `generateStaticParams` returns every value. Param values are URL-specific, so they can't be part of the shared App Shell.
 
 Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
 
