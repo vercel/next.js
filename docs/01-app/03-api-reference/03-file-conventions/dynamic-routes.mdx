@@ -199,7 +199,7 @@ async function Content({ slug }: { slug: string }) {
 
 Return all or a subset of your slugs from `generateStaticParams` to prerender those pages at build time. During the build, Next.js renders the route with each sample param to generate its HTML. If the route accesses dynamic content or runtime data incorrectly, the build fails.
 
-```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-13,19,30}
+```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-15,31}
 import { Suspense } from 'react'
 
 export async function generateStaticParams() {
@@ -210,15 +210,16 @@ export default function Page({ params }: PageProps<'/blog/[slug]'>) {
   return (
     <div>
       <h1>Blog Post</h1>
-      <Suspense fallback={<p>Loading post...</p>}>
-        <Content params={params} />
+      <Suspense fallback={<div>Loading...</div>}>
+        {params.then(({ slug }) => (
+          <Content slug={slug} />
+        ))}
       </Suspense>
     </div>
   )
 }
 
-async function Content({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params
+async function Content({ slug }: { slug: string }) {
   const post = await getPost(slug)
   return (
     <article>
@@ -235,7 +236,7 @@ async function getPost(slug: string) {
 }
 ```
 
-This example assumes [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching). Awaiting `params` inside `<Suspense>` shows a fallback on the first visit to an unlisted path like `/blog/4` while Next.js [generates and caches the page](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). It also avoids the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
+This example assumes [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching). Reading `params` inside `<Suspense>` shows a fallback on the first visit to an unlisted path like `/blog/4` while Next.js [generates and caches the page](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). It also avoids the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
 
 > **Good to know**: Without Partial Prefetching, await `params` outside `<Suspense>` to [cache unlisted pages with ISR](/docs/app/guides/incremental-static-regeneration-cache-components). The first request waits for the page to render.
 
