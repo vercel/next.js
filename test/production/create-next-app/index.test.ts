@@ -353,7 +353,7 @@ describe('create-next-app', () => {
       expect(res.exitCode).toBe(0)
       expect(
         await readFile(join(cwd, projectName, 'next.config.ts'), 'utf8')
-      ).toContain('\n  experimental: {\n    agentFeedback: true,\n  },\n')
+      ).toContain('\n  agentFeedback: true,\n')
       projectFilesShouldNotExist({
         cwd,
         projectName,

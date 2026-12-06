@@ -280,7 +280,7 @@ describe('create-next-app prompts', () => {
       expectTurbopackTailwindSetup(cwd, projectName)
       expect(
         readFileSync(join(cwd, projectName, 'next.config.ts'), 'utf8')
-      ).toContain('\n  experimental: {\n    agentFeedback: true,\n  },\n')
+      ).toContain('\n  agentFeedback: true,\n')
       expect(
         readFileSync(join(cwd, projectName, 'next.config.ts'), 'utf8')
       ).toContain('cacheComponents: true')
