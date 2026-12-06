@@ -1228,11 +1228,16 @@ function createRenderTreeForSegment(
         // do yet another request to fill in the remaining data, creating
         // a waterfall.
         //
-        // The exception is a request we expect to return the segment fully
-        // complete, like a legacy prefetch. If so, we can assume the response
-        // will have nothing left to request.
-        isCachedRscPartial =
-          segmentEntry.completeness !== Completeness.FullyComplete
+        // Even if the pending request is expected to return the segment
+        // fully complete, do not assume it will. A per-segment prefetch
+        // may be rejected because the server does not serve per-segment
+        // responses for this route (e.g. an on-demand ISR page on Vercel
+        // returns a full route payload instead), leaving the entry with
+        // no data. If we skip this segment in the dynamic request, the
+        // navigation commits with a blank segment and nothing ever fills
+        // it in. Include the segment in the dynamic request so the
+        // navigation always has its own data to render.
+        isCachedRscPartial = true
         break
       }
       case EntryStatus.Empty:
