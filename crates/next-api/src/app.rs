@@ -2155,7 +2155,7 @@ async fn analyze_go_package(
             "route.go registers no HTTP methods. {detail} Expected signature: \
              {GO_ROUTE_SIGNATURE}."
         );
-        return go_package_failure(*project, path, *sources, session, message.into()).await;
+        return go_package_failure(*project, path, *sources, session, message.into(), None).await;
     }
 
     let (route_id, handler, dispatch) = generate_go_package_sources(
