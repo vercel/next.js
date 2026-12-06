@@ -303,6 +303,10 @@ export const enum PrefetchHint {
   // A descendant segment (but not this one) has a closed parameter. Propagates
   // upward so route prediction can check the root instead of walking the tree.
   SubtreeHasClosedParams = 0b1000000000000000000,
+  // This `/_not-found` segment renders `global-not-found`, which replaces the
+  // root layout rather than rendering inside `app/layout`. Navigating to or
+  // from it must trigger a full-page navigation.
+  IsGlobalNotFound = 0b10000000000000000000,
 }
 
 /**

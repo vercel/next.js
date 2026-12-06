@@ -15,6 +15,20 @@ import {
 import type { GetDynamicParamFromSegment } from './app-render'
 import type { AppSegmentConfig } from '../../build/segment-config/app/app-segment-config'
 import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param'
+import { NOT_FOUND_SEGMENT_KEY } from '../../shared/lib/segment'
+
+const BUILTIN_EMPTY_STUB_PATH_RE = /(?:^|[/\\])builtin[/\\]empty-stub(?:\.js)?$/
+
+function isGlobalNotFoundSegment(loaderTree: LoaderTree): boolean {
+  if (loaderTree[0] !== NOT_FOUND_SEGMENT_KEY) {
+    return false
+  }
+  const pageModulePath = loaderTree[1].children?.[2]?.page?.[1]
+  return (
+    typeof pageModulePath === 'string' &&
+    BUILTIN_EMPTY_STUB_PATH_RE.test(pageModulePath)
+  )
+}
 
 export type MissingPrefetchHintPolicy =
   | 'mark-stale'
@@ -118,6 +132,13 @@ export async function computeSegmentPrefetchHints(
   // Mark every segment at or above the root layout.
   if (isRootLayoutOrAbove) {
     prefetchHints |= PrefetchHint.IsRootLayoutOrAbove
+  }
+
+  // Mark `/_not-found` when backed by `global-not-found` (whose leaf page is
+  // `builtin/empty-stub`), as opposed to a normal `not-found` boundary that
+  // renders inside `app/layout`.
+  if (isGlobalNotFoundSegment(loaderTree)) {
+    prefetchHints |= PrefetchHint.IsGlobalNotFound
   }
 
   if (notFoundParams?.length) {

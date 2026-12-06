@@ -145,6 +145,21 @@ describe('app dir - not-found - basic', () => {
       }
     }
 
+    it('should navigate client-side from not-found page using Link', async () => {
+      const browser = await next.browser('/does-not-exist')
+      expect(await browser.elementByCss('h1').text()).toBe('Root Not Found')
+
+      await browser.eval('window.__TEST_NO_RELOAD = true')
+      await browser.elementByCss('#not-found-link-home').click()
+
+      await check(() => browser.elementByCss('h1').text(), 'My page')
+      expect(await browser.eval('window.__TEST_NO_RELOAD')).toBeTrue()
+
+      await browser.back()
+      await check(() => browser.elementByCss('h1').text(), 'Root Not Found')
+      expect(await browser.eval('window.__TEST_NO_RELOAD')).toBeTrue()
+    })
+
     if (!isNextDev && !isEdge) {
       it('should create the 404 mapping and copy the file to pages', async () => {
         const html = await next.readFile('.next/server/pages/404.html')
