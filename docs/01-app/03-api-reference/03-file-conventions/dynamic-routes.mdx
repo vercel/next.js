@@ -145,8 +145,8 @@ export default async function Page(props: PageProps<'/[locale]'>) {
 
 ## Behavior
 
-- Since the `params` prop is a promise. You must use `async`/`await` or React's use function to access the values.
-  - In version 14 and earlier, `params` was a synchronous prop. To help with backwards compatibility, you can still access it synchronously in Next.js 15, but this behavior will be deprecated in the future.
+- The `params` prop is a promise. Use `async`/`await` or React's [`use`](https://react.dev/reference/react/use) API to access the values.
+  - In version 14 and earlier, `params` was a synchronous prop. Next.js 15 kept synchronous access for backwards compatibility, and Next.js 16 removed it.
 
 ### With Cache Components
 
@@ -154,7 +154,7 @@ When using [Cache Components](/docs/app/getting-started/caching) with dynamic ro
 
 Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
 
-With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Pages rendered with runtime params are saved to disk after a successful first request.
+With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Pages rendered with runtime params are stored for later requests after a successful first request.
 
 The sections below demonstrate both patterns.
 
@@ -264,7 +264,7 @@ async function PrivatePost({ slug }: { slug: string }) {
 }
 ```
 
-For runtime params not returned by `generateStaticParams`, validation occurs during the first request. In the example above, requests for slugs starting with `private-` will fail because `PrivatePost` accesses `cookies()` without a Suspense boundary. Other runtime params that don't hit the conditional branch will render successfully and be saved to disk for subsequent requests.
+For runtime params not returned by `generateStaticParams`, validation occurs during the first request. In the example above, requests for slugs starting with `private-` will fail because `PrivatePost` accesses `cookies()` without a Suspense boundary. Other runtime params that don't hit the conditional branch will render successfully and be stored for later requests.
 
 To fix this, wrap `PrivatePost` with Suspense:
 
@@ -322,7 +322,7 @@ export async function generateStaticParams() {
 }
 ```
 
-When using `fetch` inside the `generateStaticParams` function, the requests are [automatically deduplicated](/docs/app/glossary#memoization). This avoids multiple network calls for the same data Layouts, Pages, and other `generateStaticParams` functions, speeding up build time.
+When using `fetch` inside the `generateStaticParams` function, the requests are [automatically deduplicated](/docs/app/glossary#memoization). This avoids multiple network calls for the same data in Layouts, Pages, and other `generateStaticParams` functions, speeding up build time.
 
 ### Dynamic GET Route Handlers with `generateStaticParams`
 
