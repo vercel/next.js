@@ -76,8 +76,14 @@ runs:
       shell: bash
       env:
         GO_BUILD_CACHE: ${{ steps.go.outputs.cache }}
-      # turbopack-go reads GOCACHE from `go env`.
-      run: echo "GOCACHE=$GO_BUILD_CACHE" >> "$GITHUB_ENV"
+      # A restored cache keeps the mtimes from when it was saved, and go
+      # deletes entries unused for 5 days at the end of a build. Mark every
+      # entry as used now, so a cache saved days ago isn't trimmed before the
+      # routes build. turbopack-go reads GOCACHE from `go env`.
+      run: |
+        set -euo pipefail
+        find "$GO_BUILD_CACHE" -type f -exec touch {} +
+        echo "GOCACHE=$GO_BUILD_CACHE" >> "$GITHUB_ENV"
 
     - name: Save Go build cache
       if: ${{ steps.select.outputs.needed == 'true' && steps.restore.outputs.cache-hit != 'true' }}
