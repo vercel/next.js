@@ -3,6 +3,7 @@ import {
   fetchViaHTTP,
   fetchViaRawHttp,
   findPort,
+  getRedboxHeader,
   getRedboxSource,
   initNextServerScript,
   killApp,
@@ -677,6 +678,86 @@ func GET(w http.ResponseWriter, r *http.Request) {
       })
     })
 
+    it.each([
+      [
+        'func Get(w http.ResponseWriter, r *http.Request) {}',
+        'Rename the `Get` function to `GET`.',
+      ],
+      [
+        'var GET = func(w http.ResponseWriter, r *http.Request) {}',
+        'Declare `GET` as a top-level function.',
+      ],
+      [
+        'func Handler(w http.ResponseWriter, r *http.Request) {}',
+        'Declare a top-level function named GET',
+      ],
+      [
+        'func GET(w http.ResponseWriter, r *http.Request) {}',
+        'Go excluded route.go for the current build constraints.',
+      ],
+    ])(
+      'reports zero methods for %s and recovers',
+      async (declaration, diagnostic) => {
+        const path = 'app/no-methods/route.go'
+        const prefix = diagnostic.startsWith('Go excluded')
+          ? '//go:build ignore\n\n'
+          : ''
+        try {
+          const outputStart = next.cliOutput.length
+          await next.patchFile(
+            path,
+            `${prefix}package route
+import "net/http"
+${declaration}
+`
+          )
+          await retry(async () => {
+            expect((await next.fetch('/no-methods')).status).toBe(500)
+            const output = stripAnsi(next.cliOutput.slice(outputStart))
+            expect(output).toContain('route.go registers no HTTP methods')
+            expect(output).toContain(diagnostic)
+          }, 30_000)
+          await next.patchFile(
+            path,
+            `package route
+import "net/http"
+func GET(w http.ResponseWriter, r *http.Request) { w.Write([]byte("recovered")) }
+`
+          )
+          await retry(async () => {
+            expect(await next.render('/no-methods')).toBe('recovered')
+          })
+        } finally {
+          await next.deleteFile(path)
+        }
+      }
+    )
+
+    it('reports both Go declaration locations without temporary overlay paths', async () => {
+      const path = 'app/duplicate-method/route.go'
+      const outputStart = next.cliOutput.length
+      try {
+        await next.patchFile(
+          path,
+          `package route
+import "net/http"
+func GET(w http.ResponseWriter, r *http.Request) {}
+func GET(w http.ResponseWriter, r *http.Request) {}
+`
+        )
+        await retry(async () => {
+          expect((await next.fetch('/duplicate-method')).status).toBe(500)
+          const output = stripAnsi(next.cliOutput.slice(outputStart))
+          expect(output).toContain(`${path}:4:6`)
+          expect(output).toContain(`${path}:3:6: other declaration of GET`)
+          expect(output).not.toContain('turbopack-go-overlay-')
+          expect(output).not.toContain(`\t${path}`)
+        }, 30_000)
+      } finally {
+        await next.deleteFile(path)
+      }
+    })
+
     it('rebuilds the dispatch table and Allow header when method declarations change', async () => {
       const path = 'app/methods/route.go'
       const source = await next.readFile(path)
@@ -771,8 +852,13 @@ func GET(w http.ResponseWriter, r *http.Request) {
         route,
         `${lines.join('\n')}\n\n${invalidLine}\n`,
         async () => {
-          expect((await next.fetch('/native/error')).status).toBe(500)
+          expect(
+            await browser.eval(
+              async () => (await fetch('/native/error')).status
+            )
+          ).toBe(500)
           await waitForRedbox(browser)
+          expect(await getRedboxHeader(browser)).toContain('Build Error')
           const frame = await getRedboxSource(browser)
           expect(frame).toContain(`${route} (${line}:${column})`)
           expect(frame).toContain('Go compiler error: syntax error')
@@ -2122,10 +2208,12 @@ describe('native route diagnostics', () => {
     const source = await next.readFile(path)
     await next.patchFile(
       path,
-      source.replace(
-        'func GET(w http.ResponseWriter, r *http.Request)',
-        'func GET(w http.ResponseWriter)'
-      ),
+      source
+        .replace(
+          'func GET(w http.ResponseWriter, r *http.Request)',
+          'func GET(w http.ResponseWriter)'
+        )
+        .replace('func PUT(', 'func PUT[T any]('),
       async () => {
         const result = await next.runCommand(['build', '--turbopack'], {
           env: {
@@ -2138,7 +2226,14 @@ describe('native route diagnostics', () => {
         expect(result.exitCode).not.toBe(0)
         const output = result.stdout + result.stderr
         expect(output).toContain('cannot use GET')
-        expect(output).toContain('http.HandlerFunc')
+        expect(stripAnsi(output)).toMatch(/app\/methods\/route\.go:\d+:6/)
+        expect(output).toContain('func(http.ResponseWriter, *http.Request)')
+        expect(stripAnsi(output)).toMatch(
+          /cannot infer T .* expected func\(http\.ResponseWriter, \*http\.Request\)/
+        )
+        expect(output).not.toContain('.next-route-signature.go')
+        expect(output).not.toContain('zz_next_route_dispatch.go')
+        expect(output).not.toContain('turbopack-go-overlay-')
       }
     )
   })

@@ -15,6 +15,7 @@ import {
 } from 'next/dist/compiled/next-devtools'
 import { ReplaySsrOnlyErrors } from '../../../../next-devtools/userspace/app/errors/replay-ssr-only-errors'
 import { AppDevOverlayErrorBoundary } from '../../../../next-devtools/userspace/app/app-dev-overlay-error-boundary'
+import { originConsoleError } from '../../../../next-devtools/userspace/app/errors'
 import { RuntimeErrorHandler } from '../../runtime-error-handler'
 import { useWebSocketPing } from './web-socket'
 import { useErrorHandler } from '../../../../next-devtools/userspace/app/errors/use-error-handler'
@@ -271,9 +272,9 @@ export function processMessage(
     // Only show the first error.
     dispatcher.onBuildError(formatted.errors[0])
 
-    // Also log them to the console.
+    // Build diagnostics already have a dedicated overlay. Bypass runtime error capture.
     for (let i = 0; i < formatted.errors.length; i++) {
-      console.error(stripAnsi(formatted.errors[i]))
+      originConsoleError.call(console, stripAnsi(formatted.errors[i]))
     }
 
     // Do not attempt to reload now.
