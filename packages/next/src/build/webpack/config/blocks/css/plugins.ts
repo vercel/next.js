@@ -1,5 +1,6 @@
 import { bold, red, underline, yellow } from '../../../../../lib/picocolors'
 import { findConfig } from '../../../../../lib/find-config'
+import { interopDefault } from '../../../../../lib/interop-default'
 
 type CssPluginCollection_Array = (string | [string, boolean | object])[]
 
@@ -77,12 +78,14 @@ async function loadPlugin(
   if (isIgnoredPlugin(pluginPath)) {
     return false
   } else if (options === true) {
-    return createLazyPostCssPlugin(() => require(pluginPath))
+    return createLazyPostCssPlugin(() => interopDefault(require(pluginPath)))
   } else {
     if (typeof options === 'object' && Object.keys(options).length === 0) {
-      return createLazyPostCssPlugin(() => require(pluginPath))
+      return createLazyPostCssPlugin(() => interopDefault(require(pluginPath)))
     }
-    return createLazyPostCssPlugin(() => require(pluginPath)(options))
+    return createLazyPostCssPlugin(() =>
+      interopDefault(require(pluginPath))(options)
+    )
   }
 }
 

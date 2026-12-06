@@ -1,0 +1,7 @@
+.esm-no-options {
+  -esm-no-options: red;
+}
+
+.esm-with-options {
+  -esm-with-options: 10px;
+}

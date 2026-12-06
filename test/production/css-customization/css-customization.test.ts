@@ -210,6 +210,46 @@ describe('CSS Customization', () => {
         })
       })
 
+      describe('Correct CSS Customization with ESM-only plugins', () => {
+        const { next } = nextTestSetup({
+          files: path.join(
+            __dirname,
+            'css-fixtures/custom-configuration-esm-plugin'
+          ),
+          skipStart: true,
+          dependencies: {
+            'esm-postcss-no-options': 'file:./esm-postcss-no-options',
+            'esm-postcss-with-options': 'file:./esm-postcss-with-options',
+          },
+        })
+
+        beforeAll(async () => {
+          await next.build()
+        })
+
+        it('should compile successfully', () => {
+          expect(next.cliOutput).toMatch(/Compiled successfully/)
+        })
+
+        it(`should've applied the plugins`, async () => {
+          const cssFolder = path.join(next.testDir, '.next/static/css')
+
+          const files = await fs.readdir(cssFolder)
+          const cssFiles = files.filter((f: string) => /\.css$/.test(f))
+
+          expect(cssFiles.length).toBe(1)
+          const cssContent = await fs.readFile(
+            path.join(cssFolder, cssFiles[0]),
+            'utf8'
+          )
+          expect(
+            cssContent.replace(/\/\*.*?\*\//g, '').trim()
+          ).toMatchInlineSnapshot(
+            `".esm-no-options{color:red}.esm-with-options{max-width:10px}"`
+          )
+        })
+      })
+
       describe('Bad CSS Customization', () => {
         const { next } = nextTestSetup({
           files: path.join(__dirname, 'css-fixtures/bad-custom-configuration'),
