@@ -45,7 +45,6 @@ turbo-bincode = { workspace = true }
 turbo-bitset = { workspace = true }
 turbo-esregex = { workspace = true }
 turbo-frozenmap = { workspace = true }
-turbo-prehash = { workspace = true }
 turbo-rcstr = { workspace = true }
 turbo-tasks = { workspace = true }
 turbo-tasks-env = { workspace = true }

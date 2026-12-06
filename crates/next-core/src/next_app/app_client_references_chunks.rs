@@ -74,39 +74,36 @@ async fn derived_isolated_merged_groups(
             let groups = chunk_group_info
                 .get_chunk_groups_for_module(*server_component)
                 .await?;
-            let [group] = groups.as_slice() else {
+            let [group] = &groups[..] else {
                 bail!(
                     "expected exactly one chunk group for server component {}, found {}",
                     server_component.ident().to_string().await?,
                     groups.len(),
                 );
             };
-            let server_component_index = group.index;
+            let server_component_group = *group;
             let mut parents = FxIndexSet::default();
-            if source_groups
-                .iter()
-                .any(|group| group.index == server_component_index)
-            {
-                parents.insert(group.id);
+            if source_groups.contains(&server_component_group) {
+                parents.insert(server_component_group);
             }
             // A reference may be imported both directly and through async chunks inside its server
             // component.
             // Follow async importer ancestry, not every group containing the shared proxy:
             // unrelated pages' merged groups can also contain other client entries.
-            for group in source_groups.iter() {
-                if let ChunkGroupKey::Async(module) = &*group.id.key().await?
+            for &group in source_groups.iter() {
+                if let ChunkGroupKey::Async(module) = &*group.key().await?
                     && chunk_group_info
                         .get_async_loader_ancestor_chunk_groups(**module)
                         .await?
-                        .contains(&server_component_index)
+                        .contains(&server_component_group)
                 {
-                    parents.insert(group.id);
+                    parents.insert(group);
                 }
             }
             parents
         } else {
             // These are the framework-level references, fall back to the source module's groups.
-            source_groups.iter().map(|group| group.id).collect()
+            source_groups.iter().copied().collect()
         };
         if parents.is_empty() {
             let error = anyhow::anyhow!("source chunk groups have no eligible parent");
@@ -118,16 +115,16 @@ async fn derived_isolated_merged_groups(
         }
 
         let mut found = false;
-        for group in chunk_group_info
+        for &group in chunk_group_info
             .get_chunk_groups_for_module(*entry_module)
             .await?
             .iter()
         {
-            let key = group.id.key().await?;
+            let key = group.key().await?;
             if is_isolated_merged_group_for_parent(&key, &parents, merge_tag) {
                 found = true;
                 groups
-                    .entry(group.index)
+                    .entry(group)
                     .or_insert_with(|| ChunkGroupKey::clone(&key));
             }
         }

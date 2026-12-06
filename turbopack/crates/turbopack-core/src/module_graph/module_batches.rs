@@ -1,6 +1,5 @@
 use std::{
     collections::{VecDeque, hash_map::Entry},
-    hash::BuildHasherDefault,
     mem::take,
 };
 
@@ -9,11 +8,9 @@ use bincode::{Decode, Encode};
 use either::Either;
 use itertools::Itertools;
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
-use turbo_bitset::Bitset;
-use turbo_prehash::BuildHasherExt;
 use turbo_tasks::{
     FxIndexMap, FxIndexSet, JoinIterExt, NonLocalValue, OrderedAutoSet, ResolvedVc, TryJoinIterExt,
     ValueToString, Vc, turbobail,
@@ -24,7 +21,7 @@ use crate::{
     module::Module,
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::{ChunkGroup, ChunkGroupIdSet, ChunkGroupKey},
+        chunk_group_info::{ChunkGroup, ChunkGroupId, ChunkGroupKey, ChunkGroupSetId},
         module_batch::{ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup, ModuleOrBatch},
         traced_di_graph::{TracedDiGraph, iter_neighbors_rev},
     },
@@ -74,10 +71,8 @@ pub struct ModuleBatchesGraph {
     batch_first_modules: FxHashMap<ResolvedVc<ModuleBatch>, ResolvedVc<Box<dyn Module>>>,
 
     /// For chunk groups where the postorder of entries is different than the order of the
-    /// `ChunkGroup::entries()` this contains Some with the postorder list of entries of that chunk
-    /// group. The index in this list corresponds to the chunk group index (see
-    /// [`crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_groups`]).
-    ordered_entries: Vec<Option<EntriesList>>,
+    /// `ChunkGroup::entries()` this contains the postorder list of entries of that chunk group.
+    ordered_entries: FxHashMap<ChunkGroupId, EntriesList>,
 }
 
 impl ModuleBatchesGraph {
@@ -104,7 +99,7 @@ impl ModuleBatchesGraph {
         Ok(*entry)
     }
 
-    /// The entries of `chunk_group` (the chunk group with index `idx`) in postorder.
+    /// The entries of `chunk_group` (the chunk group with id `id`) in postorder.
     ///
     /// `chunk_group` and this graph are read from different cells. While they recompute, an
     /// eventually consistent reader can pair them from different executions, so a mismatch is an
@@ -112,17 +107,12 @@ impl ModuleBatchesGraph {
     pub fn get_ordered_entries<'l>(
         &'l self,
         chunk_group: &'l ChunkGroup,
-        idx: usize,
+        id: ChunkGroupId,
     ) -> Result<impl Iterator<Item = ResolvedVc<Box<dyn Module>>> + 'l> {
-        if let Some(EntriesList(ordered_entries)) = self
-            .ordered_entries
-            .get(idx)
-            .as_ref()
-            .and_then(|o| o.as_ref())
-        {
+        if let Some(EntriesList(ordered_entries)) = self.ordered_entries.get(&id) {
             if ordered_entries.len() != chunk_group.entries_count() {
                 bail!(
-                    "ordered entries of chunk group {idx} have {} entries, the chunk group has {}",
+                    "ordered entries of chunk group {id:?} have {} entries, the chunk group has {}",
                     ordered_entries.len(),
                     chunk_group.entries_count()
                 );
@@ -262,11 +252,11 @@ enum PreBatchItem {
 
 struct PreBatch {
     items: FxIndexSet<PreBatchItem>,
-    chunk_groups: Bitset,
+    chunk_groups: ChunkGroupSetId,
 }
 
 impl PreBatch {
-    fn new(chunk_groups: Bitset) -> Self {
+    fn new(chunk_groups: ChunkGroupSetId) -> Self {
         Self {
             items: FxIndexSet::default(),
             chunk_groups,
@@ -299,7 +289,7 @@ impl PreBatches {
     fn ensure_pre_batch_for_module(
         &mut self,
         module: ResolvedVc<Box<dyn Module>>,
-        module_chunk_groups: &FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
+        module_chunk_groups: &FxHashMap<ResolvedVc<Box<dyn Module>>, ChunkGroupSetId>,
         queue: &mut VecDeque<(ResolvedVc<Box<dyn Module>>, PreBatchIndex)>,
     ) -> Result<PreBatchIndex> {
         Ok(match self.entries.entry(module) {
@@ -309,7 +299,7 @@ impl PreBatches {
                 let chunk_groups = module_chunk_groups
                     .get(&module)
                     .context("all modules need to have chunk group info")?;
-                let batch = PreBatch::new((*chunk_groups).clone());
+                let batch = PreBatch::new(*chunk_groups);
                 self.batches.push(batch);
                 e.insert(index);
                 index
@@ -321,7 +311,7 @@ impl PreBatches {
     async fn get_pre_batch_items(
         &mut self,
         entry: ResolvedVc<Box<dyn Module>>,
-        module_chunk_groups: &FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
+        module_chunk_groups: &FxHashMap<ResolvedVc<Box<dyn Module>>, ChunkGroupSetId>,
         module_graph: &ModuleGraph,
         queue: &mut VecDeque<(ResolvedVc<Box<dyn Module>>, PreBatchIndex)>,
     ) -> Result<Vec<PreBatchItem>> {
@@ -395,9 +385,6 @@ pub async fn compute_module_batches(
     );
     let span = outer_span.clone();
     async move {
-        let module_graph_vc = module_graph.to_resolved().await?;
-        // Batches are keyed by chunk group identity rather than index, see `ModuleBatch::new`.
-        let chunk_group_ids = module_graph.chunk_group_info().chunk_group_ids().await?;
         let chunk_group_info = module_graph.chunk_group_info().await?;
         let module_chunk_groups = chunk_group_info.module_chunk_groups.await?;
         let chunk_groups = chunk_group_info.chunk_groups.await?;
@@ -438,7 +425,7 @@ pub async fn compute_module_batches(
         })?;
 
         // All entries are boundary modules too
-        for chunk_group in chunk_groups.iter() {
+        for chunk_group in chunk_groups.values() {
             pre_batches.boundary_modules.extend(chunk_group.entries());
         }
 
@@ -473,7 +460,7 @@ pub async fn compute_module_batches(
         let mut chunk_group_ids_with_merged_children = FxHashSet::default();
 
         // Start with the entries...
-        for chunk_group in chunk_groups.iter() {
+        for chunk_group in chunk_groups.values() {
             for entry in chunk_group.entries() {
                 pre_batches.ensure_pre_batch_for_module(entry, &module_chunk_groups, &mut queue)?;
             }
@@ -509,17 +496,14 @@ pub async fn compute_module_batches(
         span.record("initial_pre_batches", pre_batches.batches.len());
 
         // Figure out the order of all merged groups
-        let mut ordered_entries: Vec<Option<EntriesList>> = vec![None; chunk_groups.len()];
-        for (i, chunk_group) in chunk_groups.iter().enumerate() {
-            let chunk_group_id = *chunk_group_ids
-                .get(i)
-                .context("chunk group ids and chunk groups differ in length")?;
+        let mut ordered_entries: FxHashMap<ChunkGroupId, EntriesList> = FxHashMap::default();
+        for (&chunk_group_id, chunk_group) in chunk_groups.iter() {
             if !chunk_group_ids_with_merged_children.contains(&chunk_group_id) {
                 continue;
             }
             let mut merged_modules: FxHashMap<ChunkingType, FxIndexSet<_>> = FxHashMap::default();
-            let mut stack = ordered_entries[i]
-                .as_ref()
+            let mut stack = ordered_entries
+                .get(&chunk_group_id)
                 .map_or_else(
                     || Either::Left(chunk_group.entries()),
                     |v| Either::Right(v.0.iter().copied()),
@@ -577,11 +561,11 @@ pub async fn compute_module_batches(
                         },
                         _ => unreachable!(),
                     };
-                    let idx = chunk_group_info
-                        .chunk_group_keys
-                        .get_index_of(&chunk_group_key)
-                        .context("could not find chunk group key for merged chunk group")?;
-                    ordered_entries[idx] = Some(EntriesList(merged_modules.into()));
+                    let merged_id = ChunkGroupId::new(chunk_group_key).await?;
+                    if !chunk_groups.contains_key(&merged_id) {
+                        bail!("could not find chunk group key for merged chunk group");
+                    }
+                    ordered_entries.insert(merged_id, EntriesList(merged_modules.into()));
                 }
             }
         }
@@ -708,7 +692,7 @@ pub async fn compute_module_batches(
                     let first_batch_item_index = batches_with_item_index[0].1;
                     let new_batch_index = pre_batches.batches.len();
                     let mut new_batch =
-                        PreBatch::new(pre_batches.batches[first_batch_index].chunk_groups.clone());
+                        PreBatch::new(pre_batches.batches[first_batch_index].chunk_groups);
                     new_batch
                         .items
                         .extend(pre_batches.batches[first_batch_index].items.splice(
@@ -784,8 +768,7 @@ pub async fn compute_module_batches(
                     (Mode::ParallelChunkableModule, _) => {
                         // Split the batch
                         let idx = pre_batches.batches.len();
-                        let mut new_batch =
-                            PreBatch::new(pre_batches.batches[i].chunk_groups.clone());
+                        let mut new_batch = PreBatch::new(pre_batches.batches[i].chunk_groups);
                         new_batch.items.extend(new_items.drain(..));
                         pre_batches.batches.push(new_batch);
                         edges_count += 1;
@@ -834,12 +817,7 @@ pub async fn compute_module_batches(
                         .into_iter()
                         .chain(modules)
                         .collect::<Box<[_]>>();
-                    let chunk_group_set = ChunkGroupIdSet::from_bitset(
-                        module_graph_vc,
-                        &pre_batch.chunk_groups,
-                        &chunk_group_ids,
-                    )?;
-                    let batch = ModuleBatch::new(modules, Some(chunk_group_set));
+                    let batch = ModuleBatch::new(modules, Some(pre_batch.chunk_groups));
                     Ok(ModuleOrBatch::Batch(batch.to_resolved().await?))
                 } else {
                     Ok(ModuleOrBatch::Module(ResolvedVc::upcast(first)))
@@ -871,7 +849,7 @@ pub async fn compute_module_batches(
         // Create the batch groups by grouping batches with the same chunk groups
         let mut batch_groups: FxHashMap<_, Vec<_>> = FxHashMap::default();
         for (i, pre_batch) in pre_batches.batches.iter().enumerate() {
-            let key = BuildHasherDefault::<FxHasher>::default().prehash(&pre_batch.chunk_groups);
+            let key = pre_batch.chunk_groups;
             let batch = batches[i];
             batch_groups.entry(key).or_default().push(batch);
         }
@@ -885,7 +863,7 @@ pub async fn compute_module_batches(
             let chunk_groups = module_chunk_groups
                 .get(&module)
                 .context("all modules need to have chunk group info")?;
-            let key = BuildHasherDefault::<FxHasher>::default().prehash(chunk_groups);
+            let key = *chunk_groups;
             batch_groups
                 .entry(key)
                 .or_default()
@@ -899,9 +877,7 @@ pub async fn compute_module_batches(
                 if items.len() == 1 {
                     anyhow::Ok(Either::Left(std::iter::empty()))
                 } else {
-                    let chunk_group_set =
-                        ChunkGroupIdSet::from_bitset(module_graph_vc, &key, &chunk_group_ids)?;
-                    let batch_group = ModuleBatchGroup::new(items.clone(), chunk_group_set)
+                    let batch_group = ModuleBatchGroup::new(items.clone(), key)
                         .to_resolved()
                         .await?;
                     Ok(Either::Right(
@@ -1059,7 +1035,7 @@ pub async fn compute_module_batches(
 
         // Find the NodeIndices for our entries of the graph
         let mut entries = FxHashMap::default();
-        for chunk_group in chunk_groups.iter() {
+        for chunk_group in chunk_groups.values() {
             for module in chunk_group.entries() {
                 if let Some(batch) = pre_batches.entries.get(&module).copied() {
                     entries.insert(module, batch_indices[batch]);

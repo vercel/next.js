@@ -9737,7 +9737,6 @@ dependencies = [
  "turbo-bitset",
  "turbo-esregex",
  "turbo-frozenmap",
- "turbo-prehash",
  "turbo-rcstr",
  "turbo-tasks",
  "turbo-tasks-backend",

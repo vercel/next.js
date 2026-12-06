@@ -1,14 +1,11 @@
 use anyhow::{Context, Result, bail};
-use turbo_bitset::Bitset;
+use rustc_hash::FxHashSet;
 use turbo_tasks::{FixintU64, ReadRef, ResolvedVc, Vc};
 use turbo_tasks_hash::Xxh3Hash64Hasher;
 
 use crate::module_graph::{
     ModuleGraph,
-    chunk_group_info::{
-        ChunkGroupId, ChunkGroupIdSet, UnknownChunkGroups, chunk_group_ids_to_bitset,
-        sort_chunk_group_ids,
-    },
+    chunk_group_info::{ChunkGroupId, ChunkGroupSetId, sort_chunk_group_ids},
 };
 
 /// Chunk groups whose content is already available.
@@ -20,8 +17,8 @@ use crate::module_graph::{
 /// cascade through the chains of availabilities built with
 /// [`AvailableChunkGroups::with_chunk_group`].
 ///
-/// Whether an individual module is available is derived by intersecting the member indices
-/// ([`available_chunk_group_indices`]) with the module's chunk group membership bitmap.
+/// Whether an individual module is available is derived by intersecting the members with the
+/// module's chunk groups.
 ///
 /// [`ChunkGroupInfo`]: crate::module_graph::chunk_group_info::ChunkGroupInfo
 #[turbo_tasks::value]
@@ -54,31 +51,31 @@ impl AvailableChunkGroups {
     }
 }
 
-/// The available chunk groups as indices into the current `ChunkGroupInfo` of `module_graph`.
-///
-/// Computed by a task per availability ([`AvailableChunkGroups::indices`]), so a renumbering
-/// recomputes each availability's indices once instead of propagating through availability chains.
-pub async fn available_chunk_group_indices(
-    available: ResolvedVc<AvailableChunkGroups>,
-    module_graph: ResolvedVc<ModuleGraph>,
-) -> Result<ReadRef<AvailableChunkGroupIndices>> {
-    available.await?.assert_module_graph(module_graph)?;
-    available.indices().await
+impl AvailableChunkGroups {
+    /// The available chunk groups, sorted by [`sort_chunk_group_ids`].
+    pub fn members(&self) -> &[ChunkGroupId] {
+        &self.members
+    }
 }
 
-/// See [`available_chunk_group_indices`].
-#[turbo_tasks::value(transparent)]
-pub struct AvailableChunkGroupIndices(Bitset);
+/// Reads `available` and checks that it belongs to `module_graph`.
+pub async fn available_chunk_groups_of(
+    available: ResolvedVc<AvailableChunkGroups>,
+    module_graph: ResolvedVc<ModuleGraph>,
+) -> Result<ReadRef<AvailableChunkGroups>> {
+    let available = available.await?;
+    available.assert_module_graph(module_graph)?;
+    Ok(available)
+}
 
 #[turbo_tasks::value_impl]
 impl AvailableChunkGroups {
     /// The availability of a single chunk group.
     ///
-    /// Keyed by the chunk group's identity rather than its index or [`ChunkGroupKey`]: both change
-    /// when chunk groups are renumbered (a merged key holds its parent's index). A task keyed by a
-    /// stale key would stay active and compute a membership for whatever chunk group that index
-    /// means now, which cascades through every availability chained from it. See
-    /// [`chunk_group_ident_of`] for the lookup.
+    /// Keyed by the chunk group's identity rather than its index: indices change when chunk groups
+    /// are renumbered. A task keyed by a stale index would stay active and compute a membership for
+    /// whatever chunk group that index means now, which cascades through every availability
+    /// chained from it.
     #[turbo_tasks::function]
     pub fn new(module_graph: ResolvedVc<ModuleGraph>, chunk_group: ChunkGroupId) -> Vc<Self> {
         Self {
@@ -94,13 +91,17 @@ impl AvailableChunkGroups {
     /// availability down to the chunk groups that matter for a chunk group goes through here, so
     /// availabilities that only differed in irrelevant chunk groups become identical task inputs.
     #[turbo_tasks::function]
-    pub fn from_chunk_groups(chunk_groups: ChunkGroupIdSet) -> Result<Vc<Self>> {
-        if chunk_groups.is_empty() {
+    pub async fn from_chunk_groups(
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunk_groups: ChunkGroupSetId,
+    ) -> Result<Vc<Self>> {
+        let members = chunk_groups.ids().await?;
+        if members.is_empty() {
             bail!("AvailableChunkGroups must not be empty");
         }
         Ok(Self {
-            module_graph: chunk_groups.module_graph(),
-            members: chunk_groups.ids().into(),
+            module_graph,
+            members: members.iter().copied().collect(),
         }
         .cell())
     }
@@ -134,19 +135,6 @@ impl AvailableChunkGroups {
         .cell())
     }
 
-    /// The members as indices into the current `ChunkGroupInfo`. See
-    /// [`available_chunk_group_indices`].
-    ///
-    /// A member that is no longer a chunk group of the graph is left out, the conservative
-    /// direction: it can only lead to a module being emitted again, never to one being omitted.
-    #[turbo_tasks::function]
-    pub async fn indices(&self) -> Result<Vc<AvailableChunkGroupIndices>> {
-        Ok(Vc::cell(
-            chunk_group_ids_to_bitset(self.module_graph, &self.members, UnknownChunkGroups::Skip)
-                .await?,
-        ))
-    }
-
     /// Re-expresses this availability in terms of `module_graph`.
     ///
     /// Members are identities, which mean the same in every graph, so this only drops the chunk
@@ -163,7 +151,7 @@ impl AvailableChunkGroups {
         }
         let to = module_graph
             .chunk_group_info()
-            .chunk_group_id_to_index()
+            .chunk_groups()
             .keyed_reader()
             .await?;
         let members = self
@@ -184,16 +172,21 @@ impl AvailableChunkGroups {
     /// which identifies the chunk groups. Chunk group identities depend on the shape of the whole
     /// module graph, so they can change while the same modules stay available.
     #[turbo_tasks::function]
-    pub async fn modules_hash(self: Vc<Self>) -> Result<Vc<FixintU64>> {
-        let module_graph = self.await?.module_graph;
-        let modules = module_graph
-            .chunk_group_info()
+    pub async fn modules_hash(&self) -> Result<Vc<FixintU64>> {
+        let chunk_group_info = self.module_graph.chunk_group_info();
+        let modules = chunk_group_info
             .module_ident_hashes_by_chunk_groups()
             .await?;
-        let available = self.indices().await?;
+        // Both change whenever a module's chunk groups do, so reading them whole costs no extra
+        // invalidation.
+        let sets = chunk_group_info.chunk_group_sets().await?;
+        let available = self.members.iter().copied().collect::<FxHashSet<_>>();
         let (mut sum, mut count) = (0u64, 0u64);
         for modules in modules.iter() {
-            if !modules.chunk_groups.is_disjoint(&available) {
+            let members = sets
+                .get(&modules.chunk_groups)
+                .context("a set of chunk groups of a module is not part of the module graph")?;
+            if members.iter().any(|member| available.contains(member)) {
                 sum = sum.wrapping_add(modules.ident_hash_sum);
                 count += modules.count;
             }
@@ -217,8 +210,9 @@ impl AvailableChunkGroups {
     /// crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_group_id_to_name_hash
     #[turbo_tasks::function]
     pub async fn hash(&self) -> Result<Vc<FixintU64>> {
-        // One read of the whole map rather than a keyed read per member: see
-        // `chunk_group_ids_to_bitset`.
+        // One read of the whole map rather than a keyed read per member: every keyed read is
+        // persisted as a forward edge in the reader and a reverse edge on the map, which for
+        // availabilities with many members costs more cache than the narrower invalidation saves.
         let name_hashes = self
             .module_graph
             .chunk_group_info()
@@ -273,8 +267,8 @@ mod tests {
 
     /// The hash `AvailableChunkGroups::hash` produces for the chunk groups `keys`, in this order.
     ///
-    /// Hashes the keys the way `ChunkGroupInfo::chunk_group_ident_hashes` does. Every key here is
-    /// module-free, so rendering resolves no module idents.
+    /// Hashes the keys the way `ChunkGroupInfo::chunk_group_id_to_name_hash` does. Every key here
+    /// is module-free, so rendering resolves no module idents.
     async fn hash_of(keys: &[&ChunkGroupKey]) -> Result<u64> {
         let mut hashes = Vec::new();
         for key in keys {

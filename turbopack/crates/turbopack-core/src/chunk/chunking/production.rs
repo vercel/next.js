@@ -1,15 +1,12 @@
-use std::{borrow::Cow, collections::BinaryHeap, hash::BuildHasherDefault, mem::take};
+use std::{borrow::Cow, collections::BinaryHeap, mem::take};
 
 use anyhow::{Context, Result, bail};
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use tracing::{Instrument, field::Empty};
 use turbo_bitset::Bitset;
-use turbo_prehash::BuildHasherExt;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    FxIndexMap, FxIndexSet, MappedReadRef, ReadRef, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
-};
+use turbo_tasks::{FxIndexMap, FxIndexSet, ReadRef, ResolvedVc, TryJoinIterExt, ValueToString, Vc};
 
 use crate::{
     chunk::{
@@ -20,7 +17,10 @@ use crate::{
             deterministic_grouping::deterministic_grouping, dev::expand_batches, make_chunk,
         },
     },
-    module_graph::{ModuleGraph, chunk_group_info::ModuleToChunkGroups},
+    module_graph::{
+        ModuleGraph,
+        chunk_group_info::{ChunkGroupId, ChunkGroupSetId},
+    },
 };
 
 /// Default estimated cost of an additional request, in bytes (200 KB).
@@ -77,7 +77,7 @@ pub async fn make_production_chunks(
         let mut grouped_chunk_items = FxIndexMap::<_, GroupedChunkItems<'_>>::default();
 
         enum Prepared {
-            ChunkItem(MappedReadRef<ModuleToChunkGroups, Bitset>),
+            ChunkItem(ChunkGroupSetId),
             Batch(ReadRef<ChunkItemBatchWithAsyncModuleInfo>),
             None,
         }
@@ -97,7 +97,7 @@ pub async fn make_production_chunks(
                         ..
                     } => Prepared::ChunkItem(
                         if let Some(module_chunk_groups) = module_chunk_groups.get(&module).await? {
-                            module_chunk_groups
+                            *module_chunk_groups
                         } else {
                             // Merged modules don't have a chunk group in chunk_group_info, so
                             // lookup using the original module. A module can only be missing here
@@ -113,7 +113,7 @@ pub async fn make_production_chunks(
                                 .get_original_module(module)
                                 .await?
                                 .context("every module should have a chunk group")?;
-                            module_chunk_groups
+                            *module_chunk_groups
                                 .get(&original_module)
                                 .await?
                                 .context("every module should have a chunk group")?
@@ -131,12 +131,11 @@ pub async fn make_production_chunks(
 
         // Put chunk items into `grouped_chunk_items` based on their chunk groups
         for (chunk_item, prepared) in chunk_items.into_iter().zip(prepared.iter()) {
-            let chunk_groups = match prepared {
+            let key = match prepared {
                 Prepared::None => None,
-                Prepared::ChunkItem(data) => Some(&**data),
-                Prepared::Batch(data) => data.chunk_groups.as_ref(),
+                Prepared::ChunkItem(data) => Some(*data),
+                Prepared::Batch(data) => data.chunk_groups,
             };
-            let key = BuildHasherDefault::<FxHasher>::default().prehash(chunk_groups);
             grouped_chunk_items
                 .entry(key)
                 .or_default()
@@ -149,8 +148,7 @@ pub async fn make_production_chunks(
         for (batch_group, batch_group_read_ref) in
             batch_groups.into_iter().zip(batch_group_read_refs.iter())
         {
-            let data = &batch_group_read_ref.chunk_groups;
-            let key = BuildHasherDefault::<FxHasher>::default().prehash(Some(data));
+            let key = Some(batch_group_read_ref.chunk_groups);
             grouped_chunk_items.entry(key).or_default().batch_group = Some(batch_group);
         }
 
@@ -188,6 +186,38 @@ pub async fn make_production_chunks(
                 .await?;
             }
         } else {
+            // Merging compares the chunk groups of the candidates as bitsets over local indices.
+            // It only counts and intersects chunk groups, so the numbering doesn't affect the
+            // result.
+            let sets = grouped_chunk_items
+                .keys()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            let members = sets.iter().map(|set| set.ids()).try_join().await?;
+            let mut local_ids = FxIndexSet::<ChunkGroupId>::default();
+            let local_sets = sets
+                .iter()
+                .zip(members.iter())
+                .map(|(&set, members)| {
+                    let bitset = members
+                        .iter()
+                        .map(|&id| local_ids.insert_full(id).0 as u32)
+                        .collect::<Bitset>();
+                    (set, bitset)
+                })
+                .collect::<FxHashMap<_, _>>();
+            let local_clusters = local_ids
+                .iter()
+                .map(|id| heuristics.clusters.get(id).map_or(&[][..], |c| &c[..]))
+                .collect::<Vec<_>>();
+            let local_priority_routes = local_ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| heuristics.priority_routes.contains(*id))
+                .map(|(index, _)| index as u32)
+                .collect::<Bitset>();
+
             let mut heap = grouped_chunk_items
                 .into_iter()
                 .map(
@@ -211,7 +241,7 @@ pub async fn make_production_chunks(
                             }],
                             chunk_items,
                             batch_groups: batch_group.into_iter().collect(),
-                            chunk_groups: key.map(Cow::Borrowed),
+                            chunk_groups: key.map(|key| Cow::Borrowed(&local_sets[&key])),
                         }
                     },
                 )
@@ -297,7 +327,7 @@ pub async fn make_production_chunks(
 
                 // If chunk group clusters are configured in `next.config.js` and the patterns
                 // match at least one route.
-                let has_clusters = heuristics.clusters.iter().any(|c| !c.is_empty());
+                let has_clusters = !heuristics.clusters.is_empty();
 
                 let mut iterations = 0;
                 while chunks_to_merge.len() > 1 {
@@ -393,7 +423,7 @@ pub async fn make_production_chunks(
                                 // if there is one chunk group in `o_groups` that is used by a
                                 // priority route, we should prioritise merging these two chunk
                                 // items.
-                                is_priority_route = !o.is_disjoint(&heuristics.priority_routes);
+                                is_priority_route = !o.is_disjoint(&local_priority_routes);
 
                                 if has_clusters {
                                     let x = &**a - &o; // a_rem groups: load only chunk A
@@ -404,7 +434,7 @@ pub async fn make_production_chunks(
                                         FxHashMap::default();
                                     for set in [&x, &y, &o] {
                                         for index in set.iter() {
-                                            for &c in &heuristics.clusters[index as usize] {
+                                            for &c in local_clusters[index as usize] {
                                                 cluster_groups.entry(c).or_default().insert(index);
                                             }
                                         }
@@ -414,7 +444,7 @@ pub async fn make_production_chunks(
                                     // clusters (excluding `index` itself) so each pair counts once.
                                     let pairs_with = |index: u32| {
                                         let mut p = Bitset::new();
-                                        for &c in &heuristics.clusters[index as usize] {
+                                        for &c in local_clusters[index as usize] {
                                             if let Some(groups) = cluster_groups.get(&c) {
                                                 p |= groups;
                                             }

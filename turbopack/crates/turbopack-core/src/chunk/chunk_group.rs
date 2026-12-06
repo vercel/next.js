@@ -17,14 +17,14 @@ use crate::{
     chunk::{
         AsyncLoaderAvailabilityMap, ChunkGroupContent, ChunkGroupContentInner, ChunkableModule,
         ChunkingType, Chunks,
-        available_chunk_groups::available_chunk_group_indices,
+        available_chunk_groups::available_chunk_groups_of,
         chunk_item_batch::{ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo},
     },
     emit_collect::CollectingModule,
     module::{Module, Modules},
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::{ChunkGroup, ChunkGroupKey},
+        chunk_group_info::{ChunkGroup, ChunkGroupId, ChunkGroupKey, ChunkGroupSetId},
         merged_modules::MergedModuleInfo,
         module_batch::{
             ChunkableModuleBatchGroup, ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup,
@@ -334,46 +334,71 @@ async fn chunk_group_content_operation(
     };
 
     let chunk_group_info = module_graph.chunk_group_info();
-    let chunk_group_indices = chunk_groups
+    let chunk_group_ids = chunk_groups
         .iter()
-        .map(async |chunk_group| {
-            chunk_group_info
-                .get_index_of(chunk_group.key().clone())
-                .await
-        })
+        .map(async |chunk_group| ChunkGroupId::new(chunk_group.key().clone()).await)
         .try_join()
         .await?;
     // Only the registered chunk groups being chunked, so this doesn't depend on other chunk
     // groups (or on the whole `ChunkGroupInfo`).
     let registered_chunk_groups = {
         let all_chunk_groups = chunk_group_info.chunk_groups().keyed_reader().await?;
-        chunk_group_indices
+        chunk_group_ids
             .iter()
-            .map(|&index| {
+            .map(|id| {
                 all_chunk_groups
-                    .get(&index)
+                    .get(id)
                     .cloned()
-                    .with_context(|| format!("chunk group index {index} is out of range"))
+                    .context("a chunk group being chunked is not part of the module graph")
             })
             .collect::<Result<SmallVec<[_; 1]>>>()?
     };
-    // The indices refer to this graph's `ChunkGroupInfo`; `available_chunk_group_indices` checks
-    // that the availability belongs to this graph.
+    // `available_chunk_groups_of` checks that the availability belongs to this graph.
     let available_chunk_groups = match availability_info.available_chunk_groups() {
-        Some(available_chunk_groups) => {
-            Some(available_chunk_group_indices(available_chunk_groups, module_graph).await?)
-        }
+        Some(available_chunk_groups) => Some(
+            available_chunk_groups_of(available_chunk_groups, module_graph)
+                .await?
+                .members()
+                .iter()
+                .copied()
+                .collect::<FxHashSet<_>>(),
+        ),
         None => None,
     };
-    let available_chunk_groups = available_chunk_groups.as_deref();
     let module_chunk_groups = chunk_group_info.module_chunk_groups().await?;
     let async_loader_chunk_groups = chunk_group_info.async_loader_chunk_groups().await?;
+    // The members of the sets in both maps. Changes only when they do, so this adds no
+    // invalidation.
+    let chunk_group_sets = if available_chunk_groups.is_some() {
+        Some(chunk_group_info.chunk_group_sets().await?)
+    } else {
+        None
+    };
+    // Whether a set of chunk groups intersects the available chunk groups, memoized per set.
+    let mut is_set_available = {
+        let mut memo = FxHashMap::<ChunkGroupSetId, bool>::default();
+        move |set: ChunkGroupSetId| -> Result<bool> {
+            let (Some(available), Some(sets)) = (&available_chunk_groups, &chunk_group_sets) else {
+                return Ok(false);
+            };
+            if let Some(&result) = memo.get(&set) {
+                return Ok(result);
+            }
+            let result = sets
+                .get(&set)
+                .context("a set of chunk groups of a module is not part of the module graph")?
+                .iter()
+                .any(|group| available.contains(group));
+            memo.insert(set, result);
+            Ok(result)
+        }
+    };
 
     // The ordered entries of all groups, in list order. An entry shared by several groups is
     // traversed once.
     let mut ordered_entries = FxIndexSet::default();
-    for (&index, chunk_group) in chunk_group_indices.iter().zip(&registered_chunk_groups) {
-        ordered_entries.extend(module_batches_graph.get_ordered_entries(chunk_group, index)?);
+    for (id, chunk_group) in chunk_group_ids.iter().zip(&registered_chunk_groups) {
+        ordered_entries.extend(module_batches_graph.get_ordered_entries(chunk_group, *id)?);
     }
     let entries = ordered_entries
         .into_iter()
@@ -425,13 +450,13 @@ async fn chunk_group_content_operation(
                     return Ok(GraphTraversalAction::Exclude);
                 };
 
-                let is_available = module_batches_graph
+                let is_available = match module_batches_graph
                     .get_first_module(chunkable_node)
                     .and_then(|module| module_chunk_groups.get(&module))
-                    .is_some_and(|groups| {
-                        available_chunk_groups
-                            .is_some_and(|available| !groups.is_disjoint(available))
-                    });
+                {
+                    Some(&groups) => is_set_available(groups)?,
+                    None => false,
+                };
 
                 let Some((_, edge)) = parent_info else {
                     // An entry from the entries list
@@ -469,12 +494,12 @@ async fn chunk_group_content_operation(
                             let chunkable_module =
                                 ResolvedVc::try_downcast(edge.module.unwrap())
                                     .context("Module in async chunking edge is not chunkable")?;
-                            let is_async_loader_available = async_loader_chunk_groups
+                            let is_async_loader_available = match async_loader_chunk_groups
                                 .get(&ResolvedVc::upcast(chunkable_module))
-                                .is_some_and(|groups| {
-                                    available_chunk_groups
-                                        .is_some_and(|available| !groups.is_disjoint(available))
-                                });
+                            {
+                                Some(&groups) => is_set_available(groups)?,
+                                None => false,
+                            };
                             if !is_async_loader_available {
                                 state.async_modules.insert(chunkable_module);
                             }
@@ -635,7 +660,7 @@ async fn map_module_batch(
     if modified.into_inner() {
         Ok(ModuleBatch::new(
             modules.into_boxed_slice(),
-            batch_ref.chunk_group_ids.clone(),
+            batch_ref.chunk_groups,
         ))
     } else {
         Ok(batch)
@@ -686,10 +711,7 @@ async fn map_module_batch_group(
         .await?;
 
     if modified.into_inner() {
-        Ok(ModuleBatchGroup::new(
-            items,
-            group_ref.chunk_group_ids.clone(),
-        ))
+        Ok(ModuleBatchGroup::new(items, group_ref.chunk_groups))
     } else {
         Ok(group)
     }
