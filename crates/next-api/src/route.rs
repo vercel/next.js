@@ -286,43 +286,41 @@ pub struct Endpoints(Vec<ResolvedVc<Box<dyn Endpoint>>>);
 pub async fn endpoint_write_to_disk(
     endpoint: ResolvedVc<Box<dyn Endpoint>>,
 ) -> Result<Vc<EndpointOutputPaths>> {
-    Ok(*endpoint_write_to_disk_output(*endpoint).await?.output_paths)
-}
-
-#[turbo_tasks::function]
-async fn endpoint_write_to_disk_output(
-    endpoint: ResolvedVc<Box<dyn Endpoint>>,
-) -> Result<Vc<EndpointOutput>> {
-    let output_op = output_assets_operation(endpoint);
-    let output = output_op.connect();
-    let project = output.await?.project;
-
-    project
-        .emit_all_output_assets(endpoint_output_assets_operation(output_op))
-        .as_side_effect()
+    let written = endpoint_write_to_disk_operation(fixed_endpoint_operation(endpoint))
+        .connect()
         .await?;
-
-    Ok(output)
+    Ok(written.output_paths.clone().cell())
 }
 
 #[turbo_tasks::function(operation)]
-fn output_assets_operation(endpoint: ResolvedVc<Box<dyn Endpoint>>) -> Vc<EndpointOutput> {
-    endpoint.output()
+fn fixed_endpoint_operation(endpoint: ResolvedVc<Box<dyn Endpoint>>) -> Vc<OptionEndpoint> {
+    Vc::cell(Some(endpoint))
 }
 
 #[turbo_tasks::function(operation)]
 async fn endpoint_output_assets_operation(
-    output: OperationVc<EndpointOutput>,
+    endpoint: OperationVc<OptionEndpoint>,
 ) -> Result<Vc<OutputAssets>> {
-    Ok(*output.connect().await?.output_assets)
+    let Some(endpoint) = *endpoint.connect().await? else {
+        return Ok(OutputAssets::empty());
+    };
+    Ok(*endpoint.output().await?.output_assets)
 }
 
 #[turbo_tasks::function(operation, root)]
 pub async fn endpoint_write_to_disk_operation(
     endpoint: OperationVc<OptionEndpoint>,
 ) -> Result<Vc<WrittenEndpoint>> {
-    Ok(if let Some(endpoint) = *endpoint.connect().await? {
-        let output = endpoint_write_to_disk_output(*endpoint).await?;
+    Ok(if let Some(current_endpoint) = *endpoint.connect().await? {
+        let output = current_endpoint.output().await?;
+        // The versioned content map retains this operation for subsequent requests, such as
+        // source map lookups. Follow the route selector so a replaced source cannot publish
+        // chunks from its old endpoint over the replacement's output.
+        output
+            .project
+            .emit_all_output_assets(endpoint_output_assets_operation(endpoint))
+            .as_side_effect()
+            .await?;
         WrittenEndpoint {
             output_paths: (*output.output_paths.await?).clone(),
             native_build: output.native_build.clone(),
