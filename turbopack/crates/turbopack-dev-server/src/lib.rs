@@ -20,6 +20,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use futures::FutureExt;
 use hyper::{
     Request, Response, Server,
     server::{Builder, conn::AddrIncoming},
@@ -301,8 +302,9 @@ impl DevServerBuilder {
                         })
                         .await
                     };
-                    async move {
-                        match future.await {
+                    // `map` instead of an `async` block, which would store `future` twice.
+                    future
+                        .map(move |result| match result {
                             Ok(r) => Ok::<_, hyper::http::Error>(r),
                             Err(e) => {
                                 println!(
@@ -314,9 +316,8 @@ impl DevServerBuilder {
                                     .status(500)
                                     .body(hyper::Body::from(format!("{}", PrettyPrintError(&e))))?)
                             }
-                        }
-                    }
-                    .instrument(request_span)
+                        })
+                        .instrument(request_span)
                 };
                 anyhow::Ok(service_fn(handler))
             }
