@@ -56,6 +56,42 @@
         { "path": [{ "param": "lang" }, "x"] },
         { "path": [{ "rest": "slug", "min": 0 }], "go": "/[[...slug]]/route" }
       ]
+    },
+    "precedence": {
+      "contract": { "version": 1 },
+      "maxHeaderBytes": 16384,
+      "nodePrefixes": ["/_next/"],
+      "nodeExact": ["/api/orders/blocked"],
+      "goExact": { "/api/orders/featured": "/api/orders/featured/route" },
+      "dynamic": [
+        {
+          "path": ["api", "products", { "param": "id" }],
+          "go": "/api/products/[id]/route"
+        },
+        {
+          "path": ["api", { "rest": "fallback", "min": 1 }]
+        },
+        {
+          "path": ["api", "orders", { "param": "id" }],
+          "go": "/api/orders/[id]/route"
+        },
+        {
+          "path": ["api", "products", { "param": "id" }, "reviews"],
+          "go": "/api/products/[id]/reviews/route"
+        },
+        {
+          "path": ["api", { "rest": "opt", "min": 0 }],
+          "go": "/api/[[...opt]]/route"
+        },
+        {
+          "path": [{ "param": "section" }],
+          "go": "/[section]/route"
+        },
+        {
+          "path": ["docs", { "rest": "path", "min": 0 }],
+          "go": "/docs/[[...path]]/route"
+        }
+      ]
     }
   },
   "cases": [
@@ -63,6 +99,46 @@
     { "table": "overlap", "target": "/fr/x", "node": "dynamic Node route" },
     { "table": "overlap", "target": "/", "route": "/[[...slug]]/route" },
     { "table": "overlap", "target": "/a/b/c", "route": "/[[...slug]]/route" },
+    {
+      "table": "precedence",
+      "target": "/api/products/42",
+      "route": "/api/products/[id]/route"
+    },
+    {
+      "table": "precedence",
+      "target": "/api/orders/42",
+      "node": "dynamic Node route"
+    },
+    {
+      "table": "precedence",
+      "target": "/api/products/42/reviews",
+      "node": "dynamic Node route"
+    },
+    {
+      "table": "precedence",
+      "target": "/api/orders/featured",
+      "route": "/api/orders/featured/route"
+    },
+    {
+      "table": "precedence",
+      "target": "/api/orders/blocked",
+      "node": "exact Node route"
+    },
+    {
+      "table": "precedence",
+      "target": "/api",
+      "route": "/api/[[...opt]]/route"
+    },
+    {
+      "table": "precedence",
+      "target": "/docs",
+      "route": "/[section]/route"
+    },
+    {
+      "table": "precedence",
+      "target": "/docs/guide",
+      "route": "/docs/[[...path]]/route"
+    },
     {
       "table": "app",
       "target": "/api/users/42",
