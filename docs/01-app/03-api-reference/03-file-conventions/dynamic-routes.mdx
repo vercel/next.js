@@ -145,7 +145,7 @@ export default async function Page(props: PageProps<'/[locale]'>) {
 
 ## Behavior
 
-The `params` prop is a promise. Read its values with `await` or React's [`use`](https://react.dev/reference/react/use) API. To migrate code that reads `params` synchronously, see the [Next.js 16 upgrade guide](/docs/app/guides/upgrading/version-16#async-request-apis-breaking-change).
+The `params` prop is a promise. Read its values with `await` or React's [`use`](https://react.dev/reference/react/use) API. In Next.js 14 and earlier, `params` was synchronous. Next.js 15 still allowed synchronous access, which [Next.js 16 removed](/docs/app/guides/upgrading/version-16#async-request-apis-breaking-change).
 
 ### With Cache Components
 
@@ -153,7 +153,7 @@ When using [Cache Components](/docs/app/getting-started/caching) with dynamic ro
 
 Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
 
-With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Next.js renders paths with other param values on demand.
+With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Next.js renders paths with other param values on demand and can cache the result for later requests.
 
 The sections below demonstrate both patterns.
 
@@ -197,7 +197,9 @@ async function Content({ slug }: { slug: string }) {
 
 #### With `generateStaticParams`
 
-Return the slugs to prerender from `generateStaticParams`. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>`.
+Return all or a subset of your slugs from `generateStaticParams` to prerender those pages at build time. During the build, Next.js renders the route with each sample param to generate its HTML. If the route accesses dynamic content or runtime data incorrectly, the build fails.
+
+With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>`.
 
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-13,19,30}
 import { Suspense } from 'react'
@@ -239,7 +241,7 @@ On the first visit to an unlisted path such as `/blog/4`, Next.js can show the b
 
 > **Good to know**: In apps without Partial Prefetching, await `params` outside `<Suspense>` to [cache unlisted pages](/docs/app/guides/incremental-static-regeneration-cache-components). The first request waits for the page to render.
 
-Build-time validation only covers branches that run with the sample params. In the following blocking example, neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`:
+Build-time validation only covers code paths that run with the sample params. If a branch reads runtime data only for unlisted params, the build doesn't validate it. In the blocking example below, neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`:
 
 ```tsx filename="app/blog/[slug]/page.tsx"
 import { cookies } from 'next/headers'
