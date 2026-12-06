@@ -234,12 +234,7 @@ async function getPost(slug: string) {
 }
 ```
 
-Next.js prerenders the three listed posts at build time. For an unlisted path such as `/blog/4`, the first request waits for the page to render because `Page` reads `params` outside any `<Suspense>` boundary. Next.js caches the result for later requests to that URL.
-
-> **Good to know**:
->
-> - **With Partial Prefetching**, [await `params` inside `<Suspense>` as in the example below](#with-partial-prefetching). This lets links to different posts share an [App Shell](/docs/app/glossary#app-shell). The blocking example above still caches the page, but Next.js can report the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data) in development because even a slug returned by `generateStaticParams` belongs to one URL.
-> - **Without Partial Prefetching**, keep the `params` read outside any `<Suspense>` boundary to cache the page for `/blog/4`. If you wrap that read, each request uses the shared fallback and renders the post again. `getPost` can still cache the post data.
+> **Good to know**: With Partial Prefetching, [await `params` inside `<Suspense>` as in the example below](#with-partial-prefetching) to show a fallback while Next.js generates and caches an unlisted page. Without Partial Prefetching, keep the read outside `<Suspense>` to cache unlisted pages. The first request waits for the page to render.
 
 Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
 
@@ -338,7 +333,7 @@ When using `fetch` inside the `generateStaticParams` function, the requests are 
 
 ### With Partial Prefetching
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) and [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), you can show a fallback for the whole page or just the part that reads `params`. To show it for the whole blog page, add a [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) file next to `page.tsx`:
+With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), keep the slug out of the [shared App Shell](/docs/messages/instant-shell-url-data), even for prerendered posts. Add [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) beside the blog page to wrap its `params` read in `<Suspense>`:
 
 ```tsx filename="app/blog/[slug]/loading.tsx"
 export default function Loading() {
@@ -346,9 +341,7 @@ export default function Loading() {
 }
 ```
 
-Next.js wraps `Page` in `<Suspense>`, so it can prerender the loading state without knowing the slug. On the first visit to `/blog/4`, Next.js can serve that shell immediately and [generate the page for `/blog/4` in the background](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). Later requests use the cached page instead of the shared fallback.
-
-To keep the blog heading visible while the post loads, [wrap only the component that reads `params` in `<Suspense>`](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
+On the first visit to `/blog/4`, Next.js can show `Loading post...` and [generate the cached page in the background](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). For a fallback around just the post content, see the [inline `<Suspense>` example](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
 
 ### Dynamic GET Route Handlers with `generateStaticParams`
 
