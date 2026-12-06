@@ -415,8 +415,8 @@ pub async fn get_next_edge_import_map(
         rcstr!("next/dist/api/") => rcstr!("next/dist/esm/api/*"),},
     );
 
-    // Alias the usage of next public APIs
-    insert_exact_alias_map(
+    // Alias the usage of next public APIs, with and without the `.js` extension
+    insert_exact_alias_or_js_map(
         &mut import_map,
         project_path.clone(),
         fxindexmap! {rcstr!("next/app") => rcstr!("next/dist/api/app"),
@@ -432,10 +432,16 @@ pub async fn get_next_edge_import_map(
         rcstr!("next/router") => rcstr!("next/dist/api/router"),
         rcstr!("next/script") => rcstr!("next/dist/api/script"),
         rcstr!("next/server") => rcstr!("next/dist/api/server"),
-        rcstr!("next/og") => rcstr!("next/dist/api/og"),
+        rcstr!("next/og") => rcstr!("next/dist/api/og"),},
+    );
 
-        // Alias built-in @vercel/og to edge bundle for edge runtime
-        rcstr!("next/dist/compiled/@vercel/og/index.node.js") => rcstr!("next/dist/compiled/@vercel/og/index.edge.js"),},
+    // Alias built-in @vercel/og to edge bundle for edge runtime
+    import_map.insert_exact_alias(
+        rcstr!("next/dist/compiled/@vercel/og/index.node.js"),
+        request_to_import_mapping(
+            project_path.clone(),
+            rcstr!("next/dist/compiled/@vercel/og/index.edge.js"),
+        ),
     );
 
     insert_next_shared_aliases(
@@ -1024,17 +1030,18 @@ async fn apply_vendored_react_aliases_server(
     let react_client_package = get_react_client_package(next_config).await?;
     react_alias.extend(fxindexmap! {rcstr!("react-dom/client") => RcStr::from(format!("next/dist/compiled/react-dom{react_channel}/{react_client_package}")),});
 
-    let mut alias = react_alias;
+    insert_exact_alias_map(import_map, project_path.clone(), react_alias);
+
     if react_condition == "server" {
         // This is used in the server runtime to import React Server Components.
-        alias.extend(
+        insert_exact_alias_or_js_map(
+            import_map,
+            project_path,
             fxindexmap! {rcstr!("next/error") => rcstr!("next/dist/api/error.react-server"),
             rcstr!("next/navigation") => rcstr!("next/dist/api/navigation.react-server"),
             rcstr!("next/link") => rcstr!("next/dist/client/app-dir/link.react-server"),},
         );
     }
-
-    insert_exact_alias_map(import_map, project_path, alias);
 
     Ok(())
 }
@@ -1055,17 +1062,16 @@ async fn rsc_aliases(
     )
     .await?;
 
-    let mut alias = FxIndexMap::default();
     if ty.should_use_react_server_condition() {
         // This is used in the server runtime to import React Server Components.
-        alias.extend(
+        insert_exact_alias_or_js_map(
+            import_map,
+            project_path,
             fxindexmap! {rcstr!("next/error") => rcstr!("next/dist/api/error.react-server"),
             rcstr!("next/navigation") => rcstr!("next/dist/api/navigation.react-server"),
             rcstr!("next/link") => rcstr!("next/dist/client/app-dir/link.react-server"),},
         );
     }
-
-    insert_exact_alias_map(import_map, project_path.clone(), alias);
 
     Ok(())
 }
@@ -1718,6 +1724,22 @@ fn insert_exact_alias_or_js(
 ) {
     import_map.insert_exact_alias(format!("{pattern}.js"), mapping);
     import_map.insert_exact_alias(pattern, mapping);
+}
+
+/// Like [`insert_exact_alias_map`], but also aliases each pattern with a `.js`
+/// extension, so `next/navigation.js` resolves like `next/navigation`.
+fn insert_exact_alias_or_js_map(
+    import_map: &mut ImportMap,
+    project_path: FileSystemPath,
+    map: FxIndexMap<RcStr, RcStr>,
+) {
+    for (pattern, request) in map {
+        insert_exact_alias_or_js(
+            import_map,
+            pattern,
+            request_to_import_mapping(project_path.clone(), request),
+        );
+    }
 }
 
 /// Creates a direct import mapping to the result of resolving a request
