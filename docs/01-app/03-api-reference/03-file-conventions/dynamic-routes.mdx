@@ -199,8 +199,6 @@ async function Content({ slug }: { slug: string }) {
 
 Return all or a subset of your slugs from `generateStaticParams` to prerender those pages at build time. During the build, Next.js renders the route with each sample param to generate its HTML. If the route accesses dynamic content or runtime data incorrectly, the build fails.
 
-With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>`.
-
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-13,19,30}
 import { Suspense } from 'react'
 
@@ -236,6 +234,8 @@ async function getPost(slug: string) {
   return res.json()
 }
 ```
+
+`Content` awaits `params` inside `<Suspense>` so that, with [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), links to different posts can share the same App Shell. Even a slug returned by `generateStaticParams` is specific to one URL. See the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
 
 On the first visit to an unlisted path such as `/blog/4`, Next.js can show the blog heading and loading state while it [generates and caches the page for later visits](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime).
 
