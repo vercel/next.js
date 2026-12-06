@@ -161,11 +161,12 @@ export async function GET() {
 }
 
 function getImageHandlerCode(resourcePath: string, filePath: string) {
+  // Preserve default import interop for CommonJS image handlers.
   return `\
-import * as imageModule from ${JSON.stringify(resourcePath)}
+import { default as imageHandler } from ${JSON.stringify(resourcePath)}
 import { getMetadataImageHandler } from 'next/dist/lib/metadata/get-metadata-image-handler'
 
-const handler = getMetadataImageHandler(imageModule, ${JSON.stringify(filePath)})
+const handler = getMetadataImageHandler({ default: imageHandler }, ${JSON.stringify(filePath)})
 `
 }
 

@@ -1,8 +1,9 @@
-import { nextTestSetup } from 'e2e-utils'
+import path from 'node:path'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 
 describe('metadata image missing a default export', () => {
   const { next, isNextDev, isRspack } = nextTestSetup({
-    files: __dirname,
+    files: new FileRef(path.join(__dirname, 'fixtures', 'missing-default')),
     skipStart: true,
   })
 
@@ -27,27 +28,20 @@ describe('metadata image missing a default export', () => {
       'https://nextjs.org/docs/app/api-reference/file-conventions/metadata/app-icons#using-icontsx-for-a-shared-component'
     )
   }, 240_000)
+})
 
-  it('serves an image handler re-exported as the default', async () => {
-    await next.stop()
-    await next.clean()
-    await next.patchFile(
-      'app/components/render-icon.ts',
-      `export function renderIcon() {
-        return new Response('<svg xmlns="http://www.w3.org/2000/svg"/>', {
-          headers: { 'content-type': 'image/svg+xml' },
-        })
-      }`
-    )
-    await next.patchFile(
-      'app/components/icon.tsx',
-      (source) =>
-        source + "\nexport { renderIcon as default } from './render-icon'\n"
-    )
+describe('metadata image with a valid default export', () => {
+  const { next } = nextTestSetup({
+    files: new FileRef(path.join(__dirname, 'fixtures', 'valid')),
+  })
 
-    await next.start()
-    const response = await next.fetch('/components/icon')
-    expect(response.status).toBe(200)
-    expect(response.headers.get('content-type')).toBe('image/svg+xml')
-  }, 240_000)
+  it.each(['/re-export/icon', '/commonjs/icon'])(
+    'serves an image from %s',
+    async (route) => {
+      const response = await next.fetch(route)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('image/svg+xml')
+      expect(await response.text()).toContain('<svg')
+    }
+  )
 })
