@@ -9,13 +9,43 @@ import { createNavigationSeed } from '../../segment-cache/decode-server-response
 import {
   invalidateSegmentCacheEntries,
   segmentCacheMap,
+  type RootRouteTree,
+  type RouteTree,
 } from '../../segment-cache/cache'
+import type { CacheNode } from '../../../shared/lib/app-router-types'
+import type { VaryPath } from '../../segment-cache/vary-path'
 import { hasInterceptionRouteInCurrentTree } from './has-interception-route-in-current-tree'
 import { FreshnessPolicy, getCurrentNavigationLock } from '../../render-tree'
 import {
-  invalidateBfCache,
+  invalidateBFCacheEntries,
   UnknownDynamicStaleTime,
 } from '../../segment-cache/bfcache'
+
+/**
+ * Collects the vary paths of every segment in the current route's render
+ * tree, including the head. A refresh only invalidates the BFCache entries
+ * of these segments — the entries of other routes keep serving their cached
+ * dynamic data until their stale time elapses.
+ */
+function collectCurrentRouteVaryPaths(
+  root: RootRouteTree<CacheNode>
+): VaryPath[] {
+  const varyPaths: VaryPath[] = []
+  const visit = (node: RouteTree<CacheNode> | null): void => {
+    if (node === null) {
+      return
+    }
+    varyPaths.push(node.varyPath)
+    if (node.slots !== null) {
+      for (const slot of node.slots.values()) {
+        visit(slot)
+      }
+    }
+  }
+  visit(root.tree)
+  visit(root.head)
+  return varyPaths
+}
 
 export function refreshReducer(
   state: ReadonlyReducerState,
@@ -45,8 +75,11 @@ export function refreshDynamicData(
   freshnessPolicy: FreshnessPolicy.RefreshAll | FreshnessPolicy.HMRRefresh,
   signal: AbortSignal | undefined
 ): ReducerState {
-  // During a refresh, invalidate the BFCache, which may contain dynamic data.
-  invalidateBfCache()
+  // During a refresh, invalidate the BFCache entries of the current route,
+  // which may contain dynamic data. Entries of other routes are left alone,
+  // so refreshing one route doesn't evict the cached dynamic data of the
+  // routes the user has visited.
+  invalidateBFCacheEntries(collectCurrentRouteVaryPaths(state.root))
 
   const currentNextUrl = state.nextUrl
 

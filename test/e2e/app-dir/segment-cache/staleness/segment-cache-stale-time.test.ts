@@ -325,4 +325,73 @@ describe('segment cache (staleness)', () => {
       }
     )
   })
+
+  it('refreshing one route does not invalidate cached dynamic data for other routes', async () => {
+    let page: Playwright.Page
+    const browser = await next.browser('/refresh-a', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const act = createRouterAct(page)
+
+    // The initial load renders A with a timestamp.
+    const timestampA1 = await browser
+      .elementById('refresh-a-timestamp')
+      .text()
+
+    // Navigate to B and record its timestamp.
+    await act(
+      async () => {
+        const link = await browser.elementByCss('a[href="/refresh-b"]')
+        await link.click()
+      },
+      {
+        includes: 'B rendered at',
+      }
+    )
+    const timestampB1 = await browser
+      .elementById('refresh-b-timestamp')
+      .text()
+
+    // Navigate back to A. It is served from the client cache.
+    await act(
+      async () => {
+        const link = await browser.elementByCss('a[href="/refresh-a"]')
+        await link.click()
+      },
+      'no-requests'
+    )
+    expect(await browser.elementById('refresh-a-timestamp').text()).toBe(
+      timestampA1
+    )
+
+    // Refresh A. Only A is refetched, so its timestamp changes.
+    await act(
+      async () => {
+        const button = await browser.elementByCss('button')
+        await button.click()
+      },
+      {
+        includes: 'A rendered at',
+      }
+    )
+    const timestampA2 = await browser
+      .elementById('refresh-a-timestamp')
+      .text()
+    expect(timestampA2).not.toBe(timestampA1)
+
+    // Navigate to B again. B was not refreshed, so it is still served from
+    // the client cache: no new request, and the same timestamp as before.
+    await act(
+      async () => {
+        const link = await browser.elementByCss('a[href="/refresh-b"]')
+        await link.click()
+      },
+      'no-requests'
+    )
+    expect(await browser.elementById('refresh-b-timestamp').text()).toBe(
+      timestampB1
+    )
+  })
 })
