@@ -2557,6 +2557,77 @@ mod must_exist_tests {
         }
     }
 
+    /// GC's prefetch restores each edge target with the category GC opens it with: `Data` for cell
+    /// and output dependency targets, `Meta` for collectibles dependency targets, `All` for
+    /// children and for targets needed with both. It also leaves the execution prefetch in place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gc_prefetch_restores_the_categories_gc_opens() {
+        use turbo_tasks::{CellId, CellKey, TraitTypeId, ValueTypeId};
+
+        use crate::data::{CellRef, CollectiblesRef};
+
+        let source = persistent(1);
+        let output_dep = persistent(2);
+        let cell_dep = persistent(3);
+        let keyed_cell_dep = persistent(4);
+        let collectibles_dep = persistent(5);
+        let output_and_collectibles_dep = persistent(6);
+        let child_and_cell_dep = persistent(7);
+        let (tt, _dir) = persisted_tasks(&[
+            output_dep,
+            cell_dep,
+            keyed_cell_dep,
+            collectibles_dep,
+            output_and_collectibles_dep,
+            child_and_cell_dep,
+        ]);
+        resident(&tt, source, TaskDataCategory::All);
+        let cell_ref = |task| CellRef {
+            task,
+            // SAFETY: only used as an opaque key; the registry is never consulted.
+            cell: CellId::new(unsafe { ValueTypeId::new_unchecked(1) }, 0),
+        };
+        let collectibles_ref = |task| CollectiblesRef {
+            task,
+            // SAFETY: only used as an opaque key; the registry is never consulted.
+            collectible_type: unsafe { TraitTypeId::new_unchecked(1) },
+        };
+
+        let mut ctx = ExecuteContext::new(&tt);
+        let tasks = {
+            let mut task = ctx.task(source, TaskDataCategory::All);
+            assert!(task.add_output_dependencies(output_dep));
+            assert!(task.add_output_dependencies(output_and_collectibles_dep));
+            assert!(task.add_cell_dependencies(cell_ref(cell_dep)));
+            assert!(task.add_cell_dependencies(cell_ref(child_and_cell_dep)));
+            assert!(task.add_cell_dependencies_keyed((cell_ref(keyed_cell_dep), CellKey::hash(1))));
+            assert!(task.add_collectibles_dependencies(collectibles_ref(collectibles_dep)));
+            assert!(
+                task.add_collectibles_dependencies(collectibles_ref(output_and_collectibles_dep))
+            );
+            assert!(task.add_children(child_and_cell_dep));
+            task.gc_prefetch().expect("several targets to prefetch")
+        };
+        ctx.prepare_tasks(tasks, "gc prefetch test");
+
+        let restored = |id| {
+            let task = tt.backend().storage.access_mut(id);
+            (task.flags.data_restored(), task.flags.meta_restored())
+        };
+        assert_eq!(restored(output_dep), (true, false));
+        assert_eq!(restored(cell_dep), (true, false));
+        assert_eq!(restored(keyed_cell_dep), (true, false));
+        assert_eq!(restored(collectibles_dep), (false, true));
+        assert_eq!(restored(output_and_collectibles_dep), (true, true));
+        assert_eq!(restored(child_and_cell_dep), (true, true));
+
+        // GC's prefetch didn't consume the execution prefetch, and after the execution prefetch
+        // ran, GC skips its own.
+        let mut task = ctx.task(source, TaskDataCategory::All);
+        assert!(task.prefetch().is_some());
+        assert!(task.gc_prefetch().is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn try_tasks_missing_persistent_skipped() {
         let present = persistent(1);
