@@ -1985,6 +1985,47 @@ impl<'a> TaskGuard<'a> {
             .collect::<FxIndexMap<_, _>>();
         (map.len() > 1).then_some(map)
     }
+
+    /// Determine which tasks to prefetch before garbage collection tears down this task's edges,
+    /// with the categories that teardown and the GC cascade open them with: cell and output
+    /// dependency targets need `Data`, collectibles dependency targets need `Meta`, and children
+    /// need `All` (their parent count is adjusted, and unreferenced children are collected).
+    ///
+    /// Returns `None` when [`Self::prefetch`] already ran for this task (its dependencies were
+    /// restored when it executed) or when there is at most one target. Unlike [`Self::prefetch`]
+    /// it doesn't mark the task as prefetched, so a task that turns out not to be collectible
+    /// still gets its execution prefetch.
+    pub fn gc_prefetch(&self) -> Option<FxIndexMap<TaskId, TaskDataCategory>> {
+        if self.task.flags.prefetched() {
+            return None;
+        }
+        let mut map = FxIndexMap::default();
+        let mut add = |task_id: TaskId, category: TaskDataCategory| {
+            map.entry(task_id)
+                .and_modify(|existing: &mut TaskDataCategory| {
+                    if *existing != category {
+                        *existing = TaskDataCategory::All;
+                    }
+                })
+                .or_insert(category);
+        };
+        for target in self.iter_output_dependencies() {
+            add(target, TaskDataCategory::Data);
+        }
+        for r in self.iter_cell_dependencies() {
+            add(r.task, TaskDataCategory::Data);
+        }
+        for (r, _) in self.iter_cell_dependencies_keyed() {
+            add(r.task, TaskDataCategory::Data);
+        }
+        for target in self.iter_collectibles_dependencies() {
+            add(target.task, TaskDataCategory::Meta);
+        }
+        for child in self.iter_children() {
+            add(child, TaskDataCategory::All);
+        }
+        (map.len() > 1).then_some(map)
+    }
 }
 
 impl TaskStorageAccessors for TaskGuard<'_> {

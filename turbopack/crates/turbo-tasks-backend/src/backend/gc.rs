@@ -176,7 +176,7 @@ impl GcPassResult {
     }
 }
 
-/// Restores `tasks` (the prefetch set of the locked `task`) with batched reads, then reopens
+/// Restores `tasks` (the GC prefetch set of the locked `task`) with batched reads, then reopens
 /// `task`. Returns `None` when it is no longer collectible: the lock was released meanwhile.
 #[inline(never)]
 fn prefetch_and_reopen<'e>(
@@ -284,7 +284,7 @@ impl TurboTasksBackend {
                 // Tearing down the edges below opens the dependencies and children, and the
                 // cascade collects children that become unreferenced. Those may not be resident,
                 // so restore them in one batched read instead of one read per edge.
-                if let Some(tasks) = task.prefetch() {
+                if let Some(tasks) = task.gc_prefetch() {
                     // Kept out of line: most collected tasks were already prefetched.
                     let Some(reopened) = prefetch_and_reopen(&mut ctx, task, task_id, tasks) else {
                         return ControlFlow::Continue(());
