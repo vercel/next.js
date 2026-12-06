@@ -16,6 +16,25 @@ describe('typed-links', () => {
     })
   })
 
+  it('should try already-typed routes and concrete literals before the generic matcher', async () => {
+    await retry(async () => {
+      const dts = await next.readFile(`${next.distDir}/types/link.d.ts`)
+      for (const [name, argument] of [
+        ['push', 'href'],
+        ['replace', 'href'],
+        ['prefetch', 'href'],
+        ['redirect', 'url'],
+        ['permanentRedirect', 'url'],
+      ]) {
+        const typed = dts.indexOf(`${name}(${argument}: Route,`)
+        expect(typed).toBeGreaterThanOrEqual(0)
+        const literal = dts.indexOf(`${name}<T extends string>(`)
+        expect(literal).toBeGreaterThan(typed)
+        expect(dts.indexOf(`${name}<RouteType>(`)).toBeGreaterThan(literal)
+      }
+    })
+  })
+
   it('should include handler route from app/api-test/route.ts in generated link route definitions', async () => {
     await retry(async () => {
       const dts = await next.readFile(`${next.distDir}/types/link.d.ts`)
@@ -183,12 +202,9 @@ export default function InvalidRedirects() {
       await next.deleteFile('app/invalid-redirects.tsx')
 
       expect(exitCode).toBe(1)
-      expect(cliOutput).toContain(
-        `Type error: Argument of type '"/invalid-route"' is not assignable to parameter of type 'RouteImpl<"/invalid-route">'.`
-      )
-      expect(cliOutput).toContain(
-        `Type error: Argument of type '"/another-invalid-route"' is not assignable to parameter of type 'RouteImpl<"/another-invalid-route">'.`
-      )
+      expect(cliOutput).toContain('No overload matches this call.')
+      expect(cliOutput).toContain('"/invalid-route"')
+      expect(cliOutput).toContain('"/another-invalid-route"')
     })
   }
 })

@@ -188,6 +188,26 @@ function formatRouteToRouteType(route: string) {
   }
 }
 
+// Tuple patterns let concrete paths match by segment without template inference.
+function formatRouteToSegmentTuples(route: string): string[][] {
+  const parts = route.slice(1).split('/')
+  const segments: string[] = []
+  for (const [index, part] of parts.entries()) {
+    const isParam = part.startsWith('[') && part.endsWith(']')
+    const optional = part.startsWith('[[...') && part.endsWith(']]')
+    if (isParam && (part.startsWith('[...') || optional)) {
+      // Non-terminal catch-alls use the original route matcher.
+      if (index !== parts.length - 1) return []
+      const catchAll = [...segments, 'string', '...unknown[]']
+      return optional ? [catchAll, [...segments, 'false']] : [catchAll]
+    }
+    segments.push(
+      isParam ? 'string' : part === '' ? 'false' : JSON.stringify(part)
+    )
+  }
+  return [segments]
+}
+
 // Helper function to serialize route types (matches the plugin logic exactly)
 // Each entry is a [routeType, source] tuple.
 function serializeRouteTypes(routeTypes: [routeType: string, cause: string][]) {
@@ -249,6 +269,13 @@ export function generateLinkTypesFile(
   const serializedStaticRouteTypes = serializeRouteTypes(staticRouteTypes)
   const serializedDynamicRouteTypes = serializeRouteTypes(dynamicRouteTypes)
 
+  const dynamicRouteSegments = [...visited]
+    .filter((route) => route.startsWith('/') && isDynamicRoute(route))
+    .sort()
+    .flatMap(formatRouteToSegmentTuples)
+    .map((segments) => `\n    | [${segments.join(', ')}]`)
+    .join('')
+
   // If both StaticRoutes and DynamicRoutes are empty, fallback to type 'string & {}'.
   const routeTypesFallback =
     !serializedStaticRouteTypes && !serializedDynamicRouteTypes
@@ -292,6 +319,39 @@ declare namespace __next_route_internal_types__ {
   type DynamicRoutes<T extends string = string> = ${
     serializedDynamicRouteTypes || 'never'
   }
+
+  type DynamicRouteSegments = ${dynamicRouteSegments || 'never'}
+
+  type BeforeSearch<Path extends string> =
+    Path extends \`\${infer Base}?\${string}\` ? Base : Path
+
+  type BeforeHash<Path extends string> =
+    Path extends \`\${infer Base}#\${string}\` ? Base : Path
+
+  // Use a marker outside string for empty segments, including in non-strict projects.
+  // Bound recursion and let the original matcher handle unusually deep paths.
+  type SplitRoutePath<Path extends string, Segments extends unknown[] = []> =
+    Segments['length'] extends 32 ? never :
+    Path extends \`\${infer Head}/\${infer Tail}\`
+      ? SplitRoutePath<Tail, [...Segments, Head extends '' ? false : Head]>
+      : [...Segments, Path extends '' ? false : Path]
+
+  // A Record of concrete literal keys requires those keys. Open template types
+  // and generic wrappers use the original matcher.
+  type LiteralRoute<T extends string> =
+    T extends \`/\${infer Path}\`
+      ? {} extends Record<T, never>
+        ? never
+        : SplitRoutePath<BeforeHash<BeforeSearch<Path>>> extends infer Segments
+          ? [Segments] extends [never]
+            ? never
+            : Segments extends DynamicRouteSegments
+              ? T
+              : never
+          : never
+      : never
+
+  type LiteralRouteInput<T extends string> = T & LiteralRoute<T>
 
   type RouteImpl<T> = ${
     routeTypesFallback ||
@@ -349,23 +409,31 @@ declare module 'next/link' {
 declare module 'next/navigation' {
   export * from 'next/dist/client/components/navigation.js'
 
+  import type { Route } from 'next'
   import type { NavigateOptions, PrefetchOptions, AppRouterInstance as OriginalAppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime.js'
   import type { RedirectType } from 'next/dist/client/components/redirect-error.js'
   
+  // Try typed routes and concrete path segments before the template matcher.
   interface AppRouterInstance extends OriginalAppRouterInstance {
     /**
      * Navigate to the provided href.
      * Pushes a new history entry.
      */
+    push(href: Route, options?: NavigateOptions): void
+    push<T extends string>(href: __next_route_internal_types__.LiteralRouteInput<T>, options?: NavigateOptions): void
     push<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
     /**
      * Navigate to the provided href.
      * Replaces the current history entry.
      */
+    replace(href: Route, options?: NavigateOptions): void
+    replace<T extends string>(href: __next_route_internal_types__.LiteralRouteInput<T>, options?: NavigateOptions): void
     replace<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
     /**
      * Prefetch the provided href.
      */
+    prefetch(href: Route, options?: PrefetchOptions): void
+    prefetch<T extends string>(href: __next_route_internal_types__.LiteralRouteInput<T>, options?: PrefetchOptions): void
     prefetch<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: PrefetchOptions): void
   }
 
@@ -384,6 +452,8 @@ declare module 'next/navigation' {
    *
    * Read more: [Next.js Docs: redirect](https://nextjs.org/docs/app/api-reference/functions/redirect)
    */
+  export function redirect(url: Route, type?: RedirectType): never;
+  export function redirect<T extends string>(url: __next_route_internal_types__.LiteralRouteInput<T>, type?: RedirectType): never;
   export function redirect<RouteType>(
     /** The URL to redirect to */
     url: __next_route_internal_types__.RouteImpl<RouteType>,
@@ -402,6 +472,8 @@ declare module 'next/navigation' {
    *
    * Read more: [Next.js Docs: redirect](https://nextjs.org/docs/app/api-reference/functions/redirect)
    */
+  export function permanentRedirect(url: Route, type?: RedirectType): never;
+  export function permanentRedirect<T extends string>(url: __next_route_internal_types__.LiteralRouteInput<T>, type?: RedirectType): never;
   export function permanentRedirect<RouteType>(
     /** The URL to redirect to */
     url: __next_route_internal_types__.RouteImpl<RouteType>,
