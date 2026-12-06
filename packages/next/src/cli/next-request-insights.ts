@@ -15,6 +15,7 @@ import {
   type RequestInsightSummary,
 } from '../shared/lib/request-insights-summary'
 import loadConfig from '../server/config'
+import { parseBundlerArgs } from '../lib/bundler'
 import { printAndExit } from '../server/lib/utils'
 import {
   PHASE_DEVELOPMENT_SERVER,
@@ -27,6 +28,7 @@ const DEV_SERVER_DISCOVERY_RETRY_MS = 50
 
 type DevServerOptions = {
   url?: string
+  webpack?: boolean
 }
 
 export type ListRequestInsightsOptions = DevServerOptions & {
@@ -118,6 +120,7 @@ async function loadSnapshot(
   options: DevServerOptions,
   directory: string | undefined
 ): Promise<RequestInsightsSnapshot> {
+  parseBundlerArgs(options)
   const devServerUrl = options.url
     ? parseDevServerUrl(options.url)
     : await discoverDevServerUrl(directory)
