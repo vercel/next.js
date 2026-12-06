@@ -1,11 +1,12 @@
 use std::{
     any::Any,
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     fmt::Display,
     sync::Arc,
     time::{Duration, SystemTime},
 };
 
+use auto_hash_map::AutoMap;
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::{Notify, mpsc};
@@ -53,8 +54,9 @@ enum EventChannelType {
 struct QueueState {
     /// Bounded ring buffer of recently-sent events, oldest first.
     history: VecDeque<Arc<dyn CompilationEvent>>,
-    /// Active subscriber channels, keyed by the channel type they registered on.
-    subscribers: HashMap<EventChannelType, Vec<CompilationEventChannel>>,
+    /// Active subscriber channels, keyed by the channel type they registered on. There are only a
+    /// few channel types, so this is usually a small linear list.
+    subscribers: AutoMap<EventChannelType, Vec<CompilationEventChannel>>,
     /// Set by `flush_and_close`: events are only recorded in history and new subscribers are not
     /// registered.
     closed: bool,
@@ -75,7 +77,7 @@ impl Default for CompilationEventQueue {
                 history: VecDeque::with_capacity(MAX_QUEUE_SIZE),
                 // Subscriber lists are created lazily via `entry().or_default()`
                 // when the first subscriber for a channel type registers.
-                subscribers: HashMap::new(),
+                subscribers: AutoMap::new(),
                 closed: false,
                 pending: 0,
             })),
@@ -86,13 +88,8 @@ impl Default for CompilationEventQueue {
 
 impl CompilationEventQueue {
     /// Broadcast an event to all matching subscribers and record it in history
-    /// for future subscribers to replay.
-    ///
-    /// Delivery to an open subscriber never overlaps between live delivery and
-    /// history replay (see `QueueState`): each event sent while it is
-    /// subscribed, or still retained in history when it subscribed, reaches it
-    /// exactly once. The order in which events reach a subscriber is **not**
-    /// guaranteed: each `send` delivers from its own spawned task.
+    /// for future subscribers to replay. Delivery order is not guaranteed; see
+    /// `QueueState` for the exactly-once guarantee.
     pub fn send(
         &self,
         message: Arc<dyn CompilationEvent>,
