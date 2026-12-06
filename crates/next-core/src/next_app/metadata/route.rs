@@ -570,6 +570,7 @@ struct MetadataImageMissingDefaultExportIssue {
     path: FileSystemPath,
 }
 
+#[async_trait]
 #[turbo_tasks::value_impl]
 impl Issue for MetadataImageMissingDefaultExportIssue {
     fn severity(&self) -> IssueSeverity {
