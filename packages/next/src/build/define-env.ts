@@ -379,8 +379,7 @@ export function getDefineEnv({
       (config.logging && config.logging.browserToTerminal) || false
     ),
     'process.env.__NEXT_MCP_SERVER': !!config.experimental.mcpServer,
-    'process.env.__NEXT_SUSPENSE_LAYOUT_SHIFT_WARNING':
-      dev && !!config.experimental.suspenseLayoutShiftWarning,
+    'process.env.__NEXT_SUSPENSE_LAYOUT_SHIFT_WARNING': false,
     'process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR':
       dev &&
       (config.experimental.exposeRuntimeErrorsToHMR ||
