@@ -1,6 +1,7 @@
 // Render validation is kept separate from the tracking utilities used by server bootstrap.
 import type { WorkStore } from './work-async-storage.external'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
+import { isHTTPAccessFallbackError } from '../../client/components/http-access-fallback/http-access-fallback'
 import { isClientHookDynamicError } from '../dynamic-rendering-utils'
 import {
   METADATA_BOUNDARY_NAME,
@@ -649,6 +650,12 @@ export function trackThrownErrorInNavigation(
   componentStack: string,
   reactBrowserBailout: boolean
 ) {
+  // `notFound()` and friends are an expected way to end a render, not an
+  // unexpected error that prevented validation from completing.
+  if (isHTTPAccessFallbackError(thrownValue)) {
+    return
+  }
+
   const boundaryLocation =
     hasInstantValidationBoundaryRegex.exec(componentStack)
   if (!boundaryLocation) {

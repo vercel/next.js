@@ -7656,7 +7656,14 @@ async function validateStaticShellAtStage(
   } catch (thrownValue) {
     // Even if the root errors we still want to report any cache components errors
     // that were discovered before the root errored.
-    const preludeState = PreludeState.Errored
+    //
+    // `notFound()` and friends are expected control flow rather than a failure
+    // to produce a shell. Treating them as an errored root would end up in the
+    // "unable to determine a reason" invariant when no dynamic access was
+    // tracked, so don't report an empty/errored prelude for them.
+    const preludeState = isHTTPAccessFallbackError(thrownValue)
+      ? PreludeState.Full
+      : PreludeState.Errored
     let errors: Array<unknown>
     if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
       errors = getDisallowedReasonsInStaticRoute(
