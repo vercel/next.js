@@ -570,6 +570,9 @@ pub fn value(args: TokenStream, input: TokenStream) -> TokenStream {
         quote! {
             #[automatically_derived]
             impl turbo_tasks::TaskInput for #ident {
+                // Values are `NonLocalValue`s, so they never contain unresolved `Vc`s.
+                const MAY_NEED_RESOLVE: bool = false;
+
                 #[allow(non_snake_case)]
                 #[allow(unreachable_code)]
                 fn is_transient(&self) -> bool {

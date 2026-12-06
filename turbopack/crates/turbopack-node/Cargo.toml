@@ -63,5 +63,7 @@ napi-derive = { workspace = true, optional = true }
 
 [dev-dependencies]
 rustc-hash = { workspace = true }
+# `test-util` pauses time in tests.
+tokio = { workspace = true, features = ["test-util"] }
 turbo-tasks-backend = { workspace = true }
 turbo-tasks-testing = { workspace = true }

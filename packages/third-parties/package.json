@@ -1,6 +1,6 @@
 {
   "name": "@next/third-parties",
-  "version": "16.6.0-canary.1",
+  "version": "16.6.0-canary.5",
   "repository": {
     "url": "vercel/next.js",
     "directory": "packages/third-parties"

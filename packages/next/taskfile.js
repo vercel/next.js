@@ -6,6 +6,8 @@ const execa = require('execa')
 // Taskr evaluates this file without a `process` global.
 const nodeProcess = require('process')
 const recast = require('recast')
+const { createConverter, childPages, docsPath } = require('./taskfile-docs')
+
 const {
   bundledDocPath,
   createDocLinkRewriter,
@@ -38,27 +40,62 @@ export async function copy_regenerator_runtime(task, opts) {
 }
 
 export async function copy_docs(task, opts) {
-  // Copy documentation from repo root into the package.
-  // Rename .mdx → .md so AI agents find them when globbing for *.md.
+  // Copy documentation from repo root into the package, as Markdown: the
+  // website's MDX constructs are resolved (see taskfile-docs.js) and files
+  // are renamed .mdx → .md so AI agents find them when globbing for *.md.
   const docsSource = join(__dirname, '../../docs')
   const errorsSource = join(__dirname, '../../errors')
+
+  // Pages that share another page's content name it as `app/guides/forms`.
+  const docsByPath = new Map()
+  const docsFiles = glob.sync('**/*.mdx', { cwd: docsSource })
+  for (const file of docsFiles) {
+    docsByPath.set(docsPath(file), join(docsSource, file))
+  }
+  const readDoc = (file) =>
+    require('fs').readFileSync(join(docsSource, file), 'utf8')
+  const readSource = (path) => {
+    const file = docsByPath.get(path) ?? docsByPath.get(`${path}/index`)
+    return file ? require('fs').readFileSync(file, 'utf8') : null
+  }
   const index = []
-  const rewrite = await createDocLinkRewriter([
-    ...glob.sync('**/*.mdx', { cwd: docsSource }),
-    ...glob
-      .sync('**/*.mdx', { cwd: errorsSource })
-      .map((file) => 'messages/' + file),
-  ])
+  const rewrite = await createDocLinkRewriter(
+    [
+      ...docsFiles,
+      ...glob
+        .sync('**/*.mdx', { cwd: errorsSource })
+        .map((file) => 'messages/' + file),
+    ],
+    { mdx: false }
+  )
+  const toMarkdown = await createConverter()
   const asMarkdown = (root, prefix) =>
     // eslint-disable-next-line require-yield
     function* (file) {
-      const path = prefix + relative(root, join(file.dir, file.base))
-      const source = file.data.toString('utf8')
-      index.push(docIndexEntry(path, source))
-      file.data = require('buffer').Buffer.from(rewrite(source, path))
-      const installed = bundledDocPath(path).slice(prefix.length)
-      file.dir = join(root, dirname(installed))
-      file.base = basename(installed)
+      const relativePath = relative(root, join(file.dir, file.base))
+      // Taskr evaluates this file without a `Buffer` global.
+      try {
+        const source = file.data.toString('utf8')
+        const sourcePath = prefix + relativePath
+        index.push(docIndexEntry(sourcePath, source))
+        const markdown = toMarkdown(source, {
+          relativePath,
+          readSource,
+          children:
+            root === docsSource
+              ? childPages(relativePath, docsFiles, readDoc)
+              : [],
+        })
+        file.data = require('buffer').Buffer.from(rewrite(markdown, sourcePath))
+        const installed = bundledDocPath(sourcePath).slice(prefix.length)
+        file.dir = join(root, dirname(installed))
+        file.base = basename(installed)
+      } catch (cause) {
+        throw new Error(
+          'Cannot bundle ' + join(file.dir, file.base) + ': ' + cause.message,
+          { cause }
+        )
+      }
     }
 
   // Do not leave stale pages (including the old numbered tree) on incremental builds.
@@ -68,6 +105,9 @@ export async function copy_docs(task, opts) {
     .run({ every: true }, asMarkdown(docsSource, ''))
     .target('dist/docs')
 
+  // Errors and warnings link to nextjs.org/docs/messages/<name>. Ship those
+  // pages too, at the same path under the bundled docs, so the link resolves
+  // offline and matches the installed version.
   await task
     .source(join(errorsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(errorsSource, 'messages/'))

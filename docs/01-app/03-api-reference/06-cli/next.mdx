@@ -447,7 +447,7 @@ next start --experimental-cpu-prof
 
 The generated `.cpuprofile` files can be opened in Chrome DevTools (Performance tab → Load profile) or other V8-compatible profiling tools.
 
-> **Good to know**: Profile files are named with a descriptive prefix and timestamp. The profiles generated depend on the command:
+> **Good to know**: Profile files are named with a descriptive prefix, a timestamp, and the process ID. The profiles generated depend on the command:
 >
 > **`next dev`:**
 >
@@ -456,8 +456,8 @@ The generated `.cpuprofile` files can be opened in Chrome DevTools (Performance 
 >
 > **`next build` (Turbopack):**
 >
-> - `build-main-*` - Main build orchestration process
-> - `build-turbopack-*` - Turbopack compilation worker
+> - `build-main-*` - Main build orchestration process, including Turbopack compilation
+> - `build-static-worker-*` - Static generation worker, one profile per worker
 >
 > **`next build` (Webpack):**
 >
@@ -465,6 +465,7 @@ The generated `.cpuprofile` files can be opened in Chrome DevTools (Performance 
 > - `build-webpack-client-*` - Client bundle compilation worker
 > - `build-webpack-server-*` - Server bundle compilation worker
 > - `build-webpack-edge-server-*` - Edge runtime compilation worker
+> - `build-static-worker-*` - Static generation worker, one profile per worker
 >
 > **`next start`:**
 >

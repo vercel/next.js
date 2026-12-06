@@ -122,13 +122,11 @@ async function expectExplicitMethods(
   expect(await missing.text()).toBe('')
 }
 
-// @force-gate turbopack
+// Vercel provisions Go only when the adapter is enabled.
+// @force-gate turbopack && (!vercel || adapter)
 describe('native-route-go', () => {
-  const { next, isNextDev, isNextStart } = nextTestSetup({
+  const { next, isNextDev, isNextStart, isNextDeploy } = nextTestSetup({
     files: __dirname,
-    // No configured deployment adapter supports runtime: 'go'; see README.md.
-    // Copied adapter executables and their HTTP contract are verified in start mode.
-    skipDeployment: true,
     env: {
       // Node's route-table watcher also needs polling in this fixture.
       WATCHPACK_POLLING: '50',
@@ -161,12 +159,15 @@ describe('native-route-go', () => {
       return pid as number
     }, 30_000)
   afterAll(async () => {
+    if (isNextDeploy) return
     for (const pid of nativePids) {
       await retry(async () => {
         expect(() => process.kill(pid, 0)).toThrow()
       })
     }
   })
+  // The hosted response does not yet merge the proxy's Vary header into Go's.
+  // @force-gate !deploy
   it(
     'serves native methods, params, headers, cookies, query, and streamed request bodies',
     async () => {
@@ -179,8 +180,9 @@ describe('native-route-go', () => {
       expect(response.headers.get('x-native-route')).toBe('yes')
       expect(response.headers.get('set-cookie')).toContain('first=1')
       expect(response.headers.get('set-cookie')).toContain('second=2')
-      expect(response.headers.get('vary')).toContain('X-Proxy')
-      expect(response.headers.get('vary')).toContain('X-Go')
+      const vary = response.headers.get('vary')
+      expect(vary).toContain('X-Go')
+      expect(vary).not.toContain('X-Proxy')
       expect(response.headers.get('link')).toContain('</proxy.css>')
       expect(response.headers.get('link')).toContain('</go.css>')
       expect(await response.json()).toMatchObject({
@@ -193,9 +195,10 @@ describe('native-route-go', () => {
         embedded: 'embedded-v1',
         proxy: '1',
       })
-      const get = await next.fetch('/native/get')
+      const get = await next.fetch('/native/get?omit-vary=1')
       expect(get.status).toBe(201)
       expect(get.headers.get('x-handled-by')).toBe('GET')
+      expect(get.headers.get('vary')).toContain('X-Proxy')
       expect((await get.json()).method).toBe('GET')
       const head = await next.fetch('/native/head', { method: 'HEAD' })
       expect(head.status).toBe(201)
@@ -211,6 +214,7 @@ describe('native-route-go', () => {
     },
     coldGoBuildTimeout
   )
+  // @force-gate !deploy
   it(
     'finishes oversized proxied uploads when proxy copies the original Content-Length',
     async () => {
@@ -248,6 +252,8 @@ describe('native-route-go', () => {
     },
     coldGoBuildTimeout
   )
+  // Rewrites to dynamic Go routes return 404 on Vercel adapter previews.
+  // @gate !vercel
   it('uses Node routing, rewrites and proxy exactly once and coexists with JS and Pages', async () => {
     expect(await data('/rewritten/rewritten')).toMatchObject({
       id: 'rewritten',
@@ -265,6 +271,7 @@ describe('native-route-go', () => {
     expect(await next.render('/legacy')).toContain('legacy page')
     expect(await next.render('/')).toContain('hello world')
   })
+  // @force-gate !deploy
   it('reuses the process and ignores forged native metadata', async () => {
     const first = await data()
     expect((await data()).pid).toBe(first.pid)
@@ -301,6 +308,8 @@ describe('native-route-go', () => {
       await expectParameterParity(pattern, (path) => next.fetch(path))
     }
   })
+  // Rewrites to dynamic Go routes return 404 on Vercel adapter previews.
+  // @gate !vercel
   it('passes the rewritten destination URL and derives parameters from it', async () => {
     for (const [source, destination, id] of [
       ['/alias', '/native/123', '123'],
@@ -343,6 +352,7 @@ describe('native-route-go', () => {
       query: 'key=one&key=two',
     })
   })
+  // @force-gate !deploy
   it('includes basePath in rewritten Go destination URLs', async () => {
     const config = await next.readFile('next.config.ts')
     try {
@@ -377,6 +387,7 @@ describe('native-route-go', () => {
       await next.start()
     }
   })
+  // @force-gate !deploy
   it('preserves repeated request headers and cancels streaming responses', async () => {
     await new Promise<void>((resolve, reject) => {
       const req = request(
@@ -413,6 +424,7 @@ describe('native-route-go', () => {
     })
     expect((await data()).id).toBe('example')
   })
+  // @force-gate !deploy
   it('recovers after a native process crash', async () => {
     const first = await data()
     expect((await next.fetch('/native/crash?crash=1')).status).toBe(500)
@@ -1810,9 +1822,6 @@ describe('native-route-go with standalone output', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
-    // Standalone output is self-hosted with `node server.js`; see README.md for
-    // the deploy coverage boundary.
-    skipDeployment: true,
   })
 
   it('serves Go routes from .next/standalone/server.js without a Go toolchain', async () => {
@@ -1899,18 +1908,15 @@ describe('native-route-go with standalone output', () => {
   })
 })
 
-// @force-gate turbopack
+// This suite moves source directories and starts a local server.
+// @force-gate turbopack && !deploy
 describe('native-route-go in src/app', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
-    // No configured deployment adapter supports Go. This case also moves sources
-    // and starts a local server; see README.md for the deploy coverage boundary.
-    skipDeployment: true,
     env: { WATCHPACK_POLLING: '50' },
   })
   beforeAll(async () => {
-    if (skipped) return
     await fs.mkdir(join(next.testDir, 'src'))
     await next.renameFolder('app', 'src/app')
     await next.renameFolder('pages', 'src/pages')
@@ -1938,14 +1944,39 @@ describe('native-route-go in src/app', () => {
   })
 })
 
+// These CLI checks mutate the fixture and run multiple build commands.
+// @force-gate !deploy
 describe('native route diagnostics', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
-    // These CLI checks mutate the fixture and run multiple build commands.
-    // The deployment harness also lacks a Go adapter; see README.md.
-    skipDeployment: true,
   })
+  it('highlights a legacy Go SDK import in route.go during a build', async () => {
+    const file = 'app/(group)/native/[id]/route.go'
+    const source = await next.readFile(file)
+    await next.patchFile(
+      file,
+      source.replace('import (', 'import (\n\t_ "next/go/proxy"'),
+      async () => {
+        const result = await next.runCommand(['build', '--turbopack'], {
+          env: {
+            IS_WEBPACK_TEST: '',
+            IS_TURBOPACK_TEST: '1',
+            NEXT_RSPACK: '',
+            NEXT_TEST_USE_RSPACK: '',
+          },
+        })
+        expect(result.exitCode).not.toBe(0)
+        const output = stripAnsi(result.cliOutput)
+        expect(output).toContain(`${file}:4:4`)
+        expect(output).toMatch(/\|\s*_ "next\/go\/proxy"/)
+        expect(output).toContain(
+          'Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.'
+        )
+      }
+    )
+  }, 240_000)
+
   it('reports each Go type error once with its own source frame in a build', async () => {
     const routes = await Promise.all(
       [

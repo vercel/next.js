@@ -107,7 +107,7 @@ use crate::{
         WellKnownFunctionKind, WellKnownObjectKind,
         builtin::{early_replace_builtin, replace_builtin},
         graph::{ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph, create_graph},
-        imports::{ImportAnnotations, ImportAttributes, ImportMap},
+        imports::{Export, ImportAnnotations, ImportAttributes, ImportMap},
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
@@ -957,6 +957,24 @@ async fn analyze_ecmascript_module_internal(
 
         static UNREACHABLE_COMMENT: RcStr = rcstr!("TURBOPACK unreachable");
 
+        // Re-exporting `env` lets it escape, e.g. `import { env } from 'process'; export { env }`
+        // or `export { env } from 'process'`. Re-exports don't create effects.
+        for export in eval_context.imports.exports.values() {
+            if analysis.has_runtime_env_var_reference_all() {
+                break;
+            }
+            if let Export::ImportedBinding(esm_reference_index, name, _) = export
+                && name == "env"
+            {
+                let value = eval_context.imports.get_import_for_idx(
+                    arena.get_or_default(),
+                    *esm_reference_index,
+                    Some(atom!("env").into()),
+                );
+                set_runtime_all_if_process_env(value, &analysis_state, &mut analysis).await?;
+            }
+        }
+
         // This is a stack of effects to process. We use a stack since during processing
         // of an effect we might want to add more effects into the middle of the
         // processing. Using a stack where effects are appended in reverse
@@ -1354,13 +1372,9 @@ async fn analyze_ecmascript_module_internal(
                         .link_value(take(&mut *prop), ImportAttributes::empty_ref())
                         .await?;
 
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let obj =
-                        analysis_state.link_value(take(&mut *obj), ImportAttributes::empty_ref());
-
                     let replaced = handle_membership(
                         &ast_path,
-                        obj,
+                        take(&mut *obj),
                         prop,
                         span,
                         &analysis_state,
@@ -1421,17 +1435,13 @@ async fn analyze_ecmascript_module_internal(
                     ast_path,
                     span,
                 } => {
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let right =
-                        analysis_state.link_value(take(&mut *right), ImportAttributes::empty_ref());
-
                     let left = analysis_state
                         .link_value(take(&mut *left), ImportAttributes::empty_ref())
                         .await?;
 
                     let replaced = handle_membership(
                         &ast_path,
-                        right,
+                        take(&mut *right),
                         left,
                         span,
                         &analysis_state,
@@ -3822,9 +3832,12 @@ enum MembershipType {
     In,
 }
 
+/// `obj` is passed unlinked and only linked when it's actually needed. Linking it lazily inside
+/// this function (instead of passing a pre-built `link_value` future) also keeps the large
+/// `link_value` future out of this function's state for the awaits before and after it.
 async fn handle_membership<'a>(
     ast_path: &[AstParentKind],
-    link_obj: impl Future<Output = Result<JsValue<'a>>> + Send + Sync,
+    obj: JsValue<'a>,
     prop: JsValue<'a>,
     span: Span,
     state: &AnalysisState<'a>,
@@ -3835,7 +3848,7 @@ async fn handle_membership<'a>(
         let has_member = state.free_var_references_members.contains_key(prop).await?;
         let is_prop_cache = prop == "cache";
 
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if prop == "env" && !analysis.has_runtime_env_var_reference_all() {
             // e.g. `foo(process.env)`
             set_runtime_all_if_process_escapes(&obj, &ty, state, analysis).await?;
@@ -3929,7 +3942,7 @@ async fn handle_membership<'a>(
             return Ok(false);
         }
     } else if !analysis.has_runtime_env_var_reference_all() {
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if could_be_process_env(&obj, state) {
             // `process.env[unknown]` or `unknown in process.env`
             analysis.set_runtime_env_var_reference_all();
