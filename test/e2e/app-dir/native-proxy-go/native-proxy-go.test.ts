@@ -1096,6 +1096,22 @@ describe('native-proxy-go in src with Go route handlers', () => {
     expect(await response.text()).toBe('native handler: proxy')
   })
 
+  // The Go worker hop under test is specific to self-hosting.
+  // @force-gate !deploy
+  describe('native worker Host forwarding', () => {
+    it.each([
+      ['remove', ''],
+      ['replace', 'replacement.example.test'],
+    ])(
+      'forwards the effective Host when Proxy asks to %s it',
+      async (mode, host) => {
+        const response = await next.fetch(`/native-proxy/rewrite?host=${mode}`)
+        expect(response.status).toBe(200)
+        expect(response.headers.get('x-native-host')).toBe(host)
+      }
+    )
+  })
+
   // @force-gate !deploy
   it('requires Proxy to be declared in proxy.go instead of a sibling', async () => {
     await next.stop()

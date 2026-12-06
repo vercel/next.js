@@ -8,6 +8,7 @@ import (
 )
 
 func GET(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Native-Host", r.Host)
 	fmt.Fprintf(w, "native handler: %s", r.Header.Get("x-from-go"))
 }
 
