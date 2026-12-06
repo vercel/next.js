@@ -1151,7 +1151,7 @@ export interface ExperimentalConfig {
    * filesystem cache by seeding it from the main checkout's cache if the
    * worktree doesn't have one yet. This is best-effort and never fails a build.
    *
-   * Defaults to `false`.
+   * Defaults to `true` on canary releases and `false` on stable releases.
    */
   turbopackSeedCacheFromWorktree?: boolean
 

@@ -1372,13 +1372,9 @@ async fn analyze_ecmascript_module_internal(
                         .link_value(take(&mut *prop), ImportAttributes::empty_ref())
                         .await?;
 
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let obj =
-                        analysis_state.link_value(take(&mut *obj), ImportAttributes::empty_ref());
-
                     let replaced = handle_membership(
                         &ast_path,
-                        obj,
+                        take(&mut *obj),
                         prop,
                         span,
                         &analysis_state,
@@ -1439,17 +1435,13 @@ async fn analyze_ecmascript_module_internal(
                     ast_path,
                     span,
                 } => {
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let right =
-                        analysis_state.link_value(take(&mut *right), ImportAttributes::empty_ref());
-
                     let left = analysis_state
                         .link_value(take(&mut *left), ImportAttributes::empty_ref())
                         .await?;
 
                     let replaced = handle_membership(
                         &ast_path,
-                        right,
+                        take(&mut *right),
                         left,
                         span,
                         &analysis_state,
@@ -3840,9 +3832,12 @@ enum MembershipType {
     In,
 }
 
+/// `obj` is passed unlinked and only linked when it's actually needed. Linking it lazily inside
+/// this function (instead of passing a pre-built `link_value` future) also keeps the large
+/// `link_value` future out of this function's state for the awaits before and after it.
 async fn handle_membership<'a>(
     ast_path: &[AstParentKind],
-    link_obj: impl Future<Output = Result<JsValue<'a>>> + Send + Sync,
+    obj: JsValue<'a>,
     prop: JsValue<'a>,
     span: Span,
     state: &AnalysisState<'a>,
@@ -3853,7 +3848,7 @@ async fn handle_membership<'a>(
         let has_member = state.free_var_references_members.contains_key(prop).await?;
         let is_prop_cache = prop == "cache";
 
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if prop == "env" && !analysis.has_runtime_env_var_reference_all() {
             // e.g. `foo(process.env)`
             set_runtime_all_if_process_escapes(&obj, &ty, state, analysis).await?;
@@ -3947,7 +3942,7 @@ async fn handle_membership<'a>(
             return Ok(false);
         }
     } else if !analysis.has_runtime_env_var_reference_all() {
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if could_be_process_env(&obj, state) {
             // `process.env[unknown]` or `unknown in process.env`
             analysis.set_runtime_env_var_reference_all();

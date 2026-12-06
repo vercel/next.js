@@ -882,6 +882,37 @@ describe('bundled docs as Markdown', () => {
       expect(left).toEqual([])
     })
 
+    it('has no TypeScript sample directly followed by its JavaScript twin', () => {
+      // The converter keeps only the TypeScript sample of a `switcher` pair.
+      // A pair that is not marked `switcher` in the source ships both.
+      const twins = []
+      for (const page of pages) {
+        let previous = null
+        let fence = null
+        for (const line of page.output.split('\n')) {
+          const match = line.match(/^\s*(`{3,}|~{3,})\s*(\S*)/)
+          if (fence) {
+            if (
+              match &&
+              match[1][0] === fence[0] &&
+              match[1].length >= fence.length &&
+              !match[2]
+            ) {
+              fence = null
+            }
+            continue
+          }
+          if (match) {
+            fence = match[1]
+            if (/^jsx?$/.test(match[2]) && previous)
+              twins.push(`${page.name}: ${previous.trim()} / ${line.trim()}`)
+            previous = /^tsx?$/.test(match[2]) ? line : null
+          } else if (line.trim()) previous = null
+        }
+      }
+      expect(twins).toEqual([])
+    })
+
     it('keeps every sentence of a page with no router-specific content', () => {
       // A cut at the wrong offset eats the text after it. Every plain
       // sentence the source has on a line of its own must still be there.

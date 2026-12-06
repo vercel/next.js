@@ -424,7 +424,8 @@ jobs:
         if: ${{ inputs.needsRustJsInstall == 'yes' }}
         working-directory: turbopack/crates/turbopack-tracing/tests/node-file-trace
         env:
-          # The vendored Oniguruma uses pre-C23 function declarations.
+          # Ubuntu 26.04's GCC defaults to C23, which rejects the legacy function
+          # declarations in oniguruma@7.2.3. Keep GNU C17 for this install step only.
           CFLAGS: -std=gnu17
         run: pnpm install --recursive
 

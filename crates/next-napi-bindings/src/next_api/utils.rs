@@ -15,7 +15,7 @@ use napi::{
 };
 use napi_derive::napi;
 use next_code_frame::{
-    CodeFrameColorMode, CodeFrameLocation, CodeFrameOptions, Location, render_code_frame,
+    CodeFrameColorMode, CodeFrameLocation, CodeFrameOptions, Language, Location, render_code_frame,
 };
 use regex::Regex;
 use rustc_hash::FxHashMap;
@@ -217,6 +217,7 @@ fn render_source_code_frame(
             max_width: terminal_size::terminal_size()
                 .map(|(w, _)| w.0 as usize)
                 .unwrap_or(100),
+            language: Language::from_path(&source.asset.file_path),
             ..Default::default()
         },
     )
