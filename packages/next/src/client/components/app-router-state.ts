@@ -944,11 +944,13 @@ export function completeTraverseNavigation(
   url: URL,
   renderedSearch: string,
   navigation: RootNavigationTask,
-  nextUrl: string | null
+  nextUrl: string | null,
+  canonicalUrlOverride?: string
 ) {
   return {
-    // Set canonical url
-    canonicalUrl: createHrefFromUrl(url),
+    // Set canonical url: use canonicalUrlOverride if present (for rewritten/internal routes),
+    // otherwise fallback to createHrefFromUrl(url)
+    canonicalUrl: canonicalUrlOverride ?? createHrefFromUrl(url),
     renderedSearch,
     pushRef: {
       pendingPush: false,
@@ -961,9 +963,6 @@ export function completeTraverseNavigation(
     // Restore provided tree
     tree: navigation.tree.route,
     nextUrl,
-    // TODO: We need to restore previousNextUrl, too, which represents the
-    // Next-Url that was used to fetch the data. Anywhere we fetch using the
-    // canonical URL, there should be a corresponding Next-Url.
     previousNextUrl: null,
     debugInfo: null,
   }
