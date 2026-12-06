@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises'
 import * as os from 'os'
 import { join } from 'path'
-import { getGitWorktreeInfo } from './git-worktree'
+import { getGitWorktreeInfo, listLinkedWorktreeRoots } from './git-worktree'
 
 const temporaryDirectories: string[] = []
 
@@ -89,5 +89,49 @@ describe('getGitWorktreeInfo', () => {
       mainRepoRoot,
       isChild: true,
     })
+  })
+
+  it('returns undefined for submodule .git files', async () => {
+    const directory = await temporaryDirectory()
+    const superRoot = join(directory, 'super')
+    const submoduleRoot = join(superRoot, 'sub')
+    await mkdir(join(superRoot, '.git', 'modules', 'sub'), {
+      recursive: true,
+    })
+    await mkdir(submoduleRoot, { recursive: true })
+    await writeFile(
+      join(submoduleRoot, '.git'),
+      'gitdir: ../.git/modules/sub\n'
+    )
+
+    expect(getGitWorktreeInfo(submoduleRoot)).toBeUndefined()
+  })
+})
+
+describe('listLinkedWorktreeRoots', () => {
+  it('resolves both relative and absolute admin gitdir files', async () => {
+    const directory = await temporaryDirectory()
+    const mainRepoRoot = join(directory, 'app')
+    const relativeWt = join(directory, 'app-rel-wt')
+    const absoluteWt = join(directory, 'app-abs-wt')
+
+    await mkdir(join(mainRepoRoot, '.git', 'worktrees', 'app-rel-wt'), {
+      recursive: true,
+    })
+    await mkdir(join(mainRepoRoot, '.git', 'worktrees', 'app-abs-wt'), {
+      recursive: true,
+    })
+    await writeFile(
+      join(mainRepoRoot, '.git', 'worktrees', 'app-rel-wt', 'gitdir'),
+      '../../../../app-rel-wt/.git\n'
+    )
+    await writeFile(
+      join(mainRepoRoot, '.git', 'worktrees', 'app-abs-wt', 'gitdir'),
+      `${join(absoluteWt, '.git')}\n`
+    )
+
+    expect(listLinkedWorktreeRoots(mainRepoRoot).sort()).toEqual(
+      [absoluteWt, relativeWt].sort()
+    )
   })
 })
