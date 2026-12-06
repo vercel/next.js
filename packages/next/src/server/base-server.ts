@@ -1872,16 +1872,26 @@ export default abstract class Server<
     }
   }
 
+  private getCurrentAppPathsManifest(): PagesManifest | undefined {
+    return this.dev ? this.getAppPathsManifest() : this.appPathsManifest
+  }
+
+  private getCurrentAppPathRoutes(): Record<string, string[]> | undefined {
+    return this.dev ? this.getAppPathRoutes() : this.appPathRoutes
+  }
+
   private getAppPageRouteDefinition(
-    pathname: string
+    pathname: string,
+    appPathRoutes = this.getCurrentAppPathRoutes(),
+    appPathsManifest = this.getCurrentAppPathsManifest()
   ): AppPageRouteDefinition | undefined {
-    const appPaths = this.appPathRoutes?.[pathname]
+    const appPaths = appPathRoutes?.[pathname]
     if (!appPaths) return
 
     const page = selectAppPageEntry(pathname, appPaths)
     if (!isAppPageRoute(page)) return
 
-    const filename = this.appPathsManifest?.[page]
+    const filename = appPathsManifest?.[page]
     if (!filename) return
 
     return {
@@ -1895,9 +1905,10 @@ export default abstract class Server<
   }
 
   private getAppRouteRouteDefinition(
-    page: string
+    page: string,
+    appPathsManifest = this.getCurrentAppPathsManifest()
   ): AppRouteRouteDefinition | AppGoRouteRouteDefinition | undefined {
-    const filename = this.appPathsManifest?.[page]
+    const filename = appPathsManifest?.[page]
     if (!filename) return
 
     const pathname = this.appNormalizers.pathname.normalize(page)
@@ -1940,18 +1951,28 @@ export default abstract class Server<
     }
 
     if (this.enabledDirectories.app) {
-      for (const pathname of Object.keys(this.appPathRoutes || {})) {
-        const definition = this.getAppPageRouteDefinition(pathname)
+      const appPathsManifest = this.getCurrentAppPathsManifest()
+      const appPathRoutes = this.getCurrentAppPathRoutes()
+
+      for (const pathname of Object.keys(appPathRoutes || {})) {
+        const definition = this.getAppPageRouteDefinition(
+          pathname,
+          appPathRoutes,
+          appPathsManifest
+        )
 
         if (definition) {
           definitions.push(definition)
         }
       }
 
-      for (const page of Object.keys(this.appPathsManifest || {})) {
+      for (const page of Object.keys(appPathsManifest || {})) {
         if (!isAppRouteRoute(page)) continue
 
-        const definition = this.getAppRouteRouteDefinition(page)
+        const definition = this.getAppRouteRouteDefinition(
+          page,
+          appPathsManifest
+        )
 
         if (definition) {
           definitions.push(definition)
@@ -2189,7 +2210,7 @@ export default abstract class Server<
   protected getAppPathRoutes(): Record<string, string[]> {
     const appPathRoutes: Record<string, string[]> = {}
 
-    Object.keys(this.appPathsManifest || {}).forEach((entry) => {
+    Object.keys(this.getCurrentAppPathsManifest() || {}).forEach((entry) => {
       const normalizedPath = normalizeAppPath(entry)
       if (!appPathRoutes[normalizedPath]) {
         appPathRoutes[normalizedPath] = []
@@ -3027,7 +3048,7 @@ export default abstract class Server<
   // map the route to the actual bundle name
   protected getOriginalAppPaths(route: string) {
     if (this.enabledDirectories.app) {
-      const originalAppPath = this.appPathRoutes?.[route]
+      const originalAppPath = this.getCurrentAppPathRoutes()?.[route]
 
       if (!originalAppPath) {
         return null

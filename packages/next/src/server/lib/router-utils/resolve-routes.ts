@@ -329,7 +329,8 @@ export function getResolveRoutes(
         }
         const isAppRoute =
           route.kind === RouteKind.APP_PAGE ||
-          route.kind === RouteKind.APP_ROUTE
+          route.kind === RouteKind.APP_ROUTE ||
+          route.kind === RouteKind.APP_ROUTE_GO
         // Pages routes match their locale-normalized pathname. App routes own
         // explicit locale segments and therefore match the literal pathname.
         const routePathname =
