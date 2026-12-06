@@ -1923,10 +1923,16 @@ export async function createHotReloaderTurbopack(
           clientStates.delete(client)
 
           if (htmlRequestId) {
-            clientsByHtmlRequestId.delete(htmlRequestId)
-            deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            // The document can have reconnected with another socket already.
+            if (clientsByHtmlRequestId.get(htmlRequestId) === client) {
+              clientsByHtmlRequestId.delete(htmlRequestId)
+              deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            }
           } else {
             clientsWithoutHtmlRequestId.delete(client)
+          }
+          if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_HMR) {
+            console.log('[hmr-test] socket-closed')
           }
         })
 
