@@ -154,7 +154,7 @@ When using [Cache Components](/docs/app/getting-started/caching) with dynamic ro
 
 Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
 
-With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Pages rendered with runtime params are stored for later requests after a successful first request.
+With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Next.js renders paths with other param values on demand.
 
 The sections below demonstrate both patterns.
 
@@ -202,6 +202,8 @@ Provide params ahead of time to prerender pages at build time. You can prerender
 
 During the build process, the route is executed with each sample param to collect the HTML result. If dynamic content or runtime data are accessed incorrectly, the build will fail.
 
+The following example assumes [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) is enabled in `next.config`. Read `params` inside `<Suspense>` to keep the shared App Shell independent of the slug, even if `generateStaticParams` lists every slug. For an unlisted URL such as `/blog/4`, Next.js serves the fallback first, then caches the rendered page for later visits.
+
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-15,31}
 import { Suspense } from 'react'
 
@@ -239,7 +241,7 @@ async function getPost(slug: string) {
 }
 ```
 
-> **Good to know**: With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>` even when `generateStaticParams` returns every value. Param values are URL-specific, so they can't be part of the shared App Shell.
+> **Good to know**: Without Partial Prefetching, await `params` outside all `<Suspense>` boundaries, including those created by [`loading.tsx`](/docs/app/api-reference/file-conventions/loading), to cache the page for an unlisted URL. The first request waits for the page to render. If you read `params` inside a boundary, later visits still get the shared fallback. See [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components).
 
 Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time. These examples don't use [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), so they await `params` at the top of the page:
 
