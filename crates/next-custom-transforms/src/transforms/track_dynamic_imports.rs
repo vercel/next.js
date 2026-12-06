@@ -14,15 +14,17 @@ use swc_core::{
     quote,
 };
 
-pub fn track_dynamic_imports<C: Comments>(
+pub fn track_dynamic_imports<'a, C: Comments + 'a>(
     unresolved_mark: Mark,
     comments: C,
-) -> impl VisitMut + Pass {
-    visit_mut_pass(ImportReplacer::new(unresolved_mark, comments))
+) -> impl VisitMut + Pass + use<'a, C> {
+    visit_mut_pass(ImportReplacer::new(unresolved_mark, Box::new(comments)))
 }
 
-struct ImportReplacer<C: Comments> {
-    comments: C,
+struct ImportReplacer<'a> {
+    /// Type-erased so that the visitor is only compiled once, rather than once per `Comments`
+    /// implementation it is used with.
+    comments: Box<dyn Comments + 'a>,
     unresolved_ctxt: SyntaxContext,
     has_dynamic_import: bool,
     wrapper_function_local_ident: Ident,
@@ -30,8 +32,8 @@ struct ImportReplacer<C: Comments> {
     import_export_names: FxHashMap<BytePos, Vec<String>>,
 }
 
-impl<C: Comments> ImportReplacer<C> {
-    pub fn new(unresolved_mark: Mark, comments: C) -> Self {
+impl<'a> ImportReplacer<'a> {
+    pub fn new(unresolved_mark: Mark, comments: Box<dyn Comments + 'a>) -> Self {
         ImportReplacer {
             comments,
             unresolved_ctxt: SyntaxContext::empty().apply_mark(unresolved_mark),
@@ -93,7 +95,7 @@ fn extract_export_names_from_pat(pat: &ObjectPat) -> Option<Vec<String>> {
     Some(names)
 }
 
-impl<C: Comments> VisitMut for ImportReplacer<C> {
+impl VisitMut for ImportReplacer<'_> {
     noop_visit_mut_type!();
 
     fn visit_mut_program(&mut self, program: &mut Program) {

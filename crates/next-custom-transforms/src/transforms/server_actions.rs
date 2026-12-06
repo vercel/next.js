@@ -209,7 +209,7 @@ enum ServerActionsErrorKind {
 
 #[allow(clippy::too_many_arguments)]
 #[tracing::instrument(level = tracing::Level::TRACE, skip_all)]
-pub fn server_actions<C: Comments>(
+pub fn server_actions<'a, C: Comments + 'a>(
     file_name: &FileName,
     file_query: Option<RcStr>,
     config: Config,
@@ -218,11 +218,11 @@ pub fn server_actions<C: Comments>(
     cm: Arc<SourceMap>,
     use_cache_telemetry_tracker: Rc<RefCell<FxHashMap<String, usize>>>,
     mode: ServerActionsMode,
-) -> impl Pass + use<C> {
+) -> impl Pass + use<'a, C> {
     visit_mut_pass(ServerActions {
         config,
         mode,
-        comments,
+        comments: Box::new(comments),
         cm,
         file_name: file_name.to_string(),
         file_query,
@@ -287,12 +287,15 @@ fn generate_server_references_comment(
     )
 }
 
-struct ServerActions<C: Comments> {
+struct ServerActions<'a> {
     #[allow(unused)]
     config: Config,
     file_name: String,
     file_query: Option<RcStr>,
-    comments: C,
+    /// Type-erased so that the (large) visitor is only compiled once, rather than once per
+    /// `Comments` implementation it is used with. Comment operations are rare compared to AST
+    /// visiting, so the dynamic dispatch is negligible.
+    comments: Box<dyn Comments + 'a>,
     cm: Arc<SourceMap>,
     mode: ServerActionsMode,
 
@@ -347,7 +350,7 @@ struct ServerActions<C: Comments> {
     use_cache_telemetry_tracker: Rc<RefCell<FxHashMap<String, usize>>>,
 }
 
-impl<C: Comments> ServerActions<C> {
+impl ServerActions<'_> {
     fn generate_server_reference_id(
         &self,
         export_name: &ModuleExportName,
@@ -1146,7 +1149,7 @@ impl<C: Comments> ServerActions<C> {
     }
 }
 
-impl<C: Comments> VisitMut for ServerActions<C> {
+impl VisitMut for ServerActions<'_> {
     fn visit_mut_export_decl(&mut self, decl: &mut ExportDecl) {
         // For inline exports like `export function foo() {}` or `export const bar = ...`,
         // the export name is looked up from export_name_by_local_id and set as current_export_name

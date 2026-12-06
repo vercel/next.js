@@ -8,31 +8,27 @@ use swc_core::{
 
 use crate::transforms::import_analyzer::ImportMap;
 
-pub fn pure_magic<C>(comments: C) -> PureTransform<C>
+pub fn pure_magic<'a, C>(comments: C) -> PureTransform<'a>
 where
-    C: Comments,
+    C: Comments + 'a,
 {
     PureTransform {
         imports: Default::default(),
-        comments,
+        comments: Box::new(comments),
     }
 }
 
-pub struct PureTransform<C>
-where
-    C: Comments,
-{
+pub struct PureTransform<'a> {
     imports: ImportMap,
-    comments: C,
+    /// Type-erased so that the visitor is only compiled once, rather than once per `Comments`
+    /// implementation it is used with.
+    comments: Box<dyn Comments + 'a>,
 }
 
 const MODULE: &str = "next/dist/build/swc/helpers";
 const FN_NAME: &str = "__nextjs_pure";
 
-impl<C> VisitMut for PureTransform<C>
-where
-    C: Comments,
-{
+impl VisitMut for PureTransform<'_> {
     fn visit_mut_expr(&mut self, e: &mut Expr) {
         e.visit_mut_children_with(self);
 
