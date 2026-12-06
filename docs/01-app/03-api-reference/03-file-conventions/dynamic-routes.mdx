@@ -145,8 +145,7 @@ export default async function Page(props: PageProps<'/[locale]'>) {
 
 ## Behavior
 
-- The `params` prop is a promise. Use `async`/`await` or React's [`use`](https://react.dev/reference/react/use) API to access the values.
-  - In version 14 and earlier, `params` was a synchronous prop. Next.js 15 kept synchronous access for backwards compatibility, and Next.js 16 removed it.
+The `params` prop is a promise. Read its values with `await` or React's [`use`](https://react.dev/reference/react/use) API. To migrate code that reads `params` synchronously, see the [Next.js 16 upgrade guide](/docs/app/guides/upgrading/version-16#async-request-apis-breaking-change).
 
 ### With Cache Components
 
@@ -202,7 +201,7 @@ Provide params ahead of time to prerender pages at build time. You can prerender
 
 During the build process, the route is executed with each sample param to collect the HTML result. If dynamic content or runtime data are accessed incorrectly, the build will fail.
 
-With Cache Components alone, await `params` outside any `<Suspense>` boundary, including one created by [`loading.tsx`](/docs/app/api-reference/file-conventions/loading). The first request for an unlisted path such as `/blog/4` waits for the page to render. Next.js then caches the page for later requests to that URL.
+Without Partial Prefetching, await `params` outside any `<Suspense>` boundary so Next.js can cache the page for an unlisted path. If a boundary such as [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) wraps that read, Next.js renders the page on every request to that path.
 
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={1-3,6,27}
 export async function generateStaticParams() {
@@ -237,28 +236,9 @@ async function getPost(slug: string) {
 }
 ```
 
-If you move the `params` read inside `<Suspense>` without enabling Partial Prefetching, Next.js serves the shared fallback and renders the page on every request to `/blog/4`. The `'use cache'` directive in `getPost` still caches the post data.
+> **Good to know**: With Partial Prefetching, await `params` inside `<Suspense>` even for paths returned by `generateStaticParams`. See the [ISR with Cache Components example](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
 
-If you enable [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) in `next.config`, change `Page` to read `params` inside `<Suspense>`. This keeps the shared App Shell independent of the slug, even when `generateStaticParams` lists every slug. For an unlisted URL, Next.js can now serve the fallback immediately and cache the rendered page for later visits. See [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components).
-
-```tsx filename="app/blog/[slug]/page.tsx" highlight={7-11}
-import { Suspense } from 'react'
-
-export default function Page({ params }: PageProps<'/blog/[slug]'>) {
-  return (
-    <div>
-      <h1>Blog Post</h1>
-      <Suspense fallback={<div>Loading...</div>}>
-        {params.then(({ slug }) => (
-          <Content slug={slug} />
-        ))}
-      </Suspense>
-    </div>
-  )
-}
-```
-
-Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time. These examples don't use [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), so they await `params` at the top of the page:
+Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
 
 ```tsx filename="app/blog/[slug]/page.tsx"
 import { cookies } from 'next/headers'
