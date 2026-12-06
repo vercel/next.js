@@ -1,6 +1,17 @@
 import { readFileSync, readdirSync, statSync } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
 
+// Detects linked worktrees from the files git writes, without spawning git.
+// References for the layouts handled here:
+// - `.git` files, `commondir`, `modules/` and `worktrees/<id>/gitdir`:
+//   https://git-scm.com/docs/gitrepository-layout
+// - How linked worktrees point at the main repository:
+//   https://git-scm.com/docs/git-worktree#_details
+// - Submodule git dirs under `.git/modules/<name>`:
+//   https://git-scm.com/docs/gitsubmodules
+// - Config file syntax (`core.bare`, `core.worktree`):
+//   https://git-scm.com/docs/git-config#_syntax
+
 const GIT_FALSE_VALUES = new Set(['false', 'no', 'off', '0'])
 
 // Conservatively checks a main repository's git config: any `worktree` key,
@@ -8,8 +19,11 @@ const GIT_FALSE_VALUES = new Set(['false', 'no', 'off', '0'])
 // This isn't section-aware, so it can only err towards not seeding.
 function isMainCheckoutConfig(config: string): boolean {
   for (const rawLine of config.split(/\r?\n/)) {
-    // Drop comments before matching the key.
-    const line = rawLine.replace(/[;#].*$/, '')
+    // Drop comments, and any section header, since git also accepts a key on
+    // the header's line (e.g. `[core] bare = true`).
+    const line = rawLine
+      .replace(/[;#].*$/, '')
+      .replace(/^\s*(?:\[[^\]]*\]\s*)*/, '')
     const match = line.match(/^\s*(worktree|bare)\b\s*(?:=(.*))?$/i)
     if (!match) continue
     if (match[1].toLowerCase() === 'worktree') return false

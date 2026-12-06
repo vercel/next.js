@@ -189,34 +189,39 @@ describe('turbopack cache seeding from git worktrees', () => {
       expectNotSeeded(subWt)
     })
 
-    it.each(['bare = true', 'bare = yes', 'bare'])(
-      'a worktree of a bare repository (config line `%s`)',
-      (bareLine) => {
-        // A bare repository at `<container>/.git` has no main working tree,
-        // so `<container>` must not be treated as one.
-        const container = path.join(root, 'container')
-        const bare = path.join(container, '.git')
-        git(root, 'clone', '-q', '--bare', main, bare)
-        writeCache(container, 'CONTAINER_CACHE', '2025-01-01T00:00:02Z')
-        const configPath = path.join(bare, 'config')
-        fs.writeFileSync(
-          configPath,
-          fs
-            .readFileSync(configPath, 'utf8')
-            .replace(/^(\s*)bare\s*=.*$/m, `$1${bareLine}`)
-        )
-        // Sanity check that git reads every spelling as bare.
-        expect(
-          execFileSync('git', ['rev-parse', '--is-bare-repository'], {
-            cwd: bare,
-            encoding: 'utf8',
-          }).trim()
-        ).toBe('true')
-        const wt = path.join(root, 'bare-wt')
-        git(bare, 'worktree', 'add', '-q', wt, 'main')
-        expectNotSeeded(wt)
-      }
-    )
+    it.each([
+      'bare = true',
+      'bare = yes',
+      'bare',
+      '[core] bare = true',
+      '[CORE]Bare = TRUE',
+    ])('a worktree of a bare repository (config line `%s`)', (bareLine) => {
+      // A bare repository at `<container>/.git` has no main working tree,
+      // so `<container>` must not be treated as one.
+      const container = path.join(root, 'container')
+      const bare = path.join(container, '.git')
+      git(root, 'clone', '-q', '--bare', main, bare)
+      writeCache(container, 'CONTAINER_CACHE', '2025-01-01T00:00:02Z')
+      const configPath = path.join(bare, 'config')
+      fs.writeFileSync(
+        configPath,
+        fs
+          .readFileSync(configPath, 'utf8')
+          .replace(/^(\s*)bare\s*=.*$/m, `$1${bareLine}`)
+      )
+      // Sanity check that git reads every spelling as `core.bare = true`.
+      // (`rev-parse --is-bare-repository` inside the git dir would also
+      // report true with the key unset, so check the config value itself.)
+      expect(
+        execFileSync('git', ['config', '--type=bool', '--get', 'core.bare'], {
+          cwd: bare,
+          encoding: 'utf8',
+        }).trim()
+      ).toBe('true')
+      const wt = path.join(root, 'bare-wt')
+      git(bare, 'worktree', 'add', '-q', wt, 'main')
+      expectNotSeeded(wt)
+    })
 
     it('an independent repository nested in a linked worktree', () => {
       const wt = path.join(root, 'wt')
