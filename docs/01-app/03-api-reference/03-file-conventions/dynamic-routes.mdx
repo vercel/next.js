@@ -197,7 +197,7 @@ async function Content({ slug }: { slug: string }) {
 
 #### With `generateStaticParams`
 
-Return the slugs to prerender from `generateStaticParams`. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>` even for those slugs. This keeps [URL-specific content out of the shared App Shell](/docs/messages/instant-shell-url-data).
+Return the slugs to prerender from `generateStaticParams`. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), await `params` inside `<Suspense>`.
 
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-13,19,30}
 import { Suspense } from 'react'
