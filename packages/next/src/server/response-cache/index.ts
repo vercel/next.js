@@ -555,6 +555,9 @@ export default class ResponseCache implements ResponseCacheBase {
     signal: AbortSignal | undefined
   ): Promise<IncrementalResponseCacheResult> {
     let failure: PrerenderFailure
+    const renderStartedAt = Math.floor(
+      performance.timeOrigin + performance.now()
+    )
     try {
       // Generate the response cache entry using the response generator.
       const responseCacheEntry = await responseGenerator({
@@ -583,6 +586,8 @@ export default class ResponseCache implements ResponseCacheBase {
           await incrementalCache.set(key, incrementalResponseCacheEntry.value, {
             ...this.getCacheContext(isRoutePPREnabled, isFallback),
             cacheControl: incrementalResponseCacheEntry.cacheControl,
+            // Images have no tags, so only route entries need the start time.
+            ...(this.route !== 'image' && { renderStartedAt }),
           })
         }
 
