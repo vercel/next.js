@@ -1100,6 +1100,9 @@ export default class NextNodeServer extends BaseServer<
       pathname = removeTrailingSlash(pathname)
 
       let match = getRequestMeta(req, 'match')
+      const hasFilesystemMatch = !!(
+        match && getRequestMeta(req, 'invokeOutput')
+      )
 
       // router-server normally attaches the fsChecker match. Direct internal
       // requests, such as on-demand revalidation, bypass router-server and need
@@ -1134,7 +1137,9 @@ export default class NextNodeServer extends BaseServer<
         (matchedGoRoute ||
           (this.dev && match.definition.kind === RouteKind.APP_ROUTE))
       ) {
-        if (this.dev && matchedGoRoute) {
+        // fsChecker already ensured routed requests. Direct render requests
+        // must ensure either handler kind before using the compiled manifest.
+        if (this.dev && !hasFilesystemMatch) {
           await this.ensurePage({
             page: match.definition.page,
             definition: match.definition,
