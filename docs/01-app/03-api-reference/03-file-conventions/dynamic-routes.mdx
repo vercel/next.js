@@ -234,7 +234,12 @@ async function getPost(slug: string) {
 }
 ```
 
-> **Good to know**: With Partial Prefetching, you can await `params` inside `<Suspense>` and still cache the page for an unlisted path. The [Partial Prefetching example below](#with-partial-prefetching) shows a loading state on the first visit to `/blog/4` and serves the cached page on later visits. Without Partial Prefetching, keep the `params` read outside any `<Suspense>` boundary to cache the page for that path.
+Next.js prerenders the three listed posts at build time. For an unlisted path such as `/blog/4`, the first request waits for the page to render because `Page` reads `params` outside any `<Suspense>` boundary. Next.js caches the result for later requests to that URL.
+
+> **Good to know**:
+>
+> - **With Partial Prefetching**, [await `params` inside `<Suspense>` as in the example below](#with-partial-prefetching). This lets links to different posts share an [App Shell](/docs/app/glossary#app-shell). The blocking example above still caches the page, but Next.js can report the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data) in development because even a slug returned by `generateStaticParams` belongs to one URL.
+> - **Without Partial Prefetching**, keep the `params` read outside any `<Suspense>` boundary to cache the page for `/blog/4`. If you wrap that read, each request uses the shared fallback and renders the post again. `getPost` can still cache the post data.
 
 Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
 
@@ -341,7 +346,9 @@ export default function Loading() {
 }
 ```
 
-Next.js wraps the page in `<Suspense>`, so its `await params` runs inside the boundary for every slug. On the first visit to `/blog/4`, Next.js can show the fallback while it renders the post and [caches the page for later visits](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). To keep the blog heading visible, [wrap only the component that reads `params` in `<Suspense>`](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
+Next.js wraps `Page` in `<Suspense>`, so it can prerender the loading state without knowing the slug. On the first visit to `/blog/4`, Next.js can serve that shell immediately and [generate the page for `/blog/4` in the background](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). Later requests use the cached page instead of the shared fallback.
+
+To keep the blog heading visible while the post loads, [wrap only the component that reads `params` in `<Suspense>`](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
 
 ### Dynamic GET Route Handlers with `generateStaticParams`
 
