@@ -186,7 +186,7 @@ For Pages Router docs that share content with App Router:
 - Contains the full documentation
 - Uses `<AppOnly>` and `<PagesOnly>` for router-specific sections
 
-**Pages Router (consumer):** `docs/02-pages/03-api-reference/01-components/image.mdx`
+**Pages Router (consumer):** `docs/02-pages/04-api-reference/01-components/image.mdx`
 
 ```yaml
 ---
