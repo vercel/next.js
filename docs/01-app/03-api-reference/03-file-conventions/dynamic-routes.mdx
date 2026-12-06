@@ -201,8 +201,6 @@ Provide params ahead of time to prerender pages at build time. You can prerender
 
 During the build process, the route is executed with each sample param to collect the HTML result. If dynamic content or runtime data are accessed incorrectly, the build will fail.
 
-Without Partial Prefetching, await `params` outside any `<Suspense>` boundary so Next.js can cache the page for an unlisted path. If a boundary such as [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) wraps that read, Next.js renders the page on every request to that path.
-
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={1-3,6,27}
 export async function generateStaticParams() {
   return [{ slug: '1' }, { slug: '2' }, { slug: '3' }]
@@ -236,7 +234,7 @@ async function getPost(slug: string) {
 }
 ```
 
-> **Good to know**: With Partial Prefetching, await `params` inside `<Suspense>` even for paths returned by `generateStaticParams`. See the [ISR with Cache Components example](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
+> **Good to know**: This example awaits `params` outside `<Suspense>`, so Next.js can cache an unlisted page such as `/blog/4` after its first request. If you wrap that read in `<Suspense>` or add a [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) file next to the page, Next.js renders the page on every request to that path unless you enable [Partial Prefetching](#with-partial-prefetching).
 
 Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
 
@@ -332,6 +330,18 @@ export async function generateStaticParams() {
 ```
 
 When using `fetch` inside the `generateStaticParams` function, the requests are [automatically deduplicated](/docs/app/glossary#memoization). This avoids multiple network calls for the same data in Layouts, Pages, and other `generateStaticParams` functions, speeding up build time.
+
+### With Partial Prefetching
+
+To show a loading state on the first visit to an unlisted blog post, enable [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) alongside [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) in `next.config`. Add a [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) file next to the blog page:
+
+```tsx filename="app/blog/[slug]/loading.tsx"
+export default function Loading() {
+  return <p>Loading post...</p>
+}
+```
+
+Next.js wraps the page in `<Suspense>`, so its `await params` runs inside the boundary for every slug. On the first visit to `/blog/4`, Next.js can show the fallback while it renders the post and [caches the page for later visits](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). To keep the blog heading visible, [wrap only the component that reads `params` in `<Suspense>`](/docs/app/guides/incremental-static-regeneration-cache-components#prepare-your-routes).
 
 ### Dynamic GET Route Handlers with `generateStaticParams`
 
