@@ -34,6 +34,9 @@ fn emit_incorrect_task_input_operation(value: IncorrectTaskInput) {
 struct IncorrectTaskInput(ResolvedVc<U32Wrapper>);
 
 impl TaskInput for IncorrectTaskInput {
+    // only `is_transient` is intentionally wrong, `ResolvedVc` is always resolved
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         false
     }

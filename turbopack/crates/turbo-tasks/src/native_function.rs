@@ -1,35 +1,55 @@
 use std::{any::Any, fmt::Debug, pin::Pin};
 
 use anyhow::Result;
-use bincode::{Decode, Encode};
+use bincode::{Decode, Encode, error::DecodeError};
 use futures::Future;
 use tracing::Span;
-use turbo_bincode::{AnyDecodeFn, AnyEncodeFn, new_hash_encoder};
+use turbo_bincode::{AnyEncodeFn, TurboBincodeDecoder, new_hash_encoder};
 use turbo_tasks_hash::DeterministicHasher;
 
 #[cfg(feature = "task_dirty_cause")]
 use crate::TaskDirtyCause;
 use crate::{
     InputResolution, RawVc, TaskExecutionReason, TaskInput, TaskPersistence, TaskPriority,
+    cached_task_type::{CachedTaskTypeArc, TaskTypeVtables},
     dyn_task_inputs::{
-        DynTaskInputs, DynTaskInputsStorage, HeapDynTaskInputsStorage, StackDynTaskInputsStorage,
-        any_as_encode,
+        DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage, any_as_encode,
     },
     macro_helpers::into_task_fn,
     registry::{RegistryType, impl_ptr_identity},
     task::{TaskFn, TaskFnInputs, function::NativeTaskFuture},
 };
 
-type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn DynTaskInputs>>> + Send + 'a>>;
-type ResolveFunctor = for<'a> fn(&'a dyn DynTaskInputs) -> ResolveFuture<'a>;
+/// Called with the resolved arguments by [`ArgMeta::resolve_and_call`] and
+/// [`ArgMeta::filter_resolve_and_call`], typically to call the function with them. The arguments
+/// stay in typed storage (inside the resolve future), so a cache hit doesn't allocate and a cache
+/// miss moves them straight into the new task type.
+pub type ResolvedArgsCallback<'a> = &'a (dyn Fn(&mut dyn DynTaskInputsStorage) -> RawVc + Sync);
 
-/// Filters out arguments that aren't used by the function body, returning the post-filter args
-/// together with the precomputed [`InputResolution`] for those filtered args. Fusing the two
-/// operations into one functor lets LLVM monomorphize and constant-fold them together, avoiding a
-/// second indirect call.
+type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<RawVc>> + Send + 'a>>;
+type ResolveFunctor =
+    for<'a> fn(&'a dyn DynTaskInputs, ResolvedArgsCallback<'a>) -> ResolveFuture<'a>;
+
+/// Called with the filtered arguments and their [`InputResolution`] by the argument filter of a
+/// trait method (`ArgMeta::filter_owned`).
+pub type FilteredArgsCallback<'a> =
+    &'a mut dyn FnMut(InputResolution, &mut dyn DynTaskInputsStorage) -> RawVc;
+
+/// Filters out arguments that aren't used by the function body, and passes the post-filter args
+/// (in typed storage on the stack) together with the precomputed [`InputResolution`] for those
+/// filtered args to the callback. Fusing the two operations into one functor lets LLVM
+/// monomorphize and constant-fold them together, avoiding a second indirect call.
 type FilterOwnedArgsFunctor =
-    for<'a> fn(&'a mut dyn DynTaskInputsStorage) -> (InputResolution, HeapDynTaskInputsStorage);
+    for<'a> fn(&'a mut dyn DynTaskInputsStorage, FilteredArgsCallback<'a>) -> RawVc;
 type FilterAndResolveFunctor = ResolveFunctor;
+
+/// Decodes an argument and moves it into a new task type for the given function and `this`, so
+/// the decoded argument is never boxed on its own.
+type DecodeTaskTypeFn = for<'a> fn(
+    &mut TurboBincodeDecoder<'a>,
+    &'static NativeFunction,
+    Option<RawVc>,
+) -> Result<CachedTaskTypeArc, DecodeError>;
 
 /// Function pointer that encodes a task argument directly to a hasher.
 ///
@@ -38,7 +58,8 @@ type AnyHashEncodeFn = fn(&dyn Any, &mut dyn DeterministicHasher);
 
 pub struct ArgMeta {
     // TODO: This should be an `Option` with `None` for transient tasks. We can skip some codegen.
-    pub bincode: (AnyEncodeFn, AnyDecodeFn<Box<dyn DynTaskInputs>>),
+    /// Encodes the argument, and decodes it into a new task type.
+    pub bincode: (AnyEncodeFn, DecodeTaskTypeFn),
     /// Encodes the argument directly to a hasher, avoiding buffer allocation.
     /// Uses the same encoding logic as bincode but writes to a [`DeterministicHasher`].
     pub hash_encode: AnyHashEncodeFn,
@@ -48,14 +69,16 @@ pub struct ArgMeta {
     pub(crate) filter_owned: Option<FilterOwnedArgsFunctor>,
     /// Accepts a reference (instead of ownership) of arguments, and does the filtering and
     /// resolution in a single operation. `None` when all arguments are used (no filtering needed),
-    /// in which case the caller should use [`resolve`](ArgMeta::resolve) directly.
+    /// in which case [`filter_resolve_and_call`](ArgMeta::filter_resolve_and_call) uses `resolve`.
     //
-    // When filtering a `&dyn DynTaskInputs` while running a resolution task, we can't return a
-    // filtered `&dyn DynTaskInputs`, we'd be forced to return a `Box<dyn DynTaskInputs>`.
-    // However, the next thing we do is resolution, which also accepts a `&dyn DynTaskInputs`
-    // and returns a `Box<dyn DynTaskInputs>`. This functor combines the two operations to
-    // avoid extra cloning.
+    // When filtering a `&dyn DynTaskInputs` while running a resolution task, we can't produce a
+    // filtered `&dyn DynTaskInputs` without cloning the kept arguments. However, the next thing
+    // we do is resolution, which also accepts a `&dyn DynTaskInputs` and produces new, owned
+    // arguments. This functor combines the two operations to avoid extra cloning.
     filter_and_resolve: Option<FilterAndResolveFunctor>,
+    /// How a [`CachedTaskType`](crate::cached_task_type::CachedTaskType) accesses an argument of
+    /// this function's argument type, which it doesn't store per allocation.
+    pub(crate) vtables: TaskTypeVtables,
 }
 
 impl ArgMeta {
@@ -101,9 +124,9 @@ impl ArgMeta {
                     T::encode(any_as_encode::<T>(this), enc)?;
                     Ok(())
                 },
-                |dec| {
-                    let val = T::decode(dec)?;
-                    Ok(Box::new(val))
+                |dec, native_fn, this| {
+                    let arg = T::decode(dec)?;
+                    Ok(CachedTaskTypeArc::new(native_fn, this, arg))
                 },
             ),
             hash_encode: |this, hasher| {
@@ -111,36 +134,87 @@ impl ArgMeta {
                 T::encode(any_as_encode::<T>(this), &mut encoder)
                     .expect("encoding to hasher should not fail");
             },
-            resolve: resolve_functor_impl::<T>,
+            resolve: if T::MAY_NEED_RESOLVE {
+                resolve_functor_impl::<T>
+            } else {
+                clone_resolve_functor_impl::<T>
+            },
             filter_owned,
             filter_and_resolve,
+            vtables: TaskTypeVtables::new::<T>(),
         }
     }
 
-    pub async fn resolve(&self, value: &dyn DynTaskInputs) -> Result<Box<dyn DynTaskInputs>> {
-        (self.resolve)(value).await
+    /// For tests of task types with argument types that aren't task inputs: the argument can't be
+    /// encoded, decoded, hash-encoded or resolved.
+    #[cfg(test)]
+    pub(crate) const fn without_serialization<T: DynTaskInputs>() -> Self {
+        Self {
+            bincode: (
+                |_, _| unimplemented!("not encodable"),
+                |_, _, _| unimplemented!("not decodable"),
+            ),
+            hash_encode: |_, _| unimplemented!("not hash-encodable"),
+            resolve: |_, _| unimplemented!("not resolvable"),
+            filter_owned: None,
+            filter_and_resolve: None,
+            vtables: TaskTypeVtables::new::<T>(),
+        }
     }
 
-    pub async fn filter_and_resolve(
+    /// Resolves the arguments and passes the resolved arguments to `call`.
+    pub async fn resolve_and_call(
+        &self,
+        value: &dyn DynTaskInputs,
+        call: ResolvedArgsCallback<'_>,
+    ) -> Result<RawVc> {
+        (self.resolve)(value, call).await
+    }
+
+    /// Filters out unused arguments (for trait methods), resolves the remaining ones, and passes
+    /// them to `call`.
+    pub async fn filter_resolve_and_call(
         &self,
         args: &dyn DynTaskInputs,
-    ) -> Result<Box<dyn DynTaskInputs>> {
+        call: ResolvedArgsCallback<'_>,
+    ) -> Result<RawVc> {
         if let Some(filter_and_resolve) = self.filter_and_resolve {
-            (filter_and_resolve)(args).await
+            (filter_and_resolve)(args, call).await
         } else {
-            (self.resolve)(args).await
+            (self.resolve)(args, call).await
         }
     }
 }
 
-fn resolve_functor_impl<T: DynTaskInputs + TaskInput>(
-    value: &dyn DynTaskInputs,
-) -> ResolveFuture<'_> {
+fn resolve_functor_impl<'a, T: DynTaskInputs + TaskInput>(
+    value: &'a dyn DynTaskInputs,
+    call: ResolvedArgsCallback<'a>,
+) -> ResolveFuture<'a> {
     Box::pin(async move {
         let value = downcast_args_ref::<T>(value);
         let resolved = value.resolve_input().await?;
-        Ok(Box::new(resolved) as Box<dyn DynTaskInputs>)
+        Ok(call(&mut StackDynTaskInputsStorage::new(resolved)))
     })
+}
+
+/// Resolve functor for argument types that can never contain unresolved [`Vc`][crate::Vc]s
+/// ([`TaskInput::MAY_NEED_RESOLVE`] is `false`), whose `resolve_input` is therefore a plain clone.
+/// It is still reached when only the `this` receiver of a method call needs resolution, so it has
+/// to clone the arguments.
+fn clone_resolve_functor_impl<'a, T: DynTaskInputs + TaskInput>(
+    value: &'a dyn DynTaskInputs,
+    call: ResolvedArgsCallback<'a>,
+) -> ResolveFuture<'a> {
+    let value = downcast_args_ref::<T>(value);
+    debug_assert!(
+        value.is_resolved(),
+        "{} sets `TaskInput::MAY_NEED_RESOLVE = false` but is not resolved",
+        std::any::type_name::<T>(),
+    );
+    let value = value.clone();
+    Box::pin(std::future::ready(Ok(call(
+        &mut StackDynTaskInputsStorage::new(value),
+    ))))
 }
 
 #[cfg(debug_assertions)]

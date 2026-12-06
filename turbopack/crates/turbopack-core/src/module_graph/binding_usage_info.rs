@@ -139,6 +139,7 @@ pub async fn compute_binding_usage_info(
         let mut debug_unused_references_name = FxHashSet::<(
             ResolvedVc<Box<dyn Module>>,
             ExportUsage,
+            bool,
             ResolvedVc<Box<dyn Module>>,
         )>::default();
         let mut unused_references_edges = FxHashSet::default();
@@ -200,8 +201,10 @@ pub async fn compute_binding_usage_info(
                 if remove_unused_imports {
                     // If this is an evaluation reference and the target has no side effects
                     // then we can drop it. NOTE: many `imports` create parallel Evaluation
-                    // and Named/All references
+                    // and Named/All references. Required edges are kept, see
+                    // `BindingUsage::required`.
                     if matches!(&ref_data.binding_usage.export, ExportUsage::Evaluation)
+                        && !ref_data.binding_usage.required
                         && side_effect_free_modules
                             .as_ref()
                             .expect("this must be present if `remove_unused_imports` is true")
@@ -211,6 +214,7 @@ pub async fn compute_binding_usage_info(
                         debug_unused_references_name.insert((
                             parent,
                             ref_data.binding_usage.export.clone(),
+                            ref_data.binding_usage.required,
                             target,
                         ));
                         unused_references_edges.insert(edge);
@@ -235,6 +239,7 @@ pub async fn compute_binding_usage_info(
                                 debug_unused_references_name.insert((
                                     parent,
                                     ref_data.binding_usage.export.clone(),
+                                    ref_data.binding_usage.required,
                                     target,
                                 ));
                                 unused_references_edges.insert(edge);
@@ -249,6 +254,7 @@ pub async fn compute_binding_usage_info(
                                 debug_unused_references_name.remove(&(
                                     parent,
                                     ref_data.binding_usage.export.clone(),
+                                    ref_data.binding_usage.required,
                                     target,
                                 ));
                                 unused_references_edges.remove(&edge);
@@ -268,6 +274,7 @@ pub async fn compute_binding_usage_info(
                             debug_unused_references_name.remove(&(
                                 parent,
                                 ref_data.binding_usage.export.clone(),
+                                ref_data.binding_usage.required,
                                 target,
                             ));
                             unused_references_edges.remove(&edge);
@@ -411,9 +418,10 @@ pub async fn compute_binding_usage_info(
                     "unused references: {:#?}",
                     debug_unused_references_name
                         .iter()
-                        .map(async |(s, e, t)| Ok((
+                        .map(async |(s, e, required, t)| Ok((
                             s.ident_string().await?,
                             e,
+                            required,
                             t.ident_string().await?,
                         )))
                         .try_join()
@@ -454,7 +462,7 @@ pub async fn compute_binding_usage_info(
 #[turbo_tasks::value]
 #[derive(Default, Clone, Debug)]
 pub enum ModuleExportUsageInfo {
-    /// Only the side effects are needed, no exports is used.
+    /// Evaluation is needed, but no exports are used.
     #[default]
     Evaluation,
     Exports(AutoSet<RcStr>),
