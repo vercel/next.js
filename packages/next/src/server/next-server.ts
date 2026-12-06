@@ -1128,11 +1128,13 @@ export default class NextNodeServer extends BaseServer<
       // for the same request.
       addRequestMeta(req, 'match', match)
 
+      const matchedGoRoute = match.definition.kind === RouteKind.APP_ROUTE_GO
       if (
         this.nextConfig.experimental.goRoutes &&
-        match.definition.kind === RouteKind.APP_ROUTE_GO
+        (matchedGoRoute ||
+          (this.dev && match.definition.kind === RouteKind.APP_ROUTE))
       ) {
-        if (this.dev) {
+        if (this.dev && matchedGoRoute) {
           await this.ensurePage({
             page: match.definition.page,
             definition: match.definition,
@@ -1142,27 +1144,31 @@ export default class NextNodeServer extends BaseServer<
           })
         }
         const entry = this.getAppPathsManifest()?.[match.definition.page]
-        if (!entry) {
+        if (!entry && matchedGoRoute) {
           throw new InvariantError('Missing Go route manifest entry')
         }
-        if (!this.nativeRoutes) {
-          const { NativeRouteManager } =
-            require('./lib/native-route.external') as typeof import('./lib/native-route.external')
-          this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
-          if (this.nativeRoutePages)
-            this.nativeRoutes.reconcile(this.nativeRoutePages)
+        // During development the filesystem match can predate a handler
+        // replacement. Dispatch using the output selected by compilation.
+        if (entry?.endsWith('.native.json')) {
+          if (!this.nativeRoutes) {
+            const { NativeRouteManager } =
+              require('./lib/native-route.external') as typeof import('./lib/native-route.external')
+            this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
+            if (this.nativeRoutePages)
+              this.nativeRoutes.reconcile(this.nativeRoutePages)
+          }
+          await this.nativeRoutes.invoke(
+            match.definition.page,
+            entry,
+            req.originalRequest,
+            res.originalResponse,
+            formatUrl({
+              pathname: this.nextConfig.basePath + pathname,
+              query,
+            })
+          )
+          return true
         }
-        await this.nativeRoutes.invoke(
-          match.definition.page,
-          entry,
-          req.originalRequest,
-          res.originalResponse,
-          formatUrl({
-            pathname: this.nextConfig.basePath + pathname,
-            query,
-          })
-        )
-        return true
       }
 
       // TODO-APP: move this to a route handler
