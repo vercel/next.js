@@ -3,6 +3,8 @@ import {
   fetchViaHTTP,
   fetchViaRawHttp,
   findPort,
+  getRedboxCallStack,
+  getRedboxDescription,
   getRedboxHeader,
   getRedboxSource,
   initNextServerScript,
@@ -678,6 +680,115 @@ func GET(w http.ResponseWriter, r *http.Request) {
       })
     })
 
+    it('shows a Go panic with the request and user helper frames', async () => {
+      const path = 'app/panic-diagnostic/route.go'
+      const helper = 'app/panic-diagnostic/helper.go'
+      try {
+        await next.patchFile(
+          helper,
+          `package route
+func panicInHelper() {
+  panic("panic from a Go helper")
+}
+`
+        )
+        await next.patchFile(
+          path,
+          `package route
+import "net/http"
+func GET(w http.ResponseWriter, r *http.Request) {
+  w.Header().Set("X-Before-Panic", "discard this")
+  panicInHelper()
+}
+`
+        )
+        await retry(async () => {
+          const response = await next.fetch('/panic-diagnostic')
+          expect(response.status).toBe(500)
+          expect(response.headers.has('x-before-panic')).toBe(false)
+        }, 30_000)
+        const browser = await next.browser('/panic-diagnostic')
+        await waitForRedbox(browser)
+        const description = await getRedboxDescription(browser)
+        expect(description).toBe(
+          'Go panic in GET /panic-diagnostic: panic from a Go helper'
+        )
+        const frames = await getRedboxCallStack(browser)
+        expect(frames).toEqual([
+          expect.stringContaining(`panicInHelper ${helper} (3:1)`),
+          expect.stringContaining(`GET ${path} (5:1)`),
+        ])
+        await browser.close()
+      } finally {
+        await next.deleteFile('app/panic-diagnostic')
+      }
+    })
+
+    it('preserves the response status when a flushed Go stream panics', async () => {
+      const path = 'app/panic-stream/route.go'
+      try {
+        await next.patchFile(
+          path,
+          `package route
+import "net/http"
+func GET(w http.ResponseWriter, r *http.Request) {
+  w.WriteHeader(http.StatusAccepted)
+  w.Write([]byte("partial response"))
+  w.(http.Flusher).Flush()
+  panic("stream panic")
+}
+func POST(w http.ResponseWriter, r *http.Request) { w.Write([]byte("still running")) }
+func PUT(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }
+`
+        )
+        await retry(async () => {
+          const res = await next.fetch('/panic-stream', { method: 'POST' })
+          expect(await res.text()).toBe('still running')
+        }, 30_000)
+        const outputStart = next.cliOutput.length
+        const response = await new Promise<{
+          status: number
+          body: string
+          complete: boolean
+        }>((resolve, reject) => {
+          request(next.url + '/panic-stream', (res) => {
+            res.setEncoding('utf8')
+            let body = ''
+            res.on('data', (chunk) => (body += chunk))
+            res.on('error', () => {})
+            res.once('close', () => {
+              resolve({ status: res.statusCode!, body, complete: res.complete })
+            })
+          })
+            .on('error', reject)
+            .end()
+        })
+        expect(response).toEqual({
+          status: 202,
+          body: 'partial response',
+          complete: false,
+        })
+        await retry(async () => {
+          const output = stripAnsi(next.cliOutput.slice(outputStart))
+          expect(output).toContain('Go route response aborted after status 202')
+          expect(output).toContain('GET /panic-stream 202')
+          expect(output).toContain('stream panic')
+          expect(output).not.toContain('GET /panic-stream 500')
+        })
+        const abortOutputStart = next.cliOutput.length
+        expect(
+          (await next.fetch('/panic-stream', { method: 'PUT' })).status
+        ).toBe(500)
+        expect(next.cliOutput.slice(abortOutputStart)).not.toMatch(
+          /panicked while handling PUT|net\/http: abort Handler/
+        )
+        const subsequent = await next.fetch('/panic-stream', { method: 'POST' })
+        expect(await subsequent.text()).toBe('still running')
+      } finally {
+        await next.deleteFile(path)
+      }
+    })
+
     it.each([
       [
         'func Get(w http.ResponseWriter, r *http.Request) {}',
@@ -954,25 +1065,41 @@ func GET(w http.ResponseWriter, r *http.Request) {}
     })
     it('caches startup errors and repairs them after an edit', async () => {
       const path = 'app/startup/route.go'
-      const source =
-        'package route\nimport "net/http"\nfunc init() { panic("startup-fixture-error") }\nfunc GET(w http.ResponseWriter, r *http.Request) { w.Write([]byte("recovered")) }\n'
-      await next.patchFile(path, source)
-      // Route-table discovery can lag behind creation of the source file.
-      await retry(async () => {
+      const source = `package route
+import (
+  "fmt"
+  "net/http"
+)
+func init() { fmt.Println("starting Go fixture"); panic("startup-fixture-error") }
+func GET(w http.ResponseWriter, r *http.Request) { w.Write([]byte("recovered")) }
+`
+      try {
+        await next.patchFile(path, source)
+        await retry(async () => {
+          expect((await next.fetch('/startup')).status).toBe(500)
+        }, 30_000)
+        const browser = await next.browser('/startup')
+        await waitForRedbox(browser)
+        const description = await getRedboxDescription(browser)
+        expect(description).toContain('Native route exited before readiness')
+        expect(description).toContain('panic: startup-fixture-error')
+        expect(description).toContain(`${path}:6`)
+        await browser.close()
+        const attempts = () =>
+          (next.cliOutput.match(/^starting Go fixture$/gm) || []).length
+        expect(attempts()).toBe(1)
         expect((await next.fetch('/startup')).status).toBe(500)
-      }, 30_000)
-      const failures = () =>
-        (next.cliOutput.match(/panic: startup-fixture-error/g) || []).length
-      expect(failures()).toBe(1)
-      expect((await next.fetch('/startup')).status).toBe(500)
-      expect(failures()).toBe(1)
-      await next.patchFile(
-        path,
-        source.replace('func init() { panic("startup-fixture-error") }', '')
-      )
-      await retry(async () => {
-        expect(await next.render('/startup')).toBe('recovered')
-      })
+        expect(attempts()).toBe(1)
+        await next.patchFile(
+          path,
+          source.replace('  "fmt"\n', '').replace(/func init\(\).*\n/, '')
+        )
+        await retry(async () => {
+          expect(await next.render('/startup')).toBe('recovered')
+        })
+      } finally {
+        await next.deleteFile(path)
+      }
     })
     it('discovers route additions, removals and renames', async () => {
       const source = await next.readFile('app/catch/[...slug]/route.go')

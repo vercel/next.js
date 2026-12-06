@@ -11,7 +11,7 @@ import {
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
-import { proxyNativeRequest } from './native-route-proxy'
+import { proxyNativeRequest, type NativeGoModule } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
 
 const noop = () => {}
@@ -21,6 +21,7 @@ interface NativeTarget {
   executable: string
   /** The route ID without basePath, such as `/users/[id]`. Absent for proxy.go. */
   route: string | undefined
+  goModule: NativeGoModule | undefined
 }
 
 // The middleware response pipeline expects decoded bytes and removes the
@@ -171,7 +172,16 @@ export class NativeRouteManager {
     if (localPath.startsWith('..') || isAbsolute(localPath)) {
       throw new Error('Native route executable is outside the server output')
     }
-    return { executable, route: descriptor.route }
+    const goModule =
+      this.dev &&
+      typeof descriptor.goModule?.root === 'string' &&
+      typeof descriptor.goModule.importPath === 'string'
+        ? {
+            root: descriptor.goModule.root,
+            importPath: descriptor.goModule.importPath,
+          }
+        : undefined
+    return { executable, route: descriptor.route, goModule }
   }
 
   private async start(executable: string): Promise<Worker> {
@@ -195,7 +205,7 @@ export class NativeRouteManager {
 
   private async launch(executable: string, token: string): Promise<Worker> {
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
-      stdio: ['pipe', 'pipe', 'inherit'],
+      stdio: ['pipe', 'pipe', this.dev ? 'pipe' : 'inherit'],
       env: { ...process.env, __NEXT_GO_TOKEN: token },
       windowsHide: true,
     })
@@ -212,18 +222,33 @@ export class NativeRouteManager {
     try {
       worker.port = await new Promise<number>((resolve, reject) => {
         const ready = child.stdout as Readable
+        const stderr = child.stderr
+        const maxStartupErrorBytes = 16 * 1024
+        let startupStderr = Buffer.alloc(0)
+        const captureStderr = (chunk: Buffer) => {
+          startupStderr = Buffer.concat([startupStderr, chunk]).subarray(
+            -maxStartupErrorBytes
+          )
+        }
+        stderr?.on('data', captureStderr)
+        stderr?.pipe(process.stderr, { end: false })
+        const startupError = (message: string) => {
+          const diagnostic = startupStderr.toString('utf8').trimEnd()
+          return new Error(diagnostic ? `${message}\n${diagnostic}` : message)
+        }
         const marker = Buffer.from(`\x1eNEXT_GO_READY:${token}:`)
         let message = Buffer.alloc(0)
         const timeout = setTimeout(() => {
           finish(
-            new Error('Native route did not become ready within 10 seconds')
+            startupError('Native route did not become ready within 10 seconds')
           )
         }, 10_000)
         const finish = (error?: Error, port?: number) => {
           clearTimeout(timeout)
           ready.removeAllListeners()
           child.off('error', onError)
-          child.off('exit', onExit)
+          child.off('close', onClose)
+          stderr?.off('data', captureStderr)
           if (error) reject(error)
           else {
             ready.pipe(process.stdout, { end: false })
@@ -231,10 +256,13 @@ export class NativeRouteManager {
           }
         }
         const onError = (error: Error) => finish(error)
-        const onExit = () =>
-          finish(new Error('Native route exited before readiness'))
+        // The close event waits for stderr to drain after the process exits.
+        const onClose = () => {
+          process.stdout.write(message)
+          finish(startupError('Native route exited before readiness'))
+        }
         child.once('error', onError)
-        child.once('exit', onExit)
+        child.once('close', onClose)
         ready.on('error', onError)
         ready.on('data', (data: Buffer) => {
           message = Buffer.concat([message, data])
@@ -307,7 +335,11 @@ export class NativeRouteManager {
   private async getWorker(
     page: string,
     entry: string
-  ): Promise<{ worker: Worker; route: string | undefined }> {
+  ): Promise<{
+    worker: Worker
+    route: string | undefined
+    goModule: NativeGoModule | undefined
+  }> {
     if (this.closed) throw new Error('Next.js server is closing')
     // Development output can change between requests; production output cannot.
     let target = this.dev ? undefined : this.targets.get(entry)
@@ -363,7 +395,7 @@ export class NativeRouteManager {
         token: worker.token,
       })
     }
-    return { worker, route }
+    return { worker, route, goModule: target.goModule }
   }
 
   async invoke(
@@ -373,7 +405,7 @@ export class NativeRouteManager {
     res: ServerResponse,
     url: string
   ): Promise<void> {
-    const { worker, route } = await this.getWorker(page, entry)
+    const { worker, route, goModule } = await this.getWorker(page, entry)
     // Production builds compile every route.go into one executable. Its worker
     // serves the route that the compiler wrote into this route's descriptor.
     if (route === undefined) {
@@ -384,7 +416,7 @@ export class NativeRouteManager {
     if (req.aborted || res.destroyed) return
     worker.active++
     try {
-      await proxyNativeRequest(req, res, url, worker, route)
+      await proxyNativeRequest(req, res, url, worker, route, goModule)
     } finally {
       worker.active--
       if (worker.retired) this.retire(worker)
