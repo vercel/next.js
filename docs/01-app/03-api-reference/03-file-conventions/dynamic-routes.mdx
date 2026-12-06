@@ -235,11 +235,9 @@ async function getPost(slug: string) {
 }
 ```
 
-`Content` awaits `params` inside `<Suspense>` so that, with [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), links to different posts can share the same App Shell. Even a slug returned by `generateStaticParams` is specific to one URL. See the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
+This example assumes [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching). Awaiting `params` inside `<Suspense>` shows a fallback on the first visit to an unlisted path like `/blog/4` while Next.js [generates and caches the page](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). It also avoids the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
 
-On the first visit to an unlisted path such as `/blog/4`, Next.js can show the blog heading and loading state while it [generates and caches the page for later visits](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime).
-
-> **Good to know**: In apps without Partial Prefetching, await `params` outside `<Suspense>` to [cache unlisted pages](/docs/app/guides/incremental-static-regeneration-cache-components). The first request waits for the page to render.
+> **Good to know**: Without Partial Prefetching, await `params` outside `<Suspense>` to [cache unlisted pages with ISR](/docs/app/guides/incremental-static-regeneration-cache-components). The first request waits for the page to render.
 
 Build-time validation only covers code paths that run with the sample params. If a branch reads runtime data only for unlisted params, the build doesn't validate it. In the blocking example below, neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`:
 
