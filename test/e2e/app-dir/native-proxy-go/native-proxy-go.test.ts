@@ -13,6 +13,7 @@ import { spawn } from 'child_process'
 import { once } from 'events'
 import { request } from 'http'
 import cheerio from 'cheerio'
+import stripAnsi from 'strip-ansi'
 import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
 
 type NextInstance = ReturnType<typeof nextTestSetup>['next']
@@ -124,16 +125,16 @@ describe('native-proxy-go', () => {
   const coldGoBuildTimeout = 180_000
 
   it(
-    'maps next/go to the SDK in the installed next package',
+    'maps nextjs.org/go to the SDK in the installed next package',
     async () => {
-      // proxy.go imports next/go. The fixture's go.mod has neither the
+      // proxy.go imports nextjs.org/go. The fixture's go.mod has neither the
       // requirement nor the replacement: Next.js adds the replacement, and the
       // requirement because the SDK is imported, once the dev server or build
       // has set up the bundler, which happens no later than the first request.
       await next.fetch('/')
       const goMod = await next.readFile('go.mod')
-      expect(goMod).toMatch(/^require next\/go v0\.0\.0$/m)
-      expect(goMod).toMatch(/^replace next\/go => \.\/\S+\/next\/go$/m)
+      expect(goMod).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
+      expect(goMod).toMatch(/^replace nextjs\.org\/go => \.\/\S+\/next\/go$/m)
     },
     coldGoBuildTimeout
   )
@@ -1149,6 +1150,46 @@ describe('native-proxy-go in src with Go route handlers', () => {
     }
   })
 })
+
+// This simulates an existing local app with its old generated go.mod committed.
+// @force-gate turbopack && !deploy
+describe.each(['with Config', 'without Config'])(
+  'native-proxy-go SDK upgrade %s',
+  (variant) => {
+    const { next, isNextDev } = nextTestSetup({
+      files: __dirname,
+      skipStart: true,
+    })
+
+    it('highlights the legacy import and points to the new module path', async () => {
+      const proxy = await next.readFile('proxy.go')
+      const config =
+        variant === 'with Config'
+          ? '\nvar Config = proxy.Config{Matcher: []proxy.Matcher{{Source: "/native-proxy/:path*"}}}\n'
+          : ''
+      await next.patchFile(
+        'proxy.go',
+        proxy.replace('"nextjs.org/go/proxy"', '"next/go/proxy"') + config
+      )
+      const goMod = await next.readFile('go.mod')
+      await next.patchFile(
+        'go.mod',
+        `${goMod.trimEnd()}\n\nrequire next/go v0.0.0\n\nreplace next/go => ./node_modules/next/go\n`
+      )
+
+      await expectProxyGoError(
+        next,
+        isNextDev,
+        'Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.'
+      )
+      if (isNextDev) {
+        // Even though the error is raised during config analysis, its code frame
+        // must point at the import rather than the valid Config declaration.
+        expect(stripAnsi(next.cliOutput)).toMatch(/\|\s*"next\/go\/proxy"/)
+      }
+    }, 240_000)
+  }
+)
 
 // Standalone output is a self-hosted production build.
 // @force-gate turbopack && start
