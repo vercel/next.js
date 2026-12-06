@@ -53,6 +53,24 @@ describe('cloneResponse', () => {
     await new Promise<void>((resolve) => setImmediate(resolve))
   })
 
+  it('settles cancel() on one body without waiting for the other', async () => {
+    const original = new Response(
+      new ReadableStream({
+        // Never closes, like a long-lived streaming response.
+        pull(controller) {
+          controller.enqueue(new Uint8Array([1]))
+        },
+      })
+    )
+    const [first, second] = cloneResponse(original)
+
+    await expect(first.body!.cancel()).resolves.toBeUndefined()
+    // The retained sibling must stay usable and not be locked or cancelled.
+    expect(second.body!.locked).toBe(false)
+    const { done } = await second.body!.getReader().read()
+    expect(done).toBe(false)
+  })
+
   it('keeps both cloned bodies independently readable', async () => {
     const [first, second] = cloneResponse(new Response('value'))
 
