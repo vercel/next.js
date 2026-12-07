@@ -2,23 +2,24 @@ use std::fmt::Display;
 
 use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
-use turbo_rcstr::RcStr;
-use turbo_tasks::{NonLocalValue, ResolvedVc, trace::TraceRawVcs};
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{NonLocalValue, ResolvedVc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     environment::Environment, reference_type::ReferenceType, source::Source,
-    source_transform::SourceTransforms,
+    source_map::SourceMapGenerationOptions, source_transform::SourceTransforms,
 };
 use turbopack_css::CssModuleType;
 use turbopack_ecmascript::{
     EcmascriptInputTransforms, EcmascriptOptions, bytes_source_transform::BytesSourceTransform,
-    json_source_transform::JsonSourceTransform,
+    content_type_source_transform::ContentTypeSourceTransform,
+    json_source_transform::JsonSourceTransform, text_source_transform::TextSourceTransform,
 };
 use turbopack_wasm::source::WebAssemblySourceType;
 
 use crate::module_options::{CustomModuleType, RuleCondition, match_mode::MatchMode};
 
-#[derive(Debug, Clone, TraceRawVcs, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub struct ModuleRule {
     condition: RuleCondition,
     effects: Vec<ModuleRuleEffect>,
@@ -99,7 +100,6 @@ pub enum ModuleType {
         main: ResolvedVc<EcmascriptInputTransforms>,
         /// Transforms to run last: JSX, preset-env, scan for imports, ...
         postprocess: ResolvedVc<EcmascriptInputTransforms>,
-        #[turbo_tasks(trace_ignore)]
         options: ResolvedVc<EcmascriptOptions>,
     },
     Typescript {
@@ -113,7 +113,6 @@ pub enum ModuleType {
         tsx: bool,
         // follow references to imported types.
         analyze_types: bool,
-        #[turbo_tasks(trace_ignore)]
         options: ResolvedVc<EcmascriptOptions>,
     },
     TypescriptDeclaration {
@@ -123,7 +122,6 @@ pub enum ModuleType {
         main: ResolvedVc<EcmascriptInputTransforms>,
         /// Transforms to run last: JSX, preset-env, scan for imports, ...
         postprocess: ResolvedVc<EcmascriptInputTransforms>,
-        #[turbo_tasks(trace_ignore)]
         options: ResolvedVc<EcmascriptOptions>,
     },
     EcmascriptExtensionless {
@@ -133,16 +131,19 @@ pub enum ModuleType {
         main: ResolvedVc<EcmascriptInputTransforms>,
         /// Transforms to run last: JSX, preset-env, scan for imports, ...
         postprocess: ResolvedVc<EcmascriptInputTransforms>,
-        #[turbo_tasks(trace_ignore)]
         options: ResolvedVc<EcmascriptOptions>,
     },
     Raw,
     NodeAddon,
-    CssModule,
+    CssModule {
+        source_map_generation_options: SourceMapGenerationOptions,
+    },
     Css {
         ty: CssModuleType,
+        source_map_generation_options: SourceMapGenerationOptions,
         environment: Option<ResolvedVc<Environment>>,
         lightningcss_features: turbopack_css::LightningCssFeatureFlags,
+        module_css_debuggable_idents: bool,
     },
     StaticUrlJs {
         /// The tag that is passed to ChunkingContext::asset_url
@@ -167,7 +168,7 @@ impl Display for ModuleType {
             ModuleType::EcmascriptExtensionless { .. } => write!(f, "EcmascriptExtensionless"),
             ModuleType::Raw => write!(f, "Raw"),
             ModuleType::NodeAddon => write!(f, "NodeAddon"),
-            ModuleType::CssModule => write!(f, "CssModule"),
+            ModuleType::CssModule { .. } => write!(f, "CssModule"),
             ModuleType::Css { .. } => write!(f, "Css"),
             ModuleType::StaticUrlJs { .. } => write!(f, "StaticUrlJs"),
             ModuleType::StaticUrlCss { .. } => write!(f, "StaticUrlCss"),
@@ -193,11 +194,17 @@ pub enum ConfiguredModuleType {
     /// Implemented as a source transform, not a ModuleType.
     Json,
     Wasm,
+    /// An alias of [`ConfiguredModuleType::Text`].
     Raw,
     Node,
     /// Converts any file to an ES module exporting its contents as a Uint8Array.
     /// Implemented as a source transform, not a ModuleType.
     Bytes,
+    /// Converts any file to an ES module exporting its contents as a string.
+    /// Implemented as a source transform, not a ModuleType.
+    ///
+    /// `Raw` is an alias of this.
+    Text,
 }
 
 impl ConfiguredModuleType {
@@ -214,11 +221,28 @@ impl ConfiguredModuleType {
             "raw" => ConfiguredModuleType::Raw,
             "node" => ConfiguredModuleType::Node,
             "bytes" => ConfiguredModuleType::Bytes,
+            "text" => ConfiguredModuleType::Text,
             _ => bail!(
                 "Unknown module type: {type_str:?}. Valid types are: asset, ecmascript, \
-                 typescript, css, css-module, json, wasm, raw, node, bytes"
+                 typescript, css, css-module, json, wasm, raw, node, bytes, text"
             ),
         })
+    }
+
+    /// The module type effect to use instead of [`ConfiguredModuleType::into_effect`] when the
+    /// module is referenced from a CSS `url()`, or `None` if it's the same for all references.
+    ///
+    /// A CSS `url()` can only be replaced with the URL of a module that implements `CssEmbed`,
+    /// and the asset module used for other references doesn't implement it.
+    pub fn css_url_effect(&self) -> Option<ModuleRuleEffect> {
+        match self {
+            ConfiguredModuleType::Asset => {
+                Some(ModuleRuleEffect::ModuleType(ModuleType::StaticUrlCss {
+                    tag: None,
+                }))
+            }
+            _ => None,
+        }
     }
 
     /// Convert this configured module type into module rule effects.
@@ -227,11 +251,8 @@ impl ConfiguredModuleType {
     /// `ModuleType` variants, allowing them to compose with the standard Ecmascript pipeline.
     pub async fn into_effect(
         self,
-        preprocess: ResolvedVc<EcmascriptInputTransforms>,
-        main: ResolvedVc<EcmascriptInputTransforms>,
-        postprocess: ResolvedVc<EcmascriptInputTransforms>,
-        options: ResolvedVc<EcmascriptOptions>,
         environment: Option<ResolvedVc<Environment>>,
+        source_map_generation_options: SourceMapGenerationOptions,
         lightningcss_features: turbopack_css::LightningCssFeatureFlags,
     ) -> Result<ModuleRuleEffect> {
         Ok(match self {
@@ -242,33 +263,48 @@ impl ConfiguredModuleType {
                     BytesSourceTransform::new().to_resolved().await?,
                 )]))
             }
+            // `raw` has always been documented as returning the contents as a string, so it
+            // is an alias of `text` rather than a way to get an opaque module.
+            ConfiguredModuleType::Text | ConfiguredModuleType::Raw => {
+                // Same as `Bytes`: a source transform that produces .mjs, which is then
+                // picked up by the standard Ecmascript rules.
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    TextSourceTransform::new().to_resolved().await?,
+                )]))
+            }
             ConfiguredModuleType::Asset => {
                 ModuleRuleEffect::ModuleType(ModuleType::StaticUrlJs { tag: None })
             }
+            // Set a content type instead of selecting a ModuleType so the source is processed
+            // like an ordinary .js/.ts file. Selecting the ModuleType here would end rule
+            // processing before framework rules (e.g. the Server Actions transform) could apply.
             ConfiguredModuleType::Ecmascript => {
-                ModuleRuleEffect::ModuleType(ModuleType::Ecmascript {
-                    preprocess,
-                    main,
-                    postprocess,
-                    options,
-                })
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    ContentTypeSourceTransform::new(rcstr!("text/javascript"))
+                        .to_resolved()
+                        .await?,
+                )]))
             }
             ConfiguredModuleType::Typescript => {
-                ModuleRuleEffect::ModuleType(ModuleType::Typescript {
-                    preprocess,
-                    main,
-                    postprocess,
-                    tsx: false,
-                    analyze_types: false,
-                    options,
-                })
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    ContentTypeSourceTransform::new(rcstr!("application/typescript"))
+                        .to_resolved()
+                        .await?,
+                )]))
             }
             ConfiguredModuleType::Css => ModuleRuleEffect::ModuleType(ModuleType::Css {
                 ty: CssModuleType::Default,
+                source_map_generation_options,
                 environment,
                 lightningcss_features,
+                // This is global CSS, so the CSS Module naming pattern is unused.
+                module_css_debuggable_idents: false,
             }),
-            ConfiguredModuleType::CssModule => ModuleRuleEffect::ModuleType(ModuleType::CssModule),
+            ConfiguredModuleType::CssModule => {
+                ModuleRuleEffect::ModuleType(ModuleType::CssModule {
+                    source_map_generation_options,
+                })
+            }
             ConfiguredModuleType::Json => {
                 ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
                     // TODO: can we switch this to `new_esm`?
@@ -278,7 +314,6 @@ impl ConfiguredModuleType {
             ConfiguredModuleType::Wasm => ModuleRuleEffect::ModuleType(ModuleType::WebAssembly {
                 source_ty: WebAssemblySourceType::Binary,
             }),
-            ConfiguredModuleType::Raw => ModuleRuleEffect::ModuleType(ModuleType::Raw),
             ConfiguredModuleType::Node => ModuleRuleEffect::ModuleType(ModuleType::NodeAddon),
         })
     }

@@ -1,53 +1,77 @@
 ---
 title: Next.js encountered the unstable value crypto.randomUUID() while prerendering
-kind: insight
+kind: error
 ---
 
-During [prerendering](/docs/app/glossary#prerendering), a Server Component called a synchronous [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) or Node [`crypto`](https://nodejs.org/api/crypto.html) API that produces a random value ([`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID), [`crypto.getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues), [`crypto.randomBytes()`](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback), [`crypto.generateKeyPairSync()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-options)) outside of [`<Suspense>`](https://react.dev/reference/react/Suspense). With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js can't bake an unpredictable value into the prerendered HTML. The value at build time will differ from the value at runtime, so you need to choose: cache the generated value so it's stable, defer the call behind a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary so it runs per-request, or move it to the client.
+<div
+  style={{
+    padding: '1.25rem 1.5rem',
+    border: '1px solid var(--ds-gray-400)',
+    borderRadius: '12px',
+    background: 'var(--ds-background-200)',
+    margin: '1.5rem 0 2rem',
+    fontSize: '0.95rem',
+    lineHeight: '1.6',
+  }}
+>
+  This error is part of the [Instant
+  Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) feature
+  introduced in Next.js 16.3. If you're new to it, start with the [Ensuring
+  instant navigations](/docs/app/guides/instant-navigation) guide for an
+  overview of what instant navigations are and how Next.js validates them, then
+  come back here for the specific fix.
+</div>
+
+During [prerendering](/docs/app/glossary#prerendering), a Server Component called a synchronous [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) or Node [`crypto`](https://nodejs.org/api/crypto.html) API that produces a random value ([`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID), [`crypto.getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues), [`crypto.randomBytes()`](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback), [`crypto.generateKeyPairSync()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-options)). With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, a random value captured in the prerendered HTML would be shared across requests.
 
 Other unpredictable APIs ([`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random), [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)) have parallel error pages: see [`Math.random()`](/docs/messages/blocking-prerender-random) and [`Date.now()`](/docs/messages/blocking-prerender-current-time). The Client Component case is handled at [Crypto APIs in a Client Component](/docs/messages/blocking-prerender-crypto-client).
 
-> **Good to know**: In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay points at the failing component. Run `next build --debug-prerender` to get the full list of blocking routes with stack traces. When iterating on specific routes, use `next build --debug-build-paths /dashboard /settings` to rebuild only those pages.
-
 ## Ways to fix this
 
-<FixOption
-  group="dynamic"
-  href="#generate-on-every-request"
-  title="Generate on every request"
->
-  Mark the component as request-time so a fresh token is produced for each
-  visit.
-</FixOption>
-
-<FixOption
-  group="cache"
-  href="#cache-the-generated-value"
-  title="Cache the generated value"
->
-  Generate one value at build time and reuse it. Useful when the value is a key
-  into another cached operation.
-</FixOption>
-
-<FixOption
-  group="client"
-  href="#render-on-the-client"
-  title="Render on the client"
->
-  Move the call into a Client Component. The browser produces the random value.
-</FixOption>
+<FixCardGrid>
+  <FixCard
+    group="dynamic"
+    title="Generate on every request"
+    href="#generate-on-every-request"
+    snippets={[
+      { text: 'await io()', highlight: true },
+      { text: 'const id = crypto.randomUUID()' },
+      { text: 'return <Token id={id} />' },
+    ]}
+  />
+  <FixCard
+    group="cache"
+    title="Cache the generated value"
+    href="#cache-the-generated-value"
+    snippets={[
+      { text: '"use cache"', highlight: true },
+      { text: 'const key = crypto.randomUUID()' },
+      { text: 'return db.query(key)' },
+    ]}
+  />
+  <FixCard
+    group="client"
+    title="Render on the client"
+    href="#render-on-the-client"
+    snippets={[
+      { text: '<Suspense fallback="…">', highlight: true },
+      { text: '  <CorrelationId />' },
+      { text: '</Suspense>' },
+    ]}
+  />
+</FixCardGrid>
 
 ## Generate on every request
 
-Choose this fix when each request needs a fresh token: a session ID, an OAuth state, a single-use nonce, a CSRF token. Add [`await connection()`](/docs/app/api-reference/functions/connection) before the call to tell Next.js the surrounding component is request-bound. The component is excluded from the prerender and streamed in from the nearest [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary on each request.
+Choose this fix when each request needs a fresh value, such as a request ID or a single-use nonce.
 
 ### Patterns
 
-#### Use `await connection()` before the crypto call
+#### Use `await io()` before the crypto call
 
-Call [`connection()`](/docs/app/api-reference/functions/connection) before the crypto API. Everything after the `await` is request-time. Wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) so the surrounding shell stays prerendered and only the dynamic part streams in.
+Await [`io()`](/docs/app/api-reference/functions/io) before calling the synchronous crypto API. Wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) so the surrounding shell stays prerendered and only the dynamic part streams in.
 
-Push the [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary as close to the crypto call as possible. If the parent has cached content, isolate the crypto read in its own component so only that piece falls behind the boundary.
+Keep the boundary around the ID so the label and cached content stay visible. See [Choosing a fallback](/docs/app/guides/streaming#choosing-a-fallback).
 
 ```jsx filename="app/dashboard/page.js"
 import { Suspense } from 'react'
@@ -55,29 +79,45 @@ import { Suspense } from 'react'
 export default function Page() {
   return (
     <DashboardShell>
-      <Suspense fallback={null}>
-        <CsrfToken />
-      </Suspense>
+      <p>
+        Request ID:{' '}
+        <Suspense fallback="…">
+          <RequestId />
+        </Suspense>
+      </p>
       <CachedStats />
     </DashboardShell>
   )
 }
 ```
 
-```jsx filename="app/dashboard/csrf-token.js"
-import { connection } from 'next/server'
+```jsx filename="app/dashboard/request-id.js"
+import { io } from 'next/cache'
 
-export async function CsrfToken() {
-  await connection()
-  return <input type="hidden" name="csrf" value={crypto.randomUUID()} />
+export async function RequestId() {
+  await io()
+  return crypto.randomUUID()
 }
 ```
 
-Learn more: [`connection`](/docs/app/api-reference/functions/connection), [Streaming patterns and boundary placement](/docs/app/guides/streaming).
+#### Alternative: `await connection()`
+
+Use [`await connection()`](/docs/app/api-reference/functions/connection) to wait for an incoming request under the same parent `<Suspense>` boundary.
+
+```jsx filename="app/dashboard/request-id.js"
+import { connection } from 'next/server'
+
+export async function RequestId() {
+  await connection()
+  return crypto.randomUUID()
+}
+```
+
+Learn more: [How `io()` differs from `connection()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection), [Streaming](/docs/app/guides/streaming).
 
 #### Switch to an async crypto API
 
-When an async equivalent of the API exists, prefer it. Async crypto operations integrate with [`<Suspense>`](https://react.dev/reference/react/Suspense) naturally and don't need [`await connection()`](/docs/app/api-reference/functions/connection): the [`await`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/await) already tells Next.js the surrounding scope is request-time.
+When an async equivalent exists, such as the callback form of `randomBytes`, use it inside the same `<Suspense>` boundary. See [when you don't need `io()`](/docs/app/api-reference/functions/io#when-you-dont-need-io).
 
 ```jsx filename="app/page.js"
 import { randomBytes } from 'node:crypto'
@@ -104,10 +144,11 @@ Learn more: [Node `crypto` API](https://nodejs.org/docs/latest/api/crypto.html).
 
 ### Trade-off
 
-The route renders on every request. The shell still ships instantly because of the [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary, but the dynamic region waits on the server render before it paints.
+The route renders on every request. The shell still ships instantly because of the [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary, but the dynamic region waits on the server render before it paints. When the fallback is visible UI, design it to approximate the final layout so it doesn't cause a layout shift when the content arrives. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
 
 ### Gotchas
 
+- For errors after awaiting request data, see [Synchronous IO after request data](/docs/app/api-reference/functions/io#synchronous-io-after-request-data).
 - Any UI rendered as part of the prerender shell must be deterministic. That includes [`<Suspense>`](https://react.dev/reference/react/Suspense) fallbacks, [`loading.js`](/docs/app/api-reference/file-conventions/loading), [`error.js`](/docs/app/api-reference/file-conventions/error), [`not-found.js`](/docs/app/api-reference/file-conventions/not-found), and [`global-error.js`](/docs/app/api-reference/file-conventions/error#global-error). Calling a crypto API in any of them raises this same error.
 - For genuinely security-critical tokens (session IDs, CSRF), [Generate on every request](#generate-on-every-request) is the only correct choice. Caching a CSRF token across visitors defeats its purpose.
 - This error only fires for synchronous random-producing APIs. Async crypto operations ([`crypto.subtle.digest()`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest), [`crypto.generateKeyPair()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairtype-options-callback)) integrate with [`<Suspense>`](https://react.dev/reference/react/Suspense) naturally and don't trip the error.
@@ -143,11 +184,12 @@ When you want to rotate the token on a schedule or in response to an event, tag 
 
 ```jsx filename="app/page.js"
 import { cacheTag } from 'next/cache'
+import { randomBytes } from 'node:crypto'
 
 async function getApiToken() {
   'use cache'
   cacheTag('api-token')
-  return crypto.randomBytes(32).toString('hex')
+  return randomBytes(32).toString('hex')
 }
 ```
 
@@ -155,7 +197,7 @@ Learn more: [How revalidation works](/docs/app/guides/how-revalidation-works).
 
 ### Trade-off
 
-Every visitor in the cache window uses the same generated value. That's the right answer for upstream cache keys and signing keys you control; the wrong answer for per-user identity (sessions, CSRF, nonces).
+Every visitor in the cache window uses the same generated value. That's the right answer for upstream cache keys and signing keys you control, and the wrong answer for per-user identity (sessions, CSRF, nonces).
 
 ### Gotchas
 
@@ -165,19 +207,31 @@ Every visitor in the cache window uses the same generated value. That's the righ
 
 ### Short-lived caches
 
-[`use cache`](/docs/app/api-reference/directives/use-cache) accepts a [`cacheLife`](/docs/app/api-reference/functions/cacheLife) profile. A short profile (such as `"seconds"` or `"minutes"`) whose `revalidate` is shorter than the prerender's effective lifetime prevents the value from being included in the prerender; the segment becomes a dynamic hole instead. The cache entry still helps the [Client Cache](/docs/app/glossary#client-cache) and protects upstream APIs, but the page falls back to streaming.
+[`use cache`](/docs/app/api-reference/directives/use-cache) accepts a [`cacheLife`](/docs/app/api-reference/functions/cacheLife) profile. A short profile (such as `"seconds"` or `"minutes"`) whose `revalidate` is shorter than the prerender's effective lifetime prevents the value from being included in the prerender. The segment becomes a dynamic hole instead. The cache entry still helps the [Client Cache](/docs/app/glossary#client-cache) and protects upstream APIs, but the page falls back to streaming.
 
 To keep the page prerendered, use a profile with a longer revalidate window such as `"default"` (15 minutes), `"hours"`, or `"days"`. If a short profile is intentional, treat the value as dynamic and use [Generate on every request](#generate-on-every-request) instead.
 
 ## Render on the client
 
-Choose this fix when the generated value belongs to the client experience. A client-only correlation ID for telemetry, a draft-state key in [`localStorage`](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage), a UI nonce for a confirmation modal. Move the component into a [Client Component](/docs/app/getting-started/server-and-client-components) so the value is produced after hydration.
+Choose this fix when a client-side correlation ID can appear after a fallback. Move the read into a [Client Component](/docs/app/getting-started/server-and-client-components#using-client-components) and wrap it in a parent `<Suspense>` boundary.
 
 ### Patterns
 
 #### Move the component to the client
 
-Add [`use client`](/docs/app/api-reference/directives/use-client) and call the crypto API inside the component.
+If `CorrelationId` calls `crypto.randomUUID()` during render, add `'use client'` to its file. In the parent, wrap just `<CorrelationId />` so the rest of the page can prerender:
+
+```jsx filename="app/page.js"
+<Suspense fallback="…">
+  <CorrelationId />
+</Suspense>
+```
+
+Learn more: [Place Suspense above the Client Component](/docs/messages/blocking-prerender-crypto-client#place-suspense-above-the-client-component).
+
+#### Read the value after mount
+
+If the ID is only needed after mount, generate it in `useEffect`.
 
 ```jsx filename="app/draft-key.js"
 'use client'
@@ -185,44 +239,40 @@ Add [`use client`](/docs/app/api-reference/directives/use-client) and call the c
 import { startTransition, useEffect, useState } from 'react'
 
 export function DraftKey() {
-  const [key, setKey] = useState(null)
+  const [key, setKey] = useState('')
   useEffect(() => {
-    // Wrap in startTransition so that if any component below suspends
-    // during this update, React keeps the existing UI visible instead
-    // of flashing the nearest outer <Suspense> fallback.
-    startTransition(() => {
-      setKey(crypto.randomUUID())
-    })
+    // Keep the current UI visible if this update suspends.
+    startTransition(() => setKey(crypto.randomUUID()))
   }, [])
-  return <input type="hidden" value={key ?? ''} />
+  return <input type="hidden" value={key} />
 }
 ```
 
-Learn more: [Client Components](/docs/app/getting-started/server-and-client-components#using-client-components).
+Learn more: [Initialize a value after mount](/docs/messages/blocking-prerender-crypto-client#use-useeffect-to-initialize-after-mount) or [generate an ID when the user starts a draft](/docs/messages/blocking-prerender-crypto-client#generate-on-user-interaction).
 
 ### Trade-off
 
-The first paint shows the SSR fallback (often `null`), and the value appears only after the browser hydrates the component. That's fine for client-only state but wrong for tokens that have to be in the prerendered HTML. See [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) for techniques that eliminate the flash.
+The prerendered page shows the fallback. If you read the value in an effect, it shows the initial state until the effect runs. See [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) for techniques that eliminate the flash.
 
 ### Gotchas
 
-- A Client Component that calls a crypto API inline during render still trips this error during SSR. See the dedicated [Crypto APIs in a Client Component](/docs/messages/blocking-prerender-crypto-client) page for the [`<Suspense>`](https://react.dev/reference/react/Suspense) and effect-based recipes.
+- If the server and browser need the same ID, [generate it on the server](#generate-on-every-request) and pass it as a prop.
 - The browser only ships [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto). Node-only APIs (`crypto.randomBytes`, `crypto.generateKeyPairSync`) are not available on the client.
 
-## Don't want this validation?
+## When the read comes from an external library
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and is what surfaces this error.
+If the library generates an ID for a shared resource, [cache the server function that creates it](#cache-the-generated-value) so callers reuse the same ID. For a request ID or a single-use nonce, [run the library at request time](#generate-on-every-request). For browser-only work, see [Render on the client](#render-on-the-client).
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+## Verifying the fix
 
-See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
+After applying a fix, reload the route and confirm the page immediately paints meaningful UI, with any `<Suspense>` fallbacks covering only the regions that stream in. A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary placed around the whole page body can pass validation with an empty shell, which defeats the point of an instant navigation.
 
-## Useful links
+In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay points at the failing component with file paths and line numbers. When working from a build instead, the default [`next build`](/docs/app/api-reference/cli/next#next-build-options) output is more abbreviated. Use [`--debug-prerender`](/docs/app/guides/building#debug-prerender-errors) for more detailed stack traces or [`--debug-build-paths`](/docs/app/guides/building#build-specific-routes) to build specific routes.
 
-- [Crypto APIs in a Client Component](/docs/messages/blocking-prerender-crypto-client)
-- [`Math.random()` during prerendering](/docs/messages/blocking-prerender-random)
-- [`Date.now()` during prerendering](/docs/messages/blocking-prerender-current-time)
-- [`use cache` directive](/docs/app/api-reference/directives/use-cache)
-- [`connection` function](/docs/app/api-reference/functions/connection)
-- [Ensuring instant navigations](/docs/app/guides/instant-navigation)
+## Why `instant = false` doesn't clear this error
+
+This error fires from the prerender, not from instant-navigation validation. `crypto.randomUUID()` and related APIs return a different value on every call, so the prerender can't bake them into a static shell regardless of the segment's `instant` config or [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults). Use one of the fixes above.
+
+## Related validation errors
+
+See [Instant Navigation validation errors](/docs/messages/instant-navigation-validation) for the complete reference.

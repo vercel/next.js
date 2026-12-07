@@ -1,9 +1,12 @@
 import {
   FixCardAlignLeftIcon,
+  FixCardArrowUpIcon,
+  FixCardCheckIcon,
   FixCardDatabaseIcon,
   FixCardHistoryIcon,
   FixCardLayoutIcon,
   FixCardLoadingIcon,
+  FixCardMinusIcon,
   FixCardPointerClickIcon,
   FixCardMinusCircleIcon,
   FixCardServerStackIcon,
@@ -15,12 +18,16 @@ import { ExternalIcon } from '../../icons/external'
 import { CopyPromptIcon } from '../../icons/copy-prompt'
 import { css } from '../../utils/css'
 import {
+  BLOCKING_METADATA_DOCS_URLS,
+  BLOCKING_ROUTE_DOCS_URLS,
+  BLOCKING_VIEWPORT_DOCS_URLS,
   DOCS_URLS,
   EXPLANATIONS,
   FIX_CARD_GROUPS,
   SYNC_IO_CLIENT_DOCS,
   SYNC_IO_DOCS,
   getCards,
+  getStaticRouteDocsUrl,
   type FixCard,
   type FixCardGroup,
   type FixCardIcon,
@@ -53,6 +60,12 @@ function getCardIcon(icon: FixCardIcon) {
       return <FixCardZapIcon />
     case 'layout':
       return <FixCardLayoutIcon />
+    case 'arrow-up':
+      return <FixCardArrowUpIcon />
+    case 'check':
+      return <FixCardCheckIcon />
+    case 'minus':
+      return <FixCardMinusIcon />
     default:
       icon satisfies never
       return null
@@ -78,11 +91,21 @@ function CopyPromptButton({
     '',
     'Steps:',
     '',
-    "1. The failing code is in the error block below — it may be a data-access call, a hook call, a metadata or viewport export, or a component. The fix applies to that exact code; don't touch unrelated files.",
+    `1. Make sure you can drive a browser before you start. The fix isn't verified until you've reloaded the route and looked at what renders. If you don't already have browser tooling set up, install the next-dev-loop skill (https://github.com/vercel/next.js/tree/canary/skills/next-dev-loop) first.`,
     '',
-    `2. Read the rule docs at ${rulePage} for the full Insight explanation, then read the fix section at ${link}. Pick the pattern under "### Patterns" that matches the failing code, then read "### Gotchas" before editing — they list constraints that are easy to miss. Use the canonical imports and code shape from the page; don't improvise variations.`,
+    "2. Identify the failing code in the error block below. It may be a data-access call, a hook call, a metadata or viewport export, or a component. Keep the fix focused on that code. If you think a related refactor (a sibling component, a shared layout, a wrapping boundary) would make the result meaningfully better, name it and check with the user before doing it — don't expand the scope silently.",
     '',
-    `3. Apply the chosen pattern to the code identified in step 1.`,
+    `3. Read the rule docs at ${rulePage} for the full Insight explanation, then read the fix section at ${link}. Pick the pattern under "### Patterns" that matches the failing code, then read "### Gotchas" before editing — they list constraints that are easy to miss. Use the canonical imports and code shape from the page; don't improvise variations.`,
+    '',
+    `4. Apply the chosen pattern to the code identified in step 2. Don't narrate the change with new comments — the code should explain itself. Only leave a comment when the *why* isn't clear (e.g. a deliberate Block with a reason).`,
+    '',
+    `5. Verify the fix at runtime. The Insight clearing in the dev overlay confirms the build is happy, but not what actually renders. Reload the route in a browser and confirm the static shell still paints first and any new \`<Suspense>\` fallback resolves to its real content.`,
+    '',
+    "6. Check the shell isn't empty. A `<Suspense>` boundary placed too high (around the whole page body, or with `fallback={null}`) can leave the build reporting a shell while the shell itself contains nothing and everything streams. If that's what you see, pull the boundary down closer to the actual dynamic read.",
+    '',
+    "7. If the fix touched shared code (a layout, a wrapper, a sidebar), re-check the sibling routes too — a shell-level change can fix one route and break another. A before/after capture of the affected routes is a useful sanity check: the visible UI may look the same (the fix often just changes what's in the shell vs streamed), but if anything regressed visually, you'll see it.",
+    '',
+    'When you reply to the user, just summarize what you changed and why in plain prose. Don\'t echo this checklist back as headers, sections, or bullet lists labeled "Verification" or "Scope" — those are your internal steps, not the user\'s report.',
   ].join('\n')
 
   return generateErrorInfo ? (
@@ -91,7 +114,7 @@ function CopyPromptButton({
         const info = await generateErrorInfo()
         return info ? `${fixHeader}\n\n${info}` : fixHeader
       }}
-      actionLabel="Copy as prompt"
+      actionLabel="Copy prompt"
       successLabel="Copied"
       icon={<CopyPromptIcon />}
       showLabel
@@ -100,7 +123,7 @@ function CopyPromptButton({
   ) : (
     <CopyButton
       content={fixHeader}
-      actionLabel="Copy as prompt"
+      actionLabel="Copy prompt"
       successLabel="Copied"
       icon={<CopyPromptIcon />}
       showLabel
@@ -227,28 +250,35 @@ export function InstantGuidance({
 }) {
   const cards = getCards(kind, variant, cause)
   let docsUrl: string
-  if (kind === 'sync-io' && cause) {
-    docsUrl = SYNC_IO_DOCS[cause] || DOCS_URLS[kind]
-  } else if (kind === 'sync-io-client' && cause) {
-    docsUrl = SYNC_IO_CLIENT_DOCS[cause] || DOCS_URLS[kind]
-  } else if (kind === 'blocking-route') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-dynamic'
-  } else if (kind === 'metadata') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic'
-  } else if (kind === 'viewport') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-viewport-dynamic'
-  } else {
-    docsUrl = DOCS_URLS[kind]
+  switch (kind) {
+    case 'static-route':
+    case 'static-metadata':
+    case 'static-viewport':
+      docsUrl = getStaticRouteDocsUrl(kind, variant)
+      break
+    case 'sync-io':
+      docsUrl = (cause ? SYNC_IO_DOCS[cause] : undefined) ?? DOCS_URLS[kind]
+      break
+    case 'sync-io-client':
+      docsUrl =
+        (cause ? SYNC_IO_CLIENT_DOCS[cause] : undefined) ?? DOCS_URLS[kind]
+      break
+    case 'blocking-route':
+      docsUrl = BLOCKING_ROUTE_DOCS_URLS[variant]
+      break
+    case 'metadata':
+      docsUrl = BLOCKING_METADATA_DOCS_URLS[variant]
+      break
+    case 'viewport':
+      docsUrl = BLOCKING_VIEWPORT_DOCS_URLS[variant]
+      break
+    case 'client-hook':
+    case 'unrendered-segment':
+    case 'link-prefetch-partial':
+      docsUrl = DOCS_URLS[kind]
+      break
   }
+
   const defaultExplanation = explanation || EXPLANATIONS[kind]
 
   return (
@@ -290,20 +320,18 @@ export function InstantHeaderExplanation({
   const resolvedExplanation = explanation || (kind ? EXPLANATIONS[kind] : '')
   let resolvedDocsUrl = docsUrl
   if (!resolvedDocsUrl && kind === 'blocking-route') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-dynamic'
+    resolvedDocsUrl = BLOCKING_ROUTE_DOCS_URLS[variant ?? 'dynamic']
   } else if (!resolvedDocsUrl && kind === 'metadata') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic'
+    resolvedDocsUrl = BLOCKING_METADATA_DOCS_URLS[variant ?? 'dynamic']
   } else if (!resolvedDocsUrl && kind === 'viewport') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-viewport-dynamic'
+    resolvedDocsUrl = BLOCKING_VIEWPORT_DOCS_URLS[variant ?? 'dynamic']
+  } else if (
+    !resolvedDocsUrl &&
+    (kind === 'static-route' ||
+      kind === 'static-metadata' ||
+      kind === 'static-viewport')
+  ) {
+    resolvedDocsUrl = getStaticRouteDocsUrl(kind, variant ?? 'dynamic')
   } else if (!resolvedDocsUrl && kind) {
     resolvedDocsUrl = DOCS_URLS[kind]
   }
@@ -347,9 +375,10 @@ export const INSTANT_GUIDANCE_STYLES = css`
   }
 
   [data-nextjs-card-grid] {
+    --copy-prompt-offset: 10px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-    gap: 12px;
+    gap: calc(12px + var(--copy-prompt-offset)) 12px;
   }
 
   [data-nextjs-fix-card] {
@@ -567,12 +596,13 @@ export const INSTANT_GUIDANCE_STYLES = css`
     font-family: var(--font-stack-sans);
     font-size: var(--size-11);
     font-weight: 500;
-    gap: 4px;
+    gap: 6px;
     height: auto;
-    padding: 3px 8px 3px 7px;
+    line-height: 1;
+    padding: 5px 10px;
     position: absolute;
     right: 10px;
-    top: -10px;
+    top: calc(-1 * var(--copy-prompt-offset));
     transition:
       background 120ms ease,
       border-color 120ms ease,

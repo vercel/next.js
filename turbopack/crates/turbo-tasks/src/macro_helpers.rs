@@ -25,8 +25,8 @@ pub use crate::{
     global_name_for_trait_method_impl, global_name_for_type,
     manager::{find_cell_by_id, find_cell_by_type, spawn_detached_for_testing},
     native_function::{
-        ArgMeta, NativeFunction, VTABLE_DEFAULT, downcast_args_owned, downcast_args_ref,
-        downcast_stack_args_owned,
+        ArgMeta, FilteredArgsCallback, NativeFunction, ResolvedArgsCallback, VTABLE_DEFAULT,
+        downcast_args_owned, downcast_args_ref, downcast_stack_args_owned,
     },
     register_function, register_trait, register_value,
     registry::RegistryDef,
@@ -244,7 +244,8 @@ where
 }
 
 /// One `impl Trait for ConcreteType` registration, gathered at link time into
-/// [`TRAIT_IMPLS_SLICE`].
+/// `TRAIT_IMPLS_SLICE`.
+#[doc(hidden)]
 pub struct TraitImplRecord {
     pub value_type: &'static ValueType,
     pub trait_type: &'static TraitType,

@@ -1,7 +1,7 @@
 import { workAsyncStorage } from '../app-render/work-async-storage.external'
 import { workUnitAsyncStorage } from '../app-render/work-unit-async-storage.external'
 import {
-  makeHangingPromise,
+  makeDynamicHangingPromise,
   makeDevtoolsIOAwarePromise,
 } from '../dynamic-rendering-utils'
 import { RenderStage } from '../app-render/staged-rendering'
@@ -10,7 +10,11 @@ import { isRequestApiAllowedInCurrentPhase } from './utils'
 // A fulfilled thenable that React can unwrap synchronously via `use()` without
 // ever suspending. Reusing a single instance avoids allocating on every call.
 const resolvedIOPromise: Promise<void> = Promise.resolve(undefined)
+// TODO(as-any): pre-existing cast, not yet reviewed
+// eslint-disable-next-line @next/internal/no-as-any
 ;(resolvedIOPromise as any).status = 'fulfilled'
+// TODO(as-any): pre-existing cast, not yet reviewed
+// eslint-disable-next-line @next/internal/no-as-any
 ;(resolvedIOPromise as any).value = undefined
 
 /**
@@ -61,7 +65,7 @@ export function io(): Promise<void> {
         // When prerendering with Cache Components we consider `io()` to be
         // actual IO if not in a cache scope and we can avoid actually executing
         // anything after it by making it return a hanging promise.
-        return makeHangingPromise(
+        return makeDynamicHangingPromise(
           workUnitStore.renderSignal,
           workStore.route,
           '`io()`'
@@ -74,7 +78,7 @@ export function io(): Promise<void> {
       // simply return the value at cache-fill time.
       // ...
       // intentional fallthrough
-      case 'generate-static-params':
+      case 'build-time-generator':
       // generateStaticParams runs at build time. There is no prerender
       // to stall so we resolve immediately.
       // ...
