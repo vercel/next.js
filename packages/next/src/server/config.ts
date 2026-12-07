@@ -369,7 +369,8 @@ function assignDefaultsAndValidate(
   dir: string,
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
-  phase: PHASE_TYPE
+  phase: PHASE_TYPE,
+  skipBundlerValidation = false
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -626,8 +627,11 @@ function assignDefaultsAndValidate(
 
   // Build and development phases validate bundler-specific options. Server,
   // info, and test phases do not select a bundler. They must accept
-  // configuration from either bundler.
+  // configuration from either bundler. So must callers that only read the
+  // config without bundling, such as CLI commands that inspect a running
+  // dev server.
   if (
+    !skipBundlerValidation &&
     phase !== PHASE_PRODUCTION_SERVER &&
     phase !== PHASE_INFO &&
     phase !== PHASE_TEST
@@ -2019,6 +2023,7 @@ function getCacheKey(
   customConfig?: object | null,
   reactProductionProfiling?: boolean,
   debugPrerender?: boolean,
+  skipBundlerValidation?: boolean,
   pid?: number
 ): string {
   // The next.config.js is unique per project, so we can use the dir as the major key
@@ -2029,6 +2034,7 @@ function getCacheKey(
     hasCustomConfig: Boolean(customConfig),
     reactProductionProfiling: Boolean(reactProductionProfiling),
     debugPrerender: Boolean(debugPrerender),
+    skipBundlerValidation: Boolean(skipBundlerValidation),
     pid: pid || 0,
   })
 
@@ -2045,6 +2051,11 @@ type LoadConfigOptions = {
   reactProductionProfiling?: boolean
   debugPrerender?: boolean
   bundler?: Bundler
+  /**
+   * Skip validation of options that only one bundler supports, for callers
+   * that read the config without bundling (e.g. to find `distDir`).
+   */
+  skipBundlerValidation?: boolean
 }
 
 export default async function loadConfig(
@@ -2100,6 +2111,7 @@ async function loadConfigImpl(
     reactProductionProfiling,
     debugPrerender,
     bundler,
+    skipBundlerValidation,
   }: LoadConfigOptions
 ): Promise<[NextConfigComplete, LoadConfigMeta]> {
   const meta: LoadConfigMeta = {}
@@ -2111,6 +2123,7 @@ async function loadConfigImpl(
     customConfig,
     reactProductionProfiling,
     debugPrerender,
+    skipBundlerValidation,
     process.pid
   )
 
@@ -2198,7 +2211,8 @@ async function loadConfigImpl(
             ...cloneObject(customConfig),
           },
           silent,
-          phase
+          phase,
+          skipBundlerValidation
         ),
         phase,
         silent,
@@ -2432,7 +2446,8 @@ async function loadConfigImpl(
         ...userConfig,
       },
       silent,
-      phase
+      phase,
+      skipBundlerValidation
     )
 
     const finalConfig = finalizeConfig(
@@ -2505,7 +2520,8 @@ async function loadConfigImpl(
     dir,
     { ...clonedDefaultConfig, configFileName },
     silent,
-    phase
+    phase,
+    skipBundlerValidation
   )
 
   setHttpClientAndAgentOptions(completeConfig)

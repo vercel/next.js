@@ -354,7 +354,12 @@ function resolveRequestId(requestIds: string[], id: string): string {
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {
   const projectDir = getProjectDir(directory)
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
+  // The config is only read to find the dev server's lockfile. This command
+  // does not bundle and does not know which bundler the dev server uses, so
+  // it must accept options that only one bundler supports.
+  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
+    skipBundlerValidation: true,
+  })
   const lockfilePath = path.join(projectDir, config.distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
