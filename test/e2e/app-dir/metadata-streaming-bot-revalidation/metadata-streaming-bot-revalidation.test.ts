@@ -12,21 +12,22 @@ const HTML_LIMITED_BOT_UA =
 const METADATA_OUTLET_MARKERS = '</main><!--$--><!--/$-->'
 
 ;(isNextDev ? describe.skip : describe)(
-  'metadata streaming: shell revalidated by an HTML-limited bot',
+  'metadata streaming: stale shell and HTML-limited bot navigations',
   () => {
     const { next } = nextTestSetup({
       files: __dirname,
       skipDeployment: true,
     })
 
-    it('keeps the metadata outlet boundary in the revalidated shell', async () => {
+    it('keeps the metadata outlet boundary in the shell', async () => {
       const initial = await next.render('/', undefined, {
         headers: { 'user-agent': BROWSER_UA },
       })
       expect(initial).toContain(METADATA_OUTLET_MARKERS)
 
-      // Let the shell go stale, then let an HTML-limited bot trigger the
-      // background revalidation with a navigation (RSC) request.
+      // Let the shell go stale, then send a navigation (RSC) request from an
+      // HTML-limited bot. The bot bypasses the shared shell, so it must not
+      // regenerate it with its blocking metadata.
       await waitFor(3000)
       const res = await next.fetch('/?_rsc', {
         headers: { 'user-agent': HTML_LIMITED_BOT_UA, rsc: '1' },
@@ -35,8 +36,7 @@ const METADATA_OUTLET_MARKERS = '</main><!--$--><!--/$-->'
       await res.text()
       await waitFor(1000)
 
-      // A browser now gets the shell that the bot-triggered revalidation
-      // produced. It must still match the RSC payload for browsers.
+      // The shell served to a browser must still match its RSC payload.
       const html = await next.render('/', undefined, {
         headers: { 'user-agent': BROWSER_UA },
       })
