@@ -2442,8 +2442,9 @@ async function fetchAndWritePerSegmentPrefetchResponse(
  * aborted by sync IO, or a truncated shell decode whose value landed past the
  * boundary) reads whatever values were flushed instead of hanging forever under
  * `allowPartialStream: true`. When no usable value was yielded, falls back to
- * the `Next-Router-Stale-Time` header (if `response` is given) or the static
- * stale time.
+ * the static stale time: a prerender that didn't emit a stale time carries no
+ * data with a lower one. The `Next-Router-Stale-Time` header is not consulted
+ * because it doesn't reliably reflect a runtime prerender's stale time.
  *
  * For responses that aren't buffered when read — legacy full prefetches and
  * streamed complete prerenders — use `resolveStaleAt` instead, since their
@@ -2451,19 +2452,16 @@ async function fetchAndWritePerSegmentPrefetchResponse(
  */
 function readFulfilledStaleAt(
   now: number,
-  staleTime: AsyncIterable<number> | undefined,
-  response?: RSCResponse
+  staleTime: AsyncIterable<number> | undefined
 ): number {
-  if (staleTime !== undefined) {
-    const staleTimeSeconds = readFulfilledStaleTimeSeconds(staleTime)
-    if (staleTimeSeconds !== null) {
-      return now + getStaleTimeMs(staleTimeSeconds)
-    }
+  if (staleTime === undefined) {
+    return now + STATIC_STALETIME_MS
   }
-  if (response !== undefined) {
-    return getStaleAtFromHeader(now, response)
+  const staleTimeSeconds = readFulfilledStaleTimeSeconds(staleTime)
+  if (staleTimeSeconds === null) {
+    return now + STATIC_STALETIME_MS
   }
-  return now + STATIC_STALETIME_MS
+  return now + getStaleTimeMs(staleTimeSeconds)
 }
 
 /**
@@ -2780,7 +2778,7 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
 
     const now = Date.now()
     const staleAt = isBuffered
-      ? readFulfilledStaleAt(now, serverData.s, response)
+      ? readFulfilledStaleAt(now, serverData.s)
       : await resolveStaleAt(now, serverData.s, response)
     const buildId =
       response.headers.get(NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverData.b
