@@ -522,16 +522,27 @@ pub struct Effects {
     /// `apply()`.
     #[turbo_tasks(debug_ignore)]
     unique_keys: Arc<UniqueKeys>,
+    /// Effects added with [`Effects::with_additional_effect`], applied after (and concurrently to)
+    /// the unique `captured` effects. Their keys are unique. Kept separately, so that adding an
+    /// effect doesn't need to copy `captured` and `unique_keys`.
+    #[turbo_tasks(debug_ignore)]
+    additional: CapturedSlice,
 }
 
 /// The captured effects of [`Effects`], see [`Effects::captured`]. Cheap to clone.
 #[derive(Clone, NonLocalValue)]
-pub struct CapturedEffects(CapturedSlice);
+pub struct CapturedEffects {
+    captured: CapturedSlice,
+    additional: CapturedSlice,
+}
 
 impl CapturedEffects {
     /// Iterates over the captured effects, including duplicates of the same effect.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &dyn CapturedEffect> {
-        self.0.iter().map(|effect| &**effect)
+    pub fn iter(&self) -> impl Iterator<Item = &dyn CapturedEffect> {
+        self.captured
+            .iter()
+            .chain(self.additional.iter())
+            .map(|effect| &**effect)
     }
 }
 
@@ -555,6 +566,7 @@ impl Effects {
             captured: Arc::from(Vec::new()),
             invalidator: None,
             unique_keys: Arc::new(Ok(Vec::new())),
+            additional: Arc::from(Vec::new()),
         }
     }
 
@@ -572,13 +584,17 @@ impl Effects {
             captured,
             invalidator: Some(invalidator),
             unique_keys: Arc::new(unique_keys),
+            additional: Arc::from(Vec::new()),
         }
     }
 
     /// The captured effects, e.g. to derive an additional effect from them (see
     /// [`Effects::with_additional_effect`]).
     pub fn captured(&self) -> CapturedEffects {
-        CapturedEffects(self.captured.clone())
+        CapturedEffects {
+            captured: self.captured.clone(),
+            additional: self.additional.clone(),
+        }
     }
 
     /// Returns these effects plus `effect`, which is applied together with (and concurrently to)
@@ -586,29 +602,30 @@ impl Effects {
     ///
     /// The key of `effect` must differ from the keys of the captured effects. Conflicting effects
     /// among the captured effects are still reported when applying.
+    ///
+    /// The captured effects are shared, not copied.
     pub fn with_additional_effect(&self, effect: Box<dyn CapturedEffect>) -> Effects {
         debug_assert!(
             {
                 let key = effect.key();
-                self.captured.iter().all(|captured| captured.key() != key)
+                self.captured
+                    .iter()
+                    .chain(self.additional.iter())
+                    .all(|captured| captured.key() != key)
             },
             "the additional effect must have a unique key"
         );
-        let idx = self.captured.len();
-        let captured: CapturedSlice = self
-            .captured
+        let additional: CapturedSlice = self
+            .additional
             .iter()
             .cloned()
             .chain([Arc::<dyn CapturedEffect>::from(effect)])
             .collect();
-        let unique_keys = match &*self.unique_keys {
-            Ok(unique) => Ok(unique.iter().copied().chain([idx]).collect()),
-            Err(err) => Err(err.clone()),
-        };
         Self {
-            captured,
+            captured: self.captured.clone(),
             invalidator: self.invalidator,
-            unique_keys: Arc::new(unique_keys),
+            unique_keys: self.unique_keys.clone(),
+            additional,
         }
     }
 
@@ -647,12 +664,19 @@ impl Effects {
             Ok(unique) => unique.as_slice(),
             Err(err) => return Err(EffectsError::Conflict(err.key_len)),
         };
-        if unique.is_empty() {
+        if unique.is_empty() && self.additional.is_empty() {
             return Ok(());
         }
 
-        let span = tracing::info_span!("apply effects", count = unique.len());
+        let span = tracing::info_span!(
+            "apply effects",
+            count = unique.len() + self.additional.len()
+        );
         let captured = &self.captured;
+        let effects = unique
+            .iter()
+            .map(|idx| &captured[*idx])
+            .chain(self.additional.iter());
 
         async {
             // Collect the keys of any effects that signaled `Retry` across the parallel apply so
@@ -660,17 +684,17 @@ impl Effects {
             // forced the retry. `Apply` errors still take precedence — they fail-fast through the
             // `try_for_each_concurrent`.
             let retry_keys = Mutex::new(Vec::<String>::new());
-            let result: Result<(), EffectsError> = futures::stream::iter(unique.iter())
+            let result: Result<(), EffectsError> = futures::stream::iter(effects)
                 .map(Ok::<_, EffectsError>)
-                .try_for_each_concurrent(APPLY_EFFECTS_CONCURRENCY_LIMIT, async |idx| {
+                .try_for_each_concurrent(APPLY_EFFECTS_CONCURRENCY_LIMIT, async |effect| {
                     // Run each apply on its own spawned task so that pending effects execute in
                     // parallel rather than serially on this future (see #94140).
-                    let effect = captured[*idx].clone();
-                    match spawn(async move { effect.apply().await }).await {
+                    let spawned_effect = effect.clone();
+                    match spawn(async move { spawned_effect.apply().await }).await {
                         Ok(()) => Ok(()),
                         Err(ApplyError::Failed(err)) => Err(EffectsError::Apply(err)),
                         Err(ApplyError::Retry) => {
-                            let key = captured[*idx].key();
+                            let key = effect.key();
                             retry_keys
                                 .lock()
                                 .push(String::from_utf8_lossy(&key).into_owned());

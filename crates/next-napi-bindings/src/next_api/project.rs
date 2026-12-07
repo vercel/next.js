@@ -1839,7 +1839,7 @@ async fn emit_all_output_assets_once_with_issues_operation(
             let project = container.project();
             let output_fs = project.output_fs().await?;
             let node_root = project.node_root().owned().await?;
-            effects = Arc::new(output_fs.with_clear_effect(&effects, &node_root, keep));
+            effects = Arc::new(output_fs.with_clear_effect(&effects, &node_root, Arc::new(keep)));
         }
         Ok(OperationResult { issues, effects }.cell())
     }
