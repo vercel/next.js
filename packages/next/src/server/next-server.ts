@@ -980,25 +980,46 @@ export default class NextNodeServer extends BaseServer<
           require('./serve-static') as typeof import('./serve-static')
         const cacheEntry = await this.imageResponseCache.get(
           cacheKey,
-          async ({ previousCacheEntry, signal: optimizeSignal }) => {
-            const { buffer, contentType, maxAge, upstreamEtag, etag } =
-              await this.imageOptimizer(
-                req,
-                res,
-                paramsResult,
-                previousCacheEntry,
-                optimizeSignal
-              )
+          async ({
+            hasResolved,
+            previousCacheEntry,
+            signal: optimizeSignal,
+          }) => {
+            try {
+              const { buffer, contentType, maxAge, upstreamEtag, etag } =
+                await this.imageOptimizer(
+                  req,
+                  res,
+                  paramsResult,
+                  previousCacheEntry,
+                  optimizeSignal
+                )
 
-            return {
-              value: {
-                kind: CachedRouteKind.IMAGE,
-                buffer,
-                etag,
-                extension: getExtension(contentType) as string,
-                upstreamEtag,
-              },
-              cacheControl: { revalidate: maxAge, expire: undefined },
+              return {
+                value: {
+                  kind: CachedRouteKind.IMAGE,
+                  buffer,
+                  etag,
+                  extension: getExtension(contentType) as string,
+                  upstreamEtag,
+                },
+                cacheControl: { revalidate: maxAge, expire: undefined },
+              }
+            } catch (err) {
+              // The stale image was already sent, so this run only refreshes
+              // the cache. If the upstream now says the image is forbidden or
+              // gone, drop the cached copy instead of letting the response
+              // cache keep serving it, so the next request gets the upstream
+              // status. Other failures (5xx, timeouts) keep the stale image.
+              if (
+                hasResolved &&
+                err instanceof ImageError &&
+                [403, 404, 410].includes(err.statusCode)
+              ) {
+                await imageOptimizerCache.delete(cacheKey)
+                return null
+              }
+              throw err
             }
           },
           {

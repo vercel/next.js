@@ -565,6 +565,30 @@ export class ImageOptimizerCache {
       Log.error(`Failed to write image to cache ${cacheKey}`, err)
     }
   }
+
+  async delete(cacheKey: string): Promise<void> {
+    // If a custom cache handler is provided, store an empty entry, which
+    // `get()` treats as a miss
+    if (this.cacheHandler) {
+      try {
+        await this.cacheHandler.set(cacheKey, null, {
+          kind: IncrementalCacheKind.IMAGE,
+        })
+      } catch (err) {
+        Log.error(`Failed to delete image from custom cache ${cacheKey}`, err)
+      }
+      return
+    }
+
+    // If the filesystem cache is disabled, there is nothing to delete
+    if (!this.isDiskCacheEnabled) {
+      return
+    }
+
+    const lru = await this.cacheDiskLRU
+    lru?.remove(cacheKey)
+    await deleteFromCacheDir(this.cacheDir, cacheKey)
+  }
 }
 
 // Base origin used to resolve the `Location` header of an internal (relative

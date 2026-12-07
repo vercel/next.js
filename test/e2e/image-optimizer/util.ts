@@ -48,10 +48,15 @@ const animatedWarnText =
 
 export async function serveSlowImage() {
   const port = await findPort()
+  // Lets a test change the status of a URL that is already cached, since the
+  // query string is part of the image cache key
+  const statusByPathname = new Map<string, number>()
   const server = http.createServer(async (req, res) => {
     const parsedUrl = new URL(req.url, 'http://localhost')
     const delay = Number(parsedUrl.searchParams.get('delay')) || 0
-    const status = Number(parsedUrl.searchParams.get('status')) || 200
+    const status =
+      statusByPathname.get(parsedUrl.pathname) ??
+      (Number(parsedUrl.searchParams.get('status')) || 200)
     const location = parsedUrl.searchParams.get('location')
 
     console.log('delaying image for', delay)
@@ -90,6 +95,9 @@ export async function serveSlowImage() {
   return {
     stop() {
       server.close()
+    },
+    setStatus(pathname: string, status: number) {
+      statusByPathname.set(pathname, status)
     },
     port,
   }
@@ -1162,6 +1170,65 @@ export function runTests(ctx: RunTestsCtx) {
         }, 'success')
       }
     })
+
+    if (
+      ctx.nextConfigImages?.minimumCacheTTL &&
+      ctx.nextConfigExperimental?.isrFlushToDisk !== false &&
+      ctx.nextConfigImages?.maximumDiskCacheSize !== 0
+    ) {
+      // Serves a cached image, switches the upstream to `status`, and lets a
+      // stale request revalidate it in the background. Returns the response
+      // to the request after that.
+      const fetchAfterUpstreamStatusChange = async (status: number) => {
+        await cleanImagesDir(imagesDir)
+        const pathname = `/upstream-status-${status}.png`
+        const url = `http://localhost:${slowImageServer.port}${pathname}`
+        const query = { url, w: ctx.w, q: ctx.q }
+        const opts = { headers: { accept: 'image/webp' } }
+
+        const one = await fetchWithDuration(next, '/_next/image', query, opts)
+        expect(one.res.status).toBe(200)
+        expect(one.res.headers.get('X-Nextjs-Cache')).toBe('MISS')
+
+        let cached: object
+        await retry(async () => {
+          cached = await fsToJson(imagesDir)
+          expect(Object.keys(cached)).toHaveLength(1)
+        })
+
+        slowImageServer.setStatus(pathname, status)
+        await waitFor(minimumCacheTTL * 1000)
+
+        const two = await fetchWithDuration(next, '/_next/image', query, opts)
+        expect(two.res.status).toBe(200)
+        expect(two.res.headers.get('X-Nextjs-Cache')).toBe('STALE')
+
+        // Wait for the background revalidation to update the cache
+        await retry(async () => {
+          expect(await fsToJson(imagesDir)).not.toStrictEqual(cached)
+        })
+
+        return fetchWithDuration(next, '/_next/image', query, opts)
+      }
+
+      it.each([403, 404, 410])(
+        'should stop serving the cached image once the upstream responds with %s',
+        async (status) => {
+          const three = await fetchAfterUpstreamStatusChange(status)
+          expect(three.res.status).toBe(status)
+          expect(three.buffer.toString()).toBe(
+            '"url" parameter is valid but upstream response is invalid'
+          )
+        }
+      )
+
+      it('should keep serving the cached image when the upstream responds with 500', async () => {
+        const three = await fetchAfterUpstreamStatusChange(500)
+        expect(three.res.status).toBe(200)
+        expect(three.res.headers.get('X-Nextjs-Cache')).toBe('HIT')
+        expect(three.res.headers.get('Content-Type')).toBe('image/webp')
+      })
+    }
   }
 
   it('should fail when url has file protocol', async () => {
