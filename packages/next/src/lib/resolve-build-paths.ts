@@ -15,15 +15,36 @@ interface ResolvedBuildPaths {
 }
 
 /**
+ * Normalizes a user-provided pattern before it is turned into a glob.
+ *
+ * On Windows, backslashes are path separators (e.g. `src\app\[slug]\page.tsx`)
+ * and glob only accepts forward slashes, so they're converted.
+ *
+ * Elsewhere, input received as `\[` or `\]` denotes a literal bracket (e.g.
+ * `app/\[slug\]/page.tsx`). The backslash is removed before bracket escaping
+ * so it is not escaped a second time.
+ */
+function normalizePattern(pattern: string): string {
+  if (path.sep === '\\') {
+    return pattern.replace(/\\/g, '/')
+  }
+  return pattern.replace(/\\([[\]])/g, '$1')
+}
+
+/**
  * Escapes Next.js dynamic route bracket expressions so glob treats them as
  * literal directory names rather than character classes.
  *
- * e.g., "app/blog/[slug]/** /page.tsx" → "app/blog/\[slug\]/** /page.tsx"
+ * Brackets are wrapped in single-character classes instead of being escaped
+ * with backslashes, because on Windows the glob matcher treats backslashes as
+ * path separators.
+ *
+ * e.g., "app/blog/[slug]/** /page.tsx" → "app/blog/[[]slug[]]/** /page.tsx"
  */
 function escapeBrackets(pattern: string): string {
   // Match Next.js dynamic route patterns: [name], [...name], [[...name]]
   return pattern.replace(/\[\[?\.\.\.[^\]]+\]?\]|\[[^\]]+\]/g, (match) =>
-    match.replace(/\[/g, '\\[').replace(/\]/g, '\\]')
+    match.replace(/[[\]]/g, '[$&]')
   )
 }
 
@@ -54,7 +75,7 @@ export async function resolveBuildPaths(
   const excludePatterns: string[] = []
 
   for (const pattern of patterns) {
-    const trimmed = pattern.trim()
+    const trimmed = normalizePattern(pattern.trim())
     if (!trimmed) continue
 
     if (trimmed.startsWith('!')) {
