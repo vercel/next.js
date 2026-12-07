@@ -355,6 +355,7 @@ describe('local recording span', () => {
       expect.objectContaining({
         requestId: 'originating-request',
         htmlRequestId: 'originating-html',
+        route: '/dashboard',
       }),
     ])
   })

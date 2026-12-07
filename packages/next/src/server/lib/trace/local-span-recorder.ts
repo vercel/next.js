@@ -263,6 +263,7 @@ type RequestIdentity = Pick<
   | 'requestInsightSource'
   | 'requestInsightProxyStatus'
   | 'htmlRequestId'
+  | 'route'
   | 'url'
 >
 
@@ -483,7 +484,8 @@ class LocalRecordingSpan implements Span {
         ...this.requestIdentity,
         route:
           getStringAttribute(recordAttributes, 'next.route') ??
-          getStringAttribute(recordAttributes, 'http.route'),
+          getStringAttribute(recordAttributes, 'http.route') ??
+          this.requestIdentity.route,
         url:
           getStringAttribute(recordAttributes, 'http.url') ??
           this.requestIdentity.url,
@@ -679,6 +681,7 @@ function getCurrentRequestIdentity(): RequestIdentity {
       requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
       htmlRequestId:
         requestInsightsIdentity?.htmlRequestId ?? workStore?.htmlRequestId,
+      route: workStore?.route,
       url: url ? `${url.pathname}${url.search}` : requestInsightsIdentity?.url,
     }
   } catch {

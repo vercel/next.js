@@ -201,6 +201,7 @@ function trackFetchMetric(
           requestId: requestInsightsRequestId,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
+          route: workStore.route,
         },
         {
           url: metric.url,
