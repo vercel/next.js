@@ -518,7 +518,7 @@ export function CreateTaskModal() {
 }
 ```
 
-With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you track a reset key yourself.
+With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you reset them yourself.
 
 `useActionState` handles all three concerns: `isPending` for the button, the returned state for the fields, and a wrap around the dialog close. The form lives in its own component inside the dialog:
 
@@ -540,11 +540,11 @@ export function CreateTaskModal() {
 
 function CreateTaskForm({ onSuccess }) {
   const [state, formAction, isPending] = useActionState(
-    async (prev, formData) => {
+    async (_prev, formData) => {
       const title = String(formData.get('title') ?? '')
       const description = String(formData.get('description') ?? '')
       if (!title.trim()) {
-        return { key: prev.key, error: 'Title is required', title, description }
+        return { error: 'Title is required', title, description }
       }
 
       await createTask({
@@ -555,27 +555,25 @@ function CreateTaskForm({ onSuccess }) {
       })
 
       startTransition(onSuccess)
-      return { key: prev.key + 1 }
+      return {}
     },
-    { key: 0 }
+    {}
   )
 
   return (
     <form action={formAction}>
-      <div key={state.key}>
-        <input
-          name="title"
-          placeholder="Task title..."
-          defaultValue={state.title}
-          required
-        />
-        {state.error && <p role="alert">{state.error}</p>}
-        <input
-          name="description"
-          placeholder="Describe the task..."
-          defaultValue={state.description}
-        />
-      </div>
+      <input
+        name="title"
+        placeholder="Task title..."
+        defaultValue={state.title}
+        required
+      />
+      {state.error && <p role="alert">{state.error}</p>}
+      <input
+        name="description"
+        placeholder="Describe the task..."
+        defaultValue={state.description}
+      />
       <button type="submit" disabled={isPending}>
         {isPending ? 'Creating...' : 'Create Task'}
       </button>
@@ -586,7 +584,7 @@ function CreateTaskForm({ onSuccess }) {
 
 React resets the form's uncontrolled fields after the action completes, even when it returns an error. To keep what the user typed, the error state includes the submitted values, and each input reads them through `defaultValue`. See [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs.
 
-The `key` changes only after a successful submission. Incrementing it remounts the `<div key={state.key}>`, which resets any component state inside it, while a failed validation leaves that state untouched. Because the action state lives in `CreateTaskForm`, it is discarded when the dialog unmounts its content on close, so dismissing the dialog also clears the draft.
+The automatic reset applies only to uncontrolled fields, not to React state. Because the action state lives in `CreateTaskForm`, it is discarded when the dialog unmounts its content on close, so reopening the dialog after a successful save, or after dismissing it, starts a fresh form.
 
 `useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so wrapping `onSuccess` in `startTransition` runs the close as part of the transition.
 
@@ -609,7 +607,7 @@ Side effects that don't affect rendered state, such as analytics, toasts, and fo
 
 The button text now changes to "Creating..." and dims on submit. When the server responds, the fields clear, the dialog closes, the new task appears on the board, and a toast confirms the action.
 
-> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. The pattern is the same: hidden inputs track each picker's state, which survives a failed validation, and `key` resets them all on success.
+> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. Hidden inputs submit each picker's React state. The form reset doesn't touch that state, so picker choices survive a failed validation and reset when closing the dialog unmounts the form.
 
 ### Step 7: Signal pending deletion to a parent
 
