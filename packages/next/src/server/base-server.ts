@@ -1872,26 +1872,16 @@ export default abstract class Server<
     }
   }
 
-  private getCurrentAppPathsManifest(): PagesManifest | undefined {
-    return this.dev ? this.getAppPathsManifest() : this.appPathsManifest
-  }
-
-  private getCurrentAppPathRoutes(): Record<string, string[]> | undefined {
-    return this.dev ? this.getAppPathRoutes() : this.appPathRoutes
-  }
-
   private getAppPageRouteDefinition(
-    pathname: string,
-    appPathRoutes = this.getCurrentAppPathRoutes(),
-    appPathsManifest = this.getCurrentAppPathsManifest()
+    pathname: string
   ): AppPageRouteDefinition | undefined {
-    const appPaths = appPathRoutes?.[pathname]
+    const appPaths = this.appPathRoutes?.[pathname]
     if (!appPaths) return
 
     const page = selectAppPageEntry(pathname, appPaths)
     if (!isAppPageRoute(page)) return
 
-    const filename = appPathsManifest?.[page]
+    const filename = this.appPathsManifest?.[page]
     if (!filename) return
 
     return {
@@ -1906,7 +1896,7 @@ export default abstract class Server<
 
   private getAppRouteRouteDefinition(
     page: string,
-    appPathsManifest = this.getCurrentAppPathsManifest()
+    appPathsManifest: PagesManifest | undefined
   ): AppRouteRouteDefinition | AppGoRouteRouteDefinition | undefined {
     const filename = appPathsManifest?.[page]
     if (!filename) return
@@ -1951,21 +1941,20 @@ export default abstract class Server<
     }
 
     if (this.enabledDirectories.app) {
-      const appPathsManifest = this.getCurrentAppPathsManifest()
-      const appPathRoutes = this.getCurrentAppPathRoutes()
-
-      for (const pathname of Object.keys(appPathRoutes || {})) {
-        const definition = this.getAppPageRouteDefinition(
-          pathname,
-          appPathRoutes,
-          appPathsManifest
-        )
+      for (const pathname of Object.keys(this.appPathRoutes || {})) {
+        const definition = this.getAppPageRouteDefinition(pathname)
 
         if (definition) {
           definitions.push(definition)
         }
       }
 
+      // Direct requests can see handlers emitted after startup. Only refresh
+      // the handler manifest here; dev App Pages use the watcher's route map.
+      const appPathsManifest =
+        this.dev && this.nextConfig.experimental.goRoutes
+          ? this.getAppPathsManifest()
+          : this.appPathsManifest
       for (const page of Object.keys(appPathsManifest || {})) {
         if (!isAppRouteRoute(page)) continue
 
@@ -2210,7 +2199,7 @@ export default abstract class Server<
   protected getAppPathRoutes(): Record<string, string[]> {
     const appPathRoutes: Record<string, string[]> = {}
 
-    Object.keys(this.getCurrentAppPathsManifest() || {}).forEach((entry) => {
+    Object.keys(this.appPathsManifest || {}).forEach((entry) => {
       const normalizedPath = normalizeAppPath(entry)
       if (!appPathRoutes[normalizedPath]) {
         appPathRoutes[normalizedPath] = []
@@ -3048,7 +3037,7 @@ export default abstract class Server<
   // map the route to the actual bundle name
   protected getOriginalAppPaths(route: string) {
     if (this.enabledDirectories.app) {
-      const originalAppPath = this.getCurrentAppPathRoutes()?.[route]
+      const originalAppPath = this.appPathRoutes?.[route]
 
       if (!originalAppPath) {
         return null
