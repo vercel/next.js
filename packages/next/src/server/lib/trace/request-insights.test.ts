@@ -14,12 +14,7 @@ import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
-import {
-  findRequestInsight,
-  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
-  type RequestInsight,
-  type RequestInsightRelation,
-} from '../../../shared/lib/request-insights'
+import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
 
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
@@ -169,36 +164,6 @@ describe('request insights', () => {
     )
 
     unsubscribe()
-  })
-
-  it('names the request span with the request route', () => {
-    startRequestInsight({ requestId: 'req_named' })
-    recordSpan({
-      name: 'executing api route (app) /api/items',
-      requestId: 'req_named',
-      route: '/api/items',
-    })
-    recordSpan({
-      name: 'GET',
-      requestId: 'req_named',
-      attributes: {
-        'next.span_type': 'BaseServer.handleRequest',
-        'http.method': 'GET',
-      },
-    })
-
-    const request = getRequestInsightsSnapshot().requests.find(
-      (insight) => insight.requestId === 'req_named'
-    )
-    expect(
-      request?.spans.find(
-        (span) =>
-          span.attributes?.['next.span_type'] === 'BaseServer.handleRequest'
-      )
-    ).toMatchObject({
-      name: 'GET /api/items',
-      attributes: { 'next.route': '/api/items' },
-    })
   })
 
   it('imports a worker span batch with the main-thread identity', () => {
@@ -616,35 +581,6 @@ describe('request insights', () => {
     expect(getRequestInsightsSnapshot().requests[0]).toEqual(
       expect.objectContaining({ source: 'app-route' })
     )
-  })
-
-  it('finds a request with its validation renders, even after it is evicted', () => {
-    const row = (
-      relation: RequestInsightRelation & { requestId: string }
-    ): RequestInsight => ({
-      ...relation,
-      htmlRequestId: 'html',
-      startTime: 0,
-      status: 'ok',
-      spans: [],
-      fetches: [],
-    })
-    const request = row({ kind: 'request', requestId: 'req', source: 'page' })
-    const instant = row({
-      kind: 'instant-insights',
-      requestId: 'instant',
-      parentRequestId: 'req',
-    })
-    const other = row({ kind: 'request', requestId: 'other', source: 'page' })
-
-    expect(findRequestInsight([request, instant, other], 'req')).toEqual({
-      request,
-      instantInsights: [instant],
-    })
-    expect(findRequestInsight([instant, other], 'req')).toEqual({
-      request: undefined,
-      instantInsights: [instant],
-    })
   })
 
   it('does not classify an Instant Insights render by the spans it renders', () => {

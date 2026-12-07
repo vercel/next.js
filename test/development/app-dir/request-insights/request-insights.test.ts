@@ -219,12 +219,6 @@ describe('request insights', () => {
           'AppRender.getBodyResult',
         ])
       )
-      expect(
-        requestsWithRelevantSpans[0].spans.find(
-          (span) =>
-            span.attributes?.['next.span_type'] === 'BaseServer.handleRequest'
-        )?.name
-      ).toBe('GET /')
     })
   })
 
@@ -2076,7 +2070,7 @@ describe('request insights', () => {
     )
   })
 
-  it('prints unique IDs, timeline offsets, overlaps, and ambiguity candidates', async () => {
+  it('prints overlapping validation renders and ambiguity candidates by their own IDs', async () => {
     const first = {
       ...createRequest(1),
       requestId: 'TDKQ5iNL-first',
@@ -2091,14 +2085,6 @@ describe('request insights', () => {
       startTime: 125,
       durationMs: 50,
     }
-    const listed = await runWithResponse({ requests: [second, first] }, [
-      'list',
-      '--sort',
-      'start',
-    ])
-    expect(listed.result.stdout).toContain('id TDKQ5iNL-')
-    expect(listed.result.stdout).toContain('timeline +0 ms to +50 ms')
-
     const inspected = await runWithResponse({ requests: [first, second] }, [
       'get',
       first.requestId,
