@@ -93,6 +93,9 @@ export type RequestInsight = RequestInsightRelation & {
   status: 'ok' | 'error' | 'pending'
   spans: RequestInsightSpan[]
   fetches: RequestInsightFetch[]
+  // Records dropped past the per-request caps.
+  omittedSpans?: number
+  omittedFetches?: number
 }
 
 export type RequestInsightsSnapshot = {

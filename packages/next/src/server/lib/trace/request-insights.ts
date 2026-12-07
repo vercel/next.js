@@ -26,6 +26,9 @@ export const REQUEST_INSIGHTS_DISABLED_ERROR =
 
 const MAX_REQUEST_INSIGHT_URL_LENGTH = 2048
 const MAX_REQUEST_INSIGHT_RAW_URL_LENGTH = 64 * 1024
+// Recording is on by default in dev; bound what one request can retain.
+const MAX_REQUEST_INSIGHT_SPANS = 2000
+const MAX_REQUEST_INSIGHT_FETCHES = 1000
 const REQUEST_INSIGHTS_STORE_KEY = Symbol.for('@next/request-insights-store')
 const CLIENT_COMPONENT_LOADING_SPAN_TYPE =
   'NextNodeServer.clientComponentLoading'
@@ -144,7 +147,12 @@ class InMemoryRequestInsightsStore {
           ? 'ok'
           : insight.status
 
-    insight.spans.push(recordedSpan)
+    // The request span ends last and roots the trace, so it is never dropped.
+    if (isRequestSpan || insight.spans.length < MAX_REQUEST_INSIGHT_SPANS) {
+      insight.spans.push(recordedSpan)
+    } else {
+      insight.omittedSpans = (insight.omittedSpans ?? 0) + 1
+    }
     if (fetch) this.recordFetchForInsight(insight, fetch)
 
     if (
@@ -366,12 +374,17 @@ class InMemoryRequestInsightsStore {
     sanitizedFetch: RequestInsightFetch
   ): void {
     if (
-      !insight.fetches.some((existingFetch) =>
+      insight.fetches.some((existingFetch) =>
         isSameRequestInsightFetch(existingFetch, sanitizedFetch)
       )
     ) {
-      insight.fetches.push(sanitizedFetch)
+      return
     }
+    if (insight.fetches.length >= MAX_REQUEST_INSIGHT_FETCHES) {
+      insight.omittedFetches = (insight.omittedFetches ?? 0) + 1
+      return
+    }
+    insight.fetches.push(sanitizedFetch)
   }
 
   private complete(insight: RequestInsight, completedAt: number): void {

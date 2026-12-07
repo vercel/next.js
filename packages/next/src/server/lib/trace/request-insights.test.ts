@@ -997,6 +997,29 @@ describe('request insights', () => {
     expect(JSON.stringify(snapshot)).not.toContain('user:pass')
   })
 
+  it('caps spans and fetches per request but keeps the request span', () => {
+    startRequestInsight({ requestId: 'busy' })
+    for (let index = 0; index < 2005; index++) {
+      recordSpan({ name: `work ${index}`, requestId: 'busy' })
+      recordRequestInsightFetch(
+        { requestId: 'busy' },
+        { url: `https://example.com/${index}`, startTime: index }
+      )
+    }
+    recordSpan({
+      name: 'GET /busy',
+      requestId: 'busy',
+      attributes: { 'next.span_type': 'BaseServer.handleRequest' },
+    })
+
+    const [request] = getRequestInsightsSnapshot().requests
+    expect(request.spans).toHaveLength(2001)
+    expect(request.spans.at(-1)?.name).toBe('GET /busy')
+    expect(request.omittedSpans).toBe(5)
+    expect(request.fetches).toHaveLength(1000)
+    expect(request.omittedFetches).toBe(1005)
+  })
+
   it('only exposes bounded URLs without query payloads', () => {
     const cases = [
       {
