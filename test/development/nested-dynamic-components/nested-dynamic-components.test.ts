@@ -11,6 +11,11 @@ describe('nested-dynamic-components', () => {
     expect($('.dynamic-component').length).toBe(2)
   })
 
+  it('should list nested next/dynamic imports in dynamicIds', async () => {
+    const $ = await next.render$('/')
+    expect(JSON.parse($('#__NEXT_DATA__').text()).dynamicIds).toHaveLength(5)
+  })
+
   it('should only reference emitted chunks', async () => {
     const $ = await next.render$('/')
     const chunks = new Set(
