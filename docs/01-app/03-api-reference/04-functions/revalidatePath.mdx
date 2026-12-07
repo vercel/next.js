@@ -30,7 +30,7 @@ revalidatePath(path: string, type?: 'page' | 'layout'): void;
 
 Use a literal path when you want to refresh a [single page](#revalidating-a-specific-path). Use a route pattern plus `type` to refresh [all matching pages](#revalidating-a-page-path).
 
-When you pass `type`, `path` must match the route file structure exactly, including any [route groups](/docs/app/api-reference/file-conventions/route-groups). See [Using `revalidatePath` with route groups](#using-revalidatepath-with-route-groups).
+When you pass `type`, `path` is the file path of the target page or layout, so it must include any [route groups](/docs/app/api-reference/file-conventions/route-groups) in that path. See [Using `revalidatePath` with route groups](#using-revalidatepath-with-route-groups).
 
 ## Returns
 
@@ -87,7 +87,7 @@ This is because `revalidatePath` operates on the route file structure, not the U
 
 ## Using `revalidatePath` with route groups
 
-[Route groups](/docs/app/api-reference/file-conventions/route-groups) are left out of the URL, but they are part of the route file structure. When you pass `type`, include every route group in `path`. A pattern that leaves out the group doesn't match any page or layout, and nothing is invalidated.
+[Route groups](/docs/app/api-reference/file-conventions/route-groups) are left out of the URL, but they are part of the route file structure. When you pass `type`, `path` is the file path of the target page or layout inside `app`, without the file name, so include any route groups in that path. If you leave a group out, that page or layout is not invalidated.
 
 For example, with this file structure:
 
@@ -107,7 +107,7 @@ app
 revalidatePath('/(shop)/product/[slug]', 'layout')
 revalidatePath('/(shop)/product/[slug]', 'page')
 
-// Incorrect: without the route group, these match nothing
+// Incorrect: without the route group, these don't invalidate the layout or page above
 revalidatePath('/product/[slug]', 'layout')
 revalidatePath('/product/[slug]', 'page')
 
