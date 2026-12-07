@@ -1,7 +1,6 @@
 import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
-  type RequestInsightRelation,
   type RequestInsightSpan,
 } from '../../../shared/request-insights'
 import {
@@ -31,12 +30,6 @@ export function getActiveRequestId(
   return request ? request.requestId : null
 }
 
-export function isInternalRequestInsight<T extends RequestInsightRelation>(
-  request: T
-): request is Extract<T, { kind: 'instant-insights' }> {
-  return request.kind === 'instant-insights'
-}
-
 export type RequestListEntry = {
   request: RequestInsight
   nested: boolean
@@ -48,14 +41,14 @@ export function getRequestListEntries(
 ): RequestListEntry[] {
   if (!showInternal) {
     return requests
-      .filter((request) => !isInternalRequestInsight(request))
+      .filter((request) => request.kind !== 'instant-insights')
       .map((request) => ({ request, nested: false }))
   }
 
   const internalByRequestId = new Map<string, RequestInsight[]>()
   const parentRequestIds = new Set<string>()
   for (const request of requests) {
-    if (isInternalRequestInsight(request)) {
+    if (request.kind === 'instant-insights') {
       const internal = internalByRequestId.get(request.parentRequestId)
       if (internal) {
         internal.push(request)
@@ -69,7 +62,7 @@ export function getRequestListEntries(
 
   const entries: RequestListEntry[] = []
   for (const request of requests) {
-    if (isInternalRequestInsight(request)) {
+    if (request.kind === 'instant-insights') {
       if (!parentRequestIds.has(request.parentRequestId)) {
         entries.push({ request, nested: false })
       }

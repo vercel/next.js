@@ -2063,6 +2063,7 @@ describe('request insights', () => {
     ])
     expect(evicted.result.code).toBe(0)
     expect(JSON.parse(evicted.result.stdout)).toEqual({
+      request: null,
       instantInsights: [instantInsights],
     })
 

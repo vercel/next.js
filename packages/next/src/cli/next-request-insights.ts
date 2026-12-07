@@ -100,7 +100,7 @@ export async function getRequestInsight(
   const found = findRequest(snapshot.requests, requestId)
 
   if (options.json) {
-    const { request, instantInsights } = found
+    const { request = null, instantInsights } = found
     console.log(JSON.stringify({ request, instantInsights }, null, 2))
     return
   }

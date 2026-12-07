@@ -48,37 +48,29 @@ export const REQUEST_INSIGHT_FILTERS: readonly RequestInsightFilter[] = [
   'cache:none',
 ]
 
-export type RequestInsightSummary = Omit<
-  RequestInsight,
-  'spans' | 'fetches'
-> & {
-  spanCount: number
-  fetchCount: number
-  statusCode?: number
-  isRsc?: boolean
-  hasError: boolean
-  hasProxyActivity: boolean
-  cacheStatuses: Array<'hit' | 'miss' | 'skip'>
-}
+// Distributes over the union so summaries can still narrow on `kind`.
+type SummaryOf<T> = T extends unknown
+  ? Omit<T, 'spans' | 'fetches'> & {
+      spanCount: number
+      fetchCount: number
+      statusCode?: number
+      isRsc?: boolean
+      hasError: boolean
+      hasProxyActivity: boolean
+      cacheStatuses: Array<'hit' | 'miss' | 'skip'>
+    }
+  : never
+
+export type RequestInsightSummary = SummaryOf<RequestInsight>
 
 export function summarizeRequestInsight(
   request: RequestInsight
 ): RequestInsightSummary {
+  const { spans, fetches, ...insight } = request
   return {
-    requestId: request.requestId,
-    parentRequestId: request.parentRequestId,
-    kind: request.kind,
-    source: request.source,
-    proxyStatus: request.proxyStatus,
-    htmlRequestId: request.htmlRequestId,
-    route: request.route,
-    url: request.url,
-    startTime: request.startTime,
-    durationMs: request.durationMs,
-    completedAt: request.completedAt,
-    status: request.status,
-    spanCount: request.spans.length,
-    fetchCount: request.fetches.length,
+    ...insight,
+    spanCount: spans.length,
+    fetchCount: fetches.length,
     statusCode: getRequestInsightStatusCode(request),
     isRsc: getRequestInsightIsRsc(request),
     hasError: hasRequestInsightError(request),

@@ -45,7 +45,6 @@ import {
   getRequestInsightStatusCode,
   getRequestInsightSummaryTypeLabel,
   getRequestListEntries,
-  isInternalRequestInsight,
   isPageLoadRequest,
   type RequestListEntry,
 } from './request-list'
@@ -121,7 +120,7 @@ export function RequestInsightsPanel() {
     requests.find((request) => request.requestId === activeRequestId) ?? null
   const initialRequestId = self.__next_r
   const internalRequests = useMemo(
-    () => requests.filter((request) => isInternalRequestInsight(request)),
+    () => requests.filter((request) => request.kind === 'instant-insights'),
     [requests]
   )
   const hiddenInternalErrorCount = showInternal
