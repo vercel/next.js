@@ -155,9 +155,8 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::jsonc_parser_wrapper("jsonc-parser-wrapper")]
 // `require(false || (process.env.USE_A ? './a' : './b'))` traces neither `a.js` nor `b.js`.
 // #[case::logical_conditional("logical-conditional")]
-// `path.join(__dirname, filePath ?? 'other.json')` joins the dynamic part with an optional `/`, so
-// the pattern also matches the sibling `logical-fallback-wildcard` directory. The snapshot lists
-// those over-traced files and changes if that fixture changes.
+// `path.join(__dirname, filePath ?? 'other.json')` can name any file in the case directory, so the
+// snapshot also lists this case's `output.js`, which @vercel/nft does not trace.
 #[case::logical_fallback("logical-fallback")]
 #[case::logical_fallback_wildcard("logical-fallback-wildcard")]
 // #[case::jsx_input("jsx-input")]
