@@ -323,24 +323,26 @@ describe('router autoscrolling on navigation', () => {
 
     it('should scroll to the loading fallback when a path param changes and the loading boundary is above it', async () => {
       const browser = await next.browser('/loading-above-segment/dynamic/1')
-      await browser.eval(
-        `document.getElementById("to-dynamic-2").scrollIntoView()`
-      )
-      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+      await retry(async () => {
+        await browser.eval(
+          `document.getElementById("to-dynamic-2").scrollIntoView()`
+        )
+        expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+      })
 
       await browser.elementByCss('#to-dynamic-2').click()
       await browser.waitForElementByCss('#loading-above-dynamic-fallback')
       await retry(async () => {
         // The page is still loading, so this scroll came from the fallback.
         expect(
-          await browser.eval('document.getElementById("dynamic-page") === null')
+          await browser.eval(
+            'document.getElementById("dynamic-page-2") === null'
+          )
         ).toBe(true)
         expect(await browser.eval('window.scrollY')).toBe(0)
       })
 
-      await retry(async () => {
-        expect(await browser.elementByCss('#dynamic-page').text()).toBe('2')
-      }, 10000)
+      await browser.waitForElementByCss('#dynamic-page-2', 10000)
       expect(await browser.eval('window.scrollY')).toBe(0)
     })
 

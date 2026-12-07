@@ -9,7 +9,7 @@ export default async function Page(
   }
   return (
     <>
-      <div id="dynamic-page">{id}</div>
+      <div id={`dynamic-page-${id}`}>{id}</div>
       {
         // Repeat 500 elements
         Array.from({ length: 500 }, (_, i) => (
