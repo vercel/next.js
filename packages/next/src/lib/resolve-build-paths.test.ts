@@ -1,10 +1,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import {
-  parseBuildPathsInput,
-  resolveBuildPaths,
-} from 'next/dist/lib/resolve-build-paths'
+import { parseBuildPathsInput, resolveBuildPaths } from './resolve-build-paths'
 
 const PRODUCT = '/[locale]/(shop)/products/[id]/page.tsx'
 const OTHER = '/other/page.tsx'

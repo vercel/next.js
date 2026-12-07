@@ -25,7 +25,7 @@ interface ResolvedBuildPaths {
  * so it is not escaped a second time.
  */
 function normalizePattern(pattern: string): string {
-  if (process.platform === 'win32') {
+  if (path.sep === '\\') {
     return pattern.replace(/\\/g, '/')
   }
   return pattern.replace(/\\([[\]])/g, '$1')
