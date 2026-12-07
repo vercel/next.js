@@ -155,9 +155,9 @@ const enum NavigationTaskExitStatus {
 export type NavigationRequestAccumulation = {
   separateRefreshUrls: Set<string> | null
   /**
-   * Set when a navigation creates new leaf segments that should be
-   * scrolled to. Stays null when no new segments are created (e.g.
-   * during a refresh where the route structure didn't change).
+   * Set when a navigation creates new segments that should be scrolled to.
+   * Stays null when no new segments are created (e.g. during a refresh where
+   * the route structure didn't change).
    */
   scrollRef: ScrollRef | null
 }
@@ -746,7 +746,7 @@ function accumulateScrollRef(
     case FreshnessPolicy.RefreshAll:
     case FreshnessPolicy.HMRRefresh:
       if (accumulation.scrollRef === null) {
-        accumulation.scrollRef = { current: true }
+        accumulation.scrollRef = { current: true, hashFragment: null }
       }
       cacheNode.scrollRef = accumulation.scrollRef
       break

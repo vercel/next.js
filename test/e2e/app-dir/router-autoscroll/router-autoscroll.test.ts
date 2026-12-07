@@ -290,8 +290,13 @@ describe('router autoscrolling on navigation', () => {
         expect(await browser.eval('window.scrollY')).toBe(0)
       })
 
+      // Scrolling while the fallback is shown should not be overwritten when
+      // the page finishes loading (the scroll ref was already consumed).
+      await browser.eval('window.scrollTo(0, 500)')
+      expect(await browser.eval('window.scrollY')).toBe(500)
+
       await browser.waitForElementByCss('#slow-page', 10000)
-      expect(await browser.eval('window.scrollY')).toBe(0)
+      expect(await browser.eval('window.scrollY')).toBe(500)
     })
 
     it('should scroll to the loading fallback, then to the hash target once it mounts', async () => {
@@ -352,6 +357,35 @@ describe('router autoscrolling on navigation', () => {
       })
     })
 
+    it('should not scroll when navigating away with scroll={false} during a pending hash', async () => {
+      const browser = await next.browser('/loading-above-segment')
+      await browser.eval(
+        `document.getElementById("to-slow-hash").scrollIntoView()`
+      )
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+
+      await browser.elementByCss('#to-slow-hash').click()
+      await browser.waitForElementByCss('#loading-above-segment-fallback')
+      await retry(async () => {
+        expect(
+          await browser.eval('document.getElementById("hash-target") === null')
+        ).toBe(true)
+        expect(await browser.eval('window.scrollY')).toBe(0)
+      })
+
+      await browser.eval(
+        `document.getElementById("cancel-no-scroll").scrollIntoView()`
+      )
+      const scrollYBeforeClick = await browser.eval('window.scrollY')
+      expect(scrollYBeforeClick).toBeGreaterThan(0)
+
+      await browser.elementByCss('#cancel-no-scroll').click()
+      await browser.waitForElementByCss('#to-slow')
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(
+        scrollYBeforeClick - 100
+      )
+    })
+
     it('should scroll to the loading fallback when a path param changes and the loading boundary is above it', async () => {
       const browser = await next.browser('/loading-above-segment/dynamic/1')
       await retry(async () => {
@@ -375,6 +409,56 @@ describe('router autoscrolling on navigation', () => {
 
       await browser.waitForElementByCss('#dynamic-page-2', 10000)
       expect(await browser.eval('window.scrollY')).toBe(0)
+    })
+
+    it('should ignore hidden outgoing elements with the same id when scrolling to a pending hash', async () => {
+      const browser = await next.browser('/loading-above-segment/dynamic/1')
+      await retry(async () => {
+        await browser.eval(
+          `document.getElementById("to-dynamic-2-hash").scrollIntoView()`
+        )
+        expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+      })
+
+      await browser.elementByCss('#to-dynamic-2-hash').click()
+      await browser.waitForElementByCss('#loading-above-dynamic-fallback')
+      await retry(async () => {
+        // Under Cache Components, /dynamic/1 stays in the DOM inside a hidden
+        // <Activity> with its own #dynamic-hash-target. The ancestor handler
+        // must ignore the hidden node, scroll the fallback into view, and keep
+        // the hash pending for /dynamic/2.
+        expect(
+          await browser.eval(
+            'document.getElementById("dynamic-page-2") === null'
+          )
+        ).toBe(true)
+        expect(await browser.eval('window.scrollY')).toBe(0)
+      })
+
+      await browser.waitForElementByCss('#dynamic-page-2', 10000)
+      await retry(async () => {
+        const result = await browser.eval(`(() => {
+          const matches = Array.from(document.querySelectorAll('#dynamic-hash-target'))
+          const visible = matches.find((el) => el.checkVisibility())
+          return visible
+            ? { text: visible.textContent, top: Math.round(visible.getBoundingClientRect().top) }
+            : null
+        })()`)
+        expect(result).toEqual({ text: 'Dynamic hash target 2', top: 0 })
+      })
+    })
+
+    it('should not throw when refreshing a URL with a malformed hash', async () => {
+      const browser = await next.browser('/10/10000/100/1000/page1#100%')
+      await scrollTo(browser, { x: 0, y: 12000 })
+
+      await browser.eval(`window.router.refresh()`)
+      await waitForScrollToComplete(browser, { x: 0, y: 12000 })
+
+      const pageErrors = (await browser.log()).filter(
+        (log) => log.source === 'error'
+      )
+      expect(pageErrors).toEqual([])
     })
 
     it('should scroll to top when navigating to same page with different search params', async () => {

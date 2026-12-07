@@ -858,18 +858,8 @@ export function completeSoftNavigation(
   //
   // The branches below handle special cases layered on top of this
   // default model.
-  // Remove leading # and decode hash to make non-latin hashes work.
-  //
-  // Empty hash should trigger default behavior of scrolling layout into
-  // view. #top is handled in layout-router.
-  //
-  // Refer to `ScrollHandler` for details on how this is used.
-  const nextHashFragment =
-    url.hash !== '' ? decodeURIComponent(url.hash.slice(1)) : null
-
   let activeScrollRef: ScrollRef | null
   let forceScroll: boolean
-  let hashFragment: string | null
   if (scrollBehavior === ScrollBehavior.NoScroll) {
     // The user explicitly opted out of scrolling (e.g. scroll={false}
     // on a Link or router.push), or this is a refresh.
@@ -879,18 +869,11 @@ export function completeSoftNavigation(
     // pending scroll/hash. Otherwise (e.g. a refresh), any prior scroll
     // targets carried forward on reused cache nodes remain active.
     if (scrollRef !== null || onlyHashChange) {
-      if (scrollRef !== null) {
-        scrollRef.current = false
-      }
-      const oldScrollRef = oldState.scrollRef.scrollRef
-      if (oldScrollRef !== null) {
-        oldScrollRef.current = false
-      }
+      invalidateScrollRef(scrollRef)
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
       activeScrollRef = null
-      hashFragment = null
     } else {
       activeScrollRef = oldState.scrollRef.scrollRef
-      hashFragment = oldState.scrollRef.hashFragment
     }
     forceScroll = false
   } else if (onlyHashChange) {
@@ -898,20 +881,15 @@ export function completeSoftNavigation(
     // Create a fresh ref so the first segment to scroll consumes it.
     //
     // Invalidate any scroll ref from a prior navigation that hasn't
-    // been consumed yet.
-    const oldScrollRef = oldState.scrollRef.scrollRef
-    if (oldScrollRef !== null) {
-      oldScrollRef.current = false
+    // been consumed yet, as well as any per-node refs accumulated during
+    // this navigation's tree construction.
+    invalidateScrollRef(oldState.scrollRef.scrollRef)
+    invalidateScrollRef(scrollRef)
+    activeScrollRef = {
+      current: true,
+      hashFragment: decodeHashFragment(url.hash),
     }
-    // Also invalidate any per-node refs that were accumulated during
-    // this navigation's tree construction — the hash-only ref
-    // supersedes them.
-    if (scrollRef !== null) {
-      scrollRef.current = false
-    }
-    activeScrollRef = { current: true }
     forceScroll = true
-    hashFragment = nextHashFragment
   } else {
     // Default case. If this navigation created new scroll targets,
     // use the accumulated scrollRef and invalidate any pending scroll
@@ -919,15 +897,11 @@ export function completeSoftNavigation(
     // revalidating server action on the same route), leave any prior
     // pending scroll and hash intact.
     if (scrollRef !== null) {
-      const oldScrollRef = oldState.scrollRef.scrollRef
-      if (oldScrollRef !== null) {
-        oldScrollRef.current = false
-      }
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
+      scrollRef.hashFragment = decodeHashFragment(url.hash)
       activeScrollRef = scrollRef
-      hashFragment = nextHashFragment
     } else {
       activeScrollRef = oldState.scrollRef.scrollRef
-      hashFragment = oldState.scrollRef.hashFragment
     }
     forceScroll = false
   }
@@ -944,7 +918,6 @@ export function completeSoftNavigation(
       scrollRef: activeScrollRef,
       forceScroll,
       onlyHashChange,
-      hashFragment,
     },
     root: createRootRouteTree(navigation.tree.node, navigation.head.node),
     tree,
@@ -953,6 +926,30 @@ export function completeSoftNavigation(
     debugInfo: collectedDebugInfo,
   }
   return newState
+}
+
+function invalidateScrollRef(scrollRef: ScrollRef | null): void {
+  if (scrollRef !== null) {
+    scrollRef.current = false
+    scrollRef.hashFragment = null
+  }
+}
+
+/**
+ * Remove leading `#` and decode hash to make non-latin hashes work.
+ *
+ * Empty hash triggers the default behavior of scrolling the layout into view.
+ * `#top` is handled in layout-router. Falls back to the raw hash if percent-
+ * decoding fails (e.g. `#100%`).
+ */
+function decodeHashFragment(hash: string): string | null {
+  if (hash === '') return null
+  const raw = hash.slice(1)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
 }
 
 export function completeTraverseNavigation(

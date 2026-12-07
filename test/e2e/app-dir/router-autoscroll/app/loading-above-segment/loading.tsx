@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { LongLoading } from './long-loading'
 
 export default function Loading() {
   return (
@@ -7,20 +8,9 @@ export default function Loading() {
       <Link href="/loading-above-segment" id="cancel-to-loading-above-segment">
         Back to loading-above-segment
       </Link>
-    </>
-  )
-}
-
-export function LongLoading({ id }: { id: string }) {
-  return (
-    <>
-      <div id={id}>Loading component</div>
-      {
-        // Repeat 500 elements
-        Array.from({ length: 500 }, (_, i) => (
-          <div key={i}>Loading {i}...</div>
-        ))
-      }
+      <Link href="/loading-above-segment" scroll={false} id="cancel-no-scroll">
+        Back without scrolling
+      </Link>
     </>
   )
 }
