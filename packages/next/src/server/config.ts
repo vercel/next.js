@@ -479,6 +479,11 @@ function assignDefaultsAndValidate(
   const result = {
     ...defaults,
     ...config,
+    // Older create-next-app projects may still use the experimental key.
+    agentFeedback:
+      config.agentFeedback ??
+      config.experimental?.agentFeedback ??
+      defaults.agentFeedback,
     experimental: {
       ...defaults.experimental,
       ...config.experimental,
@@ -2297,6 +2302,11 @@ async function loadConfigImpl(
       for (const name of Object.keys(
         loadedConfig.experimental
       ) as (keyof ExperimentalConfig)[]) {
+        // The old key is accepted for compatibility, but the feature is stable.
+        if (name === 'agentFeedback') {
+          continue
+        }
+
         const value = loadedConfig.experimental[name]
 
         if (name.startsWith('turbopack') && !process.env.TURBOPACK) {

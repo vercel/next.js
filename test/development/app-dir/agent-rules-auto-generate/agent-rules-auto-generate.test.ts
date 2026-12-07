@@ -216,14 +216,10 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      experimental: {
-        agentFeedback: true,
-      },
-    },
+    nextConfig: { agentFeedback: true },
   })
 
-  it('creates a separate managed feedback block', async () => {
+  it('creates a separate managed feedback block with the top-level option', async () => {
     await next.fetch('/')
     const content = fs.readFileSync(
       path.join(next.testDir, 'AGENTS.md'),
@@ -233,7 +229,7 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
     expect(content).toContain(AGENT_FEEDBACK_MARKER)
     expect(content).toContain('\n## Report Next.js feedback\n')
     expect(content).toContain(
-      'The project owner enabled `experimental.agentFeedback`, authorizing this feedback pass.'
+      'The project owner enabled Next.js agent feedback, authorizing this feedback pass.'
     )
     expect(content).toContain(
       'When enabled, `next dev` writes this block and restores it if removed. Commit `AGENTS.md` with your work to keep the tree clean.'
@@ -284,9 +280,7 @@ describe('agent-feedback auto-generate on next dev (agentRules: false)', () => {
     env: { ...NON_CI_ENV, CLAUDECODE: '1' },
     nextConfig: {
       agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
   })
 
@@ -301,16 +295,20 @@ describe('agent-feedback auto-generate on next dev (agentRules: false)', () => {
   })
 })
 
-describe('agent-feedback auto-generate on next dev (no agent)', () => {
+describe.each([
+  {
+    name: 'legacy experimental option',
+    nextConfig: { experimental: { agentFeedback: true } },
+  },
+  {
+    name: 'top-level opt-in overrides legacy opt-out',
+    nextConfig: { agentFeedback: true, experimental: { agentFeedback: false } },
+  },
+])('agent-feedback auto-generate on next dev ($name)', ({ nextConfig }) => {
   const { next } = nextTestSetup({
     files: __dirname,
     env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
+    nextConfig: { agentRules: false, ...nextConfig },
   })
 
   it('creates feedback instructions without a detected agent', async () => {
@@ -321,24 +319,36 @@ describe('agent-feedback auto-generate on next dev (no agent)', () => {
     )
     expect(content).toContain(AGENT_FEEDBACK_MARKER)
     expect(content).not.toContain(AGENT_RULES_MARKER)
+    expect(next.cliOutput).not.toMatch(
+      /Invalid next\.config|[✓⨯] agentFeedback/
+    )
   })
 })
 
 describe.each([
   {
     name: 'disabled by default',
-    agentFeedback: undefined,
+    nextConfig: {},
     telemetryDisabled: '',
   },
-  { name: 'explicitly disabled', agentFeedback: false, telemetryDisabled: '' },
+  {
+    name: 'explicitly disabled',
+    nextConfig: { agentFeedback: false },
+    telemetryDisabled: '',
+  },
+  {
+    name: 'top-level opt-out overrides legacy opt-in',
+    nextConfig: { agentFeedback: false, experimental: { agentFeedback: true } },
+    telemetryDisabled: '',
+  },
   {
     name: 'explicitly disabled during a temporary telemetry opt-out',
-    agentFeedback: false,
+    nextConfig: { agentFeedback: false },
     telemetryDisabled: '1',
   },
 ])(
   'agent-feedback auto-generate on next dev ($name)',
-  ({ agentFeedback, telemetryDisabled }) => {
+  ({ nextConfig, telemetryDisabled }) => {
     const { next } = nextTestSetup({
       files: __dirname,
       env: {
@@ -346,7 +356,7 @@ describe.each([
         ...NON_CI_ENV,
         NEXT_TELEMETRY_DISABLED: telemetryDisabled,
       },
-      nextConfig: { experimental: { agentFeedback } },
+      nextConfig,
       skipStart: true,
     })
 
@@ -415,9 +425,7 @@ describe('agent-feedback auto-generate on next dev (telemetry disabled)', () => 
     },
     nextConfig: {
       agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
   })
 
@@ -438,9 +446,7 @@ describe('agent-feedback auto-generate on next dev (CI)', () => {
     env: { CLAUDECODE: '1', CI: '1' },
     nextConfig: {
       agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
   })
 
@@ -467,9 +473,9 @@ describe.each([
     env: { ...env, CLAUDECODE: '1' },
     nextConfig: {
       agentRules: false,
+      agentFeedback: true,
       experimental: {
         agentUpgrade: false,
-        agentFeedback: true,
       },
     },
     skipStart: true,
