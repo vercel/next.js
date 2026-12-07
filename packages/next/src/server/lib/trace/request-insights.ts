@@ -36,13 +36,11 @@ type RequestInsightIdentity = Readonly<{
   route?: string
   url?: string
 }>
-type RequestInsightStart = Readonly<{
-  requestId: string
-  // Set only for Instant Insights: the request it validated.
-  parentRequestId?: string
-  // Instant Insights knows its route at start; spans only carry it on the root.
-  route?: string
-}>
+type RequestInsightStart = RequestInsightIdentity &
+  Readonly<{
+    // Set only for Instant Insights: the request it validated.
+    parentRequestId?: string
+  }>
 
 const REDACTED_VALUE = 'redacted'
 // The scheme can only start a run of scheme characters, so long runs like
@@ -82,6 +80,9 @@ class InMemoryRequestInsightsStore {
 
   startRequest(identity: RequestInsightStart): void {
     const { requestId } = identity
+    if (!requestId) {
+      return
+    }
     if (this.requests.get(requestId)?.completedAt === undefined) {
       this.activeRequests.set(requestId, identity)
     }
