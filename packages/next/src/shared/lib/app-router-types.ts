@@ -13,7 +13,7 @@ export type LoadingModuleData =
 
 import type {
   VaryParams,
-  VaryParamsIterable,
+  VaryParamsValue,
 } from './segment-cache/vary-params-decoding'
 import type { FullTransportData, PartialTransportData } from './rsc-transport'
 
@@ -442,8 +442,11 @@ export type InitialRSCPayload = {
    * rootVaryParams - the root params accessed anywhere in the response, emitted
    * once. The client unions these into the head and every segment's vary
    * params, rather than the server folding them into each set.
+   *
+   * Userspace tracking only. With `experimental.ledgers`, each segment's own
+   * total already includes the root params it read.
    */
-  r?: VaryParamsIterable
+  r?: VaryParamsValue
   /** staleTime in seconds - Only present when Cache Components is enabled. */
   s?: AsyncIterable<number>
   /**
@@ -583,8 +586,11 @@ type NavigationFlightResponseBase = {
    * rootVaryParams - the root params accessed anywhere in the response, emitted
    * once. The client unions these into the head and every segment's vary
    * params.
+   *
+   * Userspace tracking only. With `experimental.ledgers`, each segment's own
+   * total already includes the root params it read.
    */
-  r?: VaryParamsIterable
+  r?: VaryParamsValue
   /** runtimePrefetchStream — Embedded runtime prefetch Flight stream. */
   p?: ReadableStream<Uint8Array>
   /**

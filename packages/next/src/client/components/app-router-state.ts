@@ -648,10 +648,10 @@ async function navigateToUnknownRoute(
     now,
     currentFlightRouterState,
     transportData,
-    // Navigation responses stream in incrementally, so their vary params
-    // can't be drained here — and nothing consumes them from a navigation
-    // seed (only segment-cache writes read vary params, and those decode
-    // their own, buffered, payloads).
+    // Navigation responses stream in incrementally, so userspace vary params
+    // can't be drained here; they decode as null. Built-in Ledger totals are
+    // kept as the promises they arrived as and settle when the response
+    // finishes.
     null,
     isResponsePartial,
     // Navigation responses always include the param values in the tree, so
