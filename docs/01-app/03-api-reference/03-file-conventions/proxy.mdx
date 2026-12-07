@@ -138,6 +138,61 @@ Read more details on [path-to-regexp](https://github.com/pillarjs/path-to-regexp
 > - The `matcher` values need to be constants so they can be statically analyzed at build-time. Dynamic values such as variables will be ignored.
 > - For backward compatibility, Next.js always considers `/public` as `/public/index`. Therefore, a matcher of `/public/:path` will match.
 
+#### Matcher with `basePath`
+
+When [`basePath`](/docs/app/api-reference/config/next-config-js/basePath) is configured, Next.js automatically prefixes every `matcher` source with it. Write matcher patterns without the `basePath`. Inside Proxy, [`request.nextUrl.pathname`](/docs/app/api-reference/functions/next-request#nexturl) also excludes the `basePath`, which is available separately as `request.nextUrl.basePath`.
+
+For example, with `basePath: '/docs'`:
+
+```ts filename="proxy.ts" switcher
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+export function proxy(request: NextRequest) {
+  // For a request to /docs/dashboard:
+  // request.nextUrl.basePath is '/docs'
+  // request.nextUrl.pathname is '/dashboard'
+  if (request.nextUrl.pathname.startsWith('/dashboard')) {
+    const url = request.nextUrl.clone()
+    url.pathname = '/login'
+    // Redirects to /docs/login
+    return NextResponse.redirect(url)
+  }
+}
+
+export const config = {
+  // Matches /docs/dashboard and /docs/dashboard/settings
+  matcher: '/dashboard/:path*',
+}
+```
+
+```js filename="proxy.js" switcher
+import { NextResponse } from 'next/server'
+
+export function proxy(request) {
+  // For a request to /docs/dashboard:
+  // request.nextUrl.basePath is '/docs'
+  // request.nextUrl.pathname is '/dashboard'
+  if (request.nextUrl.pathname.startsWith('/dashboard')) {
+    const url = request.nextUrl.clone()
+    url.pathname = '/login'
+    // Redirects to /docs/login
+    return NextResponse.redirect(url)
+  }
+}
+
+export const config = {
+  // Matches /docs/dashboard and /docs/dashboard/settings
+  matcher: '/dashboard/:path*',
+}
+```
+
+> **Good to know**:
+>
+> - Requests outside the `basePath`, such as `/dashboard`, don't match. Including the `basePath` in a matcher, such as `/docs/dashboard`, makes it match `/docs/docs/dashboard` instead.
+> - Cloning `request.nextUrl` and setting `pathname` keeps the `basePath` in the resulting URL. A URL built from the pathname alone, such as `new URL('/login', request.url)`, does not include the `basePath`, so the redirect leaves your application.
+> - Patterns that require a character after the leading `/`, such as `'/((?!api|_next/static|_next/image|favicon.ico).*)'`, don't match the bare `basePath` (`/docs`). Add `'/'` to the `matcher` array to also run Proxy on it.
+
 ## Params
 
 Next.js calls the Proxy function with two arguments, [`request`](#request) and [`event`](#event), in that order. Declare only the ones you use.
