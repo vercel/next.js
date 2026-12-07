@@ -42,7 +42,7 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
-  it('says when the fallback took no space', async () => {
+  it('does not count the follower margin when the fallback took no space', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/empty')
     await browser.waitForElementByCss('#rows')

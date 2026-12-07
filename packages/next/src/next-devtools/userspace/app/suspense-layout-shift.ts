@@ -27,6 +27,7 @@ type Watched = {
   /** When the fallback was last measured, on the performance timeline. */
   at?: number
   height?: number
+  hasFallbackBox?: boolean
   followers?: {
     element: Element
     /** Distance below the boundary, excluding movement from above it. */
@@ -246,18 +247,30 @@ export function watchSuspenseLayoutShifts(
     }, SCORE_WAIT_MS)
   }
 
-  const measure = () => {
-    const comments = document.createNodeIterator(
-      document.documentElement,
-      NodeFilter.SHOW_COMMENT
-    )
-    for (let node; (node = comments.nextNode()); ) {
-      const comment = node as Comment
-      if (PENDING.has(comment.data) && !watched.has(comment)) {
-        watched.set(comment, {})
-      }
+  const watch = (comment: Comment) => {
+    if (PENDING.has(comment.data) && !watched.has(comment)) {
+      watched.set(comment, {})
     }
+  }
 
+  const discover = (root: Node) => {
+    if (root.nodeType === Node.COMMENT_NODE) {
+      watch(root as Comment)
+      return
+    }
+    if (
+      root.nodeType !== Node.ELEMENT_NODE &&
+      root.nodeType !== Node.DOCUMENT_FRAGMENT_NODE
+    ) {
+      return
+    }
+    const comments = document.createNodeIterator(root, NodeFilter.SHOW_COMMENT)
+    for (let node; (node = comments.nextNode()); ) {
+      watch(node as Comment)
+    }
+  }
+
+  const measure = () => {
     for (const [start, state] of watched) {
       const end = closingComment(start)
       if (!start.isConnected || !end) {
@@ -268,15 +281,14 @@ export function watchSuspenseLayoutShifts(
         const fallback = firstRendered(start, end)
         const after = followers(end)
         const box = boxBetween(start, end)
-        // A fallback that takes no space starts where what follows it starts.
-        const boundaryTop = box ? box.top : after[0] ? top(after[0]) : 0
         state.at = performance.now()
         state.height = box ? box.height : 0
+        state.hasFallbackBox = box !== null
         state.followers = after.map((element) => {
           const y = top(element)
           return {
             element,
-            offset: y - boundaryTop,
+            offset: box ? y - box.top : 0,
             documentTop: y + window.scrollY,
           }
         })
@@ -304,10 +316,16 @@ export function watchSuspenseLayoutShifts(
 
         const observed = rect.top + window.scrollY - documentTop
         if (Math.abs(observed) <= MIN_PX) continue
-        // When the content has no box there is no local origin. Use the
-        // observed upward motion, limited to the space the fallback released.
+        // Without both origins, follower margins are not part of the
+        // boundary. Use actual motion in the direction of the height change,
+        // bounded by the space the boundary adds or releases.
         const by = Math.round(
-          box ? rect.top - box.top - offset : Math.max(observed, heightChange)
+          box && state.hasFallbackBox
+            ? rect.top - box.top - offset
+            : Math.sign(observed) === Math.sign(heightChange)
+              ? Math.sign(heightChange) *
+                Math.min(Math.abs(observed), Math.abs(heightChange))
+              : 0
         )
         if (
           Math.abs(by) <= MIN_PX ||
@@ -342,7 +360,20 @@ export function watchSuspenseLayoutShifts(
   // revealing a boundary) and, while a boundary is pending, on a slow timer for
   // layout that changes without a mutation. Not on animation frames: they do
   // not run in a background tab.
-  const observer = new MutationObserver(measure)
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === 'characterData') {
+        if (record.target.nodeType === Node.COMMENT_NODE) {
+          watch(record.target as Comment)
+        }
+      } else {
+        for (const node of record.addedNodes) {
+          discover(node)
+        }
+      }
+    }
+    if (watched.size > 0) measure()
+  })
   observer.observe(document, {
     childList: true,
     subtree: true,
@@ -351,6 +382,9 @@ export function watchSuspenseLayoutShifts(
   const timer = setInterval(() => {
     if (watched.size > 0) measure()
   }, 100)
+  // Discover boundaries from the shell once. Later batches only search the
+  // nodes they added or the comments they changed.
+  discover(document.documentElement)
   measure()
 
   return () => {
