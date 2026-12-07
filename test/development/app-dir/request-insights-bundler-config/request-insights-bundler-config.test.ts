@@ -1,11 +1,15 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-// `experimental.cssChunking: 'strict'` is only supported with webpack.
+// `experimental.cssChunking: 'strict'` and `sassOptions.functions` are only
+// supported with webpack.
 const webpackOnlyConfig = `
 import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
+  sassOptions: {
+    functions: {},
+  },
   experimental: {
     requestInsights: true,
     cssChunking: 'strict',
@@ -31,12 +35,13 @@ describe('request-insights-bundler-config', () => {
     await next.start()
   })
 
-  async function runRequestInsights(args: string[]) {
-    // Run the CLI like a user would: without a bundler environment variable
-    // and without --url, so it discovers the dev server from the lockfile.
+  async function runRequestInsights(args: string[], turbopackEnv: string) {
+    // Run the CLI without --url, so it discovers the dev server from the
+    // lockfile. The CLI's environment doesn't tell it which bundler the dev
+    // server uses, so it must work whether or not TURBOPACK is set.
     const result = await next.runCommand(
       ['experimental-request-insights', ...args],
-      { env: { TURBOPACK: '' } }
+      { env: { TURBOPACK: turbopackEnv } }
     )
     if (result.code !== 0) {
       throw new Error(
@@ -46,20 +51,35 @@ describe('request-insights-bundler-config', () => {
     return result.stdout
   }
 
-  it('discovers the dev server for list and get', async () => {
+  beforeAll(async () => {
     await next.render('/')
-
-    const requestId = await retry(async () => {
-      const { requests } = JSON.parse(
-        await runRequestInsights(['list', '--json', '--route', '/'])
-      ) as { requests: Array<{ requestId: string }> }
-      expect(requests).not.toHaveLength(0)
-      return requests[0].requestId
-    })
-
-    const { request } = JSON.parse(
-      await runRequestInsights(['get', requestId, '--json'])
-    ) as { request: { requestId: string; route: string } }
-    expect(request).toMatchObject({ requestId, route: '/' })
   })
+
+  it.each([
+    { name: 'without TURBOPACK', turbopackEnv: '' },
+    { name: 'with TURBOPACK=1', turbopackEnv: '1' },
+  ])(
+    'discovers the dev server for list and get $name',
+    async ({ turbopackEnv }) => {
+      const requestId = await retry(async () => {
+        const { requests } = JSON.parse(
+          await runRequestInsights(
+            ['list', '--json', '--route', '/'],
+            turbopackEnv
+          )
+        ) as { requests: Array<{ requestId: string }> }
+        expect(requests).not.toHaveLength(0)
+        return requests[0].requestId
+      })
+
+      const { request } = JSON.parse(
+        // Request IDs can start with `-`, so end option parsing first.
+        await runRequestInsights(
+          ['get', '--json', '--', requestId],
+          turbopackEnv
+        )
+      ) as { request: { requestId: string; route: string } }
+      expect(request).toMatchObject({ requestId, route: '/' })
+    }
+  )
 })

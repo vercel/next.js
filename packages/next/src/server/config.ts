@@ -614,6 +614,7 @@ function assignDefaultsAndValidate(
 
   // Validate sassOptions.functions is not used with Turbopack
   if (
+    !skipBundlerValidation &&
     process.env.TURBOPACK &&
     result.sassOptions &&
     'functions' in result.sassOptions
@@ -631,52 +632,53 @@ function assignDefaultsAndValidate(
   // config without bundling, such as CLI commands that inspect a running
   // dev server.
   if (
-    !skipBundlerValidation &&
     phase !== PHASE_PRODUCTION_SERVER &&
     phase !== PHASE_INFO &&
     phase !== PHASE_TEST
   ) {
-    if (
-      result.experimental.useCacheStaticRootParamTracking &&
-      !process.env.TURBOPACK
-    ) {
-      throw new Error(
-        `\`experimental.useCacheStaticRootParamTracking: true\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
+    if (!skipBundlerValidation) {
+      if (
+        result.experimental.useCacheStaticRootParamTracking &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.useCacheStaticRootParamTracking: true\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
 
-    const cssChunkingValue = result.experimental.cssChunking
-    const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
-    if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
-    if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
-    // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
-    // `'off'` but that's the implicit default and must not error on Turbopack.
-    if (cssChunkingValue === false && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: false\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
+      const cssChunkingValue = result.experimental.cssChunking
+      const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
+      if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
+      if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
+      // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
+      // `'off'` but that's the implicit default and must not error on Turbopack.
+      if (cssChunkingValue === false && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: false\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
 
-    if (
-      result.experimental.turbopackRustReactCompiler &&
-      !process.env.TURBOPACK
-    ) {
-      throw new Error(
-        `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
+      if (
+        result.experimental.turbopackRustReactCompiler &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
     }
 
     if (
