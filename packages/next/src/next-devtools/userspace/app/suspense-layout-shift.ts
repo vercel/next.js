@@ -24,8 +24,6 @@ const NOT_RENDERED = new Set(['SCRIPT', 'TEMPLATE', 'STYLE', 'LINK', 'META'])
 const SCORE_WAIT_MS = 200
 
 type Watched = {
-  /** When the fallback was last measured, on the performance timeline. */
-  at?: number
   height?: number
   hasFallbackBox?: boolean
   followers?: {
@@ -36,6 +34,19 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
+}
+
+type Movement = { element: Element; by: number }
+
+// The Layout Instability API is not available in every browser.
+type BrowserLayoutShift = PerformanceEntry & {
+  value: number
+  hadRecentInput: boolean
+  sources?: readonly {
+    node: Node | null
+    previousRect: DOMRectReadOnly
+    currentRect: DOMRectReadOnly
+  }[]
 }
 
 export type SuspenseLayoutShift = {
@@ -127,6 +138,49 @@ function describe(element: Element): string {
   return `<${element.tagName.toLowerCase()}${id}${className}>`
 }
 
+function findBrowserMovement(
+  candidates: Movement[],
+  revealedAt: number,
+  shifts: BrowserLayoutShift[]
+): { movement: Movement; entry: BrowserLayoutShift } | undefined {
+  if (candidates.length === 0) return
+  for (const entry of shifts) {
+    if (
+      entry.startTime < revealedAt ||
+      entry.startTime > revealedAt + SCORE_WAIT_MS
+    ) {
+      continue
+    }
+    for (const { node, previousRect, currentRect } of entry.sources ?? []) {
+      if (
+        !node ||
+        previousRect.width <= 0 ||
+        previousRect.height <= 0 ||
+        currentRect.width <= 0 ||
+        currentRect.height <= 0
+      ) {
+        continue
+      }
+      const by = Math.round(currentRect.top - previousRect.top)
+      // The browser identifies what moved, not why. Only use a source that
+      // agrees with the measured movement of a follower of this boundary.
+      // In particular, don't use the total displacement of several reveals.
+      if (
+        candidates.some(
+          (candidate) =>
+            Math.abs(candidate.by - by) <= 1 && candidate.element.contains(node)
+        )
+      ) {
+        const element =
+          node.nodeType === Node.ELEMENT_NODE
+            ? (node as Element)
+            : node.parentElement
+        if (element) return { movement: { element, by }, entry }
+      }
+    }
+  }
+}
+
 const top = (element: Element) => element.getBoundingClientRect().top
 
 function firstRendered(start: Comment, end: Comment): Element | null {
@@ -187,11 +241,15 @@ export function watchSuspenseLayoutShifts(
 ): () => void {
   const watched = new Map<Comment, Watched>()
 
-  // The browser's own record of what moved, to put a score on a warning. Kept
-  // only while a boundary is pending or a warning waits for its score.
-  const shifts: { startTime: number; value: number }[] = []
-  let waitingForScore = 0
-  const scoreInUse = () => watched.size > 0 || waitingForScore > 0
+  let waiting: {
+    shift: SuspenseLayoutShift
+    candidates: Movement[]
+    revealedAt: number
+  }[] = []
+  // The browser's record of what visibly moved. Keep it only while reports
+  // are waiting to be sent, so unrelated layout shifts do not accumulate.
+  const shifts: BrowserLayoutShift[] = []
+  let reportTimer: ReturnType<typeof setTimeout> | undefined
   let shiftObserver: PerformanceObserver | undefined
   // Not every browser reports layout shifts, and one that does not logs a warning of its own
   // when asked to observe them. The warning then has no score.
@@ -200,54 +258,70 @@ export function watchSuspenseLayoutShifts(
     PerformanceObserver.supportedEntryTypes?.includes('layout-shift')
   ) {
     shiftObserver = new PerformanceObserver((list) => {
-      if (!scoreInUse()) return
-      for (const entry of list.getEntries() as any[]) {
-        if (!entry.hadRecentInput) {
-          shifts.push({ startTime: entry.startTime, value: entry.value })
-        }
+      if (waiting.length > 0) {
+        shifts.push(...(list.getEntries() as BrowserLayoutShift[]))
       }
     })
-    shiftObserver.observe({ type: 'layout-shift', buffered: true })
+    shiftObserver.observe({ type: 'layout-shift' })
   }
 
   // The browser reports a shift after the frame that shows it, so a warning
   // waits a moment for its score. Boundaries revealed in that time with the
   // same fallback and heights, such as one per item of a list, are reported
   // once with a count.
-  let waiting: { shift: SuspenseLayoutShift; since: number }[] = []
-  const reportWithScore = (shift: SuspenseLayoutShift, since: number) => {
-    waiting.push({ shift, since })
-    if (waitingForScore > 0) return
-    waitingForScore = 1
-    setTimeout(() => {
+  const scheduleReport = (
+    shift: SuspenseLayoutShift,
+    candidates: Movement[],
+    revealedAt: number
+  ) => {
+    waiting.push({ shift, candidates, revealedAt })
+    if (reportTimer !== undefined) return
+    reportTimer = setTimeout(() => {
       const groups = new Map<
         string,
-        { shift: SuspenseLayoutShift; since: number; count: number }
+        {
+          shift: SuspenseLayoutShift
+          movement?: Movement
+          browserMovement?: Movement
+          entries: Set<BrowserLayoutShift>
+          count: number
+        }
       >()
-      for (const item of waiting) {
-        const { fallback, fallbackHeight, contentHeight } = item.shift
-        const key = `${fallback} ${fallbackHeight} ${contentHeight} ${!!item.shift.movement}`
-        const group = groups.get(key)
-        if (group) {
-          group.count++
-          group.since = Math.min(group.since, item.since)
-        } else {
-          groups.set(key, { ...item, count: 1 })
+      for (const { shift, candidates, revealedAt } of waiting) {
+        const browser = findBrowserMovement(candidates, revealedAt, shifts)
+        const movement = browser?.movement ?? candidates[0]
+        const { fallback, fallbackHeight, contentHeight } = shift
+        const key = `${fallback} ${fallbackHeight} ${contentHeight} ${!!movement}`
+        let group = groups.get(key)
+        if (!group) {
+          group = { shift, movement, entries: new Set(), count: 0 }
+          groups.set(key, group)
+        }
+        group.count++
+        if (browser) {
+          group.browserMovement ??= browser.movement
+          if (!browser.entry.hadRecentInput) group.entries.add(browser.entry)
         }
       }
       waiting = []
+      shifts.length = 0
+      reportTimer = undefined
       for (const group of groups.values()) {
-        const score = shifts
-          .filter((entry) => entry.startTime >= group.since)
-          .reduce((sum, entry) => sum + entry.value, 0)
+        const movement = group.browserMovement ?? group.movement
+        const score = Array.from(group.entries).reduce(
+          (sum, entry) => sum + entry.value,
+          0
+        )
         report({
           ...group.shift,
+          movement: movement && {
+            element: describe(movement.element),
+            by: movement.by,
+          },
           ...(group.count > 1 ? { count: group.count } : null),
-          ...(group.shift.movement && score > 0 ? { score } : null),
+          ...(score > 0 ? { score } : null),
         })
       }
-      waitingForScore = 0
-      if (!scoreInUse()) shifts.length = 0
     }, SCORE_WAIT_MS)
   }
 
@@ -275,6 +349,7 @@ export function watchSuspenseLayoutShifts(
   }
 
   const measure = () => {
+    const measuredAt = performance.now()
     for (const [start, state] of watched) {
       const end = closingComment(start)
       if (!start.isConnected || !end) {
@@ -285,7 +360,6 @@ export function watchSuspenseLayoutShifts(
         const fallback = firstRendered(start, end)
         const after = followers(end)
         const box = boxBetween(start, end)
-        state.at = performance.now()
         state.height = box ? box.height : 0
         state.hasFallbackBox = box !== null
         state.followers = after.map((element) => {
@@ -309,8 +383,8 @@ export function watchSuspenseLayoutShifts(
       const heightChange = contentHeight - state.height
       if (Math.abs(heightChange) <= MIN_PX) continue
 
-      // Choose the nearest follower that actually moved in the document.
-      let movement: SuspenseLayoutShift['movement']
+      // Keep the movements that can be associated with this boundary.
+      const candidates: Movement[] = []
       let mixedMovement = false
       for (const follower of state.followers ?? []) {
         const { element, offset, documentTop } = follower
@@ -344,20 +418,20 @@ export function watchSuspenseLayoutShifts(
           mixedMovement = true
           continue
         }
-        movement = { element: describe(element), by }
-        break
+        candidates.push({ element, by })
       }
-      if (movement || mixedMovement) {
-        const shift: SuspenseLayoutShift = {
-          fallback: state.fallback ?? 'no element',
-          fallbackHeight: Math.round(state.height),
-          contentHeight: Math.round(contentHeight),
-          movement,
-        }
-        reportWithScore(shift, state.at ?? 0)
+      if (candidates.length > 0 || mixedMovement) {
+        scheduleReport(
+          {
+            fallback: state.fallback ?? 'no element',
+            fallbackHeight: Math.round(state.height),
+            contentHeight: Math.round(contentHeight),
+          },
+          candidates,
+          measuredAt
+        )
       }
     }
-    if (!scoreInUse()) shifts.length = 0
   }
 
   // Measure when the document changes (the stream adding nodes, React
@@ -394,6 +468,7 @@ export function watchSuspenseLayoutShifts(
   return () => {
     observer.disconnect()
     shiftObserver?.disconnect()
+    clearTimeout(reportTimer)
     clearInterval(timer)
   }
 }

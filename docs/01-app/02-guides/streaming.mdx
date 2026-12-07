@@ -132,7 +132,7 @@ For a boundary around the document body, an empty fallback means accepting a bla
 
 To spot fallbacks that shift the layout on initial page load, enable [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning) and open the page in your browser while running `next dev`.
 
-The warning reports how far nearby content moved in CSS pixels when it can identify the movement. It may also include the sum of browser-reported layout shift scores around the reveal. This is separate from the page's [Cumulative Layout Shift (CLS)](#cls-cumulative-layout-shift).
+The warning reports how far nearby content moved in CSS pixels when it can identify the movement. When browser layout shift records match that movement, the warning uses them to identify what moved and can include their score. This is separate from the page's [Cumulative Layout Shift (CLS)](#cls-cumulative-layout-shift).
 
 Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
 

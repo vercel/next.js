@@ -33,6 +33,6 @@ module.exports = nextConfig
 
 Open the affected page in a browser while running `next dev`. The warning appears in the browser console and, by default, is [forwarded to the terminal](/docs/app/api-reference/config/next-config-js/logging#browser-console-logs).
 
-The warning reports the fallback and content heights. When it can identify what moved, it reports the distance in CSS pixels and any available browser layout shift score around the reveal. See [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts) to inspect the movement and find the fallback. Check narrow and wide viewports if the content wraps or changes columns.
+The warning reports the fallback and content heights. When it can identify what moved, it reports the distance in CSS pixels and any matching browser layout shift score around the reveal. See [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts) to inspect the movement and find the fallback. Check narrow and wide viewports if the content wraps or changes columns.
 
 > **Good to know**: The warning is advisory. It doesn't measure the page's total Cumulative Layout Shift (CLS), cover client-side navigations or sideways shifts, or run in `next start`. It can miss boundaries that finish before the dev client starts observing them.

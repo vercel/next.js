@@ -30,6 +30,83 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('only scores browser records that match the measured reveal', async () => {
+    const outputIndex = next.cliOutput.length
+    await next.browser('/shift', {
+      beforePageLoad(page) {
+        return page.addInitScript(() => {
+          window.PerformanceObserver = class extends PerformanceObserver {
+            constructor(callback: PerformanceObserverCallback) {
+              super(callback)
+              const observe = this.observe.bind(this)
+              this.observe = (options) => {
+                if (options.type !== 'layout-shift') {
+                  observe(options)
+                  return
+                }
+                const observer = new MutationObserver(() => {
+                  const rows = document.querySelector('#rows')
+                  const footer = document.querySelector('#footer')
+                  if (!rows?.getClientRects().length || !footer) return
+                  observer.disconnect()
+                  setTimeout(() => {
+                    const now = performance.now()
+                    const shift = (
+                      node: Element,
+                      value: number,
+                      startTime: number,
+                      top: number
+                    ) => ({
+                      name: '',
+                      entryType: 'layout-shift',
+                      duration: 0,
+                      startTime,
+                      value,
+                      hadRecentInput: false,
+                      sources: [
+                        {
+                          node,
+                          previousRect: new DOMRect(0, 600, 100, 20),
+                          currentRect: new DOMRect(0, top, 100, 20),
+                        },
+                      ],
+                      toJSON: () => ({}),
+                    })
+                    const entries = [
+                      shift(footer, 0.25, now - 1000, 200),
+                      shift(rows, 0.25, now, 200),
+                      shift(footer, 0.25, now, 300),
+                      shift(footer, 0.125, now, 200),
+                    ]
+                    callback(
+                      {
+                        getEntries: () => entries,
+                        getEntriesByType: (type) =>
+                          entries.filter((entry) => entry.entryType === type),
+                        getEntriesByName: (name) =>
+                          entries.filter((entry) => entry.name === name),
+                      },
+                      this
+                    )
+                  }, 0)
+                })
+                observer.observe(document, { childList: true, subtree: true })
+              }
+            }
+          }
+        })
+      },
+    })
+
+    await retry(() => {
+      const lines = warnings(next.cliOutput.slice(outputIndex))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(
+        '<footer#footer> after it moved 400px up. Browser layout shift score near the reveal: 0.125.'
+      )
+    })
+  })
+
   it('reports a list of boundaries with the same fallback and heights once', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/list')
