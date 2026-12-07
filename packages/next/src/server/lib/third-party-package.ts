@@ -41,8 +41,17 @@ export function getThirdPartyPackageName(file: string): string | null {
     }
   }
 
-  const packageName = getLeadingPackageName(segments[segments.length - 1])
+  const packagePath = segments[segments.length - 1]
+  const packageName = getLeadingPackageName(packagePath)
   if (packageName === null || isFrameworkPackage(packageName)) {
+    return null
+  }
+  // Babel's construct helper forwards the constructor call. Attribute it to
+  // the package that used the helper.
+  if (
+    packageName === '@babel/runtime' &&
+    /\/helpers\/(?:esm\/)?construct\.js$/.test(packagePath)
+  ) {
     return null
   }
   return packageName
@@ -54,12 +63,14 @@ function getLeadingPackageName(pathInNodeModules: string): string | null {
   if (first === undefined || first === '' || first.startsWith('.')) {
     return null
   }
-  if (first.startsWith('@')) {
+  // Bundler source URLs can encode the leading @ of a package scope.
+  const decodedFirst = first.replace(/^%40/, '@')
+  if (decodedFirst.startsWith('@')) {
     const second = parts[1]
     if (second === undefined || second === '') {
       return null
     }
-    return `${first}/${second}`
+    return `${decodedFirst}/${second}`
   }
   return first
 }

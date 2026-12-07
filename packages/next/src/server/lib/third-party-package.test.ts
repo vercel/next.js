@@ -10,6 +10,7 @@ describe('getThirdPartyPackageName', () => {
     ['node_modules/pg/lib/client.js', 'pg'],
     ['C:\\app\\node_modules\\external-time\\index.js', 'external-time'],
     ['/app/node_modules/@scope/pkg/index.js', '@scope/pkg'],
+    ['[project]/node_modules/%40scope/pkg/index.js', '@scope/pkg'],
     [
       '/app/node_modules/.pnpm/embla-carousel@8.0.0/node_modules/embla-carousel/index.js',
       'embla-carousel',
@@ -43,6 +44,8 @@ describe('getThirdPartyPackageName', () => {
     ['/app/node_modules/@next/env/dist/index.js'],
     ['/app/node_modules/styled-jsx/index.js'],
     ['/app/node_modules/@swc/helpers/esm/index.js'],
+    ['[project]/node_modules/%40babel/runtime/helpers/construct.js'],
+    ['webpack://_N_E/./node_modules/@babel/runtime/helpers/esm/construct.js'],
     // Dependencies installed inside the framework belong to the framework.
     ['/app/node_modules/next/node_modules/some-dep/index.js'],
     ['/app/node_modules/@scope'],

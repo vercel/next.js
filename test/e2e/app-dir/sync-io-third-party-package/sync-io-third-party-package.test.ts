@@ -1,4 +1,5 @@
-import { isNextDev, nextTestSetup } from 'e2e-utils'
+import { FileRef, isNextDeploy, isNextDev, nextTestSetup } from 'e2e-utils'
+import path from 'path'
 import { getRedboxDescription, openRedbox, retry } from 'next-test-utils'
 import type { Playwright } from 'next-webdriver'
 import stripAnsi from 'strip-ansi'
@@ -53,20 +54,45 @@ function docsUrlFor(pathname: string) {
   return `https://nextjs.org/docs/messages/${slug}`
 }
 
-// Deploy mode exclusion: This suite asserts local CLI output and the dev overlay.
-// @force-gate !deploy
 describe('sync-io-third-party-package', () => {
   const { next, isNextStart, isTurbopack } = nextTestSetup({
-    files: __dirname,
+    // A failed deployment can stop at the first prerender error. Include only
+    // the externalized package route so its build diagnostic is deterministic.
+    files: isNextDeploy
+      ? {
+          'app/layout.tsx': new FileRef(path.join(__dirname, 'app/layout.tsx')),
+          'app/server-random/page.tsx': new FileRef(
+            path.join(__dirname, 'app/server-random/page.tsx')
+          ),
+          'next.config.ts': new FileRef(path.join(__dirname, 'next.config.ts')),
+          'external-random': new FileRef(
+            path.join(__dirname, 'external-random')
+          ),
+        }
+      : __dirname,
     skipStart: !isNextDev,
     dependencies: {
       // `file:` installs a copy into node_modules like a published package.
-      'external-time': 'file:./external-time',
+      ...(!isNextDeploy && { 'external-time': 'file:./external-time' }),
       'external-random': 'file:./external-random',
     },
   })
 
-  if (isNextDev) {
+  if (isNextDeploy) {
+    it('names the externalized package in the deployment build log', async () => {
+      await expect(next.start()).rejects.toThrow()
+
+      const output = stripAnsi(next.cliOutput)
+      expect(output).toContain(
+        'Route "/server-random": Next.js encountered the unstable value'
+      )
+      expect(output).toContain(messageSentence('external-random'))
+      expect(output).toContain(
+        docsUrlFor('/server-random') +
+          '#when-the-read-comes-from-an-external-library'
+      )
+    }, 240_000)
+  } else if (isNextDev) {
     it.each(thirdPartyCases)(
       'names the package in the redbox for $pathname',
       async ({ pathname, packageName }) => {
