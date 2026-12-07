@@ -628,9 +628,8 @@ function assignDefaultsAndValidate(
 
   // Build and development phases validate bundler-specific options. Server,
   // info, and test phases do not select a bundler. They must accept
-  // configuration from either bundler. So must callers that only read the
-  // config without bundling, such as CLI commands that inspect a running
-  // dev server.
+  // configuration from either bundler. `loadDistDirForDevServer` skips these
+  // checks too, because it doesn't know which bundler the dev server uses.
   if (
     phase !== PHASE_PRODUCTION_SERVER &&
     phase !== PHASE_INFO &&
@@ -2053,10 +2052,12 @@ type LoadConfigOptions = {
   reactProductionProfiling?: boolean
   debugPrerender?: boolean
   bundler?: Bundler
-  /**
-   * Skip validation of options that only one bundler supports, for callers
-   * that read the config without bundling (e.g. to find `distDir`).
-   */
+}
+
+// Kept out of `LoadConfigOptions` so that only `loadDistDirForDevServer` can
+// skip bundler validation. A config loaded this way may not be valid for the
+// bundler that will use it, so it must never be returned as a whole.
+type LoadConfigImplOptions = LoadConfigOptions & {
   skipBundlerValidation?: boolean
 }
 
@@ -2097,6 +2098,21 @@ export default async function loadConfig(
   return config
 }
 
+/**
+ * Resolves the `distDir` a running `next dev` uses, without knowing which
+ * bundler it was started with. This is for tools that inspect a running dev
+ * server (e.g. to find its lockfile) and never bundle. It accepts options
+ * that only one bundler supports and returns only `distDir`.
+ */
+export async function loadDistDirForDevServer(
+  dir: string
+): Promise<{ distDir: string }> {
+  const [config] = await loadConfigImpl(PHASE_DEVELOPMENT_SERVER, dir, {
+    skipBundlerValidation: true,
+  })
+  return { distDir: config.distDir }
+}
+
 // The resolved config plus metadata the timing wrapper in `loadConfig` needs:
 // `configFileName` names the actual file (e.g. `next.config.ts`) in the log
 // line, and `cacheHit` flags the fast path so its ~0ms timing is ignored.
@@ -2114,7 +2130,7 @@ async function loadConfigImpl(
     debugPrerender,
     bundler,
     skipBundlerValidation,
-  }: LoadConfigOptions
+  }: LoadConfigImplOptions
 ): Promise<[NextConfigComplete, LoadConfigMeta]> {
   const meta: LoadConfigMeta = {}
   // Generate cache key based on parameters that affect config output
