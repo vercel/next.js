@@ -36,6 +36,8 @@ Each entry is one of:
 - A path relative to the project root.
 - An absolute path.
 
+> **Good to know**: Like the project's `instrumentation` file, injected modules can run in both the Node.js and Edge runtimes. Use `process.env.NEXT_RUNTIME` to [target a specific runtime](/docs/app/api-reference/file-conventions/instrumentation#specifying-the-runtime).
+
 ## Execution order
 
 The `register` exports run on the server in this order:
@@ -43,7 +45,9 @@ The `register` exports run on the server in this order:
 1. Each entry in `instrumentationInject`, in array order.
 2. The project's `instrumentation.{js,ts}` file, if present.
 
-The `onRequestError` exports of the injected modules and the project's file run concurrently, so a slow handler does not delay the others. An error thrown by one module's export does not stop the others from running, and Next.js rethrows it after all of them have run.
+The `onRequestError` exports of the injected modules and the project's file run concurrently, so a slow handler does not delay the others. An error thrown by one module's export does not stop the others from running, and Next.js rethrows it after all of them have run. If more than one export throws, Next.js throws an `AggregateError` that holds every error.
+
+Keep setup code inside `register`. An error thrown at the top level of a module can stop all of the modules from running, including the project's `instrumentation` file.
 
 ## Version history
 
