@@ -2,7 +2,11 @@ import type { FetchEventResult } from '../../web/types'
 import type { TextMapSetter } from '@opentelemetry/api'
 import type { SpanTypes } from './constants'
 import type { LocalSpanRecorder } from './local-span-recorder'
-import { LogSpanAllowList, NextVanillaSpanAllowlist } from './constants'
+import {
+  BaseServerSpan,
+  LogSpanAllowList,
+  NextVanillaSpanAllowlist,
+} from './constants'
 import { getRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
 
 import type {
@@ -230,6 +234,13 @@ const rootSpanIdKey = api.createContextKey('next.rootSpanId')
 let lastSpanId = 0
 const getSpanId = () => lastSpanId++
 
+function getRootSpanId(ctx: Context): number | undefined {
+  const spanId = ctx.getValue(rootSpanIdKey)
+  if (typeof spanId === 'number') return spanId
+  // Without a registered context manager, OTel context never propagates.
+  return getLocalSpanRecorder()?.getActiveRootSpanId()
+}
+
 export interface ClientTraceDataEntry {
   key: string
   value: string
@@ -439,12 +450,16 @@ class NextTracerImpl implements NextTracer {
     // We are intentionally not checking whether there is an active context
     // from outside of nextjs to ensure that we can provide the same level
     // of telemetry when using a custom server
-    const existingRootSpanId = spanContext.getValue(rootSpanIdKey)
+    const existingRootSpanId = getRootSpanId(spanContext)
+    // Root attributes (next.route) belong to the request span, even under an
+    // outer span such as NextServer.getRequestHandler.
     const isRootSpan =
-      typeof existingRootSpanId !== 'number' ||
+      type === BaseServerSpan.handleRequest ||
+      existingRootSpanId === undefined ||
       !rootSpanAttributesStore.has(existingRootSpanId)
 
     const spanId = getSpanId()
+    const rootSpanId = isRootSpan ? spanId : existingRootSpanId
 
     options.attributes = {
       'next.span_category': 'nextjs',
@@ -453,7 +468,7 @@ class NextTracerImpl implements NextTracer {
       ...options.attributes,
     }
 
-    return context.with(spanContext.setValue(rootSpanIdKey, spanId), () =>
+    return context.with(spanContext.setValue(rootSpanIdKey, rootSpanId), () =>
       this.runWithActiveSpan(
         spanName,
         options,
@@ -462,6 +477,7 @@ class NextTracerImpl implements NextTracer {
         localSpanRecordingEnabled,
         parentSpan,
         isolatedParentSpan !== undefined || localSpanSinkActive,
+        rootSpanId,
         (span: Span) => {
           let startTime: number | undefined
           if (
@@ -564,6 +580,7 @@ class NextTracerImpl implements NextTracer {
     localSpanRecordingEnabled: boolean,
     parentSpan: Span | undefined,
     isolateOpenTelemetry: boolean,
+    rootSpanId: number,
     fn: (span: Span) => T
   ): T {
     if (tracingEnabled) {
@@ -583,7 +600,8 @@ class NextTracerImpl implements NextTracer {
           return getLocalSpanRecorder()!.withLocalSpan(
             localSpan,
             () => fn(localSpan),
-            trace.getSpanContext(context.active())
+            trace.getSpanContext(context.active()),
+            rootSpanId
           )
         }
       )
@@ -601,7 +619,8 @@ class NextTracerImpl implements NextTracer {
     return localSpanRecorder.withLocalSpan(
       span,
       () => fn(span),
-      trace.getSpanContext(context.active())
+      trace.getSpanContext(context.active()),
+      rootSpanId
     )
   }
 
@@ -744,13 +763,16 @@ class NextTracerImpl implements NextTracer {
   }
 
   public getRootSpanAttributes() {
-    const spanId = context.active().getValue(rootSpanIdKey) as number
-    return rootSpanAttributesStore.get(spanId)
+    const spanId = getRootSpanId(context.active())
+    return spanId === undefined
+      ? undefined
+      : rootSpanAttributesStore.get(spanId)
   }
 
   public setRootSpanAttribute(key: AttributeNames, value: AttributeValue) {
-    const spanId = context.active().getValue(rootSpanIdKey) as number
-    const attributes = rootSpanAttributesStore.get(spanId)
+    const spanId = getRootSpanId(context.active())
+    const attributes =
+      spanId === undefined ? undefined : rootSpanAttributesStore.get(spanId)
     if (attributes && !attributes.has(key)) {
       attributes.set(key, value)
     }

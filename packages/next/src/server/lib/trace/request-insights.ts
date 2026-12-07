@@ -19,7 +19,6 @@ import {
 } from './span-store'
 import { getLatestPageRequestIds } from '../../../shared/lib/request-insights-summary'
 import { AppRenderSpan } from './constants'
-import { getRequestSpanName } from './utils'
 export { isRequestInsightsEnabled }
 
 const MAX_REQUEST_INSIGHT_URL_LENGTH = 2048
@@ -125,9 +124,6 @@ class InMemoryRequestInsightsStore {
     insight.url = insight.url ?? sanitizeUrl(span.url)
     const spanType = span.attributes?.['next.span_type']
     const isRequestSpan = spanType === REQUEST_INSIGHT_REQUEST_SPAN_TYPE
-    if (isRequestSpan && insight.route) {
-      nameRequestSpan(recordedSpan, insight.route)
-    }
     if (insight.completedAt === undefined) {
       this.updateTiming(insight, spanStartTime, span.durationMs, isRequestSpan)
     }
@@ -412,24 +408,6 @@ export function registerRequestInsightsExporter(): void {
       )
     },
   })
-}
-
-// Base-server names this span from root span attributes, which need a registered
-// OTel context manager. Without an SDK, name it from the rendering span's route.
-function nameRequestSpan(span: RequestInsightSpan, route: string): void {
-  const method = span.attributes?.['http.method']
-  if (typeof method !== 'string' || span.attributes?.['next.route']) return
-  const name = getRequestSpanName(
-    method,
-    route,
-    span.attributes?.['next.rsc'] === true
-  )
-  span.name = name
-  span.attributes = {
-    ...span.attributes,
-    'next.route': route,
-    'next.span_name': name,
-  }
 }
 
 function sanitizeRecordedSpan(span: SpanStoreRecord): RequestInsightSpan {

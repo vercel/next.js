@@ -36,6 +36,7 @@ import {
   InstrumentationSpan,
   LoadComponentsSpan,
   NextNodeServerSpan,
+  NextServerSpan,
   NodeSpan,
   RouteModuleSpan,
 } from './constants'
@@ -310,6 +311,31 @@ describe('local span recording', () => {
     setSpanRecorderForTest(undefined)
     spanRecords.length = 0
   })
+
+  it.each([
+    ['without', false],
+    ['with', true],
+  ])(
+    'propagates root span attributes from nested spans %s a context manager',
+    (_, withContextManager) => {
+      if (withContextManager) {
+        context.setGlobalContextManager(new TestContextManager())
+      }
+      let root: Map<string, unknown> | undefined
+      getTracer().trace(NextServerSpan.getRequestHandler, () => {
+        getTracer().trace(BaseServerSpan.handleRequest, () => {
+          getTracer().trace(NodeSpan.runHandler, () => {
+            getTracer().trace(AppRenderSpan.getBodyResult, () => {
+              getTracer().setRootSpanAttribute('next.route', '/nested')
+            })
+          })
+          root = getTracer().getRootSpanAttributes()
+        })
+      })
+      expect(root?.get('next.span_type')).toBe(BaseServerSpan.handleRequest)
+      expect(root?.get('next.route')).toBe('/nested')
+    }
+  )
 
   it('does not mirror spans by default', () => {
     setSpanRecorderForTest(undefined)
