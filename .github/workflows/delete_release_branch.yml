@@ -1,0 +1,95 @@
+name: Delete Release Branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      branchName:
+        description: name of the release branch to delete (releases/15-4)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  # Runs before `delete`, which waits for approval of the `bot-approved`
+  # environment, so approvers can see which branch they are approving.
+  print-inputs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print workflow inputs
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.triggering_actor }}
+          INPUT_BRANCHNAME: ${{ inputs.branchName }}
+        run: |
+          set -euo pipefail
+          summary="$(
+            echo "### Delete Release Branch inputs"
+            echo
+            echo "- Ref: \`$REF_NAME\` (\`$SHA\`)"
+            echo "- Triggered by: \`$ACTOR\`"
+            echo "- Branch to delete: \`$INPUT_BRANCHNAME\`"
+          )"
+          echo "$summary"
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+
+  delete:
+    needs: print-inputs
+    runs-on: ubuntu-latest
+    # Deleting a branch is destructive, so it requires approval. The bot token
+    # bypasses the rulesets that otherwise protect releases/** branches.
+    environment: bot-approved
+    steps:
+      - name: Create GitHub App token
+        id: release-app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_GITHUB_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: next.js
+          permission-contents: write
+
+      - name: Delete release branch
+        env:
+          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          INPUT_BRANCHNAME: ${{ inputs.branchName }}
+        run: |
+          set -euo pipefail
+          # The bot token bypasses the branch rulesets, so which branches may
+          # be deleted is enforced here: only releases/* branches, never the
+          # long-lived LTS branches (releases/lts/*).
+          case "$INPUT_BRANCHNAME" in
+            releases/lts/*)
+              echo "::error::LTS branches cannot be deleted (got '$INPUT_BRANCHNAME')"
+              exit 1
+              ;;
+            releases/*) ;;
+            *)
+              echo "::error::branchName must start with 'releases/' (got '$INPUT_BRANCHNAME')"
+              exit 1
+              ;;
+          esac
+          case "$INPUT_BRANCHNAME" in
+            *..*)
+              echo "::error::branchName must not contain '..' (got '$INPUT_BRANCHNAME')"
+              exit 1
+              ;;
+          esac
+          if ! git check-ref-format "refs/heads/$INPUT_BRANCHNAME"; then
+            echo "::error::branchName is not a valid branch name (got '$INPUT_BRANCHNAME')"
+            exit 1
+          fi
+          # Encode each path segment: git allows characters like '%' and '#'
+          # in branch names, which must not change the ref the API addresses.
+          encoded_branch="$(jq -rn --arg branch "$INPUT_BRANCHNAME" '$branch | split("/") | map(@uri) | join("/")')"
+          # Require the branch to exist and the returned ref to be exactly the
+          # requested branch (guards against path resolution quirks).
+          read -r sha ref < <(gh api "repos/vercel/next.js/git/ref/heads/$encoded_branch" --jq '.object.sha + " " + .ref')
+          if [ "$ref" != "refs/heads/$INPUT_BRANCHNAME" ]; then
+            echo "::error::branch lookup returned '$ref' instead of 'refs/heads/$INPUT_BRANCHNAME'"
+            exit 1
+          fi
+          gh api -X DELETE "repos/vercel/next.js/git/refs/heads/$encoded_branch"
+          echo "Deleted \`$INPUT_BRANCHNAME\` (was at \`$sha\`)" | tee -a "$GITHUB_STEP_SUMMARY"

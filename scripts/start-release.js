@@ -11,6 +11,7 @@ const {
   createGitHubReleaseCommit,
   createGitHubRelease,
   updateLtsBranchRefs,
+  deleteReleaseBranchAfterLtsMove,
 } = require('./release-github-api')
 const { readReleaseVersion } = require('./release-version')
 
@@ -238,18 +239,28 @@ async function main() {
     )
   }
 
-  const { tagName, sha: signedTagSha } = await createGitHubReleaseCommit(
-    githubToken,
-    {
-      ...releaseCommitOptions,
-      githubRequest: mockRequest,
-    }
-  )
+  const {
+    branch,
+    tagName,
+    sha: signedTagSha,
+  } = await createGitHubReleaseCommit(githubToken, {
+    ...releaseCommitOptions,
+    githubRequest: mockRequest,
+  })
 
   if (releaseType === 'stable') {
-    await updateLtsBranchRefs(githubToken, {
+    const movedLtsBranches = await updateLtsBranchRefs(githubToken, {
       tagName,
       tagSha: signedTagSha,
+      githubRequest: mockRequest,
+    })
+
+    // Once an LTS branch carries this release, the release branch it was cut
+    // from (e.g. releases/16-2) is redundant. canary, LTS branches and
+    // tag-only releases are never deleted.
+    await deleteReleaseBranchAfterLtsMove(githubToken, {
+      branch,
+      movedLtsBranches,
       githubRequest: mockRequest,
     })
   }

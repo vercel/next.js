@@ -290,6 +290,8 @@ async function getNewestPublishedVersionSatisfying(range) {
  * @param {string} options.tagSha The signed commit the tag points at
  * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
  *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
+ * @returns {Promise<string[]>} The LTS branches that were moved (empty when
+ *   no ref moved).
  */
 async function updateLtsBranchRefs(
   token,
@@ -302,7 +304,7 @@ async function updateLtsBranchRefs(
 
   if (semver.prerelease(newVersion)) {
     console.log(`${newVersion} is a prerelease: LTS branch refs unchanged`)
-    return
+    return []
   }
 
   const latestVersion = await getLatestPublishedVersion()
@@ -331,7 +333,7 @@ async function updateLtsBranchRefs(
       { sha: tagSha, force: true }
     )
     console.log(`Moved ${LTS_ACTIVE_BRANCH} to ${tagName} (${tagSha})`)
-    return
+    return [LTS_MAINTENANCE_BRANCH, LTS_ACTIVE_BRANCH]
   }
 
   let ltsBranch
@@ -344,7 +346,7 @@ async function updateLtsBranchRefs(
       `${tagName} (major ${newMajor}) is on neither the active (major ${latestMajor}) ` +
         `nor the maintenance (major ${latestMajor - 1}) line: LTS branch refs unchanged`
     )
-    return
+    return []
   }
 
   // No-rewind guard: a newer version already published in this major line
@@ -356,7 +358,7 @@ async function updateLtsBranchRefs(
       `Not moving ${ltsBranch} to ${tagName}: npm already has ${newer} in the ` +
         `${newMajor}.x line, so moving it would rewind the branch`
     )
-    return
+    return []
   }
 
   await request(
@@ -366,6 +368,69 @@ async function updateLtsBranchRefs(
     { sha: tagSha, force: true }
   )
   console.log(`Moved ${ltsBranch} to ${tagName} (${tagSha})`)
+  return [ltsBranch]
+}
+
+/**
+ * Delete the release branch a stable release was cut from once an LTS branch
+ * has been moved to that release: the LTS branch now carries the line, so the
+ * release branch is redundant.
+ *
+ * Only `releases/*` branches outside `releases/lts/` are deleted; `canary`, a
+ * detached HEAD (tag-only release, reported as `HEAD`) and the LTS branches
+ * themselves are always kept. A failed deletion only logs a warning: the
+ * release itself already succeeded, and the branch can be removed later with
+ * the "Delete Release Branch" workflow.
+ *
+ * @param {string} token GitHub API token with repo access
+ * @param {object} options
+ * @param {string} options.branch The branch the release was cut from
+ * @param {string[]} options.movedLtsBranches LTS branches moved by
+ *   `updateLtsBranchRefs`
+ * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
+ *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
+ */
+async function deleteReleaseBranchAfterLtsMove(
+  token,
+  { branch, movedLtsBranches, githubRequest: request = githubRequest }
+) {
+  if (movedLtsBranches.length === 0) {
+    console.log(`No LTS branch moved: keeping ${branch}`)
+    return
+  }
+  if (
+    branch === 'HEAD' ||
+    branch === 'canary' ||
+    !branch.startsWith('releases/') ||
+    branch.startsWith('releases/lts/')
+  ) {
+    console.log(
+      `Not deleting ${branch}: only non-LTS releases/* branches are deleted`
+    )
+    return
+  }
+
+  // Git allows characters such as `%` and `#` in branch names. Encode each path
+  // segment so the request cannot address a different ref after URL parsing.
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/')
+
+  try {
+    await request(
+      token,
+      'DELETE',
+      `${REPO_API_PATH}/git/refs/heads/${encodedBranch}`
+    )
+    console.log(
+      `Deleted ${branch}: superseded by ${movedLtsBranches.join(', ')}`
+    )
+  } catch (error) {
+    console.warn(
+      `Warning: failed to delete ${branch} after moving ${movedLtsBranches.join(
+        ', '
+      )}; delete it with the "Delete Release Branch" workflow`
+    )
+    console.warn(error)
+  }
 }
 
 /**
@@ -467,4 +532,5 @@ module.exports = {
   createGitHubReleaseCommit,
   createGitHubRelease,
   updateLtsBranchRefs,
+  deleteReleaseBranchAfterLtsMove,
 }
