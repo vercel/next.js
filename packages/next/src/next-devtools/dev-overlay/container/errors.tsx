@@ -1384,9 +1384,9 @@ export function Errors({
             route={errorDetails.route}
             files={errorDetails.files}
           />
-          {error.cause && (
+          {activeError.cause && (
             <Suspense fallback={null}>
-              <ErrorCause cause={error.cause} isPossibleCause />
+              <ErrorCause cause={activeError.cause} isPossibleCause />
             </Suspense>
           )}
           <InstantGuidance
