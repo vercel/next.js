@@ -1240,6 +1240,15 @@ export abstract class RouteModule<
           nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
         )
       )
+
+      // Like next-server, which doesn't run when a deployment invokes the
+      // handler directly. The precompiled runtime bundles read this at
+      // render time.
+      if (nextConfig.experimental.ledgers) {
+        process.env.__NEXT_LEDGERS = 'true'
+      } else {
+        delete process.env.__NEXT_LEDGERS
+      }
     }
 
     let resolvedPathname = normalizedSrcPage

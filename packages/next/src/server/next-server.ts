@@ -238,6 +238,11 @@ export default class NextNodeServer extends BaseServer<
     // Precompiled app-render bundles do not receive the app's build-time defines.
     process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING =
       this.nextConfig.experimental.sequentialTaskScheduling ?? 'unstable_timer'
+    if (this.nextConfig.experimental.ledgers) {
+      process.env.__NEXT_LEDGERS = 'true'
+    } else {
+      delete process.env.__NEXT_LEDGERS
+    }
     if (
       (isDev || process.env.__NEXT_DEV_SERVER) &&
       this.nextConfig.experimental.requestInsights

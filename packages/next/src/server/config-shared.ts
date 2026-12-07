@@ -1385,6 +1385,12 @@ export interface ExperimentalConfig {
   taint?: boolean
 
   /**
+   * Enables React Ledgers for render metadata.
+   * Using this feature will enable the `react@experimental` for the `app` directory.
+   */
+  ledgers?: boolean
+
+  /**
    * Enables blocking server-side rendering for the `app` directory: React emits
    * a `<link rel="expect">` tag that holds the browser's first paint until the
    * streamed shell is coherent, avoiding the layout shift / flicker that can
@@ -2760,6 +2766,7 @@ export interface NextConfigRuntime {
     NextConfigComplete['experimental'],
     | 'goRoutes'
     | 'taint'
+    | 'ledgers'
     | 'agentFeedback'
     | 'serverActions'
     | 'staleTimes'
@@ -2835,6 +2842,7 @@ export function getNextConfigRuntime(
 
   const experimental = {
     taint: ex.taint,
+    ledgers: ex.ledgers,
     agentFeedback: ex.agentFeedback,
     serverActions: ex.serverActions,
     staleTimes: ex.staleTimes,

@@ -339,6 +339,7 @@ export const experimentalSchema = {
     .readonly()
     .optional(),
   taint: z.boolean().optional(),
+  ledgers: z.boolean().optional(),
   blockingSSR: z.boolean().optional(),
   externalBrowserRuntime: z.boolean().optional(),
   prerenderEarlyExit: z.boolean().optional(),

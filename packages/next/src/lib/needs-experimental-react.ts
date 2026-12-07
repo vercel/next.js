@@ -9,6 +9,7 @@ export function needsExperimentalReact(config: NextConfig) {
     gestureTransition,
     hydrationChangeEvent,
     externalBrowserRuntime,
+    ledgers,
   } = config.experimental || {}
   return Boolean(
     blockingSSR ||
@@ -16,6 +17,7 @@ export function needsExperimentalReact(config: NextConfig) {
       transitionIndicator ||
       gestureTransition ||
       hydrationChangeEvent ||
-      externalBrowserRuntime
+      externalBrowserRuntime ||
+      ledgers
   )
 }
