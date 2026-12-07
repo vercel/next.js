@@ -276,12 +276,13 @@ describe('native-rsc-runtime build errors', () => {
   describe('Go imports', () => {
     const onlyOnRuntime =
       'Go can only be imported by pages on the native RSC runtime'
-    const notImplemented = "Go imports aren't implemented yet"
+    const notImplemented = "Calling Go functions isn't implemented yet"
+    const unableToCompile = 'Unable to compile the Go package'
 
-    // Any `.go` file of a package imports the whole package. The fixture declares
-    // the module type itself.
+    // Any `.go` file of a package imports the whole package. The package is in a
+    // module, so the runtime side can compile it.
     const goPackage = {
-      'go.d.ts': "declare module '*.go'\n",
+      'go.mod': 'module example.com/native-rsc-runtime\n\ngo 1.24\n',
       'greet/greet.go': [
         'package greet',
         '',
@@ -324,10 +325,11 @@ describe('native-rsc-runtime build errors', () => {
         '}',
       ].join('\n')
 
-    // The build scans the package but doesn't compile it yet. Files that `go build`
-    // would exclude by their build constraints aren't scanned either. A function
-    // whose first parameter is a context.Context, imported under any name, is async.
-    it("aren't implemented yet for a package that can be imported", async () => {
+    // The build compiles the package, sync and async functions alike, but the
+    // server can't call it yet. Files that `go build` would exclude by their build
+    // constraints aren't scanned or compiled. A function whose first parameter is
+    // a context.Context, imported under any name, is async.
+    it("compiles a package that can be imported, but calling it isn't implemented yet", async () => {
       const output = await expectBuildErrors(
         {
           ...goPackage,
@@ -363,13 +365,78 @@ describe('native-rsc-runtime build errors', () => {
           'app/page.tsx': pageImporting('../greet/greet.go', true),
         },
         [
-          'greet/greet.go',
+          // The file of the first function, by name.
+          'greet/fetch.go',
           notImplemented,
-          'The Go package `greet` exports `Fetch`, `Greet`, `Ping`, `Shout`.',
+          'The Go package `greet` compiles and exports `Fetch`, `Greet`, `Ping`, `Shout`.',
         ]
       )
       expect(output).not.toContain('`Watch`')
       expect(output).not.toContain("can't be imported")
+      expect(output).not.toContain(unableToCompile)
+    })
+
+    // The generated `main` package imports the package by its import path.
+    it('need a go.mod', async () => {
+      const { 'go.mod': _, ...withoutModule } = goPackage
+      const output = await expectBuildErrors(
+        {
+          ...withoutModule,
+          ...layoutOnAppRouter,
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          `${unableToCompile} \`greet\``,
+          "Go imports need a go.mod file in the package's directory or one of its parents within the project, but greet has none.",
+        ]
+      )
+      expect(output).not.toContain(notImplemented)
+    })
+
+    // The scan leaves type checking to the compiler.
+    it("report Go's errors for a package that doesn't compile", async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'greet/typo.go': [
+            'package greet',
+            '',
+            'func Typo(x Fooo) string {',
+            '  return ""',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [`${unableToCompile} \`greet\``, 'undefined: Fooo']
+      )
+      expect(output).not.toContain(notImplemented)
+    })
+
+    // C sources aren't tracked as inputs of the build.
+    it('reject cgo', async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'greet/native.go': [
+            'package greet',
+            '',
+            '// int answer(void) { return 42; }',
+            'import "C"',
+            '',
+            'func Answer() int {',
+            '  return int(C.answer())',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          `${unableToCompile} \`greet\``,
+          "cgo isn't supported in imported Go packages yet: example.com/native-rsc-runtime/greet",
+        ]
+      )
+      expect(output).not.toContain(notImplemented)
     })
 
     // Every exported function is importable, so one the JSON calling
@@ -443,7 +510,6 @@ describe('native-rsc-runtime build errors', () => {
       )
       expect(output).not.toContain('`Greet` can')
       expect(output).not.toContain('`Typo` can')
-      expect(output).not.toContain(notImplemented)
     })
 
     // Calls don't pass the context, so it can only come first.
@@ -476,7 +542,6 @@ describe('native-rsc-runtime build errors', () => {
       const output = await expectBuildErrors(
         {
           ...layoutOnAppRouter,
-          'go.d.ts': goPackage['go.d.ts'],
           'greet/greet.go': [
             'package greet',
             '',
@@ -492,14 +557,13 @@ describe('native-rsc-runtime build errors', () => {
           'Package greet has no exported functions',
         ]
       )
-      expect(output).not.toContain(notImplemented)
+      expect(output).not.toContain(unableToCompile)
     })
 
     it("rejects packages that can't be scanned", async () => {
       const output = await expectBuildErrors(
         {
           ...layoutOnAppRouter,
-          'go.d.ts': goPackage['go.d.ts'],
           'cmd/cmd.go': ['package main', '', 'func Run() {}'].join('\n'),
           'mixed/one.go': ['package one', '', 'func One() {}'].join('\n'),
           'mixed/two.go': ['package two', '', 'func Two() {}'].join('\n'),
@@ -544,7 +608,7 @@ describe('native-rsc-runtime build errors', () => {
           "Dot imports aren't supported: the scanner can't tell which package a dot-imported type comes from",
         ]
       )
-      expect(output).not.toContain(notImplemented)
+      expect(output).not.toContain(unableToCompile)
     })
 
     it('are a build error everywhere else', async () => {
@@ -584,7 +648,7 @@ describe('native-rsc-runtime build errors', () => {
           'app/api/route.ts',
         ]
       )
-      expect(output).not.toContain(notImplemented)
+      expect(output).not.toContain(unableToCompile)
     })
 
     it('leave `.go` files alone with experimental.nativeRscRuntime off', async () => {
@@ -608,7 +672,7 @@ describe('native-rsc-runtime build errors', () => {
     // A module that both kinds of page import compiles once per layer, so only
     // the App Router side can't import Go.
     it('are checked per layer in code both runtimes share', async () => {
-      await expectBuildErrors(
+      const output = await expectBuildErrors(
         {
           ...goPackage,
           ...layoutOnAppRouter,
@@ -616,7 +680,60 @@ describe('native-rsc-runtime build errors', () => {
           'app/page.tsx': pageImporting('../lib/shared', true),
           'app/other/page.tsx': pageImporting('../../lib/shared', false),
         },
-        [onlyOnRuntime, 'lib/shared.ts', notImplemented]
+        [onlyOnRuntime, 'lib/shared.ts']
+      )
+      expect(output).not.toContain(unableToCompile)
+    })
+
+    // Each package's library has its own Go runtime, and one process can't load
+    // two, so when the app imports more than one package, every one of them is an
+    // error: none wins by path order.
+    it('allow only one Go package per app', async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          'salute/salute.go': [
+            'package salute',
+            '',
+            'func Salute(name string) string {',
+            '  return "Hi, " + name',
+            '}',
+          ].join('\n'),
+          'app/page.tsx': pageImporting('../greet/greet.go', false),
+          'app/other/page.tsx': [
+            "import { Salute } from '../../salute/salute.go'",
+            '',
+            'export default function Page() {',
+            "  return <p>{Salute('Andrew')}</p>",
+            '}',
+          ].join('\n'),
+        },
+        [
+          'greet/greet.go',
+          'salute/salute.go',
+          'The app imports the Go packages `greet` in greet and `salute` in salute.',
+        ]
+      )
+      expect(
+        output.split('Only one Go package per app is supported so far').length -
+          1
+      ).toBe(2)
+      expect(output).not.toContain(unableToCompile)
+    })
+
+    // The library builds in a generated workspace, which would replace the
+    // project's.
+    it('reject a go.work', async () => {
+      await expectBuildErrors(
+        {
+          ...goPackage,
+          'go.work': 'go 1.24\n\nuse .\n',
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [
+          'Unable to compile the Go package `greet`',
+          'Go workspaces are not supported in this release',
+        ]
       )
     })
   })

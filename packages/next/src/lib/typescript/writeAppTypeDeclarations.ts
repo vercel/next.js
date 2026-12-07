@@ -6,6 +6,7 @@ export async function writeAppTypeDeclarations({
   baseDir,
   distDir,
   imageImportsEnabled,
+  nativeRscRuntime,
   hasPagesDir,
   hasAppDir,
   strictRouteTypes,
@@ -14,6 +15,7 @@ export async function writeAppTypeDeclarations({
   baseDir: string
   distDir: string
   imageImportsEnabled: boolean
+  nativeRscRuntime: boolean
   hasPagesDir: boolean
   hasAppDir: boolean
   strictRouteTypes: boolean
@@ -53,6 +55,11 @@ export async function writeAppTypeDeclarations({
 
   if (imageImportsEnabled) {
     lines.push('/// <reference types="next/image-types/global" />')
+  }
+
+  // Go imports, on pages on the native RSC runtime (experimental).
+  if (nativeRscRuntime) {
+    lines.push('/// <reference types="next/native-rsc-runtime-types/go" />')
   }
 
   if (hasAppDir && hasPagesDir) {

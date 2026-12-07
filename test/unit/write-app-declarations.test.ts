@@ -38,6 +38,7 @@ describe('find config', () => {
       baseDir: fixtureDir,
       distDir: '.next',
       imageImportsEnabled,
+      nativeRscRuntime: false,
       hasPagesDir: false,
       hasAppDir: false,
       strictRouteTypes: false,
@@ -70,6 +71,7 @@ describe('find config', () => {
       baseDir: fixtureDir,
       distDir: '.next',
       imageImportsEnabled,
+      nativeRscRuntime: false,
       hasPagesDir: false,
       hasAppDir: false,
       strictRouteTypes: false,
@@ -100,6 +102,7 @@ describe('find config', () => {
       baseDir: fixtureDir,
       distDir: '.next',
       imageImportsEnabled,
+      nativeRscRuntime: false,
       hasPagesDir: false,
       hasAppDir: false,
       strictRouteTypes: false,
@@ -113,6 +116,7 @@ describe('find config', () => {
       baseDir: fixtureDir,
       distDir: '.next',
       imageImportsEnabled,
+      nativeRscRuntime: false,
       hasPagesDir: false,
       hasAppDir: true,
       strictRouteTypes: false,
@@ -127,6 +131,7 @@ describe('find config', () => {
       baseDir: fixtureDir,
       distDir: '.next',
       imageImportsEnabled,
+      nativeRscRuntime: false,
       hasPagesDir: true,
       hasAppDir: true,
       strictRouteTypes: false,
@@ -135,6 +140,31 @@ describe('find config', () => {
 
     await expect(fs.readFile(declarationFile, 'utf8')).resolves.toContain(
       'next/navigation-types/compat/navigation'
+    )
+  })
+
+  it('should include the Go import types only with the native RSC runtime', async () => {
+    const goTypes = '/// <reference types="next/native-rsc-runtime-types/go" />'
+    const write = (nativeRscRuntime: boolean) =>
+      writeAppTypeDeclarations({
+        baseDir: fixtureDir,
+        distDir: '.next',
+        imageImportsEnabled,
+        nativeRscRuntime,
+        hasPagesDir: false,
+        hasAppDir: true,
+        strictRouteTypes: false,
+        typedRoutes: true,
+      })
+
+    await write(false)
+    await expect(fs.readFile(declarationFile, 'utf8')).resolves.not.toContain(
+      goTypes
+    )
+
+    await write(true)
+    await expect(fs.readFile(declarationFile, 'utf8')).resolves.toContain(
+      goTypes
     )
   })
 })
