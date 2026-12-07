@@ -665,16 +665,6 @@ export function trackThrownErrorInNavigation(
     // Wrap the error to provide component context.
     // This helps for errors from node_modules which would otherwise
     // have no useful stack information due to ignore-listing.
-    if (reactBrowserBailout) {
-      // React preserves Next's branded bailout reason as the error cause.
-      // Replace the internal wrapper before storing the user-facing diagnostic.
-      const browserBailoutReason = getReactBrowserBailoutReason(thrownValue)
-      if (browserBailoutReason !== undefined) {
-        const browserBailoutError = thrownValue as Error
-        browserBailoutError.cause = browserBailoutReason
-      }
-    }
-
     const error = addErrorContext(
       new Error(
         'An error occurred while attempting to validate instant UI. This error may be preventing the validation from completing.',
