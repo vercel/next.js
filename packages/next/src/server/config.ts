@@ -686,12 +686,6 @@ function assignDefaultsAndValidate(
     }
   }
 
-  if (result.experimental.cachedNavigations && !result.cacheComponents) {
-    throw new Error(
-      `\`experimental.cachedNavigations\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
-    )
-  }
-
   if (
     result.experimental.exposeTestingApiInProductionBuild &&
     !result.cacheComponents
@@ -2622,25 +2616,6 @@ function enforceExperimentalFeatures(
     }
   }
 
-  // TODO: Remove this once cachedNavigations is the default.
-  if (
-    process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS === 'true' &&
-    // We do respect an explicit value in the user config.
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
-  ) {
-    config.experimental.cachedNavigations = true
-
-    if (configuredExperimentalFeatures) {
-      addConfiguredExperimentalFeature(
-        configuredExperimentalFeatures,
-        'cachedNavigations',
-        true,
-        'enabled by `__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS`'
-      )
-    }
-  }
-
   // TODO: Remove this once serverComponentsHmrCancellation is the default.
   if (
     process.env.__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION ===
@@ -2659,23 +2634,6 @@ function enforceExperimentalFeatures(
         'enabled by `__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION`'
       )
     }
-  }
-
-  // Enable cachedNavigations by default when cacheComponents is enabled.
-  // cachedNavigations relies on Cache Components rendering to do anything
-  // useful, so the two features are tied together: we only flip the default
-  // for projects that are already using Cache Components. Done silently —
-  // we don't report this through `configuredExperimentalFeatures` because
-  // (a) the existing `cacheComponents` env-var auto-enable above is also
-  // silent, and (b) reporting it would force every snapshot test that has
-  // `cacheComponents: true` to take on a new line.
-  // TODO: Remove this once cachedNavigations is unconditionally the default.
-  if (
-    config.cacheComponents &&
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
-  ) {
-    config.experimental.cachedNavigations = true
   }
 
   // TODO: Remove this once strictRouteTypes is the default.

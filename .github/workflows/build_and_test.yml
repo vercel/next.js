@@ -969,7 +969,6 @@ jobs:
       afterBuild: |
         if [ "${{ matrix.cache-components }}" = "true" ]; then
           export __NEXT_CACHE_COMPONENTS=true
-          export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
           export NEXT_EXTERNAL_TESTS_FILTERS="test/deploy-tests-manifest.json,test/cache-components-tests-manifest.json"
           # revalidatePath/revalidateTag invalidate at project scope, so this
           # job deploys into its own project, separate from the plain deploy job.
@@ -1218,7 +1217,6 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=dev
@@ -1257,7 +1255,6 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=start
