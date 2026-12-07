@@ -595,18 +595,9 @@ export function createAppPageEntrypoint({
     // being true for a revalidate due to modifying the base-server this.renderOpts
     // when fixing this to correct logic it causes hydration issue since we set
     // serveStreamingMetadata to true during export
-    //
-    // Resuming postponed state continues a shell that was prerendered with
-    // streaming metadata, so the resume must render the same metadata tree for
-    // every user agent, or React can't replay the shell and falls back to
-    // client rendering. Whether a bot is served the shell at all is up to the
-    // caller, which bypasses it for bots that need a complete head. An empty
-    // postponed state requests a full dynamic render instead.
-    const isResumingPostponedState = Boolean(minimalPostponed)
-    const serveStreamingMetadata =
-      !userAgent || isResumingPostponedState
-        ? true
-        : shouldServeStreamingMetadata(userAgent, nextConfig.htmlLimitedBots)
+    const serveStreamingMetadata = !userAgent
+      ? true
+      : shouldServeStreamingMetadata(userAgent, nextConfig.htmlLimitedBots)
 
     // A PPR shell has already closed its head before the dynamic render resumes.
     // Blocking metadata resolved during the resume would therefore be emitted
