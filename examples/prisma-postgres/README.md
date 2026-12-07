@@ -70,7 +70,7 @@ Create a [Prisma Postgres](https://www.prisma.io/postgres?utm_source=nextjs&utm_
 npx create-db@latest --env .env
 ```
 
-The command prints a claim URL. Open it and sign in to keep the database; an unclaimed database is deleted after 24 hours.
+The command prints a claim URL. Open it and sign in to keep the database; an unclaimed database is deleted after 72 hours.
 
 Alternatively, create a database in the [Prisma Console](https://console.prisma.io/?utm_source=nextjs&utm_medium=example&utm_campaign=nextjs_example), copy its connection string, and put it in a `.env` file in the project root:
 

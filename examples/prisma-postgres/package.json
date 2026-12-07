@@ -12,11 +12,11 @@
     "db:seed": "tsx --env-file=.env prisma/seed.ts"
   },
   "dependencies": {
-    "@prisma/orm-postgres": "8.0.0-rc.22",
+    "@prisma/orm-postgres": "8.0.0-rc.28",
     "next": "latest",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "temporal-polyfill": "^1.0.4"
+    "temporal-polyfill": "^1.0.8"
   },
   "devDependencies": {
     "@types/node": "^20",
@@ -24,7 +24,7 @@
     "@types/react-dom": "^19",
     "dotenv": "^17.0.0",
     "postcss": "^8",
-    "prisma": "8.0.0-rc.30",
+    "prisma": "8.0.0-rc.40",
     "tailwindcss": "^3.4.1",
     "tsx": "^4.19.2",
     "typescript": "^5"
