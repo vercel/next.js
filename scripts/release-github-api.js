@@ -372,19 +372,67 @@ async function updateLtsBranchRefs(
 }
 
 /**
+ * Encode a branch name for use in a REST path. Git allows characters such as
+ * `%` and `#` in branch names, so each path segment is encoded to keep the
+ * request from addressing a different ref.
+ */
+function encodeBranchPath(branch) {
+  return branch.split('/').map(encodeURIComponent).join('/')
+}
+
+/**
+ * All open pull requests whose base is `branch`. Every page is fetched before
+ * any PR is retargeted, so retargeting can't shift the pages being read.
+ */
+async function listOpenPullRequestsWithBase(request, token, branch) {
+  /** @type {number[]} */
+  const numbers = []
+  for (let page = 1; ; page++) {
+    const query = new URLSearchParams({
+      state: 'open',
+      base: branch,
+      per_page: '100',
+      page: String(page),
+    })
+    const pulls = await request(token, 'GET', `${REPO_API_PATH}/pulls?${query}`)
+    if (!Array.isArray(pulls)) {
+      throw new Error(`Unexpected response listing pull requests on ${branch}`)
+    }
+    numbers.push(...pulls.map((pull) => pull.number))
+    if (pulls.length < 100) {
+      return numbers
+    }
+  }
+}
+
+/**
  * Delete the release branch a stable release was cut from once an LTS branch
  * has been moved to that release: the LTS branch now carries the line, so the
  * release branch is redundant.
  *
  * Only `releases/*` branches outside `releases/lts/` are deleted; `canary`, a
  * detached HEAD (tag-only release, reported as `HEAD`) and the LTS branches
- * themselves are always kept. A failed deletion only logs a warning: the
- * release itself already succeeded, and the branch can be removed later with
- * the "Delete Release Branch" workflow.
+ * themselves are always kept.
+ *
+ * Before deleting:
+ * - the branch tip must still be `headSha`, the commit this release pushed, so
+ *   nothing merged after the release push is dropped
+ * - open pull requests based on the branch are retargeted to the LTS branch
+ *   that now carries the release (`releases/lts/active` when it moved, which
+ *   includes a new major, otherwise `releases/lts/maintenance`), because
+ *   GitHub closes pull requests whose base branch is deleted
+ * - the tip is checked again right before the delete. The REST API can't make
+ *   the delete conditional on the tip, so this narrows but can't close the
+ *   window for a concurrent push.
+ *
+ * Any failure only logs a warning and keeps the branch (already retargeted
+ * pull requests stay retargeted): the release itself already succeeded, and
+ * the branch can be removed later with the "Delete Release Branch" workflow.
  *
  * @param {string} token GitHub API token with repo access
  * @param {object} options
  * @param {string} options.branch The branch the release was cut from
+ * @param {string} options.headSha The commit the release moved `branch` to
  * @param {string[]} options.movedLtsBranches LTS branches moved by
  *   `updateLtsBranchRefs`
  * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
@@ -392,7 +440,7 @@ async function updateLtsBranchRefs(
  */
 async function deleteReleaseBranchAfterLtsMove(
   token,
-  { branch, movedLtsBranches, githubRequest: request = githubRequest }
+  { branch, headSha, movedLtsBranches, githubRequest: request = githubRequest }
 ) {
   if (movedLtsBranches.length === 0) {
     console.log(`No LTS branch moved: keeping ${branch}`)
@@ -410,25 +458,58 @@ async function deleteReleaseBranchAfterLtsMove(
     return
   }
 
-  // Git allows characters such as `%` and `#` in branch names. Encode each path
-  // segment so the request cannot address a different ref after URL parsing.
-  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/')
+  const retargetTo = movedLtsBranches.includes(LTS_ACTIVE_BRANCH)
+    ? LTS_ACTIVE_BRANCH
+    : LTS_MAINTENANCE_BRANCH
+  const warnKept = (reason) =>
+    console.warn(
+      `Warning: not deleting ${branch}: ${reason}. Delete it with the ` +
+        `"Delete Release Branch" workflow (retargeting to ${retargetTo}).`
+    )
 
   try {
+    const tipBefore = await getBranchSha(
+      request,
+      token,
+      encodeBranchPath(branch)
+    )
+    if (tipBefore !== headSha) {
+      warnKept(`its tip ${tipBefore} is no longer the released ${headSha}`)
+      return
+    }
+
+    const pullNumbers = await listOpenPullRequestsWithBase(
+      request,
+      token,
+      branch
+    )
+    for (const number of pullNumbers) {
+      await request(token, 'PATCH', `${REPO_API_PATH}/pulls/${number}`, {
+        base: retargetTo,
+      })
+      console.log(`Retargeted #${number} from ${branch} to ${retargetTo}`)
+    }
+
+    const tipAfter = await getBranchSha(
+      request,
+      token,
+      encodeBranchPath(branch)
+    )
+    if (tipAfter !== headSha) {
+      warnKept(`its tip moved to ${tipAfter} while retargeting pull requests`)
+      return
+    }
+
     await request(
       token,
       'DELETE',
-      `${REPO_API_PATH}/git/refs/heads/${encodedBranch}`
+      `${REPO_API_PATH}/git/refs/heads/${encodeBranchPath(branch)}`
     )
     console.log(
-      `Deleted ${branch}: superseded by ${movedLtsBranches.join(', ')}`
+      `Deleted ${branch} (${headSha}): superseded by ${movedLtsBranches.join(', ')}`
     )
   } catch (error) {
-    console.warn(
-      `Warning: failed to delete ${branch} after moving ${movedLtsBranches.join(
-        ', '
-      )}; delete it with the "Delete Release Branch" workflow`
-    )
+    warnKept('cleanup failed')
     console.warn(error)
   }
 }

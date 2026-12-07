@@ -8,6 +8,11 @@ on:
         required: true
         type: string
 
+      retargetTo:
+        description: branch to retarget open pull requests to; must contain the deleted branch's tip (releases/lts/active)
+        required: true
+        type: string
+
 permissions: {}
 
 jobs:
@@ -22,6 +27,7 @@ jobs:
           SHA: ${{ github.sha }}
           ACTOR: ${{ github.triggering_actor }}
           INPUT_BRANCHNAME: ${{ inputs.branchName }}
+          INPUT_RETARGETTO: ${{ inputs.retargetTo }}
         run: |
           set -euo pipefail
           summary="$(
@@ -30,6 +36,7 @@ jobs:
             echo "- Ref: \`$REF_NAME\` (\`$SHA\`)"
             echo "- Triggered by: \`$ACTOR\`"
             echo "- Branch to delete: \`$INPUT_BRANCHNAME\`"
+            echo "- Retarget open pull requests to: \`$INPUT_RETARGETTO\`"
           )"
           echo "$summary"
           echo "$summary" >> "$GITHUB_STEP_SUMMARY"
@@ -50,11 +57,15 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: next.js
           permission-contents: write
+          # GitHub closes pull requests whose base branch is deleted, so they
+          # are retargeted first.
+          permission-pull-requests: write
 
-      - name: Delete release branch
+      - name: Retarget pull requests and delete release branch
         env:
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
           INPUT_BRANCHNAME: ${{ inputs.branchName }}
+          INPUT_RETARGETTO: ${{ inputs.retargetTo }}
         run: |
           set -euo pipefail
           # The bot token bypasses the branch rulesets, so which branches may
@@ -81,15 +92,79 @@ jobs:
             echo "::error::branchName is not a valid branch name (got '$INPUT_BRANCHNAME')"
             exit 1
           fi
-          # Encode each path segment: git allows characters like '%' and '#'
-          # in branch names, which must not change the ref the API addresses.
-          encoded_branch="$(jq -rn --arg branch "$INPUT_BRANCHNAME" '$branch | split("/") | map(@uri) | join("/")')"
-          # Require the branch to exist and the returned ref to be exactly the
-          # requested branch (guards against path resolution quirks).
-          read -r sha ref < <(gh api "repos/vercel/next.js/git/ref/heads/$encoded_branch" --jq '.object.sha + " " + .ref')
-          if [ "$ref" != "refs/heads/$INPUT_BRANCHNAME" ]; then
-            echo "::error::branch lookup returned '$ref' instead of 'refs/heads/$INPUT_BRANCHNAME'"
+          if ! git check-ref-format "refs/heads/$INPUT_RETARGETTO"; then
+            echo "::error::retargetTo is not a valid branch name (got '$INPUT_RETARGETTO')"
             exit 1
           fi
-          gh api -X DELETE "repos/vercel/next.js/git/refs/heads/$encoded_branch"
-          echo "Deleted \`$INPUT_BRANCHNAME\` (was at \`$sha\`)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$INPUT_RETARGETTO" = "$INPUT_BRANCHNAME" ]; then
+            echo "::error::retargetTo must differ from branchName"
+            exit 1
+          fi
+
+          # Encode each path segment: git allows characters like '%' and '#'
+          # in branch names, which must not change the ref the API addresses.
+          encode_branch() {
+            jq -rn --arg branch "$1" '$branch | split("/") | map(@uri) | join("/")'
+          }
+          # Resolve a branch to its commit SHA, requiring the returned ref to
+          # be exactly the requested branch (guards against path resolution
+          # quirks).
+          branch_sha() {
+            local sha ref
+            read -r sha ref < <(gh api "repos/vercel/next.js/git/ref/heads/$(encode_branch "$1")" --jq '.object.sha + " " + .ref')
+            if [ "$ref" != "refs/heads/$1" ]; then
+              echo "::error::branch lookup returned '$ref' instead of 'refs/heads/$1'" >&2
+              return 1
+            fi
+            echo "$sha"
+          }
+
+          source_sha="$(branch_sha "$INPUT_BRANCHNAME")"
+          target_sha="$(branch_sha "$INPUT_RETARGETTO")"
+
+          # Tip check: every commit on the branch must already be in
+          # retargetTo, so deleting it loses nothing.
+          read -r status ahead_by < <(gh api "repos/vercel/next.js/compare/$target_sha...$source_sha" --jq '(.status // "") + " " + (.ahead_by // "" | tostring)')
+          if [ "$ahead_by" != "0" ] || { [ "$status" != "identical" ] && [ "$status" != "behind" ]; }; then
+            echo "::error::$INPUT_BRANCHNAME ($source_sha) is not contained in $INPUT_RETARGETTO ($target_sha): status '$status', ahead by '$ahead_by'"
+            exit 1
+          fi
+
+          # Collect every open pull request before retargeting any, so the
+          # retargets can't shift the pages being read.
+          base_query="$(jq -rn --arg branch "$INPUT_BRANCHNAME" '$branch | @uri')"
+          prs=()
+          page=1
+          while :; do
+            # A plain assignment (not a process substitution) so a failed
+            # listing fails the job instead of looking like "no pull requests".
+            page_out="$(gh api "repos/vercel/next.js/pulls?state=open&base=$base_query&per_page=100&page=$page" --jq '.[].number')"
+            page_prs=()
+            if [ -n "$page_out" ]; then
+              mapfile -t page_prs <<< "$page_out"
+            fi
+            prs+=("${page_prs[@]}")
+            [ "${#page_prs[@]}" -lt 100 ] && break
+            page=$((page + 1))
+          done
+
+          {
+            echo "### Delete Release Branch"
+            echo
+            echo "- \`$INPUT_BRANCHNAME\` at \`$source_sha\` is contained in \`$INPUT_RETARGETTO\` at \`$target_sha\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          for pr in "${prs[@]}"; do
+            gh api -X PATCH "repos/vercel/next.js/pulls/$pr" -f "base=$INPUT_RETARGETTO" --silent
+            echo "- Retargeted #$pr to \`$INPUT_RETARGETTO\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+          # Check the tip again right before deleting. The API can't make the
+          # delete conditional on the tip, so this narrows but can't close the
+          # window for a concurrent push.
+          final_sha="$(branch_sha "$INPUT_BRANCHNAME")"
+          if [ "$final_sha" != "$source_sha" ]; then
+            echo "::error::$INPUT_BRANCHNAME moved from $source_sha to $final_sha while retargeting pull requests; not deleting"
+            exit 1
+          fi
+          gh api -X DELETE "repos/vercel/next.js/git/refs/heads/$(encode_branch "$INPUT_BRANCHNAME")"
+          echo "- Deleted \`$INPUT_BRANCHNAME\` (was at \`$source_sha\`)" | tee -a "$GITHUB_STEP_SUMMARY"

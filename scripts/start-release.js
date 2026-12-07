@@ -26,6 +26,10 @@ const SEMVER_TYPES = ['patch', 'minor', 'major']
  */
 function createMockGitHubRequest() {
   let counter = 0
+  // The SHA last written to each ref, so later reads (e.g. the release branch
+  // tip check before deleting it) see what the dry run would have pushed.
+  /** @type {Map<string, string>} */
+  const refs = new Map()
 
   const formatBody = (body) =>
     JSON.stringify(body, (_key, value) =>
@@ -41,9 +45,32 @@ function createMockGitHubRequest() {
       }`
     )
 
-    // Branch ref lookups (LTS branch moves): a canned commit SHA.
+    // Branch ref lookups: the SHA the dry run wrote to the ref, or a canned
+    // commit SHA (e.g. LTS branch moves).
     if (method === 'GET' && apiPath.includes('/git/ref/heads/')) {
-      return { object: { sha: 'f'.repeat(40), type: 'commit' } }
+      const ref = apiPath.slice(
+        apiPath.indexOf('/git/ref/') + '/git/ref/'.length
+      )
+      return {
+        object: { sha: refs.get(ref) ?? 'f'.repeat(40), type: 'commit' },
+      }
+    }
+
+    // Pull request listings (retargeting before a branch is deleted): none.
+    if (method === 'GET' && /\/pulls\?/.test(apiPath)) {
+      return []
+    }
+
+    if (
+      (method === 'PATCH' || method === 'POST') &&
+      apiPath.includes('/git/refs') &&
+      body?.sha
+    ) {
+      const ref =
+        method === 'POST'
+          ? String(body.ref).replace(/^refs\//, '')
+          : apiPath.slice(apiPath.indexOf('/git/refs/') + '/git/refs/'.length)
+      refs.set(ref, body.sha)
     }
 
     // One canned shape covers every consumer: `.sha` (blobs/trees/commits) and
@@ -241,6 +268,7 @@ async function main() {
 
   const {
     branch,
+    headSha,
     tagName,
     sha: signedTagSha,
   } = await createGitHubReleaseCommit(githubToken, {
@@ -256,10 +284,13 @@ async function main() {
     })
 
     // Once an LTS branch carries this release, the release branch it was cut
-    // from (e.g. releases/16-2) is redundant. canary, LTS branches and
-    // tag-only releases are never deleted.
+    // from (e.g. releases/16-2) is redundant: its open pull requests are
+    // retargeted to that LTS branch and it is deleted, unless its tip moved
+    // past the release. canary, LTS branches and tag-only releases are never
+    // deleted.
     await deleteReleaseBranchAfterLtsMove(githubToken, {
       branch,
+      headSha,
       movedLtsBranches,
       githubRequest: mockRequest,
     })
