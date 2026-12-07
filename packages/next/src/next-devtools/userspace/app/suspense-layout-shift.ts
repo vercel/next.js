@@ -145,8 +145,8 @@ function firstRendered(start: Comment, end: Comment): Element | null {
   return null
 }
 
-const CHROME_LAYOUT_SHIFTS_URL =
-  'https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts'
+const DOCS_URL =
+  'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   const movement = shift.movement
@@ -156,7 +156,7 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   // A score that rounds to zero says nothing.
   const score =
     shift.score && shift.score >= 0.0005
-      ? ` Layout shift score: ${shift.score.toFixed(3)}.`
+      ? ` Browser layout shift score near the reveal: ${shift.score.toFixed(3)}.`
       : ''
   const heights =
     shift.fallbackHeight === 0
@@ -177,7 +177,7 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
     `${movementMessage}${others}${score} ` +
     `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
     boundaryHint +
-    `Inspect the Layout shifts track in Chrome Performance: ${CHROME_LAYOUT_SHIFTS_URL}`
+    `Debug this layout shift: ${DOCS_URL}`
   )
 }
 

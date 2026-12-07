@@ -23,7 +23,7 @@ describe('suspense-layout-shift-warning', () => {
       'the fallback (<ul.fallback>) was 600px tall and the content is 200px. <footer#footer> after it moved 400px up.'
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Inspect the Layout shifts track in Chrome Performance: https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts'
+      'Debug this layout shift: https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).not.toContain(
       'agent-browser react suspense'
@@ -99,7 +99,7 @@ describe('suspense-layout-shift-warning', () => {
         'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
       )
       expect(lines[0]).not.toContain('<footer#footer>')
-      expect(lines[0]).not.toContain('Layout shift score:')
+      expect(lines[0]).not.toContain('Browser layout shift score')
       expect(lines[0]).toContain('agent-browser react suspense --json')
     })
   })
