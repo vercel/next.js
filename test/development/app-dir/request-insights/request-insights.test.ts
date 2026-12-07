@@ -2039,6 +2039,14 @@ describe('request insights', () => {
     ])
     expect(JSON.parse(byId.result.stdout)).toEqual({ request })
 
+    const listed = await runWithResponse(body, ['list', '--json'])
+    expect(JSON.parse(listed.result.stdout).requests).toContainEqual(
+      expect.objectContaining({
+        requestId: instantInsights.requestId,
+        parentRequestId: request.requestId,
+      })
+    )
+
     // The page request completes, and is evicted, before its validation render.
     const evicted = await runWithResponse({ requests: [instantInsights] }, [
       'get',
