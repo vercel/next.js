@@ -18,6 +18,7 @@ import {
 } from './metadata-elements'
 import {
   MetadataBoundary,
+  MetadataCommit,
   ViewportBoundary,
   OutletBoundary,
 } from '../framework/boundary-components'
@@ -115,7 +116,7 @@ export function createMetadataComponents({
   }
 
   async function Metadata() {
-    return await getSelectedMetadata()
+    return <MetadataCommit>{await getSelectedMetadata()}</MetadataCommit>
   }
   Metadata.displayName = 'Next.Metadata'
 

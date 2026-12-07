@@ -1,6 +1,7 @@
 import type { RouteTree } from './segment-cache/cache'
 import React, {
   useEffect,
+  useContext,
   useMemo,
   useInsertionEffect,
   useDeferredValue,
@@ -47,7 +48,10 @@ import { isRedirectError } from './redirect-error'
 import { pingVisibleLinks } from './links'
 import RootErrorBoundary from './errors/root-error-boundary'
 import DefaultGlobalError from './builtin/global-error'
-import { RootLayoutBoundary } from '../../lib/framework/boundary-components'
+import {
+  MetadataCommitContext,
+  RootLayoutBoundary,
+} from '../../lib/framework/boundary-components'
 import type { StaticIndicatorState } from '../dev/hot-reloader/app/hot-reloader-app'
 import { getAssetTokenQuery } from '../../shared/lib/deployment-id'
 
@@ -192,6 +196,7 @@ function Head({
   // `rsc` when the dynamic response streams in.
   const head = headRenderTree.data.rsc
   const prefetchHead = headRenderTree.data.prefetchRsc
+  const onMetadataCommit = useContext(MetadataCommitContext)
 
   // If no prefetch data is available, then we go straight to rendering `head`.
   const resolvedPrefetchRsc = prefetchHead !== null ? prefetchHead : head
@@ -199,7 +204,15 @@ function Head({
   // We use `useDeferredValue` to handle switching between the prefetched and
   // final values. The second argument is returned on initial render, then it
   // re-renders with the first argument.
-  return useDeferredValue(head, resolvedPrefetchRsc)
+  const renderedHead = useDeferredValue(head, resolvedPrefetchRsc)
+  // A prefetched head may omit metadata that is still streaming.
+  return (
+    <MetadataCommitContext.Provider
+      value={renderedHead === head ? onMetadataCommit : null}
+    >
+      {renderedHead}
+    </MetadataCommitContext.Provider>
+  )
 }
 
 /**
@@ -500,12 +513,11 @@ function Router({
 
   let content = (
     <RedirectBoundary isActive={true}>
-      {head}
+      <AppRouterAnnouncer tree={tree}>{head}</AppRouterAnnouncer>
       {/* RootLayoutBoundary enables detection of Suspense boundaries around the root layout.
           When users wrap their layout in <Suspense>, this creates the component stack pattern
           "Suspense -> RootLayoutBoundary" which dynamic-rendering.ts uses to allow dynamic rendering. */}
       <RootLayoutBoundary>{root.tree.data.rsc}</RootLayoutBoundary>
-      <AppRouterAnnouncer tree={tree} />
     </RedirectBoundary>
   )
 

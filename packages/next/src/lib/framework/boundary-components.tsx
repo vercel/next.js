@@ -1,12 +1,22 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
   OUTLET_BOUNDARY_NAME,
   ROOT_LAYOUT_BOUNDARY_NAME,
 } from './boundary-constants'
+
+export const MetadataCommitContext = createContext<(() => void) | null>(null)
+
+export function MetadataCommit({ children }: { children: ReactNode }) {
+  const onCommit = useContext(MetadataCommitContext)
+  useEffect(() => {
+    onCommit?.()
+  }, [onCommit])
+  return children
+}
 
 // We use a namespace object to allow us to recover the name of the function
 // at runtime even when production bundling/minification is used.

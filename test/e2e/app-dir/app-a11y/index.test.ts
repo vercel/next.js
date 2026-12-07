@@ -25,6 +25,36 @@ describe('app a11y features', () => {
       await check(() => getAnnouncerContent(browser), 'page-with-title')
     })
 
+    it('should announce a streamed title without first announcing the heading', async () => {
+      const browser = await next.browser('/page-with-h1')
+      await check(() => getAnnouncerContent(browser), '')
+      await browser.eval(() => {
+        const liveRegion = document.querySelector('next-route-announcer')!
+          .shadowRoot!.firstElementChild!
+        new MutationObserver(() => {
+          if (liveRegion.textContent === 'Heading before metadata') {
+            liveRegion.setAttribute('data-announced-heading', '')
+          }
+        }).observe(liveRegion, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        })
+      })
+
+      await browser.elementById('page-with-streamed-title').click()
+      await check(() => getAnnouncerContent(browser), 'Streamed page title')
+      expect(
+        await browser.eval(() =>
+          document
+            .querySelector('next-route-announcer')
+            ?.shadowRoot?.firstElementChild?.hasAttribute(
+              'data-announced-heading'
+            )
+        )
+      ).toBe(false)
+    })
+
     it('should announce h1 changes', async () => {
       const browser = await next.browser('/page-with-h1')
       await browser.elementById('noop-layout-page-1').click()
