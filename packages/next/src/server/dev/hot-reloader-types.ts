@@ -402,6 +402,7 @@ export interface NextJsHotReloaderInterface {
     appPaths,
     definition,
     isApp,
+    fromAppRouteManifest,
     url,
     subscribeToChanges,
   }: {
@@ -410,6 +411,8 @@ export interface NextJsHotReloaderInterface {
     appPaths?: ReadonlyArray<string> | null
     isApp?: boolean
     definition?: RouteDefinition
+    /** Turbopack only: `page` is an emitted App Route manifest key. */
+    fromAppRouteManifest?: boolean
     url?: string
     /**
      * Whether to wire HMR change subscriptions for the compiled entry.

@@ -1072,25 +1072,18 @@ export function addMetadataIdToRoute(route: string): string {
 // So we need this helper to map the new path back to original turbopack entry key.
 export function normalizedPageToTurbopackStructureRoute(
   route: string,
-  ext: string | false
+  addSitemapExtension: boolean
 ): string {
-  let entrypointKey = route
-  if (isMetadataRoute(entrypointKey)) {
-    entrypointKey = entrypointKey.endsWith('/route')
-      ? entrypointKey.slice(0, -'/route'.length)
-      : entrypointKey
+  if (!isMetadataRoute(route)) return route
 
-    if (ext) {
-      if (entrypointKey.endsWith('/[__metadata_id__]')) {
-        entrypointKey = entrypointKey.slice(0, -'/[__metadata_id__]'.length)
-      }
-      // After stripping [__metadata_id__], add .xml for dynamic sitemap routes
-      // to match the Turbopack entry key from normalize_metadata_route
-      if (entrypointKey.endsWith('/sitemap') && ext !== '.xml') {
-        entrypointKey = entrypointKey + '.xml'
-      }
-    }
-    entrypointKey = entrypointKey + '/route'
+  let entrypointKey = route.slice(0, -'/route'.length)
+  if (entrypointKey.endsWith('/[__metadata_id__]')) {
+    entrypointKey = entrypointKey.slice(0, -'/[__metadata_id__]'.length)
   }
-  return entrypointKey
+  // A generated sitemap uses /sitemap/[__metadata_id__]/route in the
+  // manifest but /sitemap.xml/route in Turbopack's entrypoints.
+  if (addSitemapExtension && entrypointKey.endsWith('/sitemap')) {
+    entrypointKey += '.xml'
+  }
+  return entrypointKey + '/route'
 }

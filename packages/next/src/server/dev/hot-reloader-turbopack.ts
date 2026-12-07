@@ -88,7 +88,6 @@ import {
 } from '../lib/router-utils/setup-dev-bundler'
 import { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import { findPagePathData } from './on-demand-entry-handler'
-import type { RouteDefinition } from '../route-definitions/route-definition'
 import {
   type EntryKey,
   getEntryKey,
@@ -2321,6 +2320,7 @@ export async function createHotReloaderTurbopack(
       appPaths,
       definition,
       isApp,
+      fromAppRouteManifest,
       url: requestUrl,
       subscribeToChanges = true,
     }) {
@@ -2346,20 +2346,20 @@ export async function createHotReloaderTurbopack(
 
           await currentEntriesHandling
 
-          // TODO We shouldn't look into the filesystem again. This should use the information from entrypoints
-          let routeDef: Pick<
-            RouteDefinition,
-            'filename' | 'bundlePath' | 'page'
-          > =
-            definition ??
-            (await findPagePathData(
-              projectPath,
-              inputPage,
-              nextConfig.pageExtensions,
-              opts.pagesDir,
-              opts.appDir,
-              !!nextConfig.experimental.globalNotFound
-            ))
+          // A compiled App Route manifest key is enough to look up the
+          // current entrypoint, even if its source file was replaced.
+          const routeDef = fromAppRouteManifest
+            ? undefined
+            : (definition ??
+              (await findPagePathData(
+                projectPath,
+                inputPage,
+                nextConfig.pageExtensions,
+                opts.pagesDir,
+                opts.appDir,
+                !!nextConfig.experimental.globalNotFound
+              )))
+          const routePage = routeDef?.page ?? inputPage
 
           // If the route is actually an app page route, then we should have access
           // to the app route definition, and therefore, the appPaths from it.
@@ -2369,19 +2369,16 @@ export async function createHotReloaderTurbopack(
 
           // Check if this is a deferred entry and wait for non-deferred entries first
           if (hasDeferredEntriesConfig) {
-            const isDeferred = isDeferredEntry(
-              routeDef.page,
-              deferredEntriesConfig
-            )
+            const isDeferred = isDeferredEntry(routePage, deferredEntriesConfig)
             if (isDeferred) {
               await processDeferredEntry()
             } else {
               // Track non-deferred entry as building
-              nonDeferredBuildingEntries.add(routeDef.page)
+              nonDeferredBuildingEntries.add(routePage)
             }
           }
 
-          let page = routeDef.page
+          let page = routePage
           if (appPaths) {
             const normalizedPage = normalizeAppPath(page)
 
@@ -2428,21 +2425,33 @@ export async function createHotReloaderTurbopack(
             return
           }
 
-          const isInsideAppDir = routeDef.bundlePath.startsWith('app/')
-          const isEntryMetadataRouteFile = isMetadataRouteFile(
-            routeDef.filename.replace(opts.appDir || '', ''),
-            nextConfig.pageExtensions,
-            true
-          )
-          const normalizedAppPage = isEntryMetadataRouteFile
-            ? normalizedPageToTurbopackStructureRoute(
-                page,
-                extname(routeDef.filename)
-              )
-            : page
+          const isInsideAppDir =
+            fromAppRouteManifest || routeDef?.bundlePath.startsWith('app/')
+          let appEntryKey = page
+          if (
+            routeDef &&
+            isMetadataRouteFile(
+              routeDef.filename.replace(opts.appDir || '', ''),
+              nextConfig.pageExtensions,
+              true
+            )
+          ) {
+            appEntryKey = normalizedPageToTurbopackStructureRoute(
+              page,
+              extname(routeDef.filename) !== '.xml'
+            )
+          } else if (
+            fromAppRouteManifest &&
+            !currentEntrypoints.app.has(page) &&
+            page.endsWith('/[__metadata_id__]/route')
+          ) {
+            // The manifest includes the generated metadata parameter. The
+            // entrypoint is still keyed by its original metadata convention.
+            appEntryKey = normalizedPageToTurbopackStructureRoute(page, true)
+          }
 
           const route = isInsideAppDir
-            ? currentEntrypoints.app.get(normalizedAppPage)
+            ? currentEntrypoints.app.get(appEntryKey)
             : currentEntrypoints.page.get(page)
 
           if (!route) {
@@ -2525,7 +2534,7 @@ export async function createHotReloaderTurbopack(
             finishBuilding()
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
-              nonDeferredBuildingEntries.delete(routeDef.page)
+              nonDeferredBuildingEntries.delete(routePage)
             }
           }
         })

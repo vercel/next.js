@@ -1137,14 +1137,15 @@ export default class NextNodeServer extends BaseServer<
         (matchedGoRoute ||
           (this.dev && match.definition.kind === RouteKind.APP_ROUTE))
       ) {
-        // fsChecker already ensured routed requests. Direct render requests
-        // must ensure either handler kind before using the compiled manifest.
-        if (this.dev && !hasFilesystemMatch) {
+        // fsChecker already ensured routed requests. For a direct Turbopack
+        // request, refresh the entry before dispatching: it may have switched
+        // between JS/TS and Go since the manifest was written. The manifest
+        // provides the page key, not a source filename for the bundler.
+        if (this.dev && !hasFilesystemMatch && process.env.TURBOPACK) {
           await this.ensurePage({
             page: match.definition.page,
-            definition: match.definition,
+            fromAppRouteManifest: true,
             clientOnly: false,
-            appPaths: null,
             url: req.url,
           })
         }
@@ -1275,6 +1276,7 @@ export default class NextNodeServer extends BaseServer<
     appPaths?: ReadonlyArray<string> | null
     match?: RouteMatch
     definition?: RouteMatch['definition']
+    fromAppRouteManifest?: boolean
     url?: string
   }): Promise<void> {
     throw new Error(

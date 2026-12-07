@@ -947,6 +947,7 @@ export default class DevServer extends Server {
     clientOnly: boolean
     appPaths?: ReadonlyArray<string> | null
     definition?: RouteDefinition | undefined
+    fromAppRouteManifest?: boolean
     url?: string
   }): Promise<void> {
     await this.bundlerService.ensurePage(opts)
