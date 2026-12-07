@@ -117,6 +117,11 @@ export interface DevValidationSnapshot {
  */
 export interface DevValidationInstallFields {
   distDir: string
+  /**
+   * `distDir` resolved through `realpathSync`, for comparing against stack
+   * frames, which carry resolved paths.
+   */
+  canonicalDistDir: string
   buildId: string
   deploymentId: string
   nextConfigSerializable: {

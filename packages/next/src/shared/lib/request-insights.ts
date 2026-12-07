@@ -116,7 +116,7 @@ export function createRequestInsightDelta(
   }
 }
 
-export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 100
+export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 
 export function isSameRequestInsightFetch(
   first: RequestInsightFetch,
@@ -147,4 +147,15 @@ export function getRequestInsightSource(
 
 export function getRequestInsightKey(insight: RequestInsightIdentity): string {
   return `${getRequestInsightKind(insight)}:${insight.requestId}`
+}
+
+/**
+ * Whether `insight` describes the request with `requestId`: the request itself
+ * or an Instant Insights entry for it, which shares its request ID.
+ */
+export function isRequestInsightFor(
+  insight: Pick<RequestInsightIdentity, 'requestId'>,
+  requestId: string
+): boolean {
+  return insight.requestId === requestId
 }

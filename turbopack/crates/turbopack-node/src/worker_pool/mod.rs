@@ -6,13 +6,8 @@ use std::{
     },
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rustc_hash::FxHashMap;
-use tokio::{
-    select,
-    sync::{Semaphore, oneshot},
-    time::sleep,
-};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, duration_span};
 use turbo_tasks_fs::FileSystemPath;
@@ -21,16 +16,16 @@ use turbo_tasks_fs::FileSystemPath;
 use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
-    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend},
+    backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
-    pool_stats::AcquiredPermits,
+    worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
     worker_pool::{
         operation::{
-            PoolState, TaskChannels, WORKER_POOL_OPERATION, WorkerOperation, WorkerOptions,
-            get_pool_state,
+            TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
         },
         worker_thread::create_worker,
     },
+    worker_pool_state::{PoolStateOwner, PoolWorker},
 };
 
 mod operation;
@@ -51,16 +46,16 @@ struct WorkerThreadPool {
     assets_for_source_mapping: ResolvedVc<AssetsForSourceMapping>,
     assets_root: FileSystemPath,
     project_dir: FileSystemPath,
+    /// This pool's state, closed when the pool is dropped. Derefs to the state. Each pool has its
+    /// own state, even if another pool has the same `worker_options`.
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    state: Arc<PoolState>,
+    state: PoolStateOwner<Arc<WorkerOptions>>,
     #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    concurrency_semaphore: Arc<Semaphore>,
-    #[turbo_tasks(unsafe_ignore, debug_ignore)]
-    bootup_semaphore: Arc<Semaphore>,
+    permits: WorkerPermits,
 }
 
 impl WorkerThreadPool {
-    async fn create(
+    fn create(
         cwd: PathBuf,
         entrypoint: PathBuf,
         // The worker thread will inherit env from parent process, so it's not needed
@@ -70,25 +65,24 @@ impl WorkerThreadPool {
         project_dir: FileSystemPath,
         concurrency: usize,
         debug: bool,
+        pool_options: NodePoolOptions,
     ) -> EvaluatePool {
         let cwd: RcStr = cwd.to_string_lossy().into();
         let filename: RcStr = entrypoint.to_string_lossy().into();
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
-        let state = get_pool_state(worker_options.clone()).await;
+        let state =
+            PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
+        let concurrency = if debug { 1 } else { concurrency };
+        let permits = WorkerPermits::new(state.stats.clone(), concurrency);
         EvaluatePool::new(
             Box::new(Self {
                 worker_options,
-                concurrency: (if debug { 1 } else { concurrency }),
+                concurrency,
                 assets_for_source_mapping,
                 assets_root: assets_root.clone(),
                 project_dir: project_dir.clone(),
                 state,
-                concurrency_semaphore: Arc::new(Semaphore::new(if debug {
-                    1
-                } else {
-                    concurrency
-                })),
-                bootup_semaphore: Arc::new(Semaphore::new(1)),
+                permits,
             }) as Box<dyn EvaluateOperation>,
             assets_for_source_mapping,
             assets_root,
@@ -96,69 +90,32 @@ impl WorkerThreadPool {
         )
     }
 
-    async fn acquire_worker(&self) -> Result<(u32, AcquiredPermits)> {
-        let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
-
-        {
-            let mut idle = self.state.idle_workers.lock();
-            if let Some(worker_id) = idle.pop() {
-                return Ok((
-                    worker_id,
-                    AcquiredPermits::Idle {
-                        _concurrency_permit: concurrency_permit,
-                    },
-                ));
-            }
-        }
-
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut waiters = self.state.waiters.lock();
-            let mut idle = self.state.idle_workers.lock();
-            if let Some(worker_id) = idle.pop() {
-                return Ok((
-                    worker_id,
-                    AcquiredPermits::Idle {
-                        _concurrency_permit: concurrency_permit,
-                    },
-                ));
-            }
-            waiters.push(tx);
-        }
-
-        let bootup = async {
-            let permit = self.bootup_semaphore.clone().acquire_owned().await;
-            let wait_time = self.state.stats.lock().wait_time_before_bootup();
-            sleep(wait_time).await;
-            permit
-        };
-
-        select! {
-            worker_id = rx => {
-                let worker_id = worker_id?;
-                Ok((worker_id, AcquiredPermits::Idle { _concurrency_permit: concurrency_permit }))
-            }
-            bootup_permit = bootup => {
-                let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
-                {
-                    self.state.stats.lock().add_booting_worker();
-                }
-                let worker_id = create_worker(self.worker_options.clone()).await?;
-
-                {
-                    let mut stats = self.state.stats.lock();
-                    stats.finished_booting_worker();
-                }
-
-                self.bootup_semaphore.add_permits(1);
-                Ok((worker_id, AcquiredPermits::Fresh { _concurrency_permit: concurrency_permit, _bootup_permit: bootup_permit }))
-            }
-        }
+    async fn acquire_worker(&self) -> Result<(PoolWorker, OperationPermits)> {
+        self.permits
+            .acquire(
+                || {
+                    if let Some(worker) = self.state.pop_idle() {
+                        return IdleWorker::Ready(worker);
+                    }
+                    match self.state.pop_idle_or_waiter() {
+                        Ok(worker) => IdleWorker::Ready(worker),
+                        Err(waiter) => IdleWorker::Wait(async { Ok(waiter.recv().await?) }),
+                    }
+                },
+                || async {
+                    let worker_id = create_worker(self.worker_options.clone()).await?;
+                    Ok(PoolWorker::fresh(worker_id))
+                },
+            )
+            .await
     }
 }
 
+/// Runs Node.js code in pools of worker threads.
 #[turbo_tasks::value(shared)]
-pub(crate) struct WorkerThreadsBackend;
+pub(crate) struct WorkerThreadsBackend {
+    pub(crate) pool_options: NodePoolOptions,
+}
 
 #[turbo_tasks::value_impl]
 impl NodeBackend for WorkerThreadsBackend {
@@ -171,6 +128,7 @@ impl NodeBackend for WorkerThreadsBackend {
     }
 
     fn create_pool(&self, options: CreatePoolOptions) -> CreatePoolFuture {
+        let pool_options = self.pool_options;
         Box::pin(async move {
             let CreatePoolOptions {
                 cwd,
@@ -192,29 +150,9 @@ impl NodeBackend for WorkerThreadsBackend {
                 project_dir,
                 concurrency,
                 debug,
-            )
-            .await)
+                pool_options,
+            ))
         })
-    }
-
-    fn scale_down(&self) -> Result<()> {
-        WorkerThreadPool::scale_down();
-        Ok(())
-    }
-
-    fn scale_zero(&self) -> Result<()> {
-        WorkerThreadPool::scale_zero();
-        Ok(())
-    }
-}
-
-impl WorkerThreadPool {
-    fn scale_down() {
-        let _ = WORKER_POOL_OPERATION.scale_down();
-    }
-
-    fn scale_zero() {
-        let _ = WORKER_POOL_OPERATION.scale_zero();
     }
 }
 
@@ -231,9 +169,11 @@ impl EvaluateOperation for WorkerThreadPool {
                 panic!("Node.js operation task id overflow")
             }
 
-            let (worker_id, permits) = self.acquire_worker().await?;
+            let (worker, permits) = self.acquire_worker().await?;
+            let worker_id = worker.id;
 
-            let state = self.state.clone();
+            let state = Arc::clone(&self.state);
+            let worker_options_for_drop = worker_options.clone();
 
             // Pre-allocate channels for this task to avoid HashMap lookups during communication
             let channels = TaskChannels::new(task_id, worker_id);
@@ -242,20 +182,15 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_options,
                 worker_id,
                 state: state.clone(),
-                on_drop: Some(Box::new(move |worker_id| {
-                    let mut waiters = state.waiters.lock();
-                    loop {
-                        if let Some(tx) = waiters.pop() {
-                            if tx.send(worker_id).is_ok() {
-                                break;
-                            }
-                        } else {
-                            state.idle_workers.lock().push(worker_id);
-                            break;
-                        }
+                invested: worker.invested,
+                on_drop: Some(Box::new(move |worker| {
+                    // If the pool was dropped in the meantime, the worker is terminated instead of
+                    // being kept idle.
+                    if let Some(worker_id) = state.return_worker(worker) {
+                        let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
                 })),
-                _permits: permits,
+                permits,
                 channels,
             }
         };

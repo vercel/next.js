@@ -1,0 +1,12 @@
+'use client'
+
+import { createElement, useState } from 'react'
+
+export default function Counter({ label }: { label: string }) {
+  const [count, setCount] = useState(0)
+  return createElement(
+    'button',
+    { id: 'counter', onClick: () => setCount(count + 1) },
+    `${label}:${count}`
+  )
+}

@@ -6,6 +6,7 @@ use base64::Engine;
 use bincode::{Decode, Encode};
 use either::Either;
 use futures::try_join;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use serde_with::serde_as;
@@ -17,7 +18,8 @@ use turbo_tasks::{
 };
 use turbo_tasks_env::ProcessEnv;
 use turbo_tasks_fs::{
-    DiskFileSystem, File, FileContent, FileSystemEntryType, FileSystemPath, RealPathErrorType,
+    DirectoryContent, DirectoryEntry, DiskFileSystem, File, FileContent, FileSystemEntryType,
+    FileSystemPath, RealPathErrorType,
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
     rope::Rope,
@@ -277,6 +279,34 @@ async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> 
     Ok(())
 }
 
+/// Like Node's `readdir` with `recursive: true`, this descends into subdirectories, including
+/// symlinked ones. Each real directory is read once, so symlink cycles terminate.
+async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> Result<()> {
+    if !recursive {
+        // DETERMINISM: The read only registers a dependency; no entries are enumerated.
+        path.read_dir().await?;
+        return Ok(());
+    }
+    let mut visited = FxHashSet::default();
+    let mut pending = vec![path];
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        // DETERMINISM: Entry order only changes the traversal order. Every subdirectory is
+        // visited and nothing order-dependent is returned.
+        let DirectoryContent::Entries(entries) = &*path.read_dir().await? else {
+            continue;
+        };
+        for entry in entries.values() {
+            if let DirectoryEntry::Directory(path) = entry.clone().resolve_symlink().await? {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 // TODO: This creates a task that's keyed on the list of file paths, which might churn through tasks
 // (creating more pressure for task GC).
 #[turbo_tasks::function]
@@ -525,6 +555,7 @@ impl WebpackLoadersProcessedAsset {
                     EvaluateArg::Vc(ResolvedVc::cell(transform.target.await?.to_string().into())),
                     EvaluateArg::Vc(ResolvedVc::cell(transform.mode.to_string().into())),
                     EvaluateArg::Vc(ResolvedVc::cell(transform.source_maps.into())),
+                    EvaluateArg::SourceMap(self.source),
                 ],
                 additional_invalidation: Completion::immutable().to_resolved().await?,
                 loader_names,
@@ -677,6 +708,8 @@ pub(super) enum RequestMessage {
     #[serde(rename_all = "camelCase")]
     TrackFileStat { file: RcStr },
     #[serde(rename_all = "camelCase")]
+    TrackDirectoryRead { directory: RcStr, recursive: bool },
+    #[serde(rename_all = "camelCase")]
     ImportModule { lookup_path: RcStr, request: RcStr },
 }
 
@@ -701,6 +734,7 @@ pub(super) enum ResponseMessage {
     // Only used for tracking invalidations, no content is returned.
     TrackFileRead {},
     TrackFileStat {},
+    TrackDirectoryRead {},
     #[serde(rename_all = "camelCase")]
     ImportModule {
         entry_path: RcStr,
@@ -950,6 +984,17 @@ impl EvaluateContext for WebpackLoaderContext {
                     let _ = &*path.read().await?;
                 }
                 Ok(ResponseMessage::TrackFileRead {})
+            }
+            RequestMessage::TrackDirectoryRead {
+                directory,
+                recursive,
+            } => {
+                // Read before the JS side enumerates entries, so additions and removals
+                // invalidate the loader even without an explicit context dependency.
+                if let Some(path) = resolve_loader_path(&self.cwd, &directory).await? {
+                    track_loader_directory_read(path, recursive).await?;
+                }
+                Ok(ResponseMessage::TrackDirectoryRead {})
             }
             RequestMessage::TrackFileStat { file } => {
                 register_loader_stat_dependencies(&self.cwd, &file)

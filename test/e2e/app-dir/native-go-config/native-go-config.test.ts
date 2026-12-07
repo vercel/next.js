@@ -1,6 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { join } from 'path'
-import { fetchViaRawHttp, findPort, retry } from 'next-test-utils'
+import { fetchViaRawHttp, findPort, gate, retry } from 'next-test-utils'
 import { spawn, type ChildProcess } from 'child_process'
 import { once } from 'events'
 import { chmod, copyFile, mkdtemp, rm } from 'fs/promises'
@@ -12,8 +12,8 @@ import { NodeNextRequest } from 'next/dist/server/base-http/node'
 import { distinctHeaders } from 'next/dist/server/lib/native-headers'
 import { getMiddlewareRouteMatcher } from 'next/dist/shared/lib/router/utils/middleware-route-matcher'
 
-// Hosted Go support requires the companion adapter/builder releases.
-// @force-gate turbopack && !deploy
+// Vercel provisions Go only when the adapter is enabled.
+// @force-gate turbopack && (!vercel || adapter)
 describe('static Go config', () => {
   const { next, isNextDev, isNextStart } = nextTestSetup({
     files: __dirname,
@@ -105,18 +105,8 @@ describe('static Go config', () => {
     }
   })
 
-  it('keeps header conditions aligned with Connection-nominated Go request fields', async () => {
+  it('applies missing header conditions before Go routes', async () => {
     expect((await next.fetch('/headers/missing')).status).toBe(403)
-    for (const headers of [
-      { connection: 'x-resource', 'x-resource': 'public' },
-      { connection: 'keep-alive, X-Resource', 'x-resource': 'public' },
-    ]) {
-      const response = await fetchViaRawHttp(next.url, '/headers/missing', {
-        headers,
-      })
-      expect(response.status).toBe(400)
-      expect(await response.text()).not.toContain('secret')
-    }
     const response = await fetchViaRawHttp(next.url, '/headers/missing', {
       headers: { 'x-resource': 'public' },
     })
@@ -124,19 +114,24 @@ describe('static Go config', () => {
     expect(await response.text()).toBe('public')
   })
 
-  it('rejects ambiguous header conditions before JavaScript routes', async () => {
+  it('keeps protected JavaScript responses private when headers repeat', async () => {
+    const isVercel = await gate('vercel')
     for (const headers of [
-      { connection: 'x-resource', 'x-resource': 'private' },
-      { connection: 'keep-alive, X-Resource', 'x-resource': 'private' },
-      { connection: 'cookie', cookie: 'resource=private' },
       { 'x-resource': ['private', 'public'] },
       { 'x-resource': ['public', 'private'] },
     ]) {
       const response = await fetchViaRawHttp(next.url, '/headers/javascript', {
         headers,
       })
-      expect(response.status).toBe(400)
-      expect(await response.text()).not.toContain('secret')
+      const body = await response.text()
+      // A Vercel deployment can reach the handler without a 400 from the
+      // matcher. In that case the handler must return only public content.
+      if (isVercel && response.status === 200) {
+        expect(body).toBe('public')
+      } else {
+        expect(response.status).toBe(400)
+        expect(body).not.toContain('secret')
+      }
     }
     for (const headers of [
       { 'x-resource': 'private' },
@@ -163,6 +158,42 @@ describe('static Go config', () => {
         expect(await response.text()).not.toContain('secret')
       }
     }
+  })
+
+  // Hosted ingress strips the hop-by-hop Connection header before Next.js can
+  // check the nominated fields.
+  // @force-gate !deploy
+  describe('Connection-nominated header conditions', () => {
+    it('rejects them before Go routes', async () => {
+      for (const headers of [
+        { connection: 'x-resource', 'x-resource': 'public' },
+        { connection: 'keep-alive, X-Resource', 'x-resource': 'public' },
+      ]) {
+        const response = await fetchViaRawHttp(next.url, '/headers/missing', {
+          headers,
+        })
+        expect(response.status).toBe(400)
+        expect(await response.text()).not.toContain('secret')
+      }
+    })
+
+    it('rejects them before JavaScript routes', async () => {
+      for (const headers of [
+        { connection: 'x-resource', 'x-resource': 'private' },
+        { connection: 'keep-alive, X-Resource', 'x-resource': 'private' },
+        { connection: 'cookie', cookie: 'resource=private' },
+      ]) {
+        const response = await fetchViaRawHttp(
+          next.url,
+          '/headers/javascript',
+          {
+            headers,
+          }
+        )
+        expect(response.status).toBe(400)
+        expect(await response.text()).not.toContain('secret')
+      }
+    })
   })
 
   if (isNextDev) {
@@ -455,10 +486,10 @@ describe('static Go config', () => {
         ]) {
           origins.set(pathname, javascriptOrigin)
         }
-        // Released deployment builders cannot host Go middleware yet. Dispatch
-        // the real adapter executables using the ordinary JavaScript matcher,
-        // without Next's Node-only Go header guard. Preserve repeated headers
-        // when forwarding, including when the platform skips the proxy.
+        // Dispatch the adapter executables using the ordinary JavaScript matcher
+        // to verify the emitted output without Next's Node-only Go header guard.
+        // Preserve repeated headers when forwarding, including when the proxy
+        // is skipped.
         let proxyCalls = 0
         server.on('request', (req, res) => {
           try {

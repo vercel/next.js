@@ -16,6 +16,7 @@ pub mod chunk;
 pub mod chunk_list;
 pub mod code_gen;
 mod collect_module;
+pub mod content_type_source_transform;
 mod directive;
 pub mod embed_js;
 pub mod emit_options;
@@ -47,10 +48,10 @@ pub mod webpack;
 pub mod worker_chunk;
 
 use std::{
-    borrow::Cow,
     collections::hash_map::Entry,
     fmt::{Debug, Display, Formatter},
     mem::take,
+    ops::Deref,
     sync::{Arc, Mutex},
 };
 
@@ -1480,7 +1481,7 @@ async fn merge_modules(
     Program,
     Vec<CodeGenResultComments>,
     Vec<CodeGenResultSourceMap>,
-    SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>,
+    SmallVec<[OriginalSourceMap; 1]>,
     Arc<Mutex<Vec<ModulePosition>>>,
 )> {
     struct SetSyntaxContextVisitor<'a> {
@@ -1850,12 +1851,12 @@ async fn merge_modules(
 
     let original_source_maps = contents
         .iter_mut()
-        .flat_map(|(_, content)| match content.original_source_map {
+        .flat_map(|(_, content)| match &content.original_source_map {
             CodeGenResultOriginalSourceMap::ScopeHoisting(_) => unreachable!(
                 "Didn't expect nested CodeGenResultOriginalSourceMap::ScopeHoisting: {:?}",
                 content.original_source_map
             ),
-            CodeGenResultOriginalSourceMap::Single(map) => map,
+            CodeGenResultOriginalSourceMap::Single(map) => map.clone(),
         })
         .collect();
 
@@ -1995,25 +1996,9 @@ async fn process_parse_result(
     with_consumed_parse_result(
         parsed,
         async |mut program, source_map, globals, eval_context, comments| -> Result<CodeGenResult> {
-            let (top_level_mark, is_esm, strict) = eval_context
-                .as_ref()
-                .map_either(
-                    |e| {
-                        (
-                            e.top_level_mark,
-                            e.is_esm(specified_module_type),
-                            e.imports.strict,
-                        )
-                    },
-                    |e| {
-                        (
-                            e.top_level_mark,
-                            e.is_esm(specified_module_type),
-                            e.imports.strict,
-                        )
-                    },
-                )
-                .into_inner();
+            let top_level_mark = eval_context.top_level_mark;
+            let is_esm = eval_context.is_esm(specified_module_type);
+            let strict = eval_context.imports.strict;
 
             let (mut code_gens, ast_paths, retain_syntax_context, prepend_ident_comment) =
                 if let Some(scope_hoisting_options) = scope_hoisting_options {
@@ -2027,23 +2012,10 @@ async fn process_parse_result(
                         is_import_mark,
                         globals,
                     };
-                    let (code_gens, ast_paths) = options
-                        .unwrap()
-                        .merged_code_gens(
-                            ctx,
-                            match &eval_context {
-                                Either::Left(e) => e,
-                                Either::Right(e) => e,
-                            },
-                        )
-                        .await?;
+                    let (code_gens, ast_paths) =
+                        options.unwrap().merged_code_gens(ctx, eval_context).await?;
 
-                    let export_contexts = eval_context
-                        .map_either(
-                            |e| Cow::Owned(e.imports.exports_ids),
-                            |e| Cow::Borrowed(&e.imports.exports_ids),
-                        )
-                        .into_inner();
+                    let export_contexts = &eval_context.imports.exports_ids;
                     let preserved_exports =
                         match &*scope_hoisting_options.module.get_exports().await? {
                             EcmascriptExports::EsmExports(exports) => exports
@@ -2079,19 +2051,12 @@ async fn process_parse_result(
                             is_import_mark,
                             module_syntax_contexts_cache,
                             preserved_exports,
-                            export_contexts,
                         )),
                         prepend_ident_comment,
                     )
                 } else if let Some(options) = options {
                     let (code_gens, ast_paths) = options
-                        .merged_code_gens(
-                            ScopeHoistingContext::None,
-                            match &eval_context {
-                                Either::Left(e) => e,
-                                Either::Right(e) => e,
-                            },
-                        )
+                        .merged_code_gens(ScopeHoistingContext::None, eval_context)
                         .await?;
                     (code_gens, Some(ast_paths), None, None)
                 } else {
@@ -2161,7 +2126,7 @@ async fn process_parse_result(
                     }
                 }
 
-                if let Some((is_import_mark, _, preserved_exports, _)) = &retain_syntax_context {
+                if let Some((is_import_mark, _, preserved_exports)) = &retain_syntax_context {
                     program.visit_mut_with(&mut hygiene_rename_only(
                         Some(top_level_mark),
                         *is_import_mark,
@@ -2182,10 +2147,7 @@ async fn process_parse_result(
                 // when the code is printed (and re-parsed by the minifier), so the whole call
                 // would be removed as side-effect free.
                 {
-                    let parsed_comments: &ImmutableComments = match &comments {
-                        Either::Left(c) => c,
-                        Either::Right(c) => c,
-                    };
+                    let parsed_comments: &ImmutableComments = &comments;
                     let stores: [&dyn Comments; 2] = [parsed_comments, &extra_comments];
                     let fixer_comments = ReadOnlyComments::new(&stores);
                     program.visit_mut_with(&mut swc_core::ecma::transforms::base::fixer::fixer(
@@ -2214,11 +2176,22 @@ async fn process_parse_result(
                 },
                 is_esm,
                 strict,
-                original_source_map: CodeGenResultOriginalSourceMap::Single(original_source_map),
+                original_source_map: CodeGenResultOriginalSourceMap::Single(
+                    original_source_map
+                        .map(|map| {
+                            let file_name = source_map
+                                .files()
+                                .first()
+                                .context("Parsed source map has no source file")?
+                                .name
+                                .clone();
+                            anyhow::Ok((file_name, map))
+                        })
+                        .transpose()?,
+                ),
                 indent: emit_options.indent,
                 scope_hoisting_syntax_contexts: retain_syntax_context
-                    // TODO ideally don't clone here
-                    .map(|(_, ctxts, _, export_contexts)| (ctxts, export_contexts.into_owned())),
+                    .map(|(_, ctxts, _)| (ctxts, eval_context.take_exports_ids())),
             })
         },
         async |parse_result| -> Result<CodeGenResult> {
@@ -2299,6 +2272,41 @@ async fn process_parse_result(
     .await
 }
 
+/// The [`EvalContext`] handed to the success closure of [`with_consumed_parse_result`].
+///
+/// The closure receives this by reference rather than receiving an owned `EvalContext`, so that its
+/// future doesn't have to hold a whole `EvalContext` across every await point. It still allows
+/// moving data out when the parse result was uniquely owned.
+enum ParsedEvalContext<'a> {
+    /// The parse result was uniquely owned, so its data can be moved out.
+    Owned(&'a mut EvalContext),
+    /// The parse result is shared with other readers, so its data must be cloned.
+    Shared(&'a EvalContext),
+}
+
+impl ParsedEvalContext<'_> {
+    /// Returns `imports.exports_ids`, moving it out if owned and cloning it otherwise.
+    ///
+    /// When owned, `imports.exports_ids` is left empty afterwards.
+    fn take_exports_ids(&mut self) -> FxHashMap<RcStr, (Id, Span)> {
+        match self {
+            Self::Owned(eval_context) => take(&mut eval_context.imports.exports_ids),
+            Self::Shared(eval_context) => eval_context.imports.exports_ids.clone(),
+        }
+    }
+}
+
+impl Deref for ParsedEvalContext<'_> {
+    type Target = EvalContext;
+
+    fn deref(&self) -> &EvalContext {
+        match self {
+            Self::Owned(eval_context) => eval_context,
+            Self::Shared(eval_context) => eval_context,
+        }
+    }
+}
+
 /// Try to avoid cloning the AST and Globals by unwrapping the ReadRef (and cloning otherwise).
 async fn with_consumed_parse_result<T>(
     parsed: Option<ResolvedVc<ParseResult>>,
@@ -2306,14 +2314,14 @@ async fn with_consumed_parse_result<T>(
         Program,
         &Arc<SourceMap>,
         &Arc<Globals>,
-        Either<EvalContext, &'_ EvalContext>,
-        Either<ImmutableComments, Arc<ImmutableComments>>,
+        &mut ParsedEvalContext<'_>,
+        Arc<ImmutableComments>,
     ) -> Result<T>,
     error: impl AsyncFnOnce(&ParseResult) -> Result<T>,
 ) -> Result<T> {
     let Some(parsed) = parsed else {
         let globals = Globals::new();
-        let eval_context = GLOBALS.set(&globals, || EvalContext {
+        let mut eval_context = GLOBALS.set(&globals, || EvalContext {
             unresolved_mark: Mark::new(),
             top_level_mark: Mark::new(),
             imports: Default::default(),
@@ -2323,8 +2331,8 @@ async fn with_consumed_parse_result<T>(
             Program::Module(swc_core::ecma::ast::Module::dummy()),
             &Default::default(),
             &Default::default(),
-            Either::Left(eval_context),
-            Either::Left(Default::default()),
+            &mut ParsedEvalContext::Owned(&mut eval_context),
+            Arc::new(Default::default()),
         )
         .await;
     };
@@ -2333,7 +2341,7 @@ async fn with_consumed_parse_result<T>(
     match &*parsed {
         ParseResult::Ok { .. } => {
             let mut parsed = ReadRef::try_unwrap(parsed);
-            let (program, source_map, globals, eval_context, comments) = match &mut parsed {
+            let (program, source_map, globals, mut eval_context, comments) = match &mut parsed {
                 Ok(ParseResult::Ok {
                     program,
                     source_map,
@@ -2345,19 +2353,8 @@ async fn with_consumed_parse_result<T>(
                     program.take(),
                     &*source_map,
                     &*globals,
-                    Either::Left(std::mem::replace(
-                        eval_context,
-                        EvalContext {
-                            unresolved_mark: eval_context.unresolved_mark,
-                            top_level_mark: eval_context.top_level_mark,
-                            imports: Default::default(),
-                            force_free_values: Default::default(),
-                        },
-                    )),
-                    match Arc::try_unwrap(take(comments)) {
-                        Ok(comments) => Either::Left(comments),
-                        Err(comments) => Either::Right(comments),
-                    },
+                    ParsedEvalContext::Owned(eval_context),
+                    take(comments),
                 ),
                 Err(parsed) => {
                     let ParseResult::Ok {
@@ -2375,14 +2372,14 @@ async fn with_consumed_parse_result<T>(
                         program.clone(),
                         source_map,
                         globals,
-                        Either::Right(eval_context),
-                        Either::Right(comments.clone()),
+                        ParsedEvalContext::Shared(eval_context),
+                        comments.clone(),
                     )
                 }
                 _ => unreachable!(),
             };
 
-            success(program, source_map, globals, eval_context, comments).await
+            success(program, source_map, globals, &mut eval_context, comments).await
         }
         _ => error(&parsed).await,
     }
@@ -2453,7 +2450,12 @@ async fn emit_content(
     let original_source_maps = if generate_source_map && source_map_generation_options.full {
         original_source_map
             .iter()
-            .map(|map| map.generate_source_map(SourceMapType::Full))
+            .map(async |(file_name, map)| {
+                anyhow::Ok((
+                    file_name,
+                    map.generate_source_map(SourceMapType::Full).await?,
+                ))
+            })
             .try_join()
             .await?
     } else {
@@ -2461,8 +2463,10 @@ async fn emit_content(
     };
     let original_source_maps = original_source_maps
         .iter()
-        .filter_map(|map| map.as_content())
-        .map(|map| map.content())
+        .filter_map(|(file_name, map)| {
+            map.as_content()
+                .map(|map| (Some(*file_name), map.content()))
+        })
         .collect::<Vec<_>>();
 
     let shallow_source_map = if generate_source_map && source_map_generation_options.shallow {
@@ -2993,20 +2997,21 @@ impl SourceMapperExt for CodeGenResultSourceMap {
     }
 }
 
+type OriginalSourceMap = (Arc<FileName>, ResolvedVc<Box<dyn GenerateSourceMap>>);
+
 #[derive(Debug)]
 enum CodeGenResultOriginalSourceMap {
-    Single(Option<ResolvedVc<Box<dyn GenerateSourceMap>>>),
-    ScopeHoisting(SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>),
+    Single(Option<OriginalSourceMap>),
+    ScopeHoisting(SmallVec<[OriginalSourceMap; 1]>),
 }
 
 impl CodeGenResultOriginalSourceMap {
-    fn iter(&self) -> impl Iterator<Item = ResolvedVc<Box<dyn GenerateSourceMap>>> {
-        match self {
-            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter().copied()),
-            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => {
-                Either::Right(maps.iter().copied())
-            }
-        }
+    fn iter(&self) -> impl Iterator<Item = (&FileName, ResolvedVc<Box<dyn GenerateSourceMap>>)> {
+        let maps = match self {
+            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter()),
+            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => Either::Right(maps.iter()),
+        };
+        maps.map(|(file_name, map)| (file_name.as_ref(), *map))
     }
 }
 
@@ -3015,7 +3020,7 @@ struct ModulePosition(u32, u32);
 
 enum CodeGenResultComments {
     Single {
-        comments: Either<ImmutableComments, Arc<ImmutableComments>>,
+        comments: Arc<ImmutableComments>,
         extra_comments: MutableComments,
     },
     ScopeHoisting {
@@ -3119,10 +3124,7 @@ impl CodeGenResultComments {
                 comments,
                 extra_comments,
             } => CodeGenResultCommentsConsumable::Single {
-                comments: match comments {
-                    Either::Left(comments) => comments.consumable(),
-                    Either::Right(comments) => comments.consumable(),
-                },
+                comments: comments.consumable(),
                 extra_comments,
             },
             CodeGenResultComments::ScopeHoisting {
@@ -3475,6 +3477,62 @@ fn merge_option_vec<T>(a: Option<Vec<T>>, b: Option<Vec<T>>) -> Option<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eval_context_with_exports(names: &[&str]) -> EvalContext {
+        GLOBALS.set(&Globals::new(), || {
+            let mut eval_context = EvalContext {
+                unresolved_mark: Mark::new(),
+                top_level_mark: Mark::new(),
+                imports: Default::default(),
+                force_free_values: Default::default(),
+            };
+            for name in names {
+                eval_context.imports.exports_ids.insert(
+                    RcStr::from(*name),
+                    ((Atom::from(*name), SyntaxContext::empty()), DUMMY_SP),
+                );
+            }
+            eval_context
+        })
+    }
+
+    fn sorted_keys(map: &FxHashMap<RcStr, (Id, Span)>) -> Vec<RcStr> {
+        let mut keys: Vec<_> = map.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn parsed_eval_context_owned_moves_exports_ids() {
+        let mut eval_context = eval_context_with_exports(&["a", "b"]);
+        let capacity = eval_context.imports.exports_ids.capacity();
+        let mut parsed = ParsedEvalContext::Owned(&mut eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // The map was moved, not cloned: it keeps its allocation and the source is left empty.
+        assert_eq!(exports_ids.capacity(), capacity);
+        assert!(eval_context.imports.exports_ids.is_empty());
+        assert_eq!(eval_context.imports.exports_ids.capacity(), 0);
+    }
+
+    #[test]
+    fn parsed_eval_context_shared_clones_exports_ids() {
+        let eval_context = eval_context_with_exports(&["a", "b"]);
+        let mut parsed = ParsedEvalContext::Shared(&eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // A shared context is left untouched.
+        assert_eq!(
+            sorted_keys(&eval_context.imports.exports_ids),
+            vec![rcstr!("a"), rcstr!("b")]
+        );
+    }
 
     #[test]
     fn source_maps_without_inputs_ignore_completeness() {
