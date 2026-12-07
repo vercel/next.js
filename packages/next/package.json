@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.5.0-canary.73",
+  "version": "16.6.0-canary.6",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",
@@ -105,7 +105,7 @@
   },
   "dependencies": {
     "@next/env": "workspace:*",
-    "@next/safe-image-optimization": "0.0.2",
+    "@next/safe-image-optimization": "0.0.5",
     "@swc/helpers": "0.5.24",
     "baseline-browser-mapping": "^2.9.19",
     "caniuse-lite": "^1.0.30001579",
@@ -135,7 +135,7 @@
     }
   },
   "optionalDependencies": {
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@babel/core": "7.26.10",
@@ -283,6 +283,7 @@
     "ipaddr.js": "2.2.0",
     "is-docker": "2.0.0",
     "is-wsl": "2.2.0",
+    "js-yaml": "4.2.0",
     "json5": "2.2.3",
     "loader-runner": "4.3.0",
     "loader-utils2": "npm:loader-utils@2.0.4",
@@ -317,6 +318,10 @@
     "react-refresh": "0.12.0",
     "recast": "0.23.11",
     "regenerator-runtime": "0.13.4",
+    "remark-gfm": "4.0.1",
+    "remark-mdx": "3.1.1",
+    "remark-parse": "11.0.0",
+    "remark-stringify": "11.0.0",
     "safe-stable-stringify": "2.5.0",
     "sass-loader": "16.0.5",
     "schema-utils2": "npm:schema-utils@2.7.1",
@@ -349,6 +354,7 @@
     "tty-browserify": "0.0.1",
     "typescript": "6.0.2",
     "ua-parser-js": "1.0.35",
+    "unified": "11.0.5",
     "unistore": "3.4.1",
     "util": "0.12.4",
     "vm-browserify": "1.1.2",

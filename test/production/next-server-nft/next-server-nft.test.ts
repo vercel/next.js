@@ -282,6 +282,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/metadata/default-metadata.js",
            "/node_modules/next/dist/lib/metadata/generate/icon-mark.js",
            "/node_modules/next/dist/lib/metadata/generate/utils.js",
+           "/node_modules/next/dist/lib/metadata/get-metadata-image-handler.js",
            "/node_modules/next/dist/lib/metadata/get-metadata-route.js",
            "/node_modules/next/dist/lib/metadata/index.js",
            "/node_modules/next/dist/lib/metadata/is-metadata-route.js",

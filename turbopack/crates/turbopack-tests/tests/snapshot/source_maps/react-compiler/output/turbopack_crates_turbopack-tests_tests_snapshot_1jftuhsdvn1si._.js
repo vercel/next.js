@@ -55,7 +55,11 @@ function Counter(t0) {
     if ($[0] !== count) {
         t1 = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbopack$2d$tests$2f$tests$2f$snapshot$2f$node_modules$2f$react$2f$jsx$2d$dev$2d$runtime$2e$js__$5b$test$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
             children: count
-        }, void 0, false, void 0, this);
+        }, void 0, false, {
+            fileName: "[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/react-compiler/input/Component.jsx",
+            lineNumber: 8,
+            columnNumber: 7
+        }, this);
         $[0] = count;
         $[1] = t1;
     } else {
@@ -65,7 +69,11 @@ function Counter(t0) {
     if ($[2] !== doubled) {
         t2 = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbopack$2d$tests$2f$tests$2f$snapshot$2f$node_modules$2f$react$2f$jsx$2d$dev$2d$runtime$2e$js__$5b$test$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
             children: doubled
-        }, void 0, false, void 0, this);
+        }, void 0, false, {
+            fileName: "[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/react-compiler/input/Component.jsx",
+            lineNumber: 9,
+            columnNumber: 7
+        }, this);
         $[2] = doubled;
         $[3] = t2;
     } else {
@@ -76,7 +84,11 @@ function Counter(t0) {
         t3 = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbopack$2d$tests$2f$tests$2f$snapshot$2f$node_modules$2f$react$2f$jsx$2d$dev$2d$runtime$2e$js__$5b$test$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
             onClick: ()=>setCount(count + 1),
             children: "increment"
-        }, void 0, false, void 0, this);
+        }, void 0, false, {
+            fileName: "[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/react-compiler/input/Component.jsx",
+            lineNumber: 10,
+            columnNumber: 7
+        }, this);
         $[4] = count;
         $[5] = t3;
     } else {
@@ -90,7 +102,11 @@ function Counter(t0) {
                 t2,
                 t3
             ]
-        }, void 0, true, void 0, this);
+        }, void 0, true, {
+            fileName: "[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/react-compiler/input/Component.jsx",
+            lineNumber: 7,
+            columnNumber: 5
+        }, this);
         $[6] = t1;
         $[7] = t2;
         $[8] = t3;

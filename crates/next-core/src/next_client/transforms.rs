@@ -71,7 +71,9 @@ pub async fn get_next_client_transforms_rules(
 
     // Static image imports produce `StaticImageData` regardless of whether the
     // image lives in the project or in `node_modules` (matching webpack).
-    rules.push(get_next_image_rule().await?);
+    if !next_config.image_config().await?.disable_static_images {
+        rules.push(get_next_image_rule().await?);
+    }
 
     let is_development = mode.await?.is_development();
     if is_development {

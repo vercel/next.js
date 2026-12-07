@@ -253,7 +253,7 @@ fn minify_source(
         generate_js_source_map(
             &*cm,
             &src_map_buf,
-            Some(&original_map),
+            Some((None, &original_map)),
             true,
             false,
             &source_map_names,
@@ -499,7 +499,7 @@ mod tests {
         EcmascriptEmitOptions::builder()
             .preset_minify_optimal_size()
             .build()
-            .swc_minify_options
+            .standalone_minify_options
             .unwrap()
     }
 
@@ -507,7 +507,7 @@ mod tests {
         EcmascriptEmitOptions::builder()
             .preset_minify_deterministic()
             .build()
-            .swc_minify_options
+            .standalone_minify_options
             .unwrap()
     }
 
@@ -515,7 +515,7 @@ mod tests {
         EcmascriptEmitOptions::builder()
             .preset_minify_no_mangle()
             .build()
-            .swc_minify_options
+            .standalone_minify_options
             .unwrap()
     }
 
