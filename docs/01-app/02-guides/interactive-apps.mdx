@@ -520,7 +520,7 @@ export function CreateTaskModal() {
 
 With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you track a reset key yourself.
 
-`useActionState` handles all three concerns: `isPending` for the button, key-based reset for the fields, and a wrap around the dialog close:
+`useActionState` handles all three concerns: `isPending` for the button, the returned state for the fields, and a wrap around the dialog close:
 
 ```tsx filename="features/task/components/create-task-modal.tsx"
 'use client'
@@ -531,14 +531,17 @@ import { createTask } from '@/features/task/task-actions'
 export function CreateTaskModal() {
   const [isOpen, setIsOpen] = useState(false)
 
-  const [{ key }, formAction, isPending] = useActionState(
+  const [state, formAction, isPending] = useActionState(
     async (prev, formData) => {
       const title = String(formData.get('title'))
-      if (!title.trim()) return prev
+      const description = String(formData.get('description'))
+      if (!title.trim()) {
+        return { key: prev.key, error: 'Title is required', title, description }
+      }
 
       await createTask({
         title,
-        description: String(formData.get('description')),
+        description,
         status: 'todo',
         priority: 'medium',
       })
@@ -552,9 +555,19 @@ export function CreateTaskModal() {
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
       <form action={formAction}>
-        <div key={key}>
-          <input name="title" placeholder="Task title..." required />
-          <input name="description" placeholder="Describe the task..." />
+        <div key={state.key}>
+          <input
+            name="title"
+            placeholder="Task title..."
+            defaultValue={state.title}
+            required
+          />
+          <input
+            name="description"
+            placeholder="Describe the task..."
+            defaultValue={state.description}
+          />
+          {state.error && <p aria-live="polite">{state.error}</p>}
         </div>
         <button type="submit" disabled={isPending}>
           {isPending ? 'Creating...' : 'Create Task'}
@@ -565,7 +578,7 @@ export function CreateTaskModal() {
 }
 ```
 
-The `key` in the returned state controls form reset. On success, `key` increments, which remounts the `<div key={key}>` and resets every input inside it.
+React resets the form's uncontrolled fields after the action completes, even when it returns an error. To keep what the user typed, the error state includes the submitted values, and each input reads them through `defaultValue`. On success, `key` increments, which remounts the `<div key={state.key}>` and also resets any component state inside it. See [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs.
 
 `useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so wrapping `setIsOpen(false)` in `startTransition` runs the close as part of the transition.
 
