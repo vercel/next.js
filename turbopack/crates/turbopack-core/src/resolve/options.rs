@@ -25,7 +25,8 @@ use crate::{
 pub struct ExcludedExtensions(pub FxHashSet<RcStr>);
 
 /// A location where to resolve modules.
-#[derive(Hash, PartialEq, Eq, Clone, Debug, ValueDebugFormat, NonLocalValue, Encode, Decode)]
+#[turbo_tasks::task_input]
+#[derive(Hash, PartialEq, Eq, Clone, Debug, ValueDebugFormat, Encode, Decode)]
 pub enum ResolveModules {
     /// Starting from the lookup path, look for modules in these directories at each parent.
     Nested(Vec<RcStr>),
@@ -752,16 +753,27 @@ pub struct ResolveModulesOptions {
     pub extensions: Vec<RcStr>,
 }
 
+#[turbo_tasks::value_impl]
+impl ResolveModulesOptions {
+    #[turbo_tasks::function]
+    pub fn new(modules: Vec<ResolveModules>, extensions: Vec<RcStr>) -> Vc<Self> {
+        ResolveModulesOptions {
+            modules,
+            extensions,
+        }
+        .cell()
+    }
+}
+
 #[turbo_tasks::function]
 pub async fn resolve_modules_options(
     options: Vc<ResolveOptions>,
 ) -> Result<Vc<ResolveModulesOptions>> {
     let options = options.await?;
-    Ok(ResolveModulesOptions {
-        modules: options.modules.clone(),
-        extensions: options.extensions.clone(),
-    }
-    .cell())
+    Ok(ResolveModulesOptions::new(
+        options.modules.clone(),
+        options.extensions.clone(),
+    ))
 }
 
 #[turbo_tasks::value_trait]

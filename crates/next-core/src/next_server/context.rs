@@ -123,34 +123,17 @@ impl ServerContextType {
     }
 }
 
+#[turbo_tasks::value]
+struct ServerExternalAndTranspiledPackages {
+    external_packages: ResolvedVc<Vec<RcStr>>,
+    transpiled_packages: ResolvedVc<Vec<RcStr>>,
+}
+
 #[turbo_tasks::function]
-pub async fn get_server_resolve_options_context(
+async fn server_external_and_transpiled_packages(
     project_path: FileSystemPath,
-    ty: ServerContextType,
-    mode: Vc<NextMode>,
     next_config: Vc<NextConfig>,
-    execution_context: Vc<ExecutionContext>,
-    collected_root_params: Option<Vc<CollectedRootParams>>,
-) -> Result<Vc<ResolveOptionsContext>> {
-    let next_server_import_map = get_next_server_import_map(
-        project_path.clone(),
-        ty.clone(),
-        next_config,
-        mode,
-        execution_context,
-        collected_root_params,
-    )
-    .to_resolved()
-    .await?;
-    let next_server_fallback_import_map =
-        get_next_edge_and_server_fallback_import_map(project_path.clone(), NextRuntime::NodeJs)
-            .to_resolved()
-            .await?;
-
-    let foreign_code_context_condition =
-        foreign_code_context_condition(next_config, project_path.clone()).await?;
-    let root_dir = project_path.root().owned().await?;
-
+) -> Result<Vc<ServerExternalAndTranspiledPackages>> {
     // Always load these predefined packages as external.
     let mut external_packages: Vec<RcStr> = load_next_js_jsonc_file(
         project_path.clone(),
@@ -158,7 +141,7 @@ pub async fn get_server_resolve_options_context(
     )
     .await?;
 
-    let mut transpiled_packages = get_transpiled_packages(next_config, project_path.clone())
+    let mut transpiled_packages = get_transpiled_packages(next_config, project_path)
         .owned()
         .await?;
 
@@ -188,12 +171,72 @@ pub async fn get_server_resolve_options_context(
 
     external_packages.retain(|item| !transpiled_packages.contains(item));
 
-    let server_external_packages_plugin = ExternalCjsModulesResolvePlugin::new(
-        ExternalPredicate::Only(ResolvedVc::cell(external_packages)).cell(),
+    Ok(ServerExternalAndTranspiledPackages {
+        external_packages: ResolvedVc::cell(external_packages),
+        transpiled_packages: ResolvedVc::cell(transpiled_packages),
+    }
+    .cell())
+}
+
+#[turbo_tasks::function]
+async fn server_external_packages_plugin(
+    project_path: FileSystemPath,
+    next_config: Vc<NextConfig>,
+) -> Result<Vc<ExternalCjsModulesResolvePlugin>> {
+    let packages = server_external_and_transpiled_packages(project_path, next_config).await?;
+    Ok(ExternalCjsModulesResolvePlugin::new(
+        ExternalPredicate::Only(packages.external_packages).cell(),
         *next_config.import_externals().await?,
+    ))
+}
+
+#[turbo_tasks::function]
+async fn external_cjs_modules_plugin(
+    project_path: FileSystemPath,
+    next_config: Vc<NextConfig>,
+) -> Result<Vc<ExternalCjsModulesResolvePlugin>> {
+    if *next_config.bundle_pages_router_dependencies().await? {
+        return Ok(server_external_packages_plugin(project_path, next_config));
+    }
+    let packages = server_external_and_transpiled_packages(project_path, next_config).await?;
+    Ok(ExternalCjsModulesResolvePlugin::new(
+        ExternalPredicate::AllExcept(packages.transpiled_packages).cell(),
+        *next_config.import_externals().await?,
+    ))
+}
+
+#[turbo_tasks::function]
+pub async fn get_server_resolve_options_context(
+    project_path: FileSystemPath,
+    ty: ServerContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+    collected_root_params: Option<Vc<CollectedRootParams>>,
+) -> Result<Vc<ResolveOptionsContext>> {
+    let next_server_import_map = get_next_server_import_map(
+        project_path.clone(),
+        ty.clone(),
+        next_config,
+        mode,
+        execution_context,
+        collected_root_params,
     )
     .to_resolved()
     .await?;
+    let next_server_fallback_import_map =
+        get_next_edge_and_server_fallback_import_map(project_path.clone(), NextRuntime::NodeJs)
+            .to_resolved()
+            .await?;
+
+    let foreign_code_context_condition =
+        foreign_code_context_condition(next_config, project_path.clone()).await?;
+    let root_dir = project_path.root().owned().await?;
+
+    let server_external_packages_plugin =
+        server_external_packages_plugin(project_path.clone(), next_config)
+            .to_resolved()
+            .await?;
 
     let mut custom_conditions: Vec<_> = mode.await?.custom_resolve_conditions().collect();
     custom_conditions.extend(NextRuntime::NodeJs.custom_resolve_conditions());
@@ -209,16 +252,10 @@ pub async fn get_server_resolve_options_context(
         custom_conditions.push(rcstr!("next-js"));
     };
 
-    let external_cjs_modules_plugin = if *next_config.bundle_pages_router_dependencies().await? {
-        server_external_packages_plugin
-    } else {
-        ExternalCjsModulesResolvePlugin::new(
-            ExternalPredicate::AllExcept(ResolvedVc::cell(transpiled_packages)).cell(),
-            *next_config.import_externals().await?,
-        )
-        .to_resolved()
-        .await?
-    };
+    let external_cjs_modules_plugin =
+        external_cjs_modules_plugin(project_path.clone(), next_config)
+            .to_resolved()
+            .await?;
 
     let next_external_plugin = NextExternalResolvePlugin::new().to_resolved().await?;
     let next_node_shared_runtime_plugin = NextNodeSharedRuntimeResolvePlugin::new(ty.clone())

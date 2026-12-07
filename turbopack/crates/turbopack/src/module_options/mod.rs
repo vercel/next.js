@@ -424,10 +424,18 @@ impl ModuleOptions {
             ecma_preprocess.push(*decorators_transform);
         }
 
-        let ecma_preprocess = ResolvedVc::cell(ecma_preprocess.into_boxed_slice());
-        let main = ResolvedVc::<EcmascriptInputTransforms>::cell(Box::default());
-        let postprocess = ResolvedVc::cell(postprocess.into_boxed_slice());
-        let empty = ResolvedVc::<EcmascriptInputTransforms>::cell(Box::default());
+        let empty = EcmascriptInputTransforms::empty().to_resolved().await?;
+        let ecma_preprocess = if ecma_preprocess.is_empty() {
+            empty
+        } else {
+            ResolvedVc::cell(ecma_preprocess.into_boxed_slice())
+        };
+        let main = empty;
+        let postprocess = if postprocess.is_empty() {
+            empty
+        } else {
+            ResolvedVc::cell(postprocess.into_boxed_slice())
+        };
 
         let mut rules = vec![];
 

@@ -886,6 +886,32 @@ async fn process_default_internal(
 }
 
 /// `prune` skips matching files as the graph is walked, rather than filtering them out of the
+#[turbo_tasks::function]
+fn externals_tracing_resolve_options_context(
+    environment: ResolvedVc<turbopack_core::environment::Environment>,
+    resolve_typescript: bool,
+) -> Vc<ResolveOptionsContext> {
+    let mut extensions = vec![rcstr!(".js"), rcstr!(".node"), rcstr!(".json")];
+    if resolve_typescript {
+        extensions.insert(0, rcstr!(".ts"));
+    }
+    ResolveOptionsContext {
+        custom_extensions: Some(extensions),
+        emulate_environment: Some(environment),
+        loose_errors: true,
+        collect_affecting_sources: true,
+        custom_conditions: vec![rcstr!("node")],
+        module_sync: ConditionValue::Unknown,
+        ..Default::default()
+    }
+    .cell()
+}
+
+#[turbo_tasks::function]
+fn default_typescript_transform_options() -> Vc<TypescriptTransformOptions> {
+    TypescriptTransformOptions::default().cell()
+}
+
 /// result afterwards.
 #[turbo_tasks::function]
 pub async fn externals_tracing_module_context(
@@ -894,11 +920,6 @@ pub async fn externals_tracing_module_context(
     prune: Option<(FileSystemPath, ResolvedVc<Glob>)>,
     trace_file_references: bool,
 ) -> Result<Vc<ModuleAssetContext>> {
-    let mut extensions = vec![rcstr!(".js"), rcstr!(".node"), rcstr!(".json")];
-    if resolve_typescript {
-        extensions.insert(0, rcstr!(".ts"));
-    }
-
     let prune_rules = match prune {
         Some((base, glob)) => vec![ModuleRule::new(
             RuleCondition::ResourcePathGlob {
@@ -910,15 +931,10 @@ pub async fn externals_tracing_module_context(
         None => vec![],
     };
 
-    let resolve_options = ResolveOptionsContext {
-        custom_extensions: Some(extensions),
-        emulate_environment: Some(compile_time_info.await?.environment),
-        loose_errors: true,
-        collect_affecting_sources: true,
-        custom_conditions: vec![rcstr!("node")],
-        module_sync: ConditionValue::Unknown,
-        ..Default::default()
-    };
+    let resolve_options = externals_tracing_resolve_options_context(
+        *compile_time_info.await?.environment,
+        resolve_typescript,
+    );
 
     Ok(ModuleAssetContext::new_without_replace_externals(
         Default::default(),
@@ -931,7 +947,7 @@ pub async fn externals_tracing_module_context(
         ModuleOptionsContext {
             ecmascript: EcmascriptOptionsContext {
                 enable_typescript_transform: Some(
-                    TypescriptTransformOptions::default().resolved_cell(),
+                    default_typescript_transform_options().to_resolved().await?,
                 ),
                 // enable_types should not be enabled here. It gets set automatically when a TS file
                 // is encountered.
@@ -956,7 +972,7 @@ pub async fn externals_tracing_module_context(
             ..Default::default()
         }
         .cell(),
-        resolve_options.cell(),
+        resolve_options,
         Layer::new(rcstr!("externals-tracing")),
     ))
 }

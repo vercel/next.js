@@ -1662,17 +1662,12 @@ async fn analyze_ecmascript_module_internal(
 }
 
 #[turbo_tasks::function]
-async fn compile_time_info_for_module_options(
-    compile_time_info: Vc<CompileTimeInfo>,
+async fn free_var_references_for_module_options(
+    free_var_references: Vc<FreeVarReferences>,
     is_esm: bool,
     enable_typeof_window_inlining: Option<TypeofWindow>,
-) -> Result<Vc<CompileTimeInfo>> {
-    let compile_time_info = compile_time_info.await?;
-    let free_var_references = compile_time_info.free_var_references;
-    let defines = compile_time_info.defines;
-
+) -> Result<Vc<FreeVarReferences>> {
     let mut free_var_references = free_var_references.owned().await?;
-    let mut defines = defines.owned().await?;
 
     let (typeof_exports, typeof_module, typeof_this, require) = if is_esm {
         (
@@ -1706,9 +1701,8 @@ async fn compile_time_info_for_module_options(
             .chain(std::iter::once(DefinableNameSegment::TypeOf))
             .collect::<Vec<_>>();
         free_var_references
-            .entry(name.clone())
-            .or_insert(typeof_value.clone().into());
-        defines.entry(name).or_insert(typeof_value.into());
+            .entry(name)
+            .or_insert(typeof_value.into());
     }
 
     free_var_references
@@ -1758,16 +1752,69 @@ async fn compile_time_info_for_module_options(
             TypeofWindow::Object => rcstr!("object"),
             TypeofWindow::Undefined => rcstr!("undefined"),
         };
-        let window = rcstr!("window");
         free_var_references
             .entry(vec![
-                DefinableNameSegment::Name(window.clone()),
+                DefinableNameSegment::Name(rcstr!("window")),
                 DefinableNameSegment::TypeOf,
             ])
-            .or_insert(value.clone().into());
+            .or_insert(value.into());
+    }
+
+    Ok(FreeVarReferences(free_var_references).cell())
+}
+
+#[turbo_tasks::function]
+async fn compile_time_info_for_module_options(
+    compile_time_info: Vc<CompileTimeInfo>,
+    is_esm: bool,
+    enable_typeof_window_inlining: Option<TypeofWindow>,
+) -> Result<Vc<CompileTimeInfo>> {
+    let compile_time_info = compile_time_info.await?;
+    let free_var_references = free_var_references_for_module_options(
+        *compile_time_info.free_var_references,
+        is_esm,
+        enable_typeof_window_inlining,
+    )
+    .to_resolved()
+    .await?;
+    let mut defines = compile_time_info.defines.owned().await?;
+
+    let (typeof_exports, typeof_module, typeof_this) = if is_esm {
+        (
+            rcstr!("undefined"),
+            rcstr!("undefined"),
+            rcstr!("undefined"),
+        )
+    } else {
+        (rcstr!("object"), rcstr!("object"), rcstr!("object"))
+    };
+    let typeofs: [(&[RcStr], RcStr); _] = [
+        (&[rcstr!("import"), rcstr!("meta")], rcstr!("object")),
+        (&[rcstr!("exports")], typeof_exports),
+        (&[rcstr!("module")], typeof_module),
+        (&[rcstr!("this")], typeof_this),
+        (&[rcstr!("require")], rcstr!("function")),
+        (&[rcstr!("__dirname")], rcstr!("string")),
+        (&[rcstr!("__filename")], rcstr!("string")),
+        (&[rcstr!("global")], rcstr!("object")),
+    ];
+    for (typeof_path, typeof_value) in typeofs {
+        let name = typeof_path
+            .iter()
+            .map(|s| DefinableNameSegment::Name(s.clone()))
+            .chain(std::iter::once(DefinableNameSegment::TypeOf))
+            .collect::<Vec<_>>();
+        defines.entry(name).or_insert(typeof_value.into());
+    }
+
+    if let Some(enable_typeof_window_inlining) = enable_typeof_window_inlining {
+        let value = match enable_typeof_window_inlining {
+            TypeofWindow::Object => rcstr!("object"),
+            TypeofWindow::Undefined => rcstr!("undefined"),
+        };
         defines
             .entry(vec![
-                DefinableNameSegment::Name(window),
+                DefinableNameSegment::Name(rcstr!("window")),
                 DefinableNameSegment::TypeOf,
             ])
             .or_insert(value.into());
@@ -1776,7 +1823,7 @@ async fn compile_time_info_for_module_options(
     Ok(CompileTimeInfo {
         environment: compile_time_info.environment,
         defines: CompileTimeDefines(defines).resolved_cell(),
-        free_var_references: FreeVarReferences(free_var_references).resolved_cell(),
+        free_var_references,
         hot_module_replacement_enabled: compile_time_info.hot_module_replacement_enabled,
         import_meta_env_base_url: compile_time_info.import_meta_env_base_url.clone(),
     }
