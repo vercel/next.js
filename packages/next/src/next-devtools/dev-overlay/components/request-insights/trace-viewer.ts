@@ -412,6 +412,9 @@ function getNormalizedStringAttribute(
 }
 
 function getSpanLabel(span: RequestInsightSpan): string {
+  // SDK span names are free-form, not Next.js span identifiers.
+  if (span.category === 'opentelemetry') return span.name
+
   const explicitName = span.attributes?.['next.span_name']
   const name =
     typeof explicitName === 'string' && explicitName.trim().length > 0
