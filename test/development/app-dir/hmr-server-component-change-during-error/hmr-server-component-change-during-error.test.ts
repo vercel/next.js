@@ -1,24 +1,28 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-// The fix and the log the test waits for are in the Turbopack dev server.
+// The fix and the built HMR hash synchronization are in the Turbopack dev server.
 // @force-gate turbopack
 describe('hmr-server-component-change-during-error', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { NEXT_TEST_LOG_HMR: '1' },
   })
 
   it('applies a server component change made while another route had an error', async () => {
-    // The number of errors in each update result the page was sent.
-    const builds: number[] = []
+    // Each update result the page was sent: refresh hash and error count.
+    const builds: Array<{ hash: number; errors: number }> = []
     const browser = await next.browser('/', {
       beforePageLoad(page) {
         page.on('websocket', (ws) => {
           ws.on('framereceived', ({ payload }) => {
             if (typeof payload !== 'string' || !payload.startsWith('{')) return
             const message = JSON.parse(payload)
-            if (message.type === 'built') builds.push(message.errors.length)
+            if (message.type === 'built') {
+              builds.push({
+                hash: Number(message.hash),
+                errors: message.errors.length,
+              })
+            }
           })
         })
       },
@@ -31,14 +35,23 @@ describe('hmr-server-component-change-during-error', () => {
       `import './missing'\n${route}`
     )
     expect((await next.fetch('/api/route-with-error')).status).toBe(500)
+    await retry(async () => {
+      expect(builds.at(-1)?.errors).toBeGreaterThan(0)
+    })
+    const hashBefore = builds.at(-1)!.hash
 
-    // The change is flushed while the route's error blocks announcing it.
-    const outputBefore = next.cliOutput.length
+    // Wait for the change to be observed and flushed while the route's error
+    // blocks announcing it. `built.hash` advances in the same turn as
+    // `handleServerComponentChanges`, and `built` is sent right after
+    // `flushServerComponentChanges`.
     await next.patchFile('app/value.ts', `export const value = 'two'\n`)
     await retry(async () => {
-      expect(next.cliOutput.slice(outputBefore)).toContain(
-        '[hmr-test] server-component-changes-blocked'
-      )
+      if (!builds.some((b) => b.errors > 0 && b.hash > hashBefore)) {
+        // If `serverChanged` arrived after the edit's `end`, trigger another
+        // `end` so `flushServerComponentChanges` runs and emits `built`.
+        await next.fetch('/api/route-with-error')
+      }
+      expect(builds.some((b) => b.errors > 0 && b.hash > hashBefore)).toBe(true)
     })
 
     await next.patchFile('app/api/route-with-error/route.ts', route)
@@ -50,7 +63,7 @@ describe('hmr-server-component-change-during-error', () => {
       `${route}\n// edited\n`
     )
     await retry(async () => {
-      expect(builds.slice(buildsBefore)).toContain(0)
+      expect(builds.slice(buildsBefore).map((b) => b.errors)).toContain(0)
     })
 
     await retry(async () => {

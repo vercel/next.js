@@ -986,14 +986,6 @@ export async function createHotReloaderTurbopack(
     pendingServerComponentChangesTimeout = undefined
     // While errors block announcing them, the changes stay pending until a
     // flush without compilation errors announces them.
-    if (
-      process.env.__NEXT_TEST_MODE &&
-      process.env.NEXT_TEST_LOG_HMR &&
-      pendingServerComponentChanges &&
-      hasCompilationErrors()
-    ) {
-      console.log('[hmr-test] server-component-changes-blocked')
-    }
     if (pendingServerComponentChanges && !hasCompilationErrors()) {
       pendingServerComponentChanges = false
       notifyServerComponentChanges()
