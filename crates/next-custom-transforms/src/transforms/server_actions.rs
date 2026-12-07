@@ -294,7 +294,7 @@ struct ServerActions<'a> {
     file_query: Option<RcStr>,
     /// Type-erased so that the (large) visitor is only compiled once, rather than once per
     /// `Comments` implementation it is used with. Comment operations are rare compared to AST
-    /// visiting, so the dynamic dispatch is negligible.
+    /// visiting, so they can go through dynamic dispatch.
     comments: Box<dyn Comments + 'a>,
     cm: Arc<SourceMap>,
     mode: ServerActionsMode,
