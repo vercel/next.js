@@ -190,6 +190,28 @@ describe('request insights trace viewer', () => {
     ).toEqual([otel])
   })
 
+  it('labels OpenTelemetry spans with their own names', () => {
+    const names = [
+      'fetch GET https://api.example.com/v1/users',
+      'SELECT shop.orders',
+      'redis-GET',
+      'Flight search',
+    ]
+    const request = createRequest({
+      spans: names.map((name, index) => ({
+        name,
+        category: 'opentelemetry',
+        spanId: `otel-${index}`,
+        startTime: 100 + index,
+        durationMs: 1,
+      })),
+    })
+
+    expect(getTraceItems(request, true).map(({ label }) => label)).toEqual(
+      names
+    )
+  })
+
   it('only marks the exact initial document request as the page load', () => {
     const initialRequestId = 'document-request'
     const htmlSpan = {
