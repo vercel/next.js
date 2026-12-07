@@ -157,7 +157,7 @@ export async function createApp({
   // An example's files are only known after it is downloaded, so any existing
   // entry could conflict. For a built-in template only the entries it writes
   // or that Next.js would pick up alongside them conflict; everything else is
-  // preserved.
+  // kept as part of the project.
   const { ok, preserved } = checkTargetDirectory(
     root,
     appName,
@@ -285,7 +285,6 @@ export async function createApp({
       reactCompiler,
       cacheComponents,
       agentFeedback,
-      preservedEntries: preserved,
     })
     hasPackageJson = true
   }
@@ -315,6 +314,16 @@ export async function createApp({
   }
 
   console.log(`${green('Success!')} Created ${appName} at ${appPath}`)
+
+  if (preserved.length > 0) {
+    console.log(
+      'Kept these existing files and directories. They are part of the project now, so they are type-checked, linted and committed like any other file:'
+    )
+    for (const { name, isDirectory } of preserved) {
+      console.log(`  ${name}${isDirectory ? '/' : ''}`)
+    }
+    console.log()
+  }
 
   if (hasPackageJson) {
     console.log('Inside that directory, you can run several commands:')

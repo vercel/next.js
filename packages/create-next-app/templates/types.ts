@@ -1,5 +1,4 @@
 import { PackageManager } from "../helpers/get-pkg-manager";
-import type { PreservedEntry } from "../helpers/is-folder-empty";
 
 export type TemplateType =
   | "app"
@@ -36,11 +35,6 @@ export interface InstallTemplateArgs {
   reactCompiler: boolean;
   cacheComponents: boolean;
   agentFeedback: boolean;
-  /**
-   * Existing entries of `root` that are unrelated to the template. They are
-   * left untouched and excluded from TypeScript, ESLint and git.
-   */
-  preservedEntries?: PreservedEntry[];
 }
 
 export interface GetTemplateEntriesArgs {

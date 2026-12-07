@@ -14,13 +14,11 @@ import { cyan, bold } from "picocolors";
 import { Sema } from "async-sema";
 import pkg from "../package.json";
 
-import type { PreservedEntry } from "../helpers/is-folder-empty";
 import {
   Bundler,
   GetTemplateEntriesArgs,
   GetTemplateFileArgs,
   InstallTemplateArgs,
-  TemplateMode,
 } from "./types";
 
 // Do not rename or format. sync-react script relies on this line.
@@ -167,101 +165,6 @@ export const getTemplateConflictChecker = async ({
     alternatives.some((pattern) => pattern.test(name));
 };
 
-// Escapes a literal file name for a `.gitignore` pattern.
-const escapeGitignore = (name: string) =>
-  name
-    .replace(/[\\*?[\]!#]/g, "\\$&")
-    .replace(/ +$/, (spaces) => spaces.replace(/ /g, "\\ "));
-
-// Escapes a literal file name for an ESLint (minimatch) pattern.
-const escapeMinimatch = (name: string) =>
-  name.replace(/[\\*?[\]{}()!+@]/g, "\\$&");
-
-/**
- * Keeps existing entries that are unrelated to the app out of type checking,
- * linting and the initial commit, e.g. a `tmp/` directory with a `.ts` file
- * that does not type-check would otherwise fail `next build`.
- */
-const excludePreservedEntries = async ({
-  root,
-  mode,
-  eslint,
-  preservedEntries,
-}: {
-  root: string;
-  mode: TemplateMode;
-  eslint: boolean;
-  preservedEntries: PreservedEntry[];
-}) => {
-  // `checkTargetDirectory` refuses names that can't be matched literally
-  // (`*`, `?`, `\`, control characters); every other name is escaped below.
-  const names = preservedEntries.map(({ name }) => name);
-
-  // tsconfig.json / jsconfig.json
-  const configName = mode === "js" ? "jsconfig.json" : "tsconfig.json";
-  const configFile = path.join(root, configName);
-  const config = await fs.readFile(configFile, "utf8");
-  const exclude = JSON.stringify(["node_modules", ...names]).replace(
-    /","/g,
-    '", "',
-  );
-  await fs.writeFile(
-    configFile,
-    config.includes('"exclude": ["node_modules"]')
-      ? config.replace(
-          '"exclude": ["node_modules"]',
-          () => `"exclude": ${exclude}`,
-        )
-      : config.replace(/\n}\s*$/, () => `,\n  "exclude": ${exclude}\n}\n`),
-  );
-
-  // eslint.config.mjs
-  if (eslint) {
-    const eslintConfigFile = path.join(root, "eslint.config.mjs");
-    const eslintConfig = await fs.readFile(eslintConfigFile, "utf8");
-    const ignores = preservedEntries
-      .map(({ name, isDirectory }) => {
-        const pattern = escapeMinimatch(name) + (isDirectory ? "/**" : "");
-        return `    ${JSON.stringify(pattern)},\n`;
-      })
-      .join("");
-    await fs.writeFile(
-      eslintConfigFile,
-      eslintConfig.replace(
-        '    "next-env.d.ts",\n',
-        // A function, so `$` in entry names isn't a replacement pattern.
-        () =>
-          '    "next-env.d.ts",\n' +
-          "    // Existing entries preserved by create-next-app:\n" +
-          ignores,
-      ),
-    );
-  }
-
-  // .gitignore (Biome reads it too, through `vcs.useIgnoreFile`)
-  await fs.appendFile(
-    path.join(root, ".gitignore"),
-    "\n# existing entries preserved by create-next-app\n" +
-      names.map((name) => `/${escapeGitignore(name)}\n`).join(""),
-  );
-
-  console.log(
-    `Kept existing entries that are not part of the template, and excluded them from ${
-      mode === "js" ? "jsconfig.json" : "TypeScript"
-    }${eslint ? ", ESLint" : ""} and git:`,
-  );
-  console.log(
-    preservedEntries
-      .map(({ name, isDirectory }) => `  ${name}${isDirectory ? "/" : ""}`)
-      .join("\n"),
-  );
-  console.log(
-    `To make one of them part of the app, remove it from "exclude" in ${configName}${
-      eslint ? ", the ignores in eslint.config.mjs" : ""
-    } and .gitignore.\n`,
-  );
-};
-
 /**
  * Install a Next.js internal template to a given `root` directory.
  */
@@ -282,7 +185,6 @@ export const installTemplate = async ({
   reactCompiler,
   cacheComponents,
   agentFeedback,
-  preservedEntries = [],
 }: InstallTemplateArgs) => {
   console.log(bold(`Using ${packageManager}.`));
 
@@ -469,16 +371,6 @@ export const installTemplate = async ({
         ),
       );
     }
-  }
-
-  if (preservedEntries.length > 0) {
-    await excludePreservedEntries({
-      root,
-      mode,
-      // The API template has no ESLint config.
-      eslint: eslint && !isApi,
-      preservedEntries,
-    });
   }
 
   /** Copy the version from package.json or override for tests. */
