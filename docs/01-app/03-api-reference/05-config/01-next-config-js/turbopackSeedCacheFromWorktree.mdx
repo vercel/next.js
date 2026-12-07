@@ -49,7 +49,7 @@ Seeding is a one-time copy that runs when the dev server or build starts. It doe
 > **Good to know:**
 >
 > - The option is only useful when the FileSystem Cache is enabled for the current command, through `turbopackFileSystemCacheForDev` or `turbopackFileSystemCacheForBuild`.
-> - After seeding, the two caches are independent. Nothing keeps them in sync, and over time the two copies will diverge and share less and less. 
+> - After seeding, the two caches are independent. Nothing keeps them in sync, and over time the two copies will diverge and share less and less.
 > - The source cache must have been written by the same version of Next.js. Caches from other versions are ignored.
 > - Hard links don't work across filesystems. If the worktree is on a different volume from the source checkout, seeding fails with a warning and the worktree starts cold.
 
