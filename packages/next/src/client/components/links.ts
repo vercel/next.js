@@ -341,7 +341,9 @@ function rescheduleLinkPrefetch(
         const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
         instance.prefetchTask = scheduleSegmentPrefetchTask(
           cacheKey,
+          instance.prefetchHref,
           appRouterState.root,
+          appRouterState.canonicalUrl,
           instance.prefetchStage,
           priority,
           null,
@@ -352,7 +354,9 @@ function rescheduleLinkPrefetch(
         // effectively the same as canceling the old task and creating a new one.
         reschedulePrefetchTask(
           existingPrefetchTask,
+          instance.prefetchHref,
           appRouterState.root,
+          appRouterState.canonicalUrl,
           instance.prefetchStage,
           priority
         )
@@ -363,7 +367,9 @@ function rescheduleLinkPrefetch(
 
 export function pingVisibleLinks(
   nextUrl: string | null,
-  root: RootRouteTree<CacheNode>
+  root: RootRouteTree<CacheNode>,
+  // The router state's canonical URL, from the same state as `root`.
+  currentUrl: string
 ) {
   // For each currently visible link, cancel the existing prefetch task (if it
   // exists) and schedule a new one. This is effectively the same as if all the
@@ -374,7 +380,10 @@ export function pingVisibleLinks(
   // cache invalidation.
   for (const instance of prefetchableAndVisible) {
     const task = instance.prefetchTask
-    if (task !== null && !isPrefetchTaskDirty(task, nextUrl, root)) {
+    if (
+      task !== null &&
+      !isPrefetchTaskDirty(task, nextUrl, root, currentUrl)
+    ) {
       // The cache has not been invalidated, and none of the inputs have
       // changed. Bail out.
       continue
@@ -387,7 +396,9 @@ export function pingVisibleLinks(
     const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
     instance.prefetchTask = scheduleSegmentPrefetchTask(
       cacheKey,
+      instance.prefetchHref,
       root,
+      currentUrl,
       instance.prefetchStage,
       PrefetchPriority.Default,
       null,
