@@ -9,7 +9,7 @@ for (const validateRSCRequestHeaders of [true, false]) {
       files: __dirname,
       nextConfig: {
         cacheComponents: false,
-        experimental: { validateRSCRequestHeaders, cachedNavigations: false },
+        experimental: { validateRSCRequestHeaders },
       },
     })
 

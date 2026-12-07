@@ -5,7 +5,6 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: false,
   experimental: {
-    cachedNavigations: true,
     optimisticRouting: true,
     prefetchInlining: false,
     collapseAdapterRoutes: process.env.TEST_COLLAPSE_ADAPTER_ROUTES === 'true',
