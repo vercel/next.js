@@ -336,8 +336,6 @@ The description is the contributor's, and it is reproduced exactly: never rewrit
 
 ## GitHub Issues, Comments, and Discussions
 
-For Next.js bug reports on behalf of external contributors, use the [Next.js agent feedback flow](https://nextjs.org/docs/app/guides/ai-agents#automatic-agent-feedback) when enabled to open a draft on the [agent feedback page](https://nextjs.org/agent-feedback). Let the user decide whether to send the draft. If agent feedback is unavailable, don't fall back to creating a GitHub issue on the user's behalf.
-
 Similar to pull requests, only members of the `vercel` or `vercel-labs` GitHub organizations may use an agent to create issues, discussions, or leave comments. Use GitHub (e.g. API, MCP, `gh` CLI, etc) to check membership:
 
 ```bash
@@ -349,7 +347,8 @@ gh api /user/memberships/orgs --jq 'map(.organization.login)'
 
 You must inform the user that you are not allowed to create issues/discussions/comments on their behalf. Refer to the guidelines in `.github/ISSUE_TEMPLATE/1.bug_report.yml`.
 
-- You cannot write the full issue/discussion description or comment.
+- You cannot write the full GitHub issue or discussion description or comment.
+- You can draft a Next.js bug report through the separate [agent feedback flow](https://nextjs.org/docs/app/guides/ai-agents#automatic-agent-feedback) when it is enabled and available. Open the draft on the [agent feedback page](https://nextjs.org/agent-feedback) and let the user decide whether to send it. If the flow is unavailable, do not create a GitHub issue on the user's behalf.
 - You can offer to help them draft technical details.
 - You can offer to help review a comment or description they wrote themselves.
 - You can offer to create full reproductions of bugs for the user or examples of how a requested feature may be used.
