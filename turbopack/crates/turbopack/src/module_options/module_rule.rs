@@ -245,6 +245,47 @@ impl ConfiguredModuleType {
         }
     }
 
+    /// Returns `true` if `module_type` is the module type this configured type stands for, e.g.
+    /// [`ModuleType::Css`] for global CSS and [`ConfiguredModuleType::Css`]. Used to detect a
+    /// configured type that the module rules already select, so that requesting it changes
+    /// nothing.
+    pub fn is_module_type(&self, module_type: &ModuleType) -> bool {
+        matches!(
+            (self, module_type),
+            (ConfiguredModuleType::Asset, ModuleType::StaticUrlJs { .. })
+                | (
+                    ConfiguredModuleType::Ecmascript,
+                    ModuleType::Ecmascript { .. } | ModuleType::EcmascriptExtensionless { .. }
+                )
+                | (
+                    ConfiguredModuleType::Typescript,
+                    ModuleType::Typescript { .. }
+                )
+                | (
+                    ConfiguredModuleType::Css,
+                    ModuleType::Css {
+                        ty: CssModuleType::Default,
+                        ..
+                    }
+                )
+                | (
+                    ConfiguredModuleType::CssModule,
+                    ModuleType::CssModule { .. }
+                        | ModuleType::Css {
+                            ty: CssModuleType::Module,
+                            ..
+                        }
+                )
+                | (
+                    ConfiguredModuleType::Wasm,
+                    ModuleType::WebAssembly {
+                        source_ty: WebAssemblySourceType::Binary,
+                    }
+                )
+                | (ConfiguredModuleType::Node, ModuleType::NodeAddon)
+        )
+    }
+
     /// Convert this configured module type into module rule effects.
     ///
     /// Some module types (like `Bytes`) are implemented as source transforms rather than
