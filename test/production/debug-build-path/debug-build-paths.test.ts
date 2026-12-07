@@ -415,6 +415,29 @@ describe('debug-build-paths', () => {
       `)
     })
 
+    // Backslashes separate paths on Windows. Elsewhere, an escaped bracket
+    // received by Next.js denotes a literal bracket.
+    it('should resolve app patterns containing backslashes', async () => {
+      const pattern =
+        process.platform === 'win32'
+          ? 'src\\app\\blog\\[slug]\\page.tsx'
+          : 'src/app/blog/\\[slug\\]/page.tsx'
+      const buildResult = await next.build({
+        args: ['--debug-build-paths', pattern],
+      })
+      expect(buildResult.exitCode).toBe(0)
+      expect(buildResult.cliOutput).not.toContain('did not match any files')
+      expect(getTreeView(buildResult.cliOutput)).toMatchInlineSnapshot(`
+       "Route (app)
+       ┌ ○ /_not-found
+       └ ƒ /blog/[slug]"
+      `)
+      const appPathsManifest = JSON.parse(
+        await next.readFile('.next/server/app-paths-manifest.json')
+      )
+      expect(appPathsManifest).toHaveProperty(['/blog/[slug]/page'])
+    })
+
     it('should resolve pages patterns without src/ prefix when project uses src/pages', async () => {
       const buildResult = await next.build({
         args: ['--debug-build-paths', 'pages/foo.tsx'],

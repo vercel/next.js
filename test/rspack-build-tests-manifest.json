@@ -18670,6 +18670,79 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/opentelemetry/instrumentation/opentelemetry-middleware-edge.test.ts": {
+    "passed": [
+      "opentelemetry - middleware default edge runtime incoming context propagation should trace middleware",
+      "opentelemetry - middleware default edge runtime root context should trace middleware"
+    ],
+    "failed": [],
+    "pending": [
+      "opentelemetry - middleware direct entrypoints edge runtime direct entrypoint handler is not implemented for edge runtime",
+      "opentelemetry - middleware direct entrypoints with parent span edge runtime direct entrypoint handler is not implemented for edge runtime",
+      "opentelemetry - middleware direct entrypoints, cold request with traceparent edge runtime direct entrypoint handler is not implemented for edge runtime"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/opentelemetry/instrumentation/opentelemetry-middleware-node.test.ts": {
+    "passed": [
+      "opentelemetry - middleware default nodejs runtime incoming context propagation should trace middleware",
+      "opentelemetry - middleware default nodejs runtime root context should trace middleware",
+      "opentelemetry - middleware direct entrypoints nodejs runtime incoming context propagation should trace middleware",
+      "opentelemetry - middleware direct entrypoints nodejs runtime root context should trace middleware",
+      "opentelemetry - middleware direct entrypoints nodejs runtime should trace instrumentation registration in the first middleware request",
+      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime incoming context propagation should trace middleware",
+      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime root context should trace middleware",
+      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime should trace instrumentation registration in the first middleware request",
+      "opentelemetry - middleware direct entrypoints, cold request with traceparent nodejs runtime should trace instrumentation registration in the first middleware request"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/opentelemetry/instrumentation/opentelemetry-options.test.ts": {
+    "passed": [
+      "opentelemetry NEXT_OTEL_VERBOSE=1 all spans (including verbose) inherit traceId from incoming traceparent header",
+      "opentelemetry with custom server should set attributes correctly on handleRequest span",
+      "opentelemetry with disabled fetch tracing root context app router with disabled fetch should handle RSC with disabled fetch"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/opentelemetry/instrumentation/opentelemetry-route-modules.test.ts": {
+    "passed": [
+      "opentelemetry App Route module loading - default should trace cold App Route module loading once",
+      "opentelemetry App Route module loading - direct entrypoints should trace cold App Route module loading once",
+      "opentelemetry route module preparation with direct entrypoint handler with parent span should trace route module preparation inside the request span",
+      "opentelemetry route module preparation with direct entrypoint handler without parent span should trace route module preparation inside the request span",
+      "opentelemetry route module preparation with direct entrypoint handler without parent span, cold request with traceparent should trace route module preparation inside the request span"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/opentelemetry/instrumentation/opentelemetry-startup.test.ts": {
+    "passed": [
+      "opentelemetry instrumentation startup - default should trace instrumentation startup",
+      "opentelemetry instrumentation startup - direct entrypoints should trace instrumentation startup",
+      "opentelemetry with direct entrypoint handler direct entrypoint /api/app/param/data should add route names to handleRequest and parent spans for direct entrypoint /api/app/param/data",
+      "opentelemetry with direct entrypoint handler direct entrypoint /api/app/param/data should propagate incoming context without next-server wrapper for direct entrypoint /api/app/param/data",
+      "opentelemetry with direct entrypoint handler direct entrypoint /api/pages/param/basic should add route names to handleRequest and parent spans for direct entrypoint /api/pages/param/basic",
+      "opentelemetry with direct entrypoint handler direct entrypoint /api/pages/param/basic should propagate incoming context without next-server wrapper for direct entrypoint /api/pages/param/basic",
+      "opentelemetry with direct entrypoint handler direct entrypoint /app/param/rsc-fetch should add route names to handleRequest and parent spans for direct entrypoint /app/param/rsc-fetch",
+      "opentelemetry with direct entrypoint handler direct entrypoint /app/param/rsc-fetch should propagate incoming context without next-server wrapper for direct entrypoint /app/param/rsc-fetch",
+      "opentelemetry with direct entrypoint handler direct entrypoint /pages/param/getServerSideProps should add route names to handleRequest and parent spans for direct entrypoint /pages/param/getServerSideProps",
+      "opentelemetry with direct entrypoint handler direct entrypoint /pages/param/getServerSideProps should propagate incoming context without next-server wrapper for direct entrypoint /pages/param/getServerSideProps"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/opentelemetry/instrumentation/opentelemetry.test.ts": {
     "passed": [
       "opentelemetry - default client component loading across streamed renders does not report HTML loading metrics for an enhanced Server Action",
@@ -18759,36 +18832,7 @@
       "opentelemetry - direct entrypoints root context pages should handle getServerSideProps",
       "opentelemetry - direct entrypoints root context pages should handle getServerSideProps exceptions",
       "opentelemetry - direct entrypoints root context pages should handle getServerSideProps returning notFound",
-      "opentelemetry - direct entrypoints root context pages should handle getStaticProps when fallback: 'blocking'",
-      "opentelemetry - middleware default edge runtime incoming context propagation should trace middleware",
-      "opentelemetry - middleware default edge runtime root context should trace middleware",
-      "opentelemetry - middleware default nodejs runtime incoming context propagation should trace middleware",
-      "opentelemetry - middleware default nodejs runtime root context should trace middleware",
-      "opentelemetry - middleware direct entrypoints nodejs runtime incoming context propagation should trace middleware",
-      "opentelemetry - middleware direct entrypoints nodejs runtime root context should trace middleware",
-      "opentelemetry - middleware direct entrypoints nodejs runtime should trace instrumentation registration in the first middleware request",
-      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime incoming context propagation should trace middleware",
-      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime root context should trace middleware",
-      "opentelemetry - middleware direct entrypoints with parent span nodejs runtime should trace instrumentation registration in the first middleware request",
-      "opentelemetry - middleware direct entrypoints, cold request with traceparent nodejs runtime should trace instrumentation registration in the first middleware request",
-      "opentelemetry App Route module loading - default should trace cold App Route module loading once",
-      "opentelemetry App Route module loading - direct entrypoints should trace cold App Route module loading once",
-      "opentelemetry NEXT_OTEL_VERBOSE=1 all spans (including verbose) inherit traceId from incoming traceparent header",
-      "opentelemetry instrumentation startup - default should trace instrumentation startup",
-      "opentelemetry instrumentation startup - direct entrypoints should trace instrumentation startup",
-      "opentelemetry route module preparation with direct entrypoint handler with parent span should trace route module preparation inside the request span",
-      "opentelemetry route module preparation with direct entrypoint handler without parent span should trace route module preparation inside the request span",
-      "opentelemetry route module preparation with direct entrypoint handler without parent span, cold request with traceparent should trace route module preparation inside the request span",
-      "opentelemetry with custom server should set attributes correctly on handleRequest span",
-      "opentelemetry with direct entrypoint handler direct entrypoint /api/app/param/data should add route names to handleRequest and parent spans for direct entrypoint /api/app/param/data",
-      "opentelemetry with direct entrypoint handler direct entrypoint /api/app/param/data should propagate incoming context without next-server wrapper for direct entrypoint /api/app/param/data",
-      "opentelemetry with direct entrypoint handler direct entrypoint /api/pages/param/basic should add route names to handleRequest and parent spans for direct entrypoint /api/pages/param/basic",
-      "opentelemetry with direct entrypoint handler direct entrypoint /api/pages/param/basic should propagate incoming context without next-server wrapper for direct entrypoint /api/pages/param/basic",
-      "opentelemetry with direct entrypoint handler direct entrypoint /app/param/rsc-fetch should add route names to handleRequest and parent spans for direct entrypoint /app/param/rsc-fetch",
-      "opentelemetry with direct entrypoint handler direct entrypoint /app/param/rsc-fetch should propagate incoming context without next-server wrapper for direct entrypoint /app/param/rsc-fetch",
-      "opentelemetry with direct entrypoint handler direct entrypoint /pages/param/getServerSideProps should add route names to handleRequest and parent spans for direct entrypoint /pages/param/getServerSideProps",
-      "opentelemetry with direct entrypoint handler direct entrypoint /pages/param/getServerSideProps should propagate incoming context without next-server wrapper for direct entrypoint /pages/param/getServerSideProps",
-      "opentelemetry with disabled fetch tracing root context app router with disabled fetch should handle RSC with disabled fetch"
+      "opentelemetry - direct entrypoints root context pages should handle getStaticProps when fallback: 'blocking'"
     ],
     "failed": [],
     "pending": [
@@ -18803,10 +18847,7 @@
       "opentelemetry - direct entrypoints root context app router should handle route handlers in app router on edge",
       "opentelemetry - direct entrypoints root context pages should handle api routes in pages on edge",
       "opentelemetry - direct entrypoints root context pages should handle failing api routes in pages on edge",
-      "opentelemetry - direct entrypoints root context pages should handle getServerSideProps on edge",
-      "opentelemetry - middleware direct entrypoints edge runtime direct entrypoint handler is not implemented for edge runtime",
-      "opentelemetry - middleware direct entrypoints with parent span edge runtime direct entrypoint handler is not implemented for edge runtime",
-      "opentelemetry - middleware direct entrypoints, cold request with traceparent edge runtime direct entrypoint handler is not implemented for edge runtime"
+      "opentelemetry - direct entrypoints root context pages should handle getServerSideProps on edge"
     ],
     "flakey": [],
     "runtimeError": false

@@ -1121,14 +1121,14 @@ export interface ExperimentalConfig {
   /**
    * Compile client dynamic import targets when they are first used in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImports?: boolean
 
   /**
    * Compile SSR dynamic import targets when they are first reached during server rendering in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImportsSSR?: boolean
 
@@ -1151,7 +1151,7 @@ export interface ExperimentalConfig {
    * filesystem cache by seeding it from the main checkout's cache if the
    * worktree doesn't have one yet. This is best-effort and never fails a build.
    *
-   * Defaults to `false`.
+   * Defaults to `true` on canary releases and `false` on stable releases.
    */
   turbopackSeedCacheFromWorktree?: boolean
 
@@ -2679,6 +2679,8 @@ export const defaultConfig = Object.freeze({
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
     suspenseLayoutShiftWarning: false,
+    turbopackLazyDynamicImports: true,
+    turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
     turbopackFileSystemCacheForBuild: true,
     turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
