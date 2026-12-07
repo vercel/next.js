@@ -14,70 +14,12 @@ import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
-type RouteEntry = {
-  route_entry_id: string
-  module_ident: string
-  role: 'route' | 'shared'
-  entry_kind?: 'server' | 'client_bootstrap'
-  client_references?: Array<{
-    module_ident: string
-    module_path: string
-    reference_kind: 'ecmascript' | 'css'
-  }>
-}
-
-type EdgesReference = { offset: number; length: number }
-
-type ChunkGraphHeader = {
-  schema_version: number
-  module_index_hash: string
-  output_files: Array<{ filename: string }>
-  output_file_modules: EdgesReference
-  output_file_async_loaders: EdgesReference
-  output_file_module_coverage: Array<'exact' | 'unsupported' | 'not_a_chunk'>
-  chunk_groups: Array<{
-    id: number
-    kind: 'bootstrap' | 'render_dependent' | 'async' | 'worker'
-    trigger_module_index?: number
-    output_file_indices: number[]
-  }>
-}
-
-function readAnalyzeFile<T>(filename: string) {
-  const buffer = readFileSync(filename)
-  const jsonLength = buffer.readUInt32BE(0)
-  const binaryStart = 4 + jsonLength
-  expect(binaryStart).toBeLessThanOrEqual(buffer.length)
-  return {
-    header: JSON.parse(buffer.subarray(4, binaryStart).toString('utf8')) as T,
-    binary: buffer.subarray(binaryStart),
-  }
-}
-
-function readAnalyzeHeader<T>(filename: string): T {
-  return readAnalyzeFile<T>(filename).header
-}
-
-function readRows(binary: Buffer, reference: EdgesReference): number[][] {
-  const { offset, length } = reference
-  expect(offset + length).toBeLessThanOrEqual(binary.length)
-  const section = binary.subarray(offset, offset + length)
-  const count = section.readUInt32BE(0)
-  const offsets = Array.from({ length: count }, (_, i) =>
-    section.readUInt32BE(4 + 4 * i)
-  )
-  const total = offsets.at(-1) ?? 0
-  expect(section.length).toBe(4 * (1 + count + total))
-  let start = 0
-  return offsets.map((end) => {
-    expect(end).toBeGreaterThanOrEqual(start)
-    const row = Array.from({ length: end - start }, (_, i) =>
-      section.readUInt32BE(4 * (1 + count + start + i))
-    )
-    start = end
-    return row
-  })
-}
+import {
+  expectBinaryGraphs,
+  expectRouteSummaries,
+  routeDataFile,
+} from './binary-output.util'
+import { expectExportedGraphJoins } from './exported-graph.util'
 
 // Routes the analyzer writes data for, as listed in `route-summaries.json`.
 // Metadata routes that use `generateImageMetadata` / `generateSitemaps` are
@@ -97,10 +39,6 @@ function readRoutes(directory: string): string[] {
   return JSON.parse(
     readFileSync(path.join(directory, 'route-summaries.json'), 'utf8')
   ).map((summary: { route: string }) => summary.route)
-}
-
-function routeDataFile(directory: string, route: string): string {
-  return path.join(directory, route.slice(1), 'analyze.data')
 }
 
 function exportedRoutes(records: Array<{ type: string; route?: string }>) {
@@ -362,154 +300,7 @@ describe('next analyze', () => {
     ])
     expect(alias.exitCode).toBe(0)
     expect(alias.stdout).toBe(named.stdout)
-    const outputRecords = records.filter(
-      (record) => record.type === 'output' && record.route === '/'
-    )
-    for (const output of records.filter((record) => record.type === 'output')) {
-      expect(output.modules).toEqual([...output.modules].sort())
-      expect(output.async_loaders).toEqual([...output.async_loaders].sort())
-    }
-
-    const clientEntries = records.filter(
-      (record) =>
-        record.type === 'module' &&
-        record.path.endsWith('/app/client-entry.tsx') &&
-        record.ident.includes('[app-client]')
-    )
-    const asyncTargets = records.filter(
-      (record) =>
-        record.type === 'module' &&
-        record.ident.includes('[app-client]') &&
-        (record.path.endsWith('/app/async-target.ts') ||
-          record.path.endsWith('/app/dynamic-target.tsx'))
-    )
-    expect(clientEntries.length).toBeGreaterThan(0)
-    expect(
-      asyncTargets.some((record) =>
-        record.path.endsWith('/app/async-target.ts')
-      )
-    ).toBe(true)
-    expect(
-      asyncTargets.some(
-        (record) =>
-          record.path.endsWith('/app/dynamic-target.tsx') &&
-          record.ident.includes('next/dynamic entry')
-      )
-    ).toBe(true)
-    const asyncDependencies = clientEntries.flatMap(
-      (record) => record.dependencies.async
-    )
-    for (const target of asyncTargets) {
-      // The import graph records the target, not a synthetic loader module.
-      if (
-        target.ident.includes('next/dynamic entry') ||
-        target.path.endsWith('/app/async-target.ts')
-      ) {
-        expect(asyncDependencies).toContain(target.ident)
-      }
-    }
-    const importerOutputs = outputRecords.filter((record) =>
-      clientEntries.some((entry) => record.modules.includes(entry.ident))
-    )
-    expect(importerOutputs.length).toBeGreaterThan(0)
-    for (const target of asyncTargets.filter(
-      (target) =>
-        target.ident.includes('next/dynamic entry') ||
-        target.path.endsWith('/app/async-target.ts')
-    )) {
-      expect(
-        importerOutputs.some((output) =>
-          output.async_loaders.includes(target.ident)
-        )
-      ).toBe(true)
-    }
-
-    for (const target of asyncTargets) {
-      expect(
-        outputRecords.some((output) => output.modules.includes(target.ident))
-      ).toBe(true)
-    }
-
-    for (const output of importerOutputs) {
-      expect(output.coverage).toBe('exact')
-      // Joining a loader's target must not attribute that target to the importer.
-      for (const target of asyncTargets) {
-        expect(output.modules).not.toContain(target.ident)
-      }
-    }
-    expect(
-      outputRecords
-        .flatMap((record) => record.modules)
-        .some((ident: string) => ident.endsWith('async loader)'))
-    ).toBe(false)
-
-    const modulesByIdent = new Map(
-      records
-        .filter((record) => record.type === 'module')
-        .map((record) => [record.ident, record])
-    )
-    const allAsyncDependencies = new Set(
-      [...modulesByIdent.values()].flatMap(
-        (module) => module.dependencies.async
-      )
-    )
-    const asyncGroups = records.filter(
-      (record) => record.type === 'group' && record.kind === 'async'
-    )
-    for (const group of records.filter(
-      (record) =>
-        record.type === 'group' &&
-        (record.kind === 'async' || record.kind === 'worker')
-    )) {
-      expect(group.trigger_join).toBe('joined')
-      expect(
-        records.some(
-          (output) =>
-            output.type === 'output' &&
-            output.route === group.route &&
-            output[
-              group.kind === 'async' ? 'async_loaders' : 'modules'
-            ].includes(group.trigger_module_ident)
-        )
-      ).toBe(true)
-    }
-    expect(asyncGroups.length).toBeGreaterThan(0)
-    for (const record of asyncGroups) {
-      expect(record.trigger_join).toBe('joined')
-      const target = modulesByIdent.get(record.trigger_module_ident)
-      expect(target).toBeDefined()
-      expect(record.trigger_module_ident).toBe(target.ident)
-      expect(allAsyncDependencies.has(target.ident)).toBe(true)
-    }
-    const expectedTargets = [
-      ...asyncTargets.filter(
-        (target) =>
-          target.ident.includes('next/dynamic entry') ||
-          target.path.endsWith('/app/async-target.ts')
-      ),
-      ...[...modulesByIdent.values()].filter(
-        (module) =>
-          module.path.endsWith('/app/lazy.ts') &&
-          module.ident.includes('[app-client]')
-      ),
-      ...[...modulesByIdent.values()].filter(
-        (module) =>
-          module.ident.includes('node:os') &&
-          module.ident.includes('[external]')
-      ),
-    ]
-    expect(
-      expectedTargets.some((target) => target.path.endsWith('/app/lazy.ts'))
-    ).toBe(true)
-    expect(
-      expectedTargets.some((target) => target.ident.includes('node:os'))
-    ).toBe(true)
-    for (const target of expectedTargets) {
-      expect(allAsyncDependencies.has(target.ident)).toBe(true)
-      expect(
-        asyncGroups.some((group) => group.trigger_module_ident === target.ident)
-      ).toBe(true)
-    }
+    expectExportedGraphJoins(records)
 
     const filtered = await next.runCommand([
       'analyze',
@@ -722,328 +513,36 @@ describe('next analyze', () => {
         ]) {
           expect(existsSync(path.join(defaultOutputPath, file))).toBe(true)
         }
-        const routes = readRoutes(path.join(defaultOutputPath, 'data'))
+        const dataDir = path.join(defaultOutputPath, 'data')
+        const routes = readRoutes(dataDir)
         expect([...routes].sort()).toEqual(EXPECTED_ROUTES)
-        const latestSnapshotDir = path.join(
-          defaultOutputPath,
-          'history',
-          `snapshot-${encodeURIComponent(
-            JSON.parse(
-              readFileSync(
-                path.join(defaultOutputPath, 'history/history.json'),
-                'utf8'
-              )
-            ).snapshots[0].name
-          )}`
-        )
-        expect(readRoutes(latestSnapshotDir)).toEqual(routes)
-        expect(
-          existsSync(path.join(defaultOutputPath, 'data/routes.json'))
-        ).toBe(false)
-        expect(existsSync(path.join(latestSnapshotDir, 'routes.json'))).toBe(
-          false
-        )
-        for (const route of routes) {
-          expect(
-            existsSync(
-              routeDataFile(path.join(defaultOutputPath, 'data'), route)
-            )
-          ).toBe(true)
-          expect(existsSync(routeDataFile(latestSnapshotDir, route))).toBe(true)
-        }
-        const routeSummaries = JSON.parse(
-          readFileSync(
-            path.join(defaultOutputPath, 'data/route-summaries.json'),
-            'utf8'
-          )
-        )
-        expect(
-          routeSummaries.map((summary: { route: string }) => summary.route)
-        ).toEqual(expect.arrayContaining(routes))
-        for (const summary of routeSummaries) {
-          expect(Number.isFinite(summary.size)).toBe(true)
-          expect(summary.size).toBeGreaterThanOrEqual(0)
-          expect(Number.isFinite(summary.compressed_size)).toBe(true)
-          expect(summary.compressed_size).toBeGreaterThanOrEqual(0)
-          // Recompute the canary summary from the same parts, including shared/traced assets.
-          const analyzeBuffer = readFileSync(
-            path.join(
-              defaultOutputPath,
-              'data',
-              summary.route.replace(/^\//, ''),
-              'analyze.data'
-            )
-          )
-          const header = JSON.parse(
-            analyzeBuffer
-              .subarray(4, 4 + analyzeBuffer.readUInt32BE(0))
-              .toString('utf8')
-          ) as {
-            output_files: { filename: string }[]
-            chunk_parts: {
-              output_file_index: number
-              size: number
-              compressed_size: number
-            }[]
-          }
-          const totals = {
-            size: 0,
-            compressed_size: 0,
-            client: { size: 0, compressed_size: 0 },
-          }
-          for (const part of header.chunk_parts) {
-            totals.size += part.size
-            totals.compressed_size += part.compressed_size
-            if (
-              header.output_files[part.output_file_index].filename.startsWith(
-                '[client-fs]/'
-              )
-            ) {
-              totals.client.size += part.size
-              totals.client.compressed_size += part.compressed_size
-            }
-          }
-          expect(summary).toMatchObject(totals)
-          expect(
-            header.output_files.some(({ filename }) =>
-              /\.(?:map|nft\.json)$/.test(filename)
-            )
-          ).toBe(false)
-        }
         const history = JSON.parse(
           readFileSync(
             path.join(defaultOutputPath, 'history/history.json'),
             'utf8'
           )
         )
-        const snapshotRouteSummaries = readFileSync(
-          path.join(
-            defaultOutputPath,
-            'history',
-            `snapshot-${encodeURIComponent(history.snapshots[0].name)}`,
-            'route-summaries.json'
-          ),
-          'utf8'
+        const latestSnapshotDir = path.join(
+          defaultOutputPath,
+          'history',
+          `snapshot-${encodeURIComponent(history.snapshots[0].name)}`
         )
-        expect(JSON.parse(snapshotRouteSummaries)).toEqual(routeSummaries)
+        expect(readRoutes(latestSnapshotDir)).toEqual(routes)
+        expect(existsSync(path.join(dataDir, 'routes.json'))).toBe(false)
+        expect(existsSync(path.join(latestSnapshotDir, 'routes.json'))).toBe(
+          false
+        )
+        for (const route of routes) {
+          expect(existsSync(routeDataFile(dataDir, route))).toBe(true)
+          expect(existsSync(routeDataFile(latestSnapshotDir, route))).toBe(true)
+        }
         const generatedNames = history.snapshots.map(
           (snapshot: { name: string }) => snapshot.name
         )
         expect(new Set(generatedNames).size).toBe(generatedNames.length)
 
-        const dataDir = path.join(defaultOutputPath, 'data')
-        const { modules } = readAnalyzeHeader<{
-          modules: Array<{ ident: string }>
-        }>(path.join(dataDir, 'modules.data'))
-        const moduleIdents = new Set(modules.map((module) => module.ident))
-        const { route_entries: appEntries } = readAnalyzeHeader<{
-          route_entries: RouteEntry[]
-        }>(path.join(dataDir, 'analyze.data'))
-        const { route_entries: pagesEntries } = readAnalyzeHeader<{
-          route_entries: RouteEntry[]
-        }>(path.join(dataDir, 'legacy', 'analyze.data'))
-        const { route_entries: apiEntries } = readAnalyzeHeader<{
-          route_entries: RouteEntry[]
-        }>(path.join(dataDir, 'api', 'ping', 'analyze.data'))
-
-        expect(appEntries.some((entry) => entry.entry_kind === 'server')).toBe(
-          true
-        )
-        const routeRoots = appEntries.filter(
-          (entry) => entry.role === 'route' && entry.entry_kind === 'server'
-        )
-        expect(routeRoots).toHaveLength(2)
-        expect(
-          new Set(routeRoots.map((entry) => entry.route_entry_id)).size
-        ).toBe(2)
-        expect(
-          appEntries.some((entry) => entry.entry_kind === 'client_bootstrap')
-        ).toBe(true)
-        const clientReferences = appEntries.flatMap(
-          (entry) => entry.client_references ?? []
-        )
-        expect(
-          clientReferences.some((reference) =>
-            reference.module_path.includes('client-entry')
-          )
-        ).toBe(true)
-        expect(
-          clientReferences.some(
-            (reference) => reference.reference_kind === 'css'
-          )
-        ).toBe(true)
-        const rootIdents = new Set(
-          appEntries.map((entry) => entry.module_ident)
-        )
-        for (const reference of clientReferences) {
-          expect(rootIdents.has(reference.module_ident)).toBe(false)
-          expect(moduleIdents.has(reference.module_ident)).toBe(true)
-          expect(['ecmascript', 'css']).toContain(reference.reference_kind)
-        }
-        expect(
-          pagesEntries.some((entry) => entry.entry_kind === 'client_bootstrap')
-        ).toBe(true)
-        expect(pagesEntries.some((entry) => entry.role === 'shared')).toBe(true)
-        expect(apiEntries.some((entry) => entry.entry_kind === 'server')).toBe(
-          true
-        )
-        expect(
-          apiEntries.some((entry) => entry.entry_kind === 'client_bootstrap')
-        ).toBe(false)
-        expect(
-          apiEntries.every((entry) => !entry.client_references?.length)
-        ).toBe(true)
-        for (const entry of [...appEntries, ...pagesEntries, ...apiEntries]) {
-          expect(moduleIdents.has(entry.module_ident)).toBe(true)
-          expect(entry).not.toHaveProperty('runtime')
-          expect(entry).not.toHaveProperty('initial')
-          expect(entry).not.toHaveProperty('load_scope')
-        }
-
-        const routeGraphs = [
-          'analyze.data',
-          'legacy/analyze.data',
-          'api/ping/analyze.data',
-        ].map((route) =>
-          readAnalyzeFile<ChunkGraphHeader>(path.join(dataDir, route))
-        )
-        for (const { header, binary } of routeGraphs) {
-          const rows = readRows(binary, header.output_file_modules)
-          for (const [i, row] of rows.entries()) {
-            if (header.output_file_module_coverage[i] === 'not_a_chunk') {
-              expect(row).toEqual([])
-            }
-          }
-          for (const group of header.chunk_groups) {
-            if (group.kind === 'worker') {
-              expect(group.trigger_module_index).toBeDefined()
-              expect(
-                rows.some((row) => row.includes(group.trigger_module_index!))
-              ).toBe(true)
-            }
-          }
-        }
-        expect(
-          routeGraphs.some(({ header, binary }) => {
-            const rows = readRows(binary, header.output_file_modules)
-            return header.output_files.some(
-              (output, i) =>
-                output.filename.includes('/server/chunks/') &&
-                output.filename.endsWith('.js') &&
-                header.output_file_module_coverage[i] === 'exact' &&
-                rows[i].length > 0
-            )
-          })
-        ).toBe(true)
-        const runtimeOutputs = routeGraphs.flatMap(({ header }) =>
-          header.output_files.flatMap((output, i) =>
-            output.filename.includes('[turbopack]_runtime')
-              ? [header.output_file_module_coverage[i]]
-              : []
-          )
-        )
-        expect(runtimeOutputs.length).toBeGreaterThan(0)
-        expect(
-          runtimeOutputs.every((coverage) => coverage === 'not_a_chunk')
-        ).toBe(true)
-        const workers = routeGraphs.flatMap(({ header }) =>
-          header.output_files.flatMap((output, index) =>
-            output.filename.includes('/service-worker/')
-              ? [header.output_file_module_coverage[index]]
-              : []
-          )
-        )
-        expect(workers.length).toBeGreaterThan(0)
-        expect(workers.every((coverage) => coverage === 'not_a_chunk')).toBe(
-          true
-        )
-        const appGraph = routeGraphs[0].header
-        const pagesGraph = routeGraphs[1].header
-        const apiGraph = routeGraphs[2].header
-        const sharedAppGraph = readAnalyzeHeader<ChunkGraphHeader>(
-          path.join(dataDir, '_app/analyze.data')
-        )
-        expect(
-          sharedAppGraph.chunk_groups.filter(
-            (group) => group.kind === 'bootstrap'
-          )
-        ).toHaveLength(1)
-        const documentGraph = readAnalyzeHeader<ChunkGraphHeader>(
-          path.join(dataDir, '_document/analyze.data')
-        )
-        expect(documentGraph.chunk_groups).toEqual([])
-
-        expect(
-          appGraph.chunk_groups.some((group) => group.kind === 'bootstrap')
-        ).toBe(true)
-        expect(
-          appGraph.chunk_groups.some(
-            (group) => group.kind === 'render_dependent'
-          )
-        ).toBe(true)
-        expect(
-          appGraph.chunk_groups.some((group) => group.kind === 'worker')
-        ).toBe(true)
-        expect(
-          pagesGraph.chunk_groups.some((group) => group.kind === 'bootstrap')
-        ).toBe(true)
-        expect(
-          apiGraph.chunk_groups.some((group) => group.kind === 'bootstrap')
-        ).toBe(false)
-        expect(
-          appGraph.chunk_groups.some((group) => group.kind === 'async')
-        ).toBe(true)
-        const appRows = readRows(
-          routeGraphs[0].binary,
-          appGraph.output_file_modules
-        )
-        expect(
-          appRows.some((row) =>
-            row.some((index) => modules[index].ident.includes('client-entry'))
-          )
-        ).toBe(true)
-        expect(
-          appRows.some((row) =>
-            row.some((index) => modules[index].ident.includes('/lazy'))
-          )
-        ).toBe(true)
-        expect(appGraph.output_file_module_coverage).toContain('exact')
-        const groupedFileIndices = appGraph.chunk_groups.flatMap(
-          (group) => group.output_file_indices
-        )
-        expect(new Set(groupedFileIndices).size).toBeLessThan(
-          groupedFileIndices.length
-        )
-        for (const index of appGraph.chunk_groups
-          .filter((group) => group.kind === 'worker')
-          .flatMap((group) => group.output_file_indices)) {
-          expect(appGraph.output_file_module_coverage[index]).toBe(
-            'not_a_chunk'
-          )
-          expect(appRows[index]).toEqual([])
-        }
-        expect(
-          appRows.some(
-            (row, index) =>
-              appGraph.output_files[index].filename.endsWith('.css') &&
-              row.some((module) => modules[module].ident.includes('page.css'))
-          )
-        ).toBe(true)
-        expect(
-          appGraph.chunk_groups.some(
-            (group) =>
-              group.kind === 'render_dependent' &&
-              group.output_file_indices.some((index) =>
-                appRows[index].some((module) =>
-                  modules[module].ident.includes('client-entry')
-                )
-              )
-          )
-        ).toBe(true)
-        expect(
-          pagesGraph.chunk_groups.filter((group) => group.kind === 'bootstrap')
-            .length
-        ).toBeGreaterThanOrEqual(2)
+        expectRouteSummaries(dataDir, latestSnapshotDir, routes)
+        expectBinaryGraphs(dataDir)
       })
     })
   })
