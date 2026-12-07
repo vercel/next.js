@@ -398,70 +398,23 @@ export function registerClientTests(ctx: InstantValidationCaseContext) {
     })
 
     it('unable to validate - CSR bailout from next/dynamic blocks children', async () => {
+      const route =
+        '/suspense-in-root/static/invalid-csr-bailout-blocks-children'
       if (isNextDev) {
-        const browser = await navigateTo(
-          '/suspense-in-root/static/invalid-csr-bailout-blocks-children'
-        )
-        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
-           [
-             {
-               "description": "Route "/suspense-in-root/static/invalid-csr-bailout-blocks-children": Could not validate \`instant\` because the target segment was prevented from rendering, likely due to the following error.",
-               "environmentLabel": "Server",
-               "label": "Console Error",
-               "source": "app/suspense-in-root/static/invalid-csr-bailout-blocks-children/page.tsx (1:24) @ instant
-           > 1 | export const instant = { level: 'experimental-error' }
-               |                        ^",
-               "stack": [
-                 "instant app/suspense-in-root/static/invalid-csr-bailout-blocks-children/page.tsx (1:24)",
-               ],
-             },
-             {
-               "cause": [
-                 {
-                   "label": "Caused by: Error",
-                   "message": "Browser-only rendering was requested by \`browser()\`.",
-                   "source": null,
-                   "stack": [],
-                 },
-               ],
-               "description": "An error occurred while attempting to validate instant UI. This error may be preventing the validation from completing.",
-               "environmentLabel": "Server",
-               "label": "Console Error",
-               "source": "app/suspense-in-root/static/invalid-csr-bailout-blocks-children/layout.tsx (19:9) @ Layout
-           > 19 |         <LazyClientWrapperWithNoSSR>{children}</LazyClientWrapperWithNoSSR>
-                |         ^",
-               "stack": [
-                 "Layout app/suspense-in-root/static/invalid-csr-bailout-blocks-children/layout.tsx (19:9)",
-               ],
-             },
-           ]
-          `)
+        const browser = await navigateTo(route)
+        expect(await getInstantInsight(browser)).toMatchObject({
+          description:
+            'Next.js could not validate that a segment in your UI has instant navigation.',
+          label: 'Instant',
+          source: expect.stringContaining('page.tsx ← dropped from rendering'),
+        })
       } else {
-        const result = await prerender(
-          '/suspense-in-root/static/invalid-csr-bailout-blocks-children'
+        const result = await prerender(route)
+        const error = extractBuildValidationError(result.cliOutput)
+        expect(error).toContain(`Dropped segment:\n  app${route}/page.tsx`)
+        expect(error).toContain(
+          'https://nextjs.org/docs/messages/instant-unrendered-segment'
         )
-        expect(extractBuildValidationError(result.cliOutput))
-          .toMatchInlineSnapshot(`
-           "Error: Route "/suspense-in-root/static/invalid-csr-bailout-blocks-children": Could not validate \`instant\` because the target segment was prevented from rendering, likely due to the following error.
-               at ignore-listed frames
-           Error: An error occurred while attempting to validate instant UI. This error may be preventing the validation from completing.
-               at a (<anonymous>)
-               at b (<anonymous>)
-               at div (<anonymous>)
-               at body (<anonymous>)
-               at html (<anonymous>)
-               at c (<anonymous>) {
-             [cause]: Error: Browser-only rendering was requested by \`browser()\`.
-                 at ignore-listed frames {
-               [cause]: 'next/dynamic'
-             }
-           }
-           Build-time instant validation failed for route "/suspense-in-root/static/invalid-csr-bailout-blocks-children".
-           To get a more detailed stack trace and pinpoint the issue, try one of the following:
-             - Start the app in development mode by running \`next dev\`, then open "/suspense-in-root/static/invalid-csr-bailout-blocks-children" in your browser to investigate the error.
-             - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-           Stopping prerender due to instant validation errors."
-          `)
         expect(result.exitCode).toBe(1)
       }
     })

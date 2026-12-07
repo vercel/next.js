@@ -647,18 +647,26 @@ export function trackThrownErrorInNavigation(
   dynamicValidation: InstantValidationState,
   thrownValue: unknown,
   componentStack: string,
-  reactBrowserBailout: boolean
+  {
+    reactBrowserBailout,
+    source,
+  }: { reactBrowserBailout: boolean; source: 'error' | 'browser-bailout' }
 ) {
   const boundaryLocation =
     hasInstantValidationBoundaryRegex.exec(componentStack)
   if (!boundaryLocation) {
+    if (source === 'browser-bailout') {
+      // Browser-only rendering outside the validation boundary can omit the
+      // target segment. Let the missing-boundary check report it if it did.
+      return
+    }
+
     // There's no validation boundary on the component stack.
     // This error may have blocked a boundary from rendering.
 
     // Wrap the error to provide component context.
     // This helps for errors from node_modules which would otherwise
-    // have no useful stack information due to ignore-listing,
-    // e.g. next/dynamic with `ssr: false`.
+    // have no useful stack information due to ignore-listing.
     if (reactBrowserBailout) {
       // React preserves Next's branded bailout reason as the error cause.
       // Replace the internal wrapper before storing the user-facing diagnostic.

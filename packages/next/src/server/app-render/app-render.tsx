@@ -8059,7 +8059,10 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      {
+                        reactBrowserBailout: ctx.reactBrowserBailout,
+                        source: 'browser-bailout',
+                      }
                     )
                   }
                 }
@@ -8106,7 +8109,10 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      {
+                        reactBrowserBailout: ctx.reactBrowserBailout,
+                        source: 'error',
+                      }
                     )
                   }
                 }
