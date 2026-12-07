@@ -2047,6 +2047,15 @@ describe('request insights', () => {
     expect(ambiguous.result.code).toBe(1)
     expect(ambiguous.result.stderr).toContain(first.requestId)
     expect(ambiguous.result.stderr).toContain(second.requestId)
+
+    const retained = { ...createRequest(3), requestId: 'TDKQ5iNL-third' }
+    const withEvicted = await runWithResponse(
+      { requests: [{ ...second, requestId: 'validation' }, retained] },
+      ['get', 'TDKQ5iNL']
+    )
+    expect(withEvicted.result.code).toBe(1)
+    expect(withEvicted.result.stderr).toContain(retained.requestId)
+    expect(withEvicted.result.stderr).toContain(`${first.requestId} (evicted)`)
   })
 
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(

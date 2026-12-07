@@ -291,19 +291,16 @@ function findRequest(
   requests: RequestInsight[],
   id: string
 ): RequestInsightWithValidations & { requestId: string } {
-  const requestIds = matchIds(
-    requests.map((request) => request.requestId),
-    id
-  )
   // The page request can be evicted before its validation render; its ID
   // should still reach that render.
-  const candidates =
-    requestIds.size > 0
-      ? requestIds
-      : matchIds(
-          requests.flatMap((request) => request.parentRequestId ?? []),
-          id
-        )
+  const candidates = matchIds(
+    requests.flatMap((request) =>
+      request.parentRequestId
+        ? [request.requestId, request.parentRequestId]
+        : [request.requestId]
+    ),
+    id
+  )
   if (candidates.size === 0) {
     return printAndExit(`No retained request matches "${id}".`)
   }
