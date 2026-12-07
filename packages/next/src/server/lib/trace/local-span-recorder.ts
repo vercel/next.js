@@ -202,19 +202,18 @@ export async function traceLocalSpan<T>(
 type RequestSpanFields = Omit<
   SpanStoreRecord,
   'timestamp' | keyof RequestIdentity
-> & { route?: string; url?: string }
+> & { url?: string }
 
 function captureRequestSpanRecorder(
   identity = getCurrentRequestIdentity()
 ): (span: RequestSpanFields) => void {
   const recordSpans = captureLocalSpanRecorder()
-  return ({ route, url, ...span }) =>
+  return ({ url, ...span }) =>
     recordSpans([
       {
         timestamp: getTimestamp(),
         ...identity,
         ...span,
-        route: route ?? identity.route,
         url: url ?? identity.url,
       },
     ])
@@ -315,7 +314,6 @@ type RequestIdentity = Pick<
   | 'requestInsightSource'
   | 'requestInsightProxyStatus'
   | 'htmlRequestId'
-  | 'route'
   | 'url'
 >
 
@@ -745,7 +743,6 @@ function getCurrentRequestIdentity(): RequestIdentity {
       requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
       htmlRequestId:
         requestInsightsIdentity?.htmlRequestId ?? workStore?.htmlRequestId,
-      route: workStore?.route,
       url: url ? `${url.pathname}${url.search}` : requestInsightsIdentity?.url,
     }
   } catch {

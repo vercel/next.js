@@ -36,8 +36,18 @@ type RequestInsight = {
     durationMs?: number
     status?: 'ok' | 'error'
     attributes?: Record<string, string | number | boolean>
+    events?: Array<{
+      name: string
+      attributes?: Record<string, string | number | boolean>
+    }>
+    links?: Array<{
+      traceId: string
+      spanId: string
+      attributes?: Record<string, string | number | boolean>
+    }>
   }>
   fetches: Array<{
+    parentSpanId?: string
     startTime?: number
     durationMs: number
     statusCode: number
@@ -52,7 +62,6 @@ describe('request insights', () => {
   const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
   })
-
   function createRequest(index: number, fetchCount = 0): RequestInsight {
     return {
       requestId: `request-${index}`,
@@ -210,6 +219,50 @@ describe('request insights', () => {
           'AppRender.getBodyResult',
         ])
       )
+    })
+  })
+
+  it('keeps the rendered route when the proxy records spans', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
+    )
+
+    expect((await next.fetch('/api/proxied-route?proxy-fetch=1')).status).toBe(
+      200
+    )
+    expect((await next.fetch('/proxied?proxy-fetch=1')).status).toBe(200)
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as {
+        requests: RequestInsight[]
+      }
+      for (const [pathname, route] of [
+        ['/api/proxied-route', '/api/proxied-route'],
+        ['/proxied', '/proxied'],
+      ]) {
+        const request = snapshot.requests.find(
+          (candidate) =>
+            !existingRequestIds.has(candidate.requestId) &&
+            candidate.kind !== 'instant-insights' &&
+            candidate.url?.split('?')[0] === pathname
+        )
+        expect(request?.route).toBe(route)
+        expect(
+          request?.spans.find(
+            (span) =>
+              span.attributes?.['next.span_type'] ===
+                'BaseServer.handleRequest' && span.name !== 'GET'
+          )?.name
+        ).toBe(`GET ${route}`)
+      }
     })
   })
 

@@ -11,3 +11,11 @@ export function getTracedMetadata(
   if (!clientTraceMetadata) return undefined
   return traceData.filter(({ key }) => clientTraceMetadata.includes(key))
 }
+
+export function getRequestSpanName(
+  method: string,
+  route: string,
+  isRsc: boolean
+): string {
+  return `${isRsc ? 'RSC ' : ''}${method} ${route}`
+}
