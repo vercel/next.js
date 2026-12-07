@@ -386,6 +386,8 @@ The attributes are applied in order: the loader runs first, then the output is r
 
 A `turbopackModuleType` that the file already has has no effect, for example `css` on a `.css` file, or the `type` that a matching `turbopack.rules` entry sets. The import then uses the same module as an import without the attribute. A different module type creates a separate module for that import. With `turbopackLoader`, the loader output is always a separate module.
 
+This doesn't apply when the loaders of a matching `turbopack.rules` entry rename the file with `as`: `turbopackModuleType` then applies to the original file, and the configured loaders don't run for that import.
+
 Loaders with options pass a JSON-encoded string via `turbopackLoaderOptions`:
 
 ```tsx filename="app/page.tsx"
