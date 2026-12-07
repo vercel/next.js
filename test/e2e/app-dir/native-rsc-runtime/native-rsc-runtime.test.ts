@@ -1,19 +1,107 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import type { NextDeployInstance } from '../../../lib/next-modes/next-deploy'
 
-// The native RSC runtime requires Turbopack. Nothing serves its pages yet, so their
-// builds fail, and there's nothing to deploy.
-// @force-gate turbopack && dev && !deploy
+// The native RSC runtime requires Turbopack. On Vercel it deploys only through the
+// adapter.
+// @force-gate turbopack && (!deploy || adapter)
 describe('native-rsc-runtime', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextDev, isNextStart, isNextDeploy } = nextTestSetup({
     files: __dirname,
   })
 
-  it('is a build error under `next dev`', async () => {
-    await next.fetch('/')
-    await retry(async () => {
-      expect(next.cliOutput).toContain("`next dev` isn't supported yet.")
+  if (isNextDev) {
+    it('is a build error under `next dev`', async () => {
+      await next.fetch('/')
+      await retry(async () => {
+        expect(next.cliOutput).toContain("`next dev` isn't supported yet.")
+      })
     })
+  } else {
+    if (isNextStart) {
+      it('builds the page as dynamic', async () => {
+        const manifest = await next.readJSON('.next/prerender-manifest.json')
+        expect(Object.keys(manifest.routes)).not.toContain('/')
+        expect(await next.hasFile('.next/server/app/index.html')).toBe(false)
+      })
+    }
+
+    it('serves the page', async () => {
+      const res = await next.fetch('/')
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+      expect(res.headers.get('cache-control')).toBe(
+        'private, no-cache, no-store, max-age=0, must-revalidate'
+      )
+      expect(await res.text()).toBe(
+        '<!DOCTYPE html><html><head></head><body><p>hello world</p></body></html>'
+      )
+    })
+
+    // Under `next start`, router-server sets the config's headers on the
+    // response before the page's entry runs, and the bridge has to replace them.
+    // On Vercel the platform applies the config's headers outside the function,
+    // so there's nothing of the bridge's to check.
+    if (!isNextDeploy) {
+      it('replaces a header the config sets', async () => {
+        const res = await next.fetch('/?config-header=1')
+        expect(res.status).toBe(200)
+        expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+      })
+    }
+
+    it('answers methods other than GET and HEAD with a 405', async () => {
+      const res = await next.fetch('/', { method: 'POST' })
+      expect(res.status).toBe(405)
+      expect(res.headers.get('allow')).toBe('GET, HEAD')
+    })
+
+    it('leaves not-found on App Router', async () => {
+      const res = await next.fetch('/missing')
+      expect(res.status).toBe(404)
+    })
+  }
+})
+
+// @force-gate turbopack && !dev && (!deploy || adapter)
+describe('native-rsc-runtime with a page that throws', () => {
+  const { next, isNextDeploy } = nextTestSetup({
+    files: __dirname,
+    overrideFiles: {
+      // Each render throws an error of its own, with a unique id.
+      'app/page.tsx': [
+        'export default function Page(): never {',
+        "  throw new Error('page failed (' + crypto.randomUUID() + ')')",
+        '}',
+      ].join('\n'),
+    },
+  })
+
+  it('renders a 500 and reports the error once', async () => {
+    const getOutput = next.getCliOutputFromHere()
+    const since = new Date()
+    const deadline = Date.now() + 60_000
+    for (let i = 0; i < 2; i++) {
+      const res = await next.fetch('/')
+      expect(res.status).toBe(500)
+      expect(await res.text()).toBe('')
+    }
+    const readOutput = () =>
+      isNextDeploy
+        ? (next as NextDeployInstance).getRuntimeLogs({ since, deadline })
+        : Promise.resolve(getOutput())
+    const reports = (output: string) =>
+      output.match(/page failed \([0-9a-f-]{36}\)/g) ?? []
+    // Wait for both renders' errors, which on Vercel can arrive late and in
+    // pieces, then read the logs once more: each error is reported once.
+    await retry(
+      async () => {
+        expect(new Set(reports(await readOutput())).size).toBe(2)
+      },
+      isNextDeploy ? 60_000 : 3000
+    )
+    const reported = reports(await readOutput())
+    expect(reported).toHaveLength(new Set(reported).size)
   })
 })
 
@@ -96,9 +184,8 @@ describe('native-rsc-runtime build errors', () => {
 
   // File structure, segment exports, and client references the runtime doesn't support
   // yet are build errors, never a fallback to App Router. One build reports all of
-  // them, each at its own file, along with the error every page on the runtime gets
-  // until it can be served. A root layout other than `app/layout` can't share this
-  // fixture's root layout, so it isn't covered here.
+  // them, each at its own file. A root layout other than `app/layout` can't
+  // share this fixture's root layout, so it isn't covered here.
   it("reports every feature a route uses that isn't supported yet", async () => {
     const empty = 'export default function Empty() { return null }'
     await expectBuildErrors(
@@ -151,7 +238,6 @@ describe('native-rsc-runtime build errors', () => {
         'app/@slot/inslot/page.tsx': empty,
       },
       [
-        "The native RSC runtime isn't implemented yet.",
         "Client components aren't supported yet.",
         "`metadata`, `viewport`, and their `generate…` functions aren't supported yet.",
         "`ensureStatic` isn't supported yet.",
