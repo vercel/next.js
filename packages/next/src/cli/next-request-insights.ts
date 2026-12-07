@@ -159,7 +159,10 @@ async function loadSnapshot(
       new Telemetry({ projectDir, distDir, skipNotify: true }).flushDetached({
         mode: 'dev',
         events: [
-          eventRequestInsightsUsed(source, process.env.NEXT_TELEMETRY_SKILL),
+          eventRequestInsightsUsed(
+            source,
+            process.env.NEXT_TELEMETRY_SKILL?.slice(0, 64)
+          ),
         ],
       })
     } catch {
