@@ -8,7 +8,9 @@ related:
     - app/guides/streaming
 ---
 
-Use React introspection when the DOM shows what changed but you need to find the React component that rendered it. [`agent-browser`](https://agent-browser.dev/react) can read the component tree, list Suspense boundaries, and record which components render after an interaction. The commands return structured output that a coding agent can read.
+Use React introspection when the DOM shows what changed but you need to find the React component that rendered it. [`agent-browser`](https://agent-browser.dev/react) can read the component tree, list Suspense boundaries, and record which components render after an interaction.
+
+With `--json`, these commands wrap their formatted output in a JSON response. Read the report text for values such as component IDs and render counts.
 
 ## Open the route with React inspection
 
