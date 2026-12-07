@@ -101,6 +101,9 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: next.js
           permission-contents: write
+          # Retargets open pull requests off a release branch before
+          # start-release.js deletes it after an LTS promotion.
+          permission-pull-requests: write
           # Even though this permission may seem optional, it's required for
           # creating refs on branches that have diverged a lot from the default
           # branch. This is not documented but was confirmed by GitHub support.

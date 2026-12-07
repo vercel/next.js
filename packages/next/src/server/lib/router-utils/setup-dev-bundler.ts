@@ -1004,7 +1004,7 @@ async function startWatcher(
         }
       }
 
-      // A Go route or Proxy file can start importing next/go after startup.
+      // A Go route or Proxy file can start importing nextjs.org/go after startup.
       // Add the go.mod requirement before it is compiled; Turbopack tracks
       // go.mod. Other Go sources are covered when Turbopack recompiles the
       // endpoints that import them (see the hot reloader).

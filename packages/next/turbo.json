@@ -9,6 +9,7 @@
         "$TURBO_ROOT$/docs/**",
         "$TURBO_ROOT$/errors/**"
       ],
+      "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
       "outputs": ["dist/**"]
     }
   }

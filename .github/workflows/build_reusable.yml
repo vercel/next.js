@@ -113,6 +113,20 @@ on:
         required: false
         type: string
         default: 'yes'
+      goBuildCacheTestMode:
+        description: >
+          Mode (dev or start) of the scripts/test-new-tests.mjs run in this
+          job. When set, together with goBuildCacheTestGroup, the Go build
+          cache is restored (or created) if that test group has a test suite
+          with Go sources.
+        required: false
+        type: string
+        default: ''
+      goBuildCacheTestGroup:
+        description: 'Group (e.g. 1/5) of the scripts/test-new-tests.mjs run in this job'
+        required: false
+        type: string
+        default: ''
 env:
   # Also applies to Rust builds in jobs that skip the shared Rust setup.
   CARGO_BUILD_WARNINGS: deny
@@ -423,6 +437,10 @@ jobs:
       - name: Install node-file-trace test dependencies
         if: ${{ inputs.needsRustJsInstall == 'yes' }}
         working-directory: turbopack/crates/turbopack-tracing/tests/node-file-trace
+        env:
+          # Ubuntu 26.04's GCC defaults to C23, which rejects the legacy function
+          # declarations in oniguruma@7.2.3. Keep GNU C17 for this install step only.
+          CFLAGS: -std=gnu17
         run: pnpm install --recursive
 
       # Tests running in /tmp use a separate store for hard links, so we need to copy the cache
@@ -486,6 +504,8 @@ jobs:
 
       - run: ANALYZE=1 pnpm build
         if: ${{ inputs.skipInstallBuild != 'yes' && inputs.skipBuild != 'yes' }}
+        env:
+          NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
 
       - name: Normalize input step names into path key
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
@@ -507,6 +527,18 @@ jobs:
 
       - name: Wait for background setup steps
         wait-all:
+
+      # Tests with native Go routes compile the Go standard library on their
+      # first request. Concurrent test processes each repeat most of that work
+      # from a cold cache, which can take minutes on a loaded runner.
+      - name: Warm Go build cache
+        if: ${{ inputs.goBuildCacheTestMode != '' && inputs.goBuildCacheTestGroup != '' }}
+        # Cache setup is an optimization; it must not skip the tests.
+        continue-on-error: true
+        uses: ./.github/actions/warm-go-build-cache
+        with:
+          mode: ${{ inputs.goBuildCacheTestMode }}
+          group: ${{ inputs.goBuildCacheTestGroup }}
 
       - run: ${{ inputs.afterBuild }}
         id: after-build
