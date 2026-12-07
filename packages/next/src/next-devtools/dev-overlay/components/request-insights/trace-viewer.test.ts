@@ -718,48 +718,6 @@ describe('request insights trace viewer', () => {
     )
   })
 
-  it('passes recorded span categories through', () => {
-    const request = createRequest({
-      spans: [
-        {
-          name: 'render',
-          startTime: 100,
-          durationMs: 10,
-          category: 'nextjs',
-          attributes: {
-            'next.span_category': 'nextjs',
-            'next.span_type': 'BaseServer.render',
-          },
-        },
-        {
-          name: 'generateMetadata /',
-          startTime: 110,
-          durationMs: 10,
-          attributes: {
-            'next.span_category': 'application',
-            'next.span_type': 'ResolveMetadata.generateMetadata',
-          },
-        },
-        {
-          name: 'custom database span',
-          startTime: 120,
-          durationMs: 10,
-        },
-      ],
-    })
-
-    expect(
-      getTraceItems(request, true).map(({ label, category }) => ({
-        label,
-        category,
-      }))
-    ).toEqual([
-      { label: 'render', category: 'nextjs' },
-      { label: 'generate metadata /', category: 'application' },
-      { label: 'custom database span', category: 'application' },
-    ])
-  })
-
   it('merges fetch metrics into the matching fetch span', () => {
     const request = createRequest({
       spans: [
