@@ -77,13 +77,6 @@ describe('turbopack-import-assertions-use', () => {
       )
     })
 
-    it('should apply turbopackModuleType after turbopackAs', async () => {
-      const $ = await next.render$('/as-and-type')
-      expect($('#as-and-type').text()).toBe(
-        'Hello from turbopackAs and turbopackModuleType'
-      )
-    })
-
     it('should keep a CSS module a CSS module with turbopackAs *.css', async () => {
       const $ = await next.render$('/as-css-module')
       expect($('#as-css-module').text()).toBe('string')

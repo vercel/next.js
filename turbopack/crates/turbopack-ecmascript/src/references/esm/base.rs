@@ -24,7 +24,7 @@ use turbopack_core::{
     chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt},
     issue::{
         Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString,
-        code_gen::CodeGenerationIssue,
+        analyze::AnalyzeIssue, code_gen::CodeGenerationIssue,
     },
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem},
     module::{Module, ModuleSideEffects},
@@ -747,9 +747,33 @@ impl ModuleReference for EsmAssetReference {
                 None
             };
 
+            // `turbopackModuleType` sets the module type directly, without matching the module
+            // rules for the (renamed) file, so a `turbopackAs` rename would have no effect.
+            let rename_as = if extras.turbopack_rename_as.is_some()
+                && extras.turbopack_module_type.is_some()
+            {
+                AnalyzeIssue::new(
+                    IssueSeverity::Error,
+                    self.module.ident(),
+                    rcstr!("turbopackAs and turbopackModuleType can't be combined"),
+                    rcstr!(
+                        "The turbopackModuleType import attribute sets the module type directly, \
+                         so the turbopackAs rename has no effect. Remove one of them."
+                    ),
+                    None,
+                    Some(self.issue_source),
+                )
+                .to_resolved()
+                .await?
+                .emit();
+                None
+            } else {
+                extras.turbopack_rename_as.clone()
+            };
+
             EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
                 loader,
-                rename_as: extras.turbopack_rename_as.clone(),
+                rename_as,
                 module_type: extras.turbopack_module_type.clone(),
             }
         } else if let Some(module_type) = extras.and_then(|e| e.module_type.as_ref()) {
