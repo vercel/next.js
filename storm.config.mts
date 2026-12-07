@@ -18,7 +18,7 @@
 // - a Next.js build (`pnpm build --filter='!@turbopack/nft'`) with Turbo's local cache
 //
 // Publish merge-base snapshots to the project's shared snapshot index (for CI / team reuse):
-//   pnpm storm:build-snapshot --publish --base origin/canary
+//   pnpm storm:build-snapshot --shared --base origin/canary
 import {
   defineConfig,
   vercelSandbox,
@@ -248,7 +248,7 @@ const VERIFY_CHROMIUM: RunnerStep = {
 
 export default defineConfig({
   scope: 'vercel-internal-playground',
-  project: 'vercel-sandbox-default-project',
+  project: 'nextjs-storm',
   runner: vercelSandbox({
     name: 'nextjs',
     // Storm-managed Dockerfile-backed VCR image: content-addressed with `rust-toolchain.toml`,
