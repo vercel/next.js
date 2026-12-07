@@ -1047,6 +1047,7 @@ jobs:
 
         exec node run-tests.js \
           test/e2e/app-dir/app/index.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering.test.ts \
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
           test/e2e/app-dir/turbopack-additional-roots/turbopack-additional-roots.test.ts \
@@ -1102,6 +1103,7 @@ jobs:
 
         node run-tests.js --type production \
           test/e2e/app-dir/app/index.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering.test.ts \
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/metadata-edge/index.test.ts \
           test/e2e/app-dir/non-root-project-monorepo/non-root-project-monorepo.test.ts \
@@ -1316,6 +1318,11 @@ jobs:
             node run-tests.js \
               test/production/app-dir/switchyard-go/switchyard-go.test.ts \
               test/production/app-dir/switchyard-go/switchyard-go-direct.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-compiler.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-diagnostics.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-lifecycle.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go.test.ts
         fi
       stepName: 'test-switchyard-prod-${{ matrix.group }}'

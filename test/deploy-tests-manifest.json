@@ -49,21 +49,29 @@
         "runtime prefetching should not cache runtime prefetch responses in the browser cache or server-side private caches should return new results on each request"
       ]
     },
-    "test/e2e/app-dir/actions/app-action.test.ts": {
+    "test/e2e/app-dir/actions/app-action-fetch.test.ts": {
       "failed": [
         "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
         "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
         "app-dir action handling fetch actions should handle revalidateTag",
-        "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
+        "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+      ]
+    },
+    "test/e2e/app-dir/actions/app-action-navigation.test.ts": {
+      "failed": [
         "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation"
       ]
     },
-    "test/e2e/app-dir/actions/app-action-node-middleware.test.ts": {
+    "test/e2e/app-dir/actions/app-action-fetch-node-middleware.test.ts": {
       "failed": [
         "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
         "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
         "app-dir action handling fetch actions should handle revalidateTag",
-        "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
+        "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+      ]
+    },
+    "test/e2e/app-dir/actions/app-action-navigation-node-middleware.test.ts": {
+      "failed": [
         "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation"
       ]
     },

@@ -3,7 +3,10 @@ import { retry, waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput, getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
-export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
+export function registerUseCacheTests(
+  ctx: CacheComponentsErrorsContext,
+  group?: 'constraints' | 'diagnostics'
+) {
   const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   let cliOutputLength: number
@@ -11,7 +14,7 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
     cliOutputLength = next.cliOutput.length
   })
 
-  describe('Inside `use cache`', () => {
+  const registerConstraints = () => {
     describe('cookies', () => {
       const pathname = '/use-cache-cookies'
 
@@ -1254,7 +1257,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
 
+  const registerDiagnostics = () => {
     describe('reading fallback params', () => {
       if (isNextDev) {
         it('should show a redbox error', async () => {
@@ -1944,5 +1949,14 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
+
+  describe('Inside `use cache`', () => {
+    if (group !== 'diagnostics') {
+      registerConstraints()
+    }
+    if (group !== 'constraints') {
+      registerDiagnostics()
+    }
   })
 }

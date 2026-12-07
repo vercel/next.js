@@ -139,6 +139,7 @@ export function parseArgs(argv) {
       bundler: { type: 'string', default: 'turbo' },
       type: { type: 'string' },
       'test-pattern': { type: 'string' },
+      'timings-data': { type: 'string' },
       group: { type: 'string', short: 'g' },
       experimental: { type: 'boolean', default: false },
     },
@@ -159,6 +160,7 @@ export function parseArgs(argv) {
     bundler: values.bundler,
     type: values.type,
     testPattern: values['test-pattern'],
+    timingsData: values['timings-data'],
     group: values.group,
     experimental: values.experimental,
     tests: positionals,
@@ -312,6 +314,9 @@ function main() {
   }
   if (opts.group) {
     runArgs.push('-g', opts.group)
+  }
+  if (opts.timingsData) {
+    runArgs.push('--timings-data', opts.timingsData)
   }
   if (resolvedTests.length > 0) {
     runArgs.push(...resolvedTests)

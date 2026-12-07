@@ -72,11 +72,14 @@ export function runMatrixTests({
     }
 
     const flagCombinations = getCombinations(Object.values(allFlagValues))
-    // Round-robin instead of contiguous slices: combinations are generated in
-    // a systematic order, so contiguous slices would concentrate a single
-    // flag's variants (and their cost differences) into one shard.
+    // Alternate the assignment direction in each round to distribute
+    // Tailwind and React Compiler variants across the shards.
     const testCases = flagCombinations
-      .filter((_, index) => index % totalShards === shard - 1)
+      .filter((_, index) => {
+        const position = index % totalShards
+        const reverse = Math.floor(index / totalShards) % 2 === 1
+        return (reverse ? totalShards - 1 - position : position) === shard - 1
+      })
       .map((flags) => ({
         name: flags.join(' '),
         flags,

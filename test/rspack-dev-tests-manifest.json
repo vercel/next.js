@@ -787,6 +787,20 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.partial-prefetching.request-data.test.ts": {
+    "passed": [
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation request APIs resolve in the correct phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.partial-prefetching.test.ts": {
     "passed": [
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cache reads that reveal more components with more caches",
@@ -794,12 +808,6 @@
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-stale cached data",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation request APIs resolve in the correct phase",
       "cache-components-dev-warmup - with runtime prefetch configs navigation sync IO in the runtime phase",
       "cache-components-dev-warmup - with runtime prefetch configs navigation sync IO in the static phase"
     ],
@@ -807,6 +815,20 @@
     "pending": [],
     "flakey": [],
     "runtimeError": false
+  },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.request-data.test.ts": {
+    "passed": [
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
+      "cache-components-dev-warmup - with runtime prefetch configs navigation request APIs resolve in the correct phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.test.ts": {
     "passed": [
@@ -815,12 +837,6 @@
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - with runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-stale cached data",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - with runtime prefetch configs navigation request APIs resolve in the correct phase",
       "cache-components-dev-warmup - with runtime prefetch configs navigation sync IO in the runtime phase",
       "cache-components-dev-warmup - with runtime prefetch configs navigation sync IO in the static phase"
     ],
@@ -829,6 +845,20 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.initial-load.partial-prefetching.request-data.test.ts": {
+    "passed": [
+      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase fully generated params",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase generated lang and novel id",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase novel lang and id",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang en",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang fr",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load request APIs resolve in the correct phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.initial-load.partial-prefetching.test.ts": {
     "passed": [
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cache reads that reveal more components with more caches",
@@ -836,14 +866,22 @@
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + short-stale cached data",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the runtime phase",
+      "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the static phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.initial-load.request-data.test.ts": {
+    "passed": [
       "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase fully generated params",
       "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase generated lang and novel id",
       "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase novel lang and id",
       "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang en",
       "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load request APIs resolve in the correct phase",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the runtime phase",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the static phase"
+      "cache-components-dev-warmup - without runtime prefetch configs initial load request APIs resolve in the correct phase"
     ],
     "failed": [],
     "pending": [],
@@ -857,12 +895,6 @@
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - without runtime prefetch configs initial load cached data resolves in the correct phase cached data + short-stale cached data",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase fully generated params",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase generated lang and novel id",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase novel lang and id",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang en",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - without runtime prefetch configs initial load request APIs resolve in the correct phase",
       "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the runtime phase",
       "cache-components-dev-warmup - without runtime prefetch configs initial load sync IO in the static phase"
     ],
@@ -871,6 +903,20 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.partial-prefetching.request-data.test.ts": {
+    "passed": [
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation request APIs resolve in the correct phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.partial-prefetching.test.ts": {
     "passed": [
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cache reads that reveal more components with more caches",
@@ -878,12 +924,6 @@
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-stale cached data",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation request APIs resolve in the correct phase",
       "cache-components-dev-warmup - without runtime prefetch configs navigation sync IO in the runtime phase",
       "cache-components-dev-warmup - without runtime prefetch configs navigation sync IO in the static phase"
     ],
@@ -892,6 +932,20 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.request-data.test.ts": {
+    "passed": [
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
+      "cache-components-dev-warmup - without runtime prefetch configs navigation request APIs resolve in the correct phase"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.test.ts": {
     "passed": [
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cache reads that reveal more components with more caches",
@@ -899,12 +953,6 @@
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + private cache",
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-lived cached data",
       "cache-components-dev-warmup - without runtime prefetch configs navigation cached data resolves in the correct phase cached data + short-stale cached data",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase fully generated params",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase generated lang and novel id",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase novel lang and id",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang en",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation mixed static and fallback params resolve in the correct phase partial generation with lang fr",
-      "cache-components-dev-warmup - without runtime prefetch configs navigation request APIs resolve in the correct phase",
       "cache-components-dev-warmup - without runtime prefetch configs navigation sync IO in the runtime phase",
       "cache-components-dev-warmup - without runtime prefetch configs navigation sync IO in the static phase"
     ],
@@ -3430,23 +3478,25 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/middleware-errors/compilation.test.ts": {
+    "passed": [
+      "middleware - development errors when there is a compilation error after boot logs the error correctly",
+      "middleware - development errors when there is a compilation error after boot renders the error correctly and recovers",
+      "middleware - development errors when there is a compilation error from boot logs the error correctly",
+      "middleware - development errors when there is a compilation error from boot renders the error correctly and recovers"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/development/middleware-errors/index.test.ts": {
     "passed": [
       "middleware - development errors when middleware contains an unhandled rejection does not render the error",
       "middleware - development errors when middleware contains an unhandled rejection logs the error correctly",
       "middleware - development errors when middleware throws synchronously logs the error correctly",
       "middleware - development errors when middleware throws synchronously renders the error correctly and recovers",
-      "middleware - development errors when running invalid dynamic code with eval renders the error correctly and recovers",
-      "middleware - development errors when there is a compilation error after boot logs the error correctly",
-      "middleware - development errors when there is a compilation error after boot renders the error correctly and recovers",
-      "middleware - development errors when there is a compilation error from boot logs the error correctly",
-      "middleware - development errors when there is a compilation error from boot renders the error correctly and recovers",
-      "middleware - development errors when there is an unhandled rejection while loading a dependency does not render the error",
-      "middleware - development errors when there is an unhandled rejection while loading a dependency logs the error correctly",
-      "middleware - development errors when there is an unhandled rejection while loading the module does not render the error",
-      "middleware - development errors when there is an unhandled rejection while loading the module logs the error correctly",
-      "middleware - development errors when throwing while loading the module logs the error correctly",
-      "middleware - development errors when throwing while loading the module renders the error correctly and recovers"
+      "middleware - development errors when running invalid dynamic code with eval renders the error correctly and recovers"
     ],
     "failed": [
       "middleware - development errors when running invalid dynamic code with eval logs the error correctly"
@@ -3454,6 +3504,20 @@
     "pending": [],
     "flakey": [],
     "runtimeError": false
+  },
+  "test/development/middleware-errors/module-loading.test.ts": {
+    "passed": [
+      "middleware - development errors when there is an unhandled rejection while loading a dependency does not render the error",
+      "middleware - development errors when there is an unhandled rejection while loading a dependency logs the error correctly",
+      "middleware - development errors when there is an unhandled rejection while loading the module does not render the error",
+      "middleware - development errors when there is an unhandled rejection while loading the module logs the error correctly",
+      "middleware - development errors when throwing while loading the module logs the error correctly",
+      "middleware - development errors when throwing while loading the module renders the error correctly and recovers"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
   },
   "test/development/middleware-overrides-node.js-api/middleware-overrides-node.js-api.test.ts": {
     "passed": [],
@@ -4592,6 +4656,62 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/actions/app-action-fetch-node-middleware.test.ts": {
+    "passed": [
+      "app-dir action handling should trigger a refresh for a server action that also dispatches a navigation event"
+    ],
+    "failed": [
+      "app-dir action handling caching disabled by default should not override force-cache in server action",
+      "app-dir action handling caching disabled by default should not override revalidate in server action",
+      "app-dir action handling caching disabled by default should use no-store as default for server action",
+      "app-dir action handling fetch actions should handle a fetch action initiated from a static page",
+      "app-dir action handling fetch actions should handle calls to redirect() with a absolute URL in a single pass",
+      "app-dir action handling fetch actions should handle calls to redirect() with a relative URL in a single pass",
+      "app-dir action handling fetch actions should handle calls to redirect() with external URLs",
+      "app-dir action handling fetch actions should handle redirects to routes that provide an invalid RSC response",
+      "app-dir action handling fetch actions should handle revalidatePath",
+      "app-dir action handling fetch actions should handle revalidateTag",
+      "app-dir action handling fetch actions should invalidate client cache on other routes when cookies.set is called",
+      "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
+      "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
+      "app-dir action handling fetch actions should revalidate when cookies.set is called",
+      "app-dir action handling fetch actions should revalidate when cookies.set is called in a client action",
+      "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+    ],
+    "pending": [
+      "app-dir action handling fetch actions should handle revalidateTag + redirect"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/app-dir/actions/app-action-fetch.test.ts": {
+    "passed": [
+      "app-dir action handling should trigger a refresh for a server action that also dispatches a navigation event"
+    ],
+    "failed": [
+      "app-dir action handling caching disabled by default should not override force-cache in server action",
+      "app-dir action handling caching disabled by default should not override revalidate in server action",
+      "app-dir action handling caching disabled by default should use no-store as default for server action",
+      "app-dir action handling fetch actions should handle a fetch action initiated from a static page",
+      "app-dir action handling fetch actions should handle calls to redirect() with a absolute URL in a single pass",
+      "app-dir action handling fetch actions should handle calls to redirect() with a relative URL in a single pass",
+      "app-dir action handling fetch actions should handle calls to redirect() with external URLs",
+      "app-dir action handling fetch actions should handle redirects to routes that provide an invalid RSC response",
+      "app-dir action handling fetch actions should handle revalidatePath",
+      "app-dir action handling fetch actions should handle revalidateTag",
+      "app-dir action handling fetch actions should invalidate client cache on other routes when cookies.set is called",
+      "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
+      "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
+      "app-dir action handling fetch actions should revalidate when cookies.set is called",
+      "app-dir action handling fetch actions should revalidate when cookies.set is called in a client action",
+      "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+    ],
+    "pending": [
+      "app-dir action handling fetch actions should handle revalidateTag + redirect"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/e2e/app-dir/actions/app-action-form-state-node-middleware.test.ts": {
     "passed": [
       "app-dir action useActionState should send the action to the provided permalink with form state when JS disabled",
@@ -4616,30 +4736,76 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/actions/app-action-navigation-node-middleware.test.ts": {
+    "passed": [
+      "app-dir action handling should handle actions executed in quick succession",
+      "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation",
+      "app-dir action handling should not block navigation events while a server action is in flight",
+      "app-dir action handling should not block router.back() while a server action is in flight",
+      "app-dir action handling should only submit action once when resubmitting an action after navigation",
+      "app-dir action handling should push new route when redirecting",
+      "app-dir action handling should replace current route when redirecting with type set to replace",
+      "app-dir action handling should reset the form state when the action redirects to a page that contains the same form"
+    ],
+    "failed": [
+      "app-dir action handling action discarding should not trigger a refresh for a server action that gets discarded due to a navigation (without revalidation)",
+      "app-dir action handling action discarding should trigger a refresh for a server action that gets discarded due to a navigation (with revalidation)",
+      "app-dir action handling redirects displays searchParams correctly when redirecting with SearchParams",
+      "app-dir action handling redirects merges cookies correctly when redirecting",
+      "app-dir action handling redirects redirects properly when route handler redirects with a 307 status code",
+      "app-dir action handling redirects redirects properly when route handler redirects with a 308 status code",
+      "app-dir action handling redirects redirects properly when route handler uses `permanentRedirect`",
+      "app-dir action handling redirects redirects properly when route handler uses `redirect`",
+      "app-dir action handling redirects should not forward next-action header to a redirected RSC request",
+      "app-dir action handling should work with interception routes"
+    ],
+    "pending": [
+      "app-dir action handling should reset the form state when the action redirects to itself"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/app-dir/actions/app-action-navigation.test.ts": {
+    "passed": [
+      "app-dir action handling should handle actions executed in quick succession",
+      "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation",
+      "app-dir action handling should not block navigation events while a server action is in flight",
+      "app-dir action handling should not block router.back() while a server action is in flight",
+      "app-dir action handling should only submit action once when resubmitting an action after navigation",
+      "app-dir action handling should push new route when redirecting",
+      "app-dir action handling should replace current route when redirecting with type set to replace",
+      "app-dir action handling should reset the form state when the action redirects to a page that contains the same form"
+    ],
+    "failed": [
+      "app-dir action handling action discarding should not trigger a refresh for a server action that gets discarded due to a navigation (without revalidation)",
+      "app-dir action handling action discarding should trigger a refresh for a server action that gets discarded due to a navigation (with revalidation)",
+      "app-dir action handling redirects displays searchParams correctly when redirecting with SearchParams",
+      "app-dir action handling redirects merges cookies correctly when redirecting",
+      "app-dir action handling redirects redirects properly when route handler redirects with a 307 status code",
+      "app-dir action handling redirects redirects properly when route handler redirects with a 308 status code",
+      "app-dir action handling redirects redirects properly when route handler uses `permanentRedirect`",
+      "app-dir action handling redirects redirects properly when route handler uses `redirect`",
+      "app-dir action handling redirects should not forward next-action header to a redirected RSC request",
+      "app-dir action handling should work with interception routes"
+    ],
+    "pending": [
+      "app-dir action handling should reset the form state when the action redirects to itself"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
   "test/e2e/app-dir/actions/app-action-node-middleware.test.ts": {
     "passed": [
       "app-dir action handling \"use server\" export values should error when exporting non async functions at build time",
       "app-dir action handling should be possible to catch network errors",
       "app-dir action handling should be possible to catch regular errors",
       "app-dir action handling should error if server action arguments list is too long",
-      "app-dir action handling should forward action request to a worker that contains the action handler (edge)",
-      "app-dir action handling should forward action request to a worker that contains the action handler (node)",
       "app-dir action handling should handle action correctly with middleware rewrite",
-      "app-dir action handling should handle actions executed in quick succession",
       "app-dir action handling should handle basic actions correctly",
-      "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation",
       "app-dir action handling should keep action instances identical",
-      "app-dir action handling should not block navigation events while a server action is in flight",
-      "app-dir action handling should not block router.back() while a server action is in flight",
-      "app-dir action handling should not error when a forwarded action triggers a redirect (edge)",
-      "app-dir action handling should not error when a forwarded action triggers a redirect (node)",
       "app-dir action handling should not log errors for non-action form POSTs",
-      "app-dir action handling should only submit action once when resubmitting an action after navigation",
       "app-dir action handling should propagate errors from a `text/plain` response to an error boundary",
-      "app-dir action handling should push new route when redirecting",
-      "app-dir action handling should replace current route when redirecting with type set to replace",
       "app-dir action handling should report errors with bad inputs correctly",
-      "app-dir action handling should reset the form state when the action redirects to a page that contains the same form",
       "app-dir action handling should support .bind",
       "app-dir action handling should support chained .bind",
       "app-dir action handling should support formData and redirect",
@@ -4648,63 +4814,23 @@
       "app-dir action handling should support hoc auth wrappers",
       "app-dir action handling should support importing actions in client components",
       "app-dir action handling should support importing the same action module instance in both server and action layers",
-      "app-dir action handling should support next/dynamic with ssr: false",
-      "app-dir action handling should support next/dynamic with ssr: false (edge)",
       "app-dir action handling should support notFound",
       "app-dir action handling should support notFound (javascript disabled)",
       "app-dir action handling should support setting cookies in route handlers with the correct overrides",
       "app-dir action handling should support setting cookies when redirecting (no javascript)",
       "app-dir action handling should support setting cookies when redirecting (with javascript)",
       "app-dir action handling should support uploading files",
-      "app-dir action handling should trigger a refresh for a server action that also dispatches a navigation event",
       "app-dir action handling should trigger an error boundary for action responses with an invalid content-type"
     ],
     "failed": [
-      "app-dir action handling Edge SSR should allow cookie and header async storages",
-      "app-dir action handling Edge SSR should handle basic actions correctly",
-      "app-dir action handling Edge SSR should handle calls to redirect() with a absolute URL in a single pass",
-      "app-dir action handling Edge SSR should handle calls to redirect() with a relative URL in a single pass",
-      "app-dir action handling Edge SSR should handle calls to redirect() with external URLs",
-      "app-dir action handling Edge SSR should handle unicode search params",
-      "app-dir action handling Edge SSR should return error response for hoc auth wrappers in edge runtime",
       "app-dir action handling HMR should support updating the action",
-      "app-dir action handling action discarding should not trigger a refresh for a server action that gets discarded due to a navigation (without revalidation)",
-      "app-dir action handling action discarding should trigger a refresh for a server action that gets discarded due to a navigation (with revalidation)",
-      "app-dir action handling caching disabled by default should not override force-cache in server action",
-      "app-dir action handling caching disabled by default should not override revalidate in server action",
-      "app-dir action handling caching disabled by default should use no-store as default for server action",
       "app-dir action handling encryption should be able to resolve other server actions and client components",
       "app-dir action handling encryption should send encrypted values from the closed over closure",
-      "app-dir action handling fetch actions should handle a fetch action initiated from a static page",
-      "app-dir action handling fetch actions should handle calls to redirect() with a absolute URL in a single pass",
-      "app-dir action handling fetch actions should handle calls to redirect() with a relative URL in a single pass",
-      "app-dir action handling fetch actions should handle calls to redirect() with external URLs",
-      "app-dir action handling fetch actions should handle redirects to routes that provide an invalid RSC response",
-      "app-dir action handling fetch actions should handle revalidatePath",
-      "app-dir action handling fetch actions should handle revalidateTag",
-      "app-dir action handling fetch actions should invalidate client cache on other routes when cookies.set is called",
-      "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
-      "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
-      "app-dir action handling fetch actions should revalidate when cookies.set is called",
-      "app-dir action handling fetch actions should revalidate when cookies.set is called in a client action",
-      "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
-      "app-dir action handling redirects displays searchParams correctly when redirecting with SearchParams",
-      "app-dir action handling redirects merges cookies correctly when redirecting",
-      "app-dir action handling redirects redirects properly when route handler redirects with a 307 status code",
-      "app-dir action handling redirects redirects properly when route handler redirects with a 308 status code",
-      "app-dir action handling redirects redirects properly when route handler uses `permanentRedirect`",
-      "app-dir action handling redirects redirects properly when route handler uses `redirect`",
-      "app-dir action handling redirects should not forward next-action header to a redirected RSC request",
-      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (edge)",
-      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (node)",
       "app-dir action handling server actions render client components server component imported action should support importing client components from actions",
-      "app-dir action handling should bundle external libraries if they are on the action layer",
-      "app-dir action handling should work with interception routes"
+      "app-dir action handling should bundle external libraries if they are on the action layer"
     ],
     "pending": [
-      "app-dir action handling fetch actions should handle revalidateTag + redirect",
-      "app-dir action handling server actions render client components client component imported action should support importing client components from actions",
-      "app-dir action handling should reset the form state when the action redirects to itself"
+      "app-dir action handling server actions render client components client component imported action should support importing client components from actions"
     ],
     "flakey": [],
     "runtimeError": true
@@ -4720,6 +4846,54 @@
     "pending": [],
     "flakey": [],
     "runtimeError": false
+  },
+  "test/e2e/app-dir/actions/app-action-runtime-node-middleware.test.ts": {
+    "passed": [
+      "app-dir action handling should forward action request to a worker that contains the action handler (edge)",
+      "app-dir action handling should forward action request to a worker that contains the action handler (node)",
+      "app-dir action handling should not error when a forwarded action triggers a redirect (edge)",
+      "app-dir action handling should not error when a forwarded action triggers a redirect (node)",
+      "app-dir action handling should support next/dynamic with ssr: false",
+      "app-dir action handling should support next/dynamic with ssr: false (edge)"
+    ],
+    "failed": [
+      "app-dir action handling Edge SSR should allow cookie and header async storages",
+      "app-dir action handling Edge SSR should handle basic actions correctly",
+      "app-dir action handling Edge SSR should handle calls to redirect() with a absolute URL in a single pass",
+      "app-dir action handling Edge SSR should handle calls to redirect() with a relative URL in a single pass",
+      "app-dir action handling Edge SSR should handle calls to redirect() with external URLs",
+      "app-dir action handling Edge SSR should handle unicode search params",
+      "app-dir action handling Edge SSR should return error response for hoc auth wrappers in edge runtime",
+      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (edge)",
+      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (node)"
+    ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/app-dir/actions/app-action-runtime.test.ts": {
+    "passed": [
+      "app-dir action handling should forward action request to a worker that contains the action handler (edge)",
+      "app-dir action handling should forward action request to a worker that contains the action handler (node)",
+      "app-dir action handling should not error when a forwarded action triggers a redirect (edge)",
+      "app-dir action handling should not error when a forwarded action triggers a redirect (node)",
+      "app-dir action handling should support next/dynamic with ssr: false",
+      "app-dir action handling should support next/dynamic with ssr: false (edge)"
+    ],
+    "failed": [
+      "app-dir action handling Edge SSR should allow cookie and header async storages",
+      "app-dir action handling Edge SSR should handle basic actions correctly",
+      "app-dir action handling Edge SSR should handle calls to redirect() with a absolute URL in a single pass",
+      "app-dir action handling Edge SSR should handle calls to redirect() with a relative URL in a single pass",
+      "app-dir action handling Edge SSR should handle calls to redirect() with external URLs",
+      "app-dir action handling Edge SSR should handle unicode search params",
+      "app-dir action handling Edge SSR should return error response for hoc auth wrappers in edge runtime",
+      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (edge)",
+      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (node)"
+    ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": []
   },
   "test/e2e/app-dir/actions/app-action-size-limit-invalid-node-middleware.test.ts": {
     "passed": [
@@ -4755,24 +4929,12 @@
       "app-dir action handling should be possible to catch network errors",
       "app-dir action handling should be possible to catch regular errors",
       "app-dir action handling should error if server action arguments list is too long",
-      "app-dir action handling should forward action request to a worker that contains the action handler (edge)",
-      "app-dir action handling should forward action request to a worker that contains the action handler (node)",
       "app-dir action handling should handle action correctly with middleware rewrite",
-      "app-dir action handling should handle actions executed in quick succession",
       "app-dir action handling should handle basic actions correctly",
-      "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation",
       "app-dir action handling should keep action instances identical",
-      "app-dir action handling should not block navigation events while a server action is in flight",
-      "app-dir action handling should not block router.back() while a server action is in flight",
-      "app-dir action handling should not error when a forwarded action triggers a redirect (edge)",
-      "app-dir action handling should not error when a forwarded action triggers a redirect (node)",
       "app-dir action handling should not log errors for non-action form POSTs",
-      "app-dir action handling should only submit action once when resubmitting an action after navigation",
       "app-dir action handling should propagate errors from a `text/plain` response to an error boundary",
-      "app-dir action handling should push new route when redirecting",
-      "app-dir action handling should replace current route when redirecting with type set to replace",
       "app-dir action handling should report errors with bad inputs correctly",
-      "app-dir action handling should reset the form state when the action redirects to a page that contains the same form",
       "app-dir action handling should support .bind",
       "app-dir action handling should support chained .bind",
       "app-dir action handling should support formData and redirect",
@@ -4781,63 +4943,23 @@
       "app-dir action handling should support hoc auth wrappers",
       "app-dir action handling should support importing actions in client components",
       "app-dir action handling should support importing the same action module instance in both server and action layers",
-      "app-dir action handling should support next/dynamic with ssr: false",
-      "app-dir action handling should support next/dynamic with ssr: false (edge)",
       "app-dir action handling should support notFound",
       "app-dir action handling should support notFound (javascript disabled)",
       "app-dir action handling should support setting cookies in route handlers with the correct overrides",
       "app-dir action handling should support setting cookies when redirecting (no javascript)",
       "app-dir action handling should support setting cookies when redirecting (with javascript)",
       "app-dir action handling should support uploading files",
-      "app-dir action handling should trigger a refresh for a server action that also dispatches a navigation event",
       "app-dir action handling should trigger an error boundary for action responses with an invalid content-type"
     ],
     "failed": [
-      "app-dir action handling Edge SSR should allow cookie and header async storages",
-      "app-dir action handling Edge SSR should handle basic actions correctly",
-      "app-dir action handling Edge SSR should handle calls to redirect() with a absolute URL in a single pass",
-      "app-dir action handling Edge SSR should handle calls to redirect() with a relative URL in a single pass",
-      "app-dir action handling Edge SSR should handle calls to redirect() with external URLs",
-      "app-dir action handling Edge SSR should handle unicode search params",
-      "app-dir action handling Edge SSR should return error response for hoc auth wrappers in edge runtime",
       "app-dir action handling HMR should support updating the action",
-      "app-dir action handling action discarding should not trigger a refresh for a server action that gets discarded due to a navigation (without revalidation)",
-      "app-dir action handling action discarding should trigger a refresh for a server action that gets discarded due to a navigation (with revalidation)",
-      "app-dir action handling caching disabled by default should not override force-cache in server action",
-      "app-dir action handling caching disabled by default should not override revalidate in server action",
-      "app-dir action handling caching disabled by default should use no-store as default for server action",
       "app-dir action handling encryption should be able to resolve other server actions and client components",
       "app-dir action handling encryption should send encrypted values from the closed over closure",
-      "app-dir action handling fetch actions should handle a fetch action initiated from a static page",
-      "app-dir action handling fetch actions should handle calls to redirect() with a absolute URL in a single pass",
-      "app-dir action handling fetch actions should handle calls to redirect() with a relative URL in a single pass",
-      "app-dir action handling fetch actions should handle calls to redirect() with external URLs",
-      "app-dir action handling fetch actions should handle redirects to routes that provide an invalid RSC response",
-      "app-dir action handling fetch actions should handle revalidatePath",
-      "app-dir action handling fetch actions should handle revalidateTag",
-      "app-dir action handling fetch actions should invalidate client cache on other routes when cookies.set is called",
-      "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
-      "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
-      "app-dir action handling fetch actions should revalidate when cookies.set is called",
-      "app-dir action handling fetch actions should revalidate when cookies.set is called in a client action",
-      "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
-      "app-dir action handling redirects displays searchParams correctly when redirecting with SearchParams",
-      "app-dir action handling redirects merges cookies correctly when redirecting",
-      "app-dir action handling redirects redirects properly when route handler redirects with a 307 status code",
-      "app-dir action handling redirects redirects properly when route handler redirects with a 308 status code",
-      "app-dir action handling redirects redirects properly when route handler uses `permanentRedirect`",
-      "app-dir action handling redirects redirects properly when route handler uses `redirect`",
-      "app-dir action handling redirects should not forward next-action header to a redirected RSC request",
-      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (edge)",
-      "app-dir action handling request body decoding should correctly decode multi-byte characters in the request body (node)",
       "app-dir action handling server actions render client components server component imported action should support importing client components from actions",
-      "app-dir action handling should bundle external libraries if they are on the action layer",
-      "app-dir action handling should work with interception routes"
+      "app-dir action handling should bundle external libraries if they are on the action layer"
     ],
     "pending": [
-      "app-dir action handling fetch actions should handle revalidateTag + redirect",
-      "app-dir action handling server actions render client components client component imported action should support importing client components from actions",
-      "app-dir action handling should reset the form state when the action redirects to itself"
+      "app-dir action handling server actions render client components client component imported action should support importing client components from actions"
     ],
     "flakey": [],
     "runtimeError": true
@@ -5897,24 +6019,8 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/app-dir/app/experimental-compile.test.ts": {
-    "passed": ["should skip"],
-    "failed": [],
-    "pending": [],
-    "flakey": [],
-    "runtimeError": false
-  },
-  "test/e2e/app-dir/app/index.test.ts": {
+  "test/e2e/app-dir/app/app-basic-rendering.test.ts": {
     "passed": [
-      "app dir - basic <Link /> should allow linking from app page to pages page",
-      "app dir - basic <Link /> should be soft for back navigation",
-      "app dir - basic <Link /> should be soft for forward navigation",
-      "app dir - basic <Link /> should hard push",
-      "app dir - basic <Link /> should hard replace",
-      "app dir - basic <Link /> should push to external url",
-      "app dir - basic <Link /> should replace to external url",
-      "app dir - basic <Link /> should soft push",
-      "app dir - basic <Link /> should soft replace",
       "app dir - basic HMR should HMR correctly for client component",
       "app dir - basic HMR should HMR correctly for server component",
       "app dir - basic bootstrap scripts should only bootstrap with one script, prinitializing the rest",
@@ -5941,9 +6047,6 @@
       "app dir - basic next/script should pass on extra props for beforeInteractive scripts with a src prop",
       "app dir - basic next/script should pass on extra props for beforeInteractive scripts without a src prop",
       "app dir - basic next/script should support next/script and render in correct order",
-      "app dir - basic rewrites should support rewrites on client-side navigation",
-      "app dir - basic rewrites should support rewrites on client-side navigation from pages to app with existing pages path",
-      "app dir - basic rewrites should support rewrites on initial load",
       "app dir - basic searchParams prop client component should have the correct search params",
       "app dir - basic searchParams prop client component should have the correct search params on middleware rewrite",
       "app dir - basic searchParams prop client component should have the correct search params on rewrite",
@@ -5974,6 +6077,46 @@
       "app dir - basic server components should serve client component should serve client-side",
       "app dir - basic server components should serve client component should serve server-side",
       "app dir - basic server components should serve shared component",
+      "app dir - basic template component should render the template that holds state in a client component and reset on navigation"
+    ],
+    "failed": [],
+    "pending": [
+      "app dir - basic HMR should HMR correctly when changing the component type",
+      "app dir - basic known bugs should support React fetch instrumentation client component",
+      "app dir - basic known bugs should support React fetch instrumentation client component client-navigation",
+      "app dir - basic template component should render the template that is a server component and rerender on navigation"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/app-dir/app/experimental-compile-rendering.test.ts": {
+    "passed": ["should skip"],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/app/experimental-compile.test.ts": {
+    "passed": ["should skip"],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/app/index.test.ts": {
+    "passed": [
+      "app dir - basic <Link /> should allow linking from app page to pages page",
+      "app dir - basic <Link /> should be soft for back navigation",
+      "app dir - basic <Link /> should be soft for forward navigation",
+      "app dir - basic <Link /> should hard push",
+      "app dir - basic <Link /> should hard replace",
+      "app dir - basic <Link /> should push to external url",
+      "app dir - basic <Link /> should replace to external url",
+      "app dir - basic <Link /> should soft push",
+      "app dir - basic <Link /> should soft replace",
+      "app dir - basic rewrites should support rewrites on client-side navigation",
+      "app dir - basic rewrites should support rewrites on client-side navigation from pages to app with existing pages path",
+      "app dir - basic rewrites should support rewrites on initial load",
       "app dir - basic should encode chunk path correctly",
       "app dir - basic should ensure the </body></html> suffix is at the end of the stream",
       "app dir - basic should expose app source page on window.next.__internal_src_page for /dashboard",
@@ -6009,21 +6152,16 @@
       "app dir - basic should use new root layout when provided",
       "app dir - basic should use text/x-component for flight",
       "app dir - basic should use text/x-component for flight with edge runtime",
-      "app dir - basic should work for catch-all edge page",
-      "app dir - basic template component should render the template that holds state in a client component and reset on navigation"
+      "app dir - basic should work for catch-all edge page"
     ],
     "failed": [
       "app dir - basic <Link /> should navigate to pages dynamic route from pages page if it overlaps with an app page"
     ],
     "pending": [
-      "app dir - basic HMR should HMR correctly when changing the component type",
-      "app dir - basic known bugs should support React fetch instrumentation client component",
-      "app dir - basic known bugs should support React fetch instrumentation client component client-navigation",
       "app dir - basic should handle css imports in next/dynamic correctly",
       "app dir - basic should match partial parameters",
       "app dir - basic should not include parent when not in parent directory with route in directory",
-      "app dir - basic should not rerender layout when navigating between routes in the same layout",
-      "app dir - basic template component should render the template that is a server component and rerender on navigation"
+      "app dir - basic should not rerender layout when navigating between routes in the same layout"
     ],
     "flakey": [],
     "runtimeError": false
@@ -6563,19 +6701,9 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/app-dir/cache-components-errors/use-cache.partial-prefetching.test.ts": {
+  "test/e2e/app-dir/cache-components-errors/use-cache-diagnostics.partial-prefetching.test.ts": {
     "passed": [
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes nested should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes slow cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 microtasky cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 nested should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 slow cache should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` catching an error at runtime should show a collapsed redbox error",
-      "Cache Components Errors Dev Inside `use cache` connection should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cookies should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` draftMode should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` headers should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code connection should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code cookies should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code draftMode should show a redbox error",
@@ -6591,6 +6719,24 @@
     "pending": [
       "Cache Components Errors Dev With `use cache: private` with `connection()` should show a redbox error"
     ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/cache-components-errors/use-cache.partial-prefetching.test.ts": {
+    "passed": [
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes nested should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes slow cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 microtasky cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 nested should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 slow cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` connection should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cookies should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` draftMode should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` headers should show a redbox error"
+    ],
+    "failed": [],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },
@@ -7156,6 +7302,52 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/css-order/css-order-back-again-alternate-modes.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "css-order true should load correct styles navigating back again big-interleaved-a -> big-interleaved-b -> big-interleaved-a -> big-interleaved-b",
+      "css-order true should load correct styles navigating back again big-interleaved-b -> big-interleaved-a -> big-interleaved-b -> big-interleaved-a",
+      "css-order true should load correct styles navigating back again first -> first-client -> first -> first-client",
+      "css-order true should load correct styles navigating back again first -> second -> first -> second",
+      "css-order true should load correct styles navigating back again first -> second-client -> first -> second-client",
+      "css-order true should load correct styles navigating back again first -> third -> first -> third",
+      "css-order true should load correct styles navigating back again first-client -> first -> first-client -> first",
+      "css-order true should load correct styles navigating back again first-client -> second -> first-client -> second",
+      "css-order true should load correct styles navigating back again first-client -> second-client -> first-client -> second-client",
+      "css-order true should load correct styles navigating back again first-client -> third -> first-client -> third",
+      "css-order true should load correct styles navigating back again interleaved-a -> interleaved-b -> interleaved-a -> interleaved-b",
+      "css-order true should load correct styles navigating back again interleaved-b -> interleaved-a -> interleaved-b -> interleaved-a",
+      "css-order true should load correct styles navigating back again pages-first -> pages-second -> pages-first -> pages-second",
+      "css-order true should load correct styles navigating back again pages-first -> pages-third -> pages-first -> pages-third",
+      "css-order true should load correct styles navigating back again pages-interleaved-a -> pages-interleaved-b -> pages-interleaved-a -> pages-interleaved-b",
+      "css-order true should load correct styles navigating back again pages-interleaved-b -> pages-interleaved-a -> pages-interleaved-b -> pages-interleaved-a",
+      "css-order true should load correct styles navigating back again pages-partial-reversed-a -> pages-partial-reversed-b -> pages-partial-reversed-a -> pages-partial-reversed-b",
+      "css-order true should load correct styles navigating back again pages-partial-reversed-b -> pages-partial-reversed-a -> pages-partial-reversed-b -> pages-partial-reversed-a",
+      "css-order true should load correct styles navigating back again pages-reversed-a -> pages-reversed-b -> pages-reversed-a -> pages-reversed-b",
+      "css-order true should load correct styles navigating back again pages-reversed-b -> pages-reversed-a -> pages-reversed-b -> pages-reversed-a",
+      "css-order true should load correct styles navigating back again pages-second -> pages-first -> pages-second -> pages-first",
+      "css-order true should load correct styles navigating back again pages-second -> pages-third -> pages-second -> pages-third",
+      "css-order true should load correct styles navigating back again pages-third -> pages-first -> pages-third -> pages-first",
+      "css-order true should load correct styles navigating back again pages-third -> pages-second -> pages-third -> pages-second",
+      "css-order true should load correct styles navigating back again sandwich-a -> sandwich-b -> sandwich-a -> sandwich-b",
+      "css-order true should load correct styles navigating back again sandwich-b -> sandwich-a -> sandwich-b -> sandwich-a",
+      "css-order true should load correct styles navigating back again second -> first -> second -> first",
+      "css-order true should load correct styles navigating back again second -> first-client -> second -> first-client",
+      "css-order true should load correct styles navigating back again second -> second-client -> second -> second-client",
+      "css-order true should load correct styles navigating back again second -> third -> second -> third",
+      "css-order true should load correct styles navigating back again second-client -> first -> second-client -> first",
+      "css-order true should load correct styles navigating back again second-client -> first-client -> second-client -> first-client",
+      "css-order true should load correct styles navigating back again second-client -> second -> second-client -> second",
+      "css-order true should load correct styles navigating back again second-client -> third -> second-client -> third",
+      "css-order true should load correct styles navigating back again third -> first -> third -> first",
+      "css-order true should load correct styles navigating back again third -> first-client -> third -> first-client",
+      "css-order true should load correct styles navigating back again third -> second -> third -> second",
+      "css-order true should load correct styles navigating back again third -> second-client -> third -> second-client"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/app-dir/css-order/css-order-back-again.test.ts": {
     "passed": [],
     "failed": [],
@@ -7197,45 +7389,7 @@
       "css-order strict should load correct styles navigating back again third -> first -> third -> first",
       "css-order strict should load correct styles navigating back again third -> first-client -> third -> first-client",
       "css-order strict should load correct styles navigating back again third -> second -> third -> second",
-      "css-order strict should load correct styles navigating back again third -> second-client -> third -> second-client",
-      "css-order true should load correct styles navigating back again big-interleaved-a -> big-interleaved-b -> big-interleaved-a -> big-interleaved-b",
-      "css-order true should load correct styles navigating back again big-interleaved-b -> big-interleaved-a -> big-interleaved-b -> big-interleaved-a",
-      "css-order true should load correct styles navigating back again first -> first-client -> first -> first-client",
-      "css-order true should load correct styles navigating back again first -> second -> first -> second",
-      "css-order true should load correct styles navigating back again first -> second-client -> first -> second-client",
-      "css-order true should load correct styles navigating back again first -> third -> first -> third",
-      "css-order true should load correct styles navigating back again first-client -> first -> first-client -> first",
-      "css-order true should load correct styles navigating back again first-client -> second -> first-client -> second",
-      "css-order true should load correct styles navigating back again first-client -> second-client -> first-client -> second-client",
-      "css-order true should load correct styles navigating back again first-client -> third -> first-client -> third",
-      "css-order true should load correct styles navigating back again interleaved-a -> interleaved-b -> interleaved-a -> interleaved-b",
-      "css-order true should load correct styles navigating back again interleaved-b -> interleaved-a -> interleaved-b -> interleaved-a",
-      "css-order true should load correct styles navigating back again pages-first -> pages-second -> pages-first -> pages-second",
-      "css-order true should load correct styles navigating back again pages-first -> pages-third -> pages-first -> pages-third",
-      "css-order true should load correct styles navigating back again pages-interleaved-a -> pages-interleaved-b -> pages-interleaved-a -> pages-interleaved-b",
-      "css-order true should load correct styles navigating back again pages-interleaved-b -> pages-interleaved-a -> pages-interleaved-b -> pages-interleaved-a",
-      "css-order true should load correct styles navigating back again pages-partial-reversed-a -> pages-partial-reversed-b -> pages-partial-reversed-a -> pages-partial-reversed-b",
-      "css-order true should load correct styles navigating back again pages-partial-reversed-b -> pages-partial-reversed-a -> pages-partial-reversed-b -> pages-partial-reversed-a",
-      "css-order true should load correct styles navigating back again pages-reversed-a -> pages-reversed-b -> pages-reversed-a -> pages-reversed-b",
-      "css-order true should load correct styles navigating back again pages-reversed-b -> pages-reversed-a -> pages-reversed-b -> pages-reversed-a",
-      "css-order true should load correct styles navigating back again pages-second -> pages-first -> pages-second -> pages-first",
-      "css-order true should load correct styles navigating back again pages-second -> pages-third -> pages-second -> pages-third",
-      "css-order true should load correct styles navigating back again pages-third -> pages-first -> pages-third -> pages-first",
-      "css-order true should load correct styles navigating back again pages-third -> pages-second -> pages-third -> pages-second",
-      "css-order true should load correct styles navigating back again sandwich-a -> sandwich-b -> sandwich-a -> sandwich-b",
-      "css-order true should load correct styles navigating back again sandwich-b -> sandwich-a -> sandwich-b -> sandwich-a",
-      "css-order true should load correct styles navigating back again second -> first -> second -> first",
-      "css-order true should load correct styles navigating back again second -> first-client -> second -> first-client",
-      "css-order true should load correct styles navigating back again second -> second-client -> second -> second-client",
-      "css-order true should load correct styles navigating back again second -> third -> second -> third",
-      "css-order true should load correct styles navigating back again second-client -> first -> second-client -> first",
-      "css-order true should load correct styles navigating back again second-client -> first-client -> second-client -> first-client",
-      "css-order true should load correct styles navigating back again second-client -> second -> second-client -> second",
-      "css-order true should load correct styles navigating back again second-client -> third -> second-client -> third",
-      "css-order true should load correct styles navigating back again third -> first -> third -> first",
-      "css-order true should load correct styles navigating back again third -> first-client -> third -> first-client",
-      "css-order true should load correct styles navigating back again third -> second -> third -> second",
-      "css-order true should load correct styles navigating back again third -> second-client -> third -> second-client"
+      "css-order strict should load correct styles navigating back again third -> second-client -> third -> second-client"
     ],
     "flakey": [],
     "runtimeError": false
@@ -8196,12 +8350,52 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching.test.ts": {
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching-build-validation.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "parameter matching fallback validation only runs during production builds",
+      "parameter matching static export validation only runs during production builds",
+      "parameter matching type validation only runs during production builds"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching-config-validation.test.ts": {
     "passed": [
       "parameter matching cache components requirement requires Cache Components",
+      "parameter matching without a config opt-in uses the unstable export without a next.config flag"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching-policy-validation.test.ts": {
+    "passed": [
+      "parameter matching dynamic validation rejects generateStaticParams output at or below a dynamic param",
+      "parameter matching ordering validation rejects incoherent policies after layout and page merging"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching-route-shapes.test.ts": {
+    "passed": [
       "parameter matching complex route shapes applies root and catch-all parameter policies in order",
       "parameter matching complex route shapes closes both forms of an optional catch-all miss",
-      "parameter matching complex route shapes merges an agreed policy for a param shared by parallel slots",
+      "parameter matching complex route shapes merges an agreed policy for a param shared by parallel slots"
+    ],
+    "failed": [],
+    "pending": [
+      "parameter matching foreground policy only runs against a production route cache"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching-shell-validation.test.ts": {
+    "passed": [
       "parameter matching development shell validation treats an explicitly blocking param as known",
       "parameter matching development shell validation treats an explicitly fallback param as unknown for /fallback/t1/b1",
       "parameter matching development shell validation treats an explicitly fallback param as unknown for /fallback/t1/b2",
@@ -8209,23 +8403,23 @@
       "parameter matching development shell validation uses the most-specific generated shape for an inferred generated value",
       "parameter matching development shell validation uses the most-specific generated shape for an inferred novel param",
       "parameter matching development shell validation uses the most-specific generated shape when no fallback is configured",
-      "parameter matching dynamic validation rejects generateStaticParams output at or below a dynamic param",
-      "parameter matching fills policy holes using the existing shell heuristic",
-      "parameter matching generic shell validation validates the generic blocking shell when no example reaches fallback",
-      "parameter matching inherits closed parameters and lets a page override open policies",
-      "parameter matching ordering validation rejects incoherent policies after layout and page merging",
-      "parameter matching preserves inferred fallback and blocking behavior without configuration",
-      "parameter matching requires descendants to override every affected explicit policy",
-      "parameter matching supports uniform policies and permanently dynamic suffixes",
-      "parameter matching without a config opt-in uses the unstable export without a next.config flag"
+      "parameter matching generic shell validation validates the generic blocking shell when no example reaches fallback"
     ],
     "failed": [],
-    "pending": [
-      "parameter matching fallback validation only runs during production builds",
-      "parameter matching foreground policy only runs against a production route cache",
-      "parameter matching static export validation only runs during production builds",
-      "parameter matching type validation only runs during production builds"
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/generate-prerender-matching/generate-prerender-matching.test.ts": {
+    "passed": [
+      "parameter matching fills policy holes using the existing shell heuristic",
+      "parameter matching inherits closed parameters and lets a page override open policies",
+      "parameter matching preserves inferred fallback and blocking behavior without configuration",
+      "parameter matching requires descendants to override every affected explicit policy",
+      "parameter matching supports uniform policies and permanently dynamic suffixes"
     ],
+    "failed": [],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },
@@ -11704,6 +11898,38 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/parallel-routes-and-interception/parallel-routes-and-interception-conflicting-pages.test.ts": {
+    "passed": [
+      "parallel-routes-and-interception-conflicting-pages should gracefully handle when two page segments match the `children` parallel slot"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/parallel-routes-and-interception/parallel-routes-and-interception-trailing-slash.test.ts": {
+    "passed": [
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should apply the catch-all route to the parallel route if no matching route is found",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should display all parallel route params with useParams",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should handle a loading state",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should load CSS for a default page that exports another page",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match parallel routes",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match parallel routes in route groups",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match the catch-all routes of the more specific path, if there is more than one catch-all route",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should navigate with a link with prefetch=false",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should only scroll to the parallel route that was navigated to",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should render nested parallel routes",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support layout files in parallel routes",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support nested parallel routes",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support parallel route tab bars",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support parallel routes with no page component",
+      "parallel-routes-and-interception (trailingSlash: true) parallel routes should throw a 404 when no matching parallel route is found"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/app-dir/parallel-routes-and-interception/parallel-routes-and-interception.test.ts": {
     "passed": [
       "parallel-routes-and-interception (trailingSlash: false) parallel routes should apply the catch-all route to the parallel route if no matching route is found",
@@ -11720,35 +11946,15 @@
       "parallel-routes-and-interception (trailingSlash: false) parallel routes should support nested parallel routes",
       "parallel-routes-and-interception (trailingSlash: false) parallel routes should support parallel route tab bars",
       "parallel-routes-and-interception (trailingSlash: false) parallel routes should support parallel routes with no page component",
-      "parallel-routes-and-interception (trailingSlash: false) parallel routes should throw a 404 when no matching parallel route is found",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should intercept on routes that contain hyphenated/special dynamic params",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should re-render the layout on the server when it had a default child route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render an intercepted route at the top level from a nested path",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render an intercepted route from a slot",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render intercepted route from a nested route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render modal when paired with parallel routes",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should support intercepting local dynamic sibling routes",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting should support intercepting with beforeFiles rewrites",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic catch-all routes should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic optional catch-all routes should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic routes should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: false) route intercepting with prerendered dynamic routes  should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should apply the catch-all route to the parallel route if no matching route is found",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should display all parallel route params with useParams",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should handle a loading state",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should load CSS for a default page that exports another page",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match parallel routes",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match parallel routes in route groups",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should match the catch-all routes of the more specific path, if there is more than one catch-all route",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should navigate with a link with prefetch=false",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should only scroll to the parallel route that was navigated to",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should render nested parallel routes",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support layout files in parallel routes",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support nested parallel routes",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support parallel route tab bars",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should support parallel routes with no page component",
-      "parallel-routes-and-interception (trailingSlash: true) parallel routes should throw a 404 when no matching parallel route is found",
+      "parallel-routes-and-interception (trailingSlash: false) parallel routes should throw a 404 when no matching parallel route is found"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/parallel-routes-and-interception/route-interception-trailing-slash.test.ts": {
+    "passed": [
       "parallel-routes-and-interception (trailingSlash: true) route intercepting should intercept on routes that contain hyphenated/special dynamic params",
       "parallel-routes-and-interception (trailingSlash: true) route intercepting should re-render the layout on the server when it had a default child route",
       "parallel-routes-and-interception (trailingSlash: true) route intercepting should render an intercepted route at the top level from a nested path",
@@ -11761,8 +11967,28 @@
       "parallel-routes-and-interception (trailingSlash: true) route intercepting with dynamic catch-all routes should render intercepted route",
       "parallel-routes-and-interception (trailingSlash: true) route intercepting with dynamic optional catch-all routes should render intercepted route",
       "parallel-routes-and-interception (trailingSlash: true) route intercepting with dynamic routes should render intercepted route",
-      "parallel-routes-and-interception (trailingSlash: true) route intercepting with prerendered dynamic routes  should render intercepted route",
-      "parallel-routes-and-interception-conflicting-pages should gracefully handle when two page segments match the `children` parallel slot"
+      "parallel-routes-and-interception (trailingSlash: true) route intercepting with prerendered dynamic routes  should render intercepted route"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/parallel-routes-and-interception/route-interception.test.ts": {
+    "passed": [
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should intercept on routes that contain hyphenated/special dynamic params",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should re-render the layout on the server when it had a default child route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render an intercepted route at the top level from a nested path",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render an intercepted route from a slot",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render intercepted route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render intercepted route from a nested route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should render modal when paired with parallel routes",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should support intercepting local dynamic sibling routes",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting should support intercepting with beforeFiles rewrites",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic catch-all routes should render intercepted route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic optional catch-all routes should render intercepted route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting with dynamic routes should render intercepted route",
+      "parallel-routes-and-interception (trailingSlash: false) route intercepting with prerendered dynamic routes  should render intercepted route"
     ],
     "failed": [],
     "pending": [],
@@ -16937,17 +17163,8 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/edge-runtime-module-errors/edge-runtime-module-errors.test.ts": {
+  "test/e2e/edge-runtime-module-errors/edge-runtime-module-errors-middleware.test.ts": {
     "passed": [
-      "Edge runtime module errors development mode Edge API dynamically importing 3rd party module throws not-found module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API dynamically importing node.js module in a lib throws unsupported module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API dynamically importing node.js module throws unsupported module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API importing unused 3rd party module throws not-found module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API importing unused node.js module does not throw in dev at runtime",
-      "Edge runtime module errors development mode Edge API importing vanilla 3rd party module does not throw in dev at runtime",
-      "Edge runtime module errors development mode Edge API statically importing 3rd party module throws not-found module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API statically importing node.js module throws unsupported module error and highlights the faulty line",
-      "Edge runtime module errors development mode Edge API using Buffer polyfill does not throw in dev at runtime",
       "Edge runtime module errors development mode Middleware dynamically importing 3rd party module throws not-found module error and highlights the faulty line",
       "Edge runtime module errors development mode Middleware dynamically importing node.js module in a lib throws unsupported module error and highlights the faulty line",
       "Edge runtime module errors development mode Middleware dynamically importing node.js module throws unsupported module error and highlights the faulty line",
@@ -16960,15 +17177,6 @@
     ],
     "failed": [],
     "pending": [
-      "Edge runtime module errors production mode Edge API dynamically importing 3rd party module does not build and reports module not found error",
-      "Edge runtime module errors production mode Edge API dynamically importing node.js module in a lib throws unsupported module error at runtime and prints warning in build",
-      "Edge runtime module errors production mode Edge API dynamically importing node.js module throws unsupported module error at runtime and prints warning in build",
-      "Edge runtime module errors production mode Edge API importing unused 3rd party module does not build and reports module not found error",
-      "Edge runtime module errors production mode Edge API importing unused node.js module does not throw in production at runtime",
-      "Edge runtime module errors production mode Edge API importing vanilla 3rd party module does not throw in production at runtime",
-      "Edge runtime module errors production mode Edge API statically importing 3rd party module does not build and reports module not found error",
-      "Edge runtime module errors production mode Edge API statically importing node.js module throws unsupported module error at runtime and prints warning in build",
-      "Edge runtime module errors production mode Edge API using Buffer polyfill does not throw in production at runtime",
       "Edge runtime module errors production mode Middleware dynamically importing 3rd party module does not build and reports module not found error",
       "Edge runtime module errors production mode Middleware dynamically importing node.js module in a lib throws unsupported module error at runtime and prints warning in build",
       "Edge runtime module errors production mode Middleware dynamically importing node.js module throws unsupported module error at runtime and prints warning in build",
@@ -16978,6 +17186,33 @@
       "Edge runtime module errors production mode Middleware statically importing 3rd party module does not build and reports module not found error",
       "Edge runtime module errors production mode Middleware statically importing node.js module throws unsupported module error at runtime and prints warning in build",
       "Edge runtime module errors production mode Middleware using Buffer polyfill does not throw in production at runtime"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-module-errors/edge-runtime-module-errors.test.ts": {
+    "passed": [
+      "Edge runtime module errors development mode Edge API dynamically importing 3rd party module throws not-found module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API dynamically importing node.js module in a lib throws unsupported module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API dynamically importing node.js module throws unsupported module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API importing unused 3rd party module throws not-found module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API importing unused node.js module does not throw in dev at runtime",
+      "Edge runtime module errors development mode Edge API importing vanilla 3rd party module does not throw in dev at runtime",
+      "Edge runtime module errors development mode Edge API statically importing 3rd party module throws not-found module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API statically importing node.js module throws unsupported module error and highlights the faulty line",
+      "Edge runtime module errors development mode Edge API using Buffer polyfill does not throw in dev at runtime"
+    ],
+    "failed": [],
+    "pending": [
+      "Edge runtime module errors production mode Edge API dynamically importing 3rd party module does not build and reports module not found error",
+      "Edge runtime module errors production mode Edge API dynamically importing node.js module in a lib throws unsupported module error at runtime and prints warning in build",
+      "Edge runtime module errors production mode Edge API dynamically importing node.js module throws unsupported module error at runtime and prints warning in build",
+      "Edge runtime module errors production mode Edge API importing unused 3rd party module does not build and reports module not found error",
+      "Edge runtime module errors production mode Edge API importing unused node.js module does not throw in production at runtime",
+      "Edge runtime module errors production mode Edge API importing vanilla 3rd party module does not throw in production at runtime",
+      "Edge runtime module errors production mode Edge API statically importing 3rd party module does not build and reports module not found error",
+      "Edge runtime module errors production mode Edge API statically importing node.js module throws unsupported module error at runtime and prints warning in build",
+      "Edge runtime module errors production mode Edge API using Buffer polyfill does not throw in production at runtime"
     ],
     "flakey": [],
     "runtimeError": false
@@ -17905,32 +18140,67 @@
     "passed": [],
     "failed": [],
     "pending": [
-      "filesystem-caching with cache disabled should allow to change files while stopped (Pages change)",
       "filesystem-caching with cache disabled should allow to change files while stopped (RCC change)",
-      "filesystem-caching with cache disabled should allow to change files while stopped (RSC change)",
-      "filesystem-caching with cache disabled should allow to change files while stopped (rename app page)"
+      "filesystem-caching with cache disabled should allow to change files while stopped (RSC change)"
     ],
     "flakey": [],
     "runtimeError": false
+  },
+  "test/e2e/filesystem-cache/filesystem-cache-app-changes-routes-disabled.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "filesystem-caching with cache disabled should allow to change files while stopped (Pages change)",
+      "filesystem-caching with cache disabled should allow to change files while stopped (rename app page)"
+    ],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/filesystem-cache/filesystem-cache-app-changes-routes.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "filesystem-caching with cache enabled should allow to change files while stopped (Pages change)",
+      "filesystem-caching with cache enabled should allow to change files while stopped (rename app page)"
+    ],
+    "flakey": [],
+    "runtimeError": []
   },
   "test/e2e/filesystem-cache/filesystem-cache-app-changes.test.ts": {
     "passed": [],
     "failed": [],
     "pending": [
-      "filesystem-caching with cache enabled should allow to change files while stopped (Pages change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (RCC change)",
-      "filesystem-caching with cache enabled should allow to change files while stopped (RSC change)",
-      "filesystem-caching with cache enabled should allow to change files while stopped (rename app page)"
+      "filesystem-caching with cache enabled should allow to change files while stopped (RSC change)"
     ],
     "flakey": [],
     "runtimeError": false
+  },
+  "test/e2e/filesystem-cache/filesystem-cache-combined-changes-disabled.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "filesystem-caching with cache disabled should allow to change files while stopped (RSC change, RCC change, Pages change, rename app page, loader change, next config change, env var change)"
+    ],
+    "flakey": [],
+    "runtimeError": []
   },
   "test/e2e/filesystem-cache/filesystem-cache-combined-changes.test.ts": {
     "passed": [],
     "failed": [],
     "pending": [
-      "filesystem-caching with cache disabled should allow to change files while stopped (RSC change, RCC change, Pages change, rename app page, loader change, next config change, env var change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (RSC change, RCC change, Pages change, rename app page, loader change, next config change, env var change)"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/filesystem-cache/filesystem-cache-config-changes-disabled.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "filesystem-caching with cache disabled should allow to change files while stopped (env var change)",
+      "filesystem-caching with cache disabled should allow to change files while stopped (loader change)",
+      "filesystem-caching with cache disabled should allow to change files while stopped (next config change)"
     ],
     "flakey": [],
     "runtimeError": false
@@ -17939,9 +18209,6 @@
     "passed": [],
     "failed": [],
     "pending": [
-      "filesystem-caching with cache disabled should allow to change files while stopped (env var change)",
-      "filesystem-caching with cache disabled should allow to change files while stopped (loader change)",
-      "filesystem-caching with cache disabled should allow to change files while stopped (next config change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (env var change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (loader change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (next config change)"
@@ -19261,38 +19528,62 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/image-optimizer/image-optimizer.test.ts": {
+  "test/e2e/image-optimizer/image-optimizer-config-patterns.test.ts": {
     "passed": [
-      "Image Optimizer Server support for trailingSlash in next.config.js should return successful response for original loader",
       "Image Optimizer config checks should error when assetPrefix is provided but is invalid",
-      "Image Optimizer config checks should error when deviceSizes contains invalid widths",
       "Image Optimizer config checks should error when domains length exceeds 50",
+      "Image Optimizer config checks should error when images.loader and images.loaderFile are both assigned",
+      "Image Optimizer config checks should error when images.loader is assigned but images.path is not",
+      "Image Optimizer config checks should error when images.loaderFile does not exist",
+      "Image Optimizer config checks should error when images.remotePatterns URL has invalid protocol",
+      "Image Optimizer config checks should error when images.remotePatterns is invalid",
+      "Image Optimizer config checks should error when loader contains invalid value",
+      "Image Optimizer config checks should error when localPatterns has invalid prop",
+      "Image Optimizer config checks should error when localPatterns length exceeds 25",
+      "Image Optimizer config checks should error when remotePatterns has invalid prop",
+      "Image Optimizer config checks should error when remotePatterns is missing hostname",
+      "Image Optimizer config checks should error when remotePatterns length exceeds 50"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/image-optimizer/image-optimizer-config.test.ts": {
+    "passed": [
+      "Image Optimizer config checks should error when deviceSizes contains invalid widths",
       "Image Optimizer config checks should error when imageSizes contains invalid widths",
       "Image Optimizer config checks should error when images.contentDispositionType is not valid",
       "Image Optimizer config checks should error when images.contentSecurityPolicy is not a string",
       "Image Optimizer config checks should error when images.dangerouslyAllowSVG is not a boolean",
       "Image Optimizer config checks should error when images.formats contains invalid values",
-      "Image Optimizer config checks should error when images.loader and images.loaderFile are both assigned",
-      "Image Optimizer config checks should error when images.loader is assigned but images.path is not",
-      "Image Optimizer config checks should error when images.loaderFile does not exist",
       "Image Optimizer config checks should error when images.minimumCacheTTL is not valid",
-      "Image Optimizer config checks should error when images.remotePatterns URL has invalid protocol",
-      "Image Optimizer config checks should error when images.remotePatterns is invalid",
       "Image Optimizer config checks should error when images.unoptimized is not a boolean",
-      "Image Optimizer config checks should error when loader contains invalid value",
-      "Image Optimizer config checks should error when localPatterns has invalid prop",
-      "Image Optimizer config checks should error when localPatterns length exceeds 25",
       "Image Optimizer config checks should error when qualities array has a value thats not an integer",
       "Image Optimizer config checks should error when qualities array is empty",
       "Image Optimizer config checks should error when qualities length exceeds 20",
-      "Image Optimizer config checks should error when remotePatterns has invalid prop",
-      "Image Optimizer config checks should error when remotePatterns is missing hostname",
-      "Image Optimizer config checks should error when remotePatterns length exceeds 50",
-      "Image Optimizer config checks should error when sizes length exceeds 25",
+      "Image Optimizer config checks should error when sizes length exceeds 25"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/image-optimizer/image-optimizer-options.test.ts": {
+    "passed": [
       "Image Optimizer dev support for dynamic blur placeholder should support width 8 per BLUR_IMG_SIZE with next dev",
       "Image Optimizer dev support next.config.js cloudinary loader should 404 when loader is not default",
       "Image Optimizer experimental.imgOptMaxInputPixels in next.config.js should fallback to source image when input exceeds imgOptMaxInputPixels",
       "Image Optimizer images.unoptimized in next.config.js should 404 when unoptimized"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/image-optimizer/image-optimizer.test.ts": {
+    "passed": [
+      "Image Optimizer Server support for trailingSlash in next.config.js should return successful response for original loader"
     ],
     "failed": [],
     "pending": [
@@ -21844,6 +22135,73 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/next-image-new/default/default-diagnostics.test.ts": {
+    "passed": [
+      "Image Component Default Tests should not warn when Image is child of p",
+      "Image Component Default Tests should not warn when data url image with fill and sizes props",
+      "Image Component Default Tests should not warn when svg, even if with loader prop or without",
+      "Image Component Default Tests should show empty string src error",
+      "Image Component Default Tests should show error when CSS position changed on fill image",
+      "Image Component Default Tests should show error when invalid Infinity width prop",
+      "Image Component Default Tests should show error when invalid height prop",
+      "Image Component Default Tests should show error when invalid width prop",
+      "Image Component Default Tests should show error when missing height prop",
+      "Image Component Default Tests should show error when missing width prop",
+      "Image Component Default Tests should show error when static import and placeholder=blur and blurDataUrl is missing",
+      "Image Component Default Tests should show error when string src and placeholder=blur and blurDataURL is missing",
+      "Image Component Default Tests should show error when width prop on fill image",
+      "Image Component Default Tests should show invalid src error",
+      "Image Component Default Tests should show invalid src error when protocol-relative",
+      "Image Component Default Tests should show invalid src with leading space",
+      "Image Component Default Tests should show invalid src with trailing space",
+      "Image Component Default Tests should show missing alt error",
+      "Image Component Default Tests should show missing src error",
+      "Image Component Default Tests should show null src error",
+      "Image Component Default Tests should warn at most once even after state change",
+      "Image Component Default Tests should warn when loader is missing width",
+      "Image Component Default Tests should warn when preload prop is missing on LCP image",
+      "Image Component Default Tests should warn when quality is 50",
+      "Image Component Default Tests should warn when using a very small image with placeholder=blur"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-new/default/default-rendering.test.ts": {
+    "passed": [
+      "Image Component Default Tests Fill-mode tests should add 100% width and height to fill images",
+      "Image Component Default Tests Fill-mode tests should add position styles to fill images",
+      "Image Component Default Tests Fill-mode tests should add position:absolute to fill images",
+      "Image Component Default Tests Fill-mode tests should include a data-attribute on fill images",
+      "Image Component Default Tests Fill-mode tests should log warnings when using fill mode incorrectly",
+      "Image Component Default Tests Fill-mode tests should not log incorrect warnings",
+      "Image Component Default Tests Fill-mode tests should not log warnings when image unmounts",
+      "Image Component Default Tests should apply filter style after image loads",
+      "Image Component Default Tests should apply style inheritance for img elements but not wrapper elements",
+      "Image Component Default Tests should be valid HTML",
+      "Image Component Default Tests should correctly ignore prose styles",
+      "Image Component Default Tests should emit image for next/dynamic with non ssr case",
+      "Image Component Default Tests should handle the styles prop appropriately",
+      "Image Component Default Tests should have blurry placeholder when enabled",
+      "Image Component Default Tests should have data url placeholder when enabled",
+      "Image Component Default Tests should remove blurry placeholder after image loads",
+      "Image Component Default Tests should remove data url placeholder after image loads",
+      "Image Component Default Tests should render correct objectFit when blurDataURL and fill",
+      "Image Component Default Tests should render correct objectFit when data url placeholder and fill",
+      "Image Component Default Tests should render no wrappers or sizers",
+      "Image Component Default Tests should render picture via getImageProps",
+      "Image Component Default Tests should warn when legacy prop layout=fill",
+      "Image Component Default Tests should warn when legacy prop layout=responsive",
+      "Image Component Default Tests should work when using flexbox",
+      "Image Component Default Tests should work when using overrideSrc prop",
+      "Image Component Default Tests should work with sizes and automatically use responsive srcset"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/next-image-new/default/default-static.test.ts": {
     "passed": [
       "Build Error Tests no-op in dev",
@@ -21880,68 +22238,17 @@
   },
   "test/e2e/next-image-new/default/default.test.ts": {
     "passed": [
-      "Image Component Default Tests Fill-mode tests should add 100% width and height to fill images",
-      "Image Component Default Tests Fill-mode tests should add position styles to fill images",
-      "Image Component Default Tests Fill-mode tests should add position:absolute to fill images",
-      "Image Component Default Tests Fill-mode tests should include a data-attribute on fill images",
-      "Image Component Default Tests Fill-mode tests should log warnings when using fill mode incorrectly",
-      "Image Component Default Tests Fill-mode tests should not log incorrect warnings",
-      "Image Component Default Tests Fill-mode tests should not log warnings when image unmounts",
-      "Image Component Default Tests should apply filter style after image loads",
-      "Image Component Default Tests should apply style inheritance for img elements but not wrapper elements",
-      "Image Component Default Tests should be valid HTML",
       "Image Component Default Tests should callback native onError even when error before hydration",
       "Image Component Default Tests should callback native onError when error occurred while loading image",
       "Image Component Default Tests should callback native onLoad with sythetic event",
       "Image Component Default Tests should callback onLoadingComplete when image is fully loaded",
-      "Image Component Default Tests should correctly ignore prose styles",
-      "Image Component Default Tests should emit image for next/dynamic with non ssr case",
-      "Image Component Default Tests should handle the styles prop appropriately",
-      "Image Component Default Tests should have blurry placeholder when enabled",
-      "Image Component Default Tests should have data url placeholder when enabled",
       "Image Component Default Tests should lazy load with placeholder=blur",
       "Image Component Default Tests should load the images",
       "Image Component Default Tests should not pass through user-provided srcset (causing a flash)",
-      "Image Component Default Tests should not warn when Image is child of p",
-      "Image Component Default Tests should not warn when data url image with fill and sizes props",
-      "Image Component Default Tests should not warn when svg, even if with loader prop or without",
       "Image Component Default Tests should preload priority images",
-      "Image Component Default Tests should remove blurry placeholder after image loads",
-      "Image Component Default Tests should remove data url placeholder after image loads",
-      "Image Component Default Tests should render correct objectFit when blurDataURL and fill",
-      "Image Component Default Tests should render correct objectFit when data url placeholder and fill",
-      "Image Component Default Tests should render no wrappers or sizers",
-      "Image Component Default Tests should render picture via getImageProps",
-      "Image Component Default Tests should show empty string src error",
-      "Image Component Default Tests should show error when CSS position changed on fill image",
-      "Image Component Default Tests should show error when invalid Infinity width prop",
-      "Image Component Default Tests should show error when invalid height prop",
-      "Image Component Default Tests should show error when invalid width prop",
-      "Image Component Default Tests should show error when missing height prop",
-      "Image Component Default Tests should show error when missing width prop",
-      "Image Component Default Tests should show error when static import and placeholder=blur and blurDataUrl is missing",
-      "Image Component Default Tests should show error when string src and placeholder=blur and blurDataURL is missing",
-      "Image Component Default Tests should show error when width prop on fill image",
-      "Image Component Default Tests should show invalid src error",
-      "Image Component Default Tests should show invalid src error when protocol-relative",
-      "Image Component Default Tests should show invalid src with leading space",
-      "Image Component Default Tests should show invalid src with trailing space",
-      "Image Component Default Tests should show missing alt error",
-      "Image Component Default Tests should show missing src error",
-      "Image Component Default Tests should show null src error",
       "Image Component Default Tests should update the image on src change",
-      "Image Component Default Tests should warn at most once even after state change",
-      "Image Component Default Tests should warn when legacy prop layout=fill",
-      "Image Component Default Tests should warn when legacy prop layout=responsive",
-      "Image Component Default Tests should warn when loader is missing width",
-      "Image Component Default Tests should warn when preload prop is missing on LCP image",
-      "Image Component Default Tests should warn when quality is 50",
-      "Image Component Default Tests should warn when using a very small image with placeholder=blur",
-      "Image Component Default Tests should work when using flexbox",
-      "Image Component Default Tests should work when using overrideSrc prop",
       "Image Component Default Tests should work with image with blob src",
-      "Image Component Default Tests should work with preload prop",
-      "Image Component Default Tests should work with sizes and automatically use responsive srcset"
+      "Image Component Default Tests should work with preload prop"
     ],
     "failed": [],
     "pending": [],
@@ -22921,20 +23228,8 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/repeated-slashes/repeated-slashes.test.ts": {
+  "test/e2e/repeated-slashes/repeated-slashes-pages-404.test.ts": {
     "passed": [
-      "404 handling custom _error server mode should handle backslashes correctly",
-      "404 handling custom _error server mode should handle double slashes correctly",
-      "404 handling custom _error server mode should handle double slashes correctly with encoded",
-      "404 handling custom _error server mode should handle double slashes correctly with encoded and hash",
-      "404 handling custom _error server mode should handle double slashes correctly with encoded and query",
-      "404 handling custom _error server mode should handle double slashes correctly with hash",
-      "404 handling custom _error server mode should handle double slashes correctly with query",
-      "404 handling custom _error server mode should handle mixed backslashes/forward slashes correctly",
-      "404 handling custom _error server mode should handle slashes in next/link correctly",
-      "404 handling custom _error server mode should handle slashes in router push correctly",
-      "404 handling custom _error server mode should have no error from encoded slashes in router push",
-      "404 handling custom _error server mode should normalize repeated slashes in redirects correctly",
       "404 handling pages/404 server mode should handle backslashes correctly",
       "404 handling pages/404 server mode should handle double slashes correctly",
       "404 handling pages/404 server mode should handle double slashes correctly with encoded",
@@ -22949,10 +23244,27 @@
       "404 handling pages/404 server mode should normalize repeated slashes in redirects correctly"
     ],
     "failed": [],
-    "pending": [
-      "404 handling custom _error export mode no-op in dev",
-      "404 handling pages/404 pages/404 export mode no-op in dev"
+    "pending": ["404 handling pages/404 pages/404 export mode no-op in dev"],
+    "flakey": [],
+    "runtimeError": []
+  },
+  "test/e2e/repeated-slashes/repeated-slashes.test.ts": {
+    "passed": [
+      "404 handling custom _error server mode should handle backslashes correctly",
+      "404 handling custom _error server mode should handle double slashes correctly",
+      "404 handling custom _error server mode should handle double slashes correctly with encoded",
+      "404 handling custom _error server mode should handle double slashes correctly with encoded and hash",
+      "404 handling custom _error server mode should handle double slashes correctly with encoded and query",
+      "404 handling custom _error server mode should handle double slashes correctly with hash",
+      "404 handling custom _error server mode should handle double slashes correctly with query",
+      "404 handling custom _error server mode should handle mixed backslashes/forward slashes correctly",
+      "404 handling custom _error server mode should handle slashes in next/link correctly",
+      "404 handling custom _error server mode should handle slashes in router push correctly",
+      "404 handling custom _error server mode should have no error from encoded slashes in router push",
+      "404 handling custom _error server mode should normalize repeated slashes in redirects correctly"
     ],
+    "failed": [],
+    "pending": ["404 handling custom _error export mode no-op in dev"],
     "flakey": [],
     "runtimeError": false
   },

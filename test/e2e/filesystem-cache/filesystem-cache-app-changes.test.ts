@@ -8,6 +8,4 @@ describe('filesystem-caching with cache enabled', () => {
 
   testChangesWhileStopped(['RSC change'])
   testChangesWhileStopped(['RCC change'])
-  testChangesWhileStopped(['Pages change'])
-  testChangesWhileStopped(['rename app page'])
 })
