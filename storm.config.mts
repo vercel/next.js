@@ -25,7 +25,7 @@ import {
   type InstallStep,
   type RunnerStep,
   type ToolchainStep,
-} from '@cnc-tools/storm/config'
+} from '@cnc-tools/storm-sdk/config'
 
 /** Dedent a raw template string while preserving indentation of multiline interpolations. */
 const dedent = (
