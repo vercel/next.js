@@ -36,7 +36,7 @@ describe('turbopack-import-attributes-as-and-type-error', () => {
       expect(next.cliOutput).toContain(errorTitle)
       expect(next.cliOutput).toContain('./app/page.tsx')
       expect(next.cliOutput).toContain('./app/loader/page.tsx')
-    })
+    }, 240_000) // Includes the build/deployment, which can exceed the default 60s.
   }
 })
 
