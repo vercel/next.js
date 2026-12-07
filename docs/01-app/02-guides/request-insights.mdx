@@ -92,7 +92,7 @@ Showing 1 of 1 matching requests (newest first).
 Each entry reports its request `kind`:
 
 - `request` is browser or server request work, such as a page load, client RSC navigation, or API request.
-- `instant-insights` is a background validation render started in development for a `parent` request to check [Instant Navigation](/docs/app/guides/instant-navigation). Validation renders execute in the same development server and can overlap with, and add contention to, page or API requests.
+- `instant-insights` is a background render that Next.js runs in development, after a `parent` request, for [Instant Navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation). Validation renders run in the same development server, so they can overlap with and slow down page or API requests.
 
 To inspect concurrency in chronological order, sort by start time to include relative start and end times:
 
@@ -132,7 +132,7 @@ next experimental-request-insights get UCnuZCvP
     +112 ms 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
 ```
 
-`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests or `instant-insights` validation renders under `Overlapping requests` with the amount of shared time. Validation renders the request started follow its output under `Instant Insights validation`.
+`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests, including `instant-insights` entries, under `Overlapping requests` with the amount of shared time. After the request, `get` prints the `instant-insights` entries it started, if any.
 
 Add `--json` to `list` for machine-readable summaries, or to `get` for the complete request with span attributes. If automatic lockfile discovery cannot find a custom dev server, pass its origin with `--url http://localhost:3000`.
 
