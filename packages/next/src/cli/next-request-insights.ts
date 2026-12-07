@@ -151,6 +151,7 @@ async function loadSnapshot(
 type RequestInsightListEntry = Pick<
   RequestInsightSummary,
   | 'requestId'
+  | 'parentRequestId'
   | 'kind'
   | 'source'
   | 'route'
@@ -173,6 +174,7 @@ function summarizeListRequest(
   // Keep list JSON small; get --json returns the full request.
   return {
     requestId: summary.requestId,
+    parentRequestId: summary.parentRequestId,
     kind: summary.kind,
     source: summary.source,
     route: summary.route,
