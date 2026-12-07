@@ -5,9 +5,10 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{
     NonLocalValue, ReadRef, ResolvedVc, TryJoinIterExt, ValueToString, Vc, debug::ValueDebugFormat,
 };
+use turbo_tasks_fs::{OptionByteRange, rope::Rope};
 use turbopack_core::{
     chunk::{ChunkItem, ChunkItemExt, ModuleId},
-    code_builder::Code,
+    code_builder::CodeCells,
 };
 
 use crate::{
@@ -20,15 +21,15 @@ use crate::{
     minify::minify_chunk_item,
 };
 
-/// The module factory of a chunk item, minified on its own.
+/// The module factory of a chunk item, minified on its own, stored as its own persisted cells so
+/// that chunks can reference the minified bytes instead of persisting a copy (and so that a cache
+/// restore doesn't re-minify unchanged factories).
 ///
 /// Keyed by the content cell rather than by the chunk item, so that chunk size estimation (which
 /// reads the estimated content) and code generation (which reads the final content) share one
-/// minification: for most modules both are the same cell, see
-/// `chunk_item_factory_content`. Modules whose estimated content differs (e.g. async loaders)
-/// produce two small factories.
-///
-/// The result is a hash-only cell: it is recomputed rather than persisted.
+/// minification: for most modules both are the same cell, see `chunk_item_factory_content`.
+/// Modules whose estimated content differs (e.g. async loaders) produce two small factories. The
+/// unminified factory is an intermediate of this task and isn't stored.
 ///
 /// `minify_options` are the chunk item minify options of the chunking context's emit options (see
 /// [`chunk_item_minify_options`](crate::chunk::chunk_item_minify_options)), used as given.
@@ -38,13 +39,13 @@ pub async fn minified_module_factory(
     content: Vc<EcmascriptChunkItemContent>,
     source_maps: bool,
     minify_options: Vc<ChunkItemMinifyOptions>,
-) -> Result<Vc<Code>> {
+) -> Result<Vc<CodeCells>> {
     let factory = content.await?.module_factory().await?;
-    Ok(match &minify_options.await?.options {
+    Ok(*match &minify_options.await?.options {
         Some(swc_minify_options) => minify_chunk_item(&factory, source_maps, swc_minify_options)?,
         None => factory,
     }
-    .cell())
+    .resolved_code_cells())
 }
 
 async fn code_module_id_and_path(
@@ -56,7 +57,7 @@ async fn code_module_id_and_path(
     // `None` here means chunk items aren't minified. A strict factory keeps its `"use strict"`
     // directive either way; the chunk drops it where it places the factory in a strict context
     // (see `write_module_factories`).
-    let (code, strict) = if let Ok(ChunkItemFactoryContent::Minified { factory, strict }) =
+    let (cells, strict) = if let Ok(ChunkItemFactoryContent::Minified { factory, strict }) =
         chunk_item_factory_content(
             item.chunk_item,
             async_info,
@@ -66,26 +67,38 @@ async fn code_module_id_and_path(
         )
         .await
     {
-        (factory.await?, strict)
+        (factory.to_resolved().await?, strict)
     } else {
         // Not minified per item, or the content failed to generate. Dropping that error is
         // intentional: `code` reports it as an issue and returns a factory that throws it, so the
         // chunk still builds.
         let factory = item.chunk_item.code(async_info).await?;
-        (factory.code.to_code().await?, factory.strict)
+        (factory.code, factory.strict)
     };
+    let cells_value = cells.await?;
     Ok(CodeModuleIdAndPath {
         id: item.chunk_item.id().await?,
-        code,
+        code: cells_value.code(),
+        strict_directive: cells_value.strict_directive_range(),
+        cells,
         path: item.chunk_item.asset_ident().to_string().owned().await?,
         strict,
     })
 }
 
+/// A chunk item's module factory, as referenced by a chunk. Holds only references to the
+/// factory's cells, not its bytes, so it stays equal when only the factory's bytes change (and a
+/// chunk's composition, which depends on it, isn't recomputed).
 #[derive(Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue)]
 pub struct CodeModuleIdAndPath {
     pub id: ModuleId,
-    pub code: ReadRef<Code>,
+    /// The factory's persisted cells.
+    pub cells: ResolvedVc<CodeCells>,
+    /// The cell holding the factory's bytes ([`CodeCells::code`]).
+    pub code: ResolvedVc<Rope>,
+    /// The cell holding the byte range of the factory's strict directive
+    /// ([`CodeCells::strict_directive_range`]).
+    pub strict_directive: ResolvedVc<OptionByteRange>,
     pub path: RcStr,
     pub strict: bool,
 }
