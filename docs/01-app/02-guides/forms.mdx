@@ -273,6 +273,8 @@ export function Signup() {
 }
 ```
 
+> **Good to know:** When a form action completes without throwing, React resets the form's uncontrolled fields. To keep the submitted values when the action returns a validation error, return them from the action and pass them to each field's `defaultValue`. See [Displaying validation errors and preserving form values](https://react.dev/reference/react/useActionState#displaying-validation-errors-and-preserving-form-values) and [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs.
+
 ## Pending states
 
 The [`useActionState`](https://react.dev/reference/react/useActionState) hook exposes a `pending` boolean that can be used to show a loading indicator or disable the submit button while the action is being executed.
