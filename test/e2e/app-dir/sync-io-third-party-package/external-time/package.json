@@ -2,9 +2,6 @@
   "name": "external-time",
   "private": true,
   "type": "module",
-  "dependencies": {
-    "@babel/runtime": "7.28.4"
-  },
   "exports": {
     ".": {
       "types": "./index.d.ts",

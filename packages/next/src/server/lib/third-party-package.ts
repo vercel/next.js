@@ -46,12 +46,9 @@ export function getThirdPartyPackageName(file: string): string | null {
   if (packageName === null || isFrameworkPackage(packageName)) {
     return null
   }
-  // Babel's construct helper forwards the constructor call. Attribute it to
-  // the package that used the helper.
-  if (
-    packageName === '@babel/runtime' &&
-    /\/helpers\/(?:esm\/)?construct\.js$/.test(packagePath)
-  ) {
+  // Generated Babel helpers can forward calls to built-ins. Look past those
+  // frames to attribute the read to the code that invoked the helper.
+  if (/^(?:@|%40)babel\/runtime\/helpers\//.test(packagePath)) {
     return null
   }
   return packageName
