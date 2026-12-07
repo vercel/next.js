@@ -41,8 +41,8 @@ export type SuspenseLayoutShift = {
   fallback: string
   fallbackHeight: number
   contentHeight: number
-  moved: string
-  movedBy: number
+  /** The follower and displacement, when the movement can be attributed. */
+  movement?: { element: string; by: number }
   /**
    * The layout shift score the browser recorded around the reveal, when it
    * recorded one. A background tab renders no frames and records none.
@@ -148,7 +148,10 @@ const DOCS_URL =
   'https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback'
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
-  const direction = shift.movedBy > 0 ? 'down' : 'up'
+  const movement = shift.movement
+  const movementMessage = movement
+    ? `${movement.element} after it moved ${Math.abs(movement.by)}px ${movement.by > 0 ? 'down' : 'up'}.`
+    : 'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
   // A score that rounds to zero says nothing.
   const score =
     shift.score && shift.score >= 0.0005
@@ -167,7 +170,7 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
       : ''
   return (
     `A Suspense boundary changed height when its content arrived: ${heights}. ` +
-    `${shift.moved} after it moved ${Math.abs(shift.movedBy)}px ${direction}.${others}${score} ` +
+    `${movementMessage}${others}${score} ` +
     `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
     `Learn more: ${DOCS_URL}`
   )
@@ -218,7 +221,7 @@ export function watchSuspenseLayoutShifts(
       >()
       for (const item of waiting) {
         const { fallback, fallbackHeight, contentHeight } = item.shift
-        const key = `${fallback} ${fallbackHeight} ${contentHeight}`
+        const key = `${fallback} ${fallbackHeight} ${contentHeight} ${!!item.shift.movement}`
         const group = groups.get(key)
         if (group) {
           group.count++
@@ -235,7 +238,7 @@ export function watchSuspenseLayoutShifts(
         report({
           ...group.shift,
           ...(group.count > 1 ? { count: group.count } : null),
-          ...(score > 0 ? { score } : null),
+          ...(group.shift.movement && score > 0 ? { score } : null),
         })
       }
       waitingForScore = 0
@@ -291,7 +294,8 @@ export function watchSuspenseLayoutShifts(
       if (Math.abs(heightChange) <= MIN_PX) continue
 
       // Choose the nearest follower that actually moved in the document.
-      let moved: [Element, number] | undefined
+      let movement: SuspenseLayoutShift['movement']
+      let mixedMovement = false
       for (const follower of state.followers ?? []) {
         const { element, offset, documentTop } = follower
         if (!element.isConnected) continue
@@ -306,21 +310,27 @@ export function watchSuspenseLayoutShifts(
           box ? rect.top - box.top - offset : Math.max(observed, heightChange)
         )
         if (
-          Math.abs(by) > MIN_PX &&
-          Math.sign(by) === Math.sign(heightChange) &&
-          Math.sign(by) === Math.sign(observed)
+          Math.abs(by) <= MIN_PX ||
+          Math.sign(by) !== Math.sign(heightChange)
         ) {
-          moved = [element, by]
-          break
+          continue
         }
+        if (Math.sign(by) !== Math.sign(observed)) {
+          // Another change (for example a reveal higher up in the same batch)
+          // can send the follower in the opposite direction. Keep looking for
+          // a follower we can attribute; otherwise only report the height change.
+          mixedMovement = true
+          continue
+        }
+        movement = { element: describe(element), by }
+        break
       }
-      if (moved) {
+      if (movement || mixedMovement) {
         const shift: SuspenseLayoutShift = {
           fallback: state.fallback ?? 'no element',
           fallbackHeight: Math.round(state.height),
           contentHeight: Math.round(contentHeight),
-          moved: describe(moved[0]),
-          movedBy: moved[1],
+          movement,
         }
         reportWithScore(shift, state.at ?? 0)
       }

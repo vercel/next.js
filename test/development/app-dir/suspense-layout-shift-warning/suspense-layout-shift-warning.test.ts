@@ -81,6 +81,25 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('reports a height change without blaming the boundary for opposite page movement', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/mixed-movement')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      const lines = warnings(next.cliOutput.slice(outputIndex))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(
+        'the fallback (<ul.fallback>) was 100px tall and the content is 200px.'
+      )
+      expect(lines[0]).toContain(
+        'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
+      )
+      expect(lines[0]).not.toContain('<footer#footer>')
+      expect(lines[0]).not.toContain('Layout shift score:')
+    })
+  })
+
   it('does not warn when the fallback has the height of the content', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/steady')
