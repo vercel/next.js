@@ -1,5 +1,10 @@
 import type { ExperimentalConfig } from '../config-shared'
 import { INFINITE_CACHE } from '../../lib/constants'
+import { addToLedger } from './ledgers'
+import {
+  type WorkUnitStore,
+  getStaleTimeLedger,
+} from './work-unit-async-storage.external'
 
 /**
  * An AsyncIterable<number> that yields staleTime values. Each call to
@@ -86,4 +91,31 @@ export function trackStaleTime(
     configurable: true,
     enumerable: true,
   })
+}
+
+/**
+ * Records a stale time (in seconds) in the stale time ledger of the render
+ * `workUnitStore` belongs to, if it tracks each segment's stale time. React
+ * attributes it to the segment whose output is rendering, so this must run
+ * while that segment's Flight task is running; otherwise React drops it.
+ *
+ * This is in addition to lowering the response's `stale`. The segment's total
+ * must see the value even when another segment already lowered the response's
+ * minimum further.
+ */
+export function accumulateStaleTimeForWorkUnit(
+  workUnitStore: WorkUnitStore,
+  stale: number
+): void {
+  // An infinite stale time can't lower a minimum. Leaving it out keeps an
+  // otherwise-empty total empty, and the client gives an empty total the
+  // static stale time, which is what `createSelectStaleTime` picks for an
+  // infinite response.
+  if (stale >= INFINITE_CACHE) {
+    return
+  }
+  const ledger = getStaleTimeLedger(workUnitStore)
+  if (ledger !== null) {
+    addToLedger(ledger, stale)
+  }
 }

@@ -325,4 +325,66 @@ describe('segment cache (staleness)', () => {
       }
     )
   })
+
+  async function expectSegmentsToExpireIndependently(
+    href: string,
+    shortLived: string,
+    longLived: string
+  ) {
+    let page: Playwright.Page
+    const startTime = Date.now()
+    const browser = await next.browser('/per-segment-stale-time-test', {
+      async beforePageLoad(p: Playwright.Page) {
+        page = p
+        await page.clock.install()
+        await page.clock.setFixedTime(startTime)
+      },
+    })
+    const act = createRouterAct(page)
+    const toggleSelector = `input[data-link-accordion="${href}"]`
+
+    // Reveal the link to prefetch every segment. Only the page is asserted
+    // here, because the order of sibling segments' requests differs between
+    // bundlers. The next step shows the sidebar was prefetched too.
+    await act(async () => {
+      await browser.elementByCss(toggleSelector).click()
+    }, [{ includes: shortLived }])
+
+    // Hide the link before advancing time so it can't prefetch outside act.
+    await browser.elementByCss(toggleSelector).click()
+    await page.clock.setFixedTime(startTime + 180 * 1000)
+
+    // The page's two-minute lifetime has elapsed, but the sidebar's
+    // four-minute lifetime has not. A page-wide minimum would expire both.
+    await act(async () => {
+      await browser.elementByCss(toggleSelector).click()
+    }, [{ includes: shortLived }, { includes: longLived, block: 'reject' }])
+
+    await browser.elementByCss(toggleSelector).click()
+    await page.clock.setFixedTime(startTime + 250 * 1000)
+
+    // Now the sidebar has expired, while the page refetched at three minutes
+    // is still fresh. This also checks that the longer lifetime was recorded.
+    await act(async () => {
+      await browser.elementByCss(toggleSelector).click()
+    }, [{ includes: longLived }, { includes: shortLived, block: 'reject' }])
+  }
+
+  // @gate ledgers
+  it('expires sibling segments according to their own unstable_dynamicStaleTime', async () => {
+    await expectSegmentsToExpireIndependently(
+      '/per-segment-stale-time',
+      'Short-lived content',
+      'Long-lived content'
+    )
+  })
+
+  // @gate ledgers
+  it('expires sibling segments according to the stale times of the caches they read', async () => {
+    await expectSegmentsToExpireIndependently(
+      '/per-segment-cache-stale-time',
+      'Short-lived cached content',
+      'Long-lived cached content'
+    )
+  })
 })
