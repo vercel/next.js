@@ -773,7 +773,7 @@ requestInsights
   .command('legacy', { isDefault: true, hidden: true })
   .argument('[directory]')
   .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--webpack', 'Use webpack when validating next.config.js')
+  .option('--webpack', 'Use webpack when validating next.config.js.')
   .option('--json', 'Output the raw Request Insights snapshot as JSON.')
   .addOption(
     new Option('--limit <count>', 'Maximum number of requests to return.')
@@ -803,7 +803,7 @@ requestInsights
     'A directory containing the Next.js application. Defaults to the current directory.'
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--webpack', 'Use webpack when validating next.config.js')
+  .option('--webpack', 'Use webpack when validating next.config.js.')
   .option('--json', 'Output request summaries as JSON.')
   .option('--route <route>', 'Match a route template or request URL pathname.')
   .addOption(
@@ -831,7 +831,7 @@ requestInsights
     'A directory containing the Next.js application. Defaults to the current directory.'
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--webpack', 'Use webpack when validating next.config.js')
+  .option('--webpack', 'Use webpack when validating next.config.js.')
   .option('--json', 'Output the complete request as JSON.')
   .addOption(
     new Option(
