@@ -132,13 +132,13 @@ If content moves as a fallback is replaced, [debug the layout shift](#debug-layo
 
 ### Debug layout shifts
 
-To spot fallbacks that shift the layout on initial page load, enable [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning) and open the page in your browser while running `next dev`.
+To spot fallbacks that shift the layout on initial page load, enable [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning). Run `next dev` and load the affected page directly in your browser.
 
-The warning reports how far nearby content moved in CSS pixels when it can identify the movement. When browser layout shift records match that movement, the warning uses them to identify what moved and can include their score. This is separate from the page's [Cumulative Layout Shift (CLS)](#cls-cumulative-layout-shift).
+To see what moved, record a page reload in Chrome DevTools' **Performance** panel. After the content appears, select a shift in the **Layout shifts** track and inspect the affected elements. You can also record while switching routes to investigate shifts during client-side navigation. [Chrome's Layout shifts track documentation](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts)
 
-Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
+If the affected elements don't tell you which fallback to inspect, open the route with React inspection enabled and use `agent-browser react suspense --json` to find candidate boundaries. [List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries)
 
-Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback).
+Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
 
 ### Parallel streaming with sibling boundaries
 

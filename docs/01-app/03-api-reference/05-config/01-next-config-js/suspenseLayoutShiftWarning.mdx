@@ -4,7 +4,7 @@ description: Warn when streamed Suspense content moves the layout after replacin
 version: experimental
 ---
 
-Use `experimental.suspenseLayoutShiftWarning` to warn when streamed Suspense content changes height and moves the elements below its fallback on the initial page load. The option defaults to `false` and only runs in `next dev`.
+Enable `experimental.suspenseLayoutShiftWarning` to spot vertical layout shifts when streamed Suspense content replaces its fallback on initial page load. The option defaults to `false`. It applies to App Router pages running in `next dev`.
 
 ```ts filename="next.config.ts" switcher highlight={5}
 import type { NextConfig } from 'next'
@@ -31,10 +31,10 @@ module.exports = nextConfig
 
 ## What the warning reports
 
-Open the affected page in a browser while running `next dev`. The warning appears in the browser console and, by default, is [forwarded to the terminal](/docs/app/api-reference/config/next-config-js/logging#browser-console-logs).
+Load the affected page directly in a browser. The warning appears in the browser console, and Next.js [forwards it to the terminal by default](/docs/app/api-reference/config/next-config-js/logging#browser-console-logs).
 
-The warning reports the fallback and content heights. When it can identify what moved, it reports the distance in CSS pixels and any matching browser layout shift score around the reveal. See [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts) to inspect the movement and find the fallback. Check narrow and wide viewports if the content wraps or changes columns.
+The warning shows the fallback and content heights. When Next.js can attribute movement to one boundary, the warning identifies an affected element and shows how far it moved in CSS pixels. If the browser reports a matching layout shift without recent user input, the warning can also include that shift's score. See [Cumulative Layout Shift (CLS)](/docs/app/guides/streaming#cls-cumulative-layout-shift) for the page-wide metric.
 
-When several boundaries with the same fallback and heights reveal within a short time, the warning reports their count and shared heights. Use the Layout shifts track in Chrome Performance to inspect how nearby content moved during the reveals.
+Next.js groups matching reveals that occur close together and reports their count and shared heights. Use the [Streaming guide's debugging steps](/docs/app/guides/streaming#debug-layout-shifts) to inspect movement and locate candidate boundaries.
 
-> **Good to know**: The warning is advisory. It doesn't measure the page's total Cumulative Layout Shift (CLS), cover client-side navigations or sideways shifts, or run in `next start`. It can miss boundaries that finish before the dev client starts observing them.
+> **Good to know**: The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
