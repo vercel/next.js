@@ -7,7 +7,7 @@
  * a boundary is pending we keep the height of its fallback and the position of
  * the elements after it. Once React reveals the content we measure again.
  *
- * Only boundaries that are still pending when this module runs are seen. The
+ * Only pending boundaries from the initial streamed document are seen. The
  * reveal of a boundary during a client navigation leaves no marker to observe.
  */
 
@@ -269,12 +269,8 @@ export function watchSuspenseLayoutShifts(
   // waits a moment for its score. Boundaries revealed in that time with the
   // same fallback and heights, such as one per item of a list, are reported
   // once with a count.
-  const scheduleReport = (
-    shift: SuspenseLayoutShift,
-    candidates: Movement[],
-    revealedAt: number
-  ) => {
-    waiting.push({ shift, candidates, revealedAt })
+  const scheduleReport = (item: (typeof waiting)[number]) => {
+    waiting.push(item)
     if (reportTimer !== undefined) return
     reportTimer = setTimeout(() => {
       const groups = new Map<
@@ -322,6 +318,7 @@ export function watchSuspenseLayoutShifts(
           ...(score > 0 ? { score } : null),
         })
       }
+      stopIfIdle()
     }, SCORE_WAIT_MS)
   }
 
@@ -351,12 +348,19 @@ export function watchSuspenseLayoutShifts(
   const measure = () => {
     const measuredAt = performance.now()
     for (const [start, state] of watched) {
-      const end = closingComment(start)
-      if (!start.isConnected || !end) {
+      if (!start.isConnected) {
         watched.delete(start)
         continue
       }
-      if (PENDING.has(start.data)) {
+      const pending = PENDING.has(start.data)
+      const end = closingComment(start)
+      if (!end) {
+        // The parser can deliver the opening and closing markers in separate
+        // chunks. Keep the opening marker until its closing marker can arrive.
+        if (!pending || document.readyState !== 'loading') watched.delete(start)
+        continue
+      }
+      if (pending) {
         const fallback = firstRendered(start, end)
         const after = followers(end)
         const box = boxBetween(start, end)
@@ -421,17 +425,18 @@ export function watchSuspenseLayoutShifts(
         candidates.push({ element, by })
       }
       if (candidates.length > 0 || mixedMovement) {
-        scheduleReport(
-          {
+        scheduleReport({
+          shift: {
             fallback: state.fallback ?? 'no element',
             fallbackHeight: Math.round(state.height),
             contentHeight: Math.round(contentHeight),
           },
           candidates,
-          measuredAt
-        )
+          revealedAt: measuredAt,
+        })
       }
     }
+    stopIfIdle()
   }
 
   // Measure when the document changes (the stream adding nodes, React
@@ -450,7 +455,7 @@ export function watchSuspenseLayoutShifts(
         }
       }
     }
-    if (watched.size > 0) measure()
+    measure()
   })
   observer.observe(document, {
     childList: true,
@@ -460,15 +465,29 @@ export function watchSuspenseLayoutShifts(
   const timer = setInterval(() => {
     if (watched.size > 0) measure()
   }, 100)
+
+  const stopMeasuring = () => {
+    observer.disconnect()
+    clearInterval(timer)
+    document.removeEventListener('DOMContentLoaded', measure)
+  }
+
+  const stopIfIdle = () => {
+    if (document.readyState === 'loading' || watched.size > 0) return
+    stopMeasuring()
+    // Keep collecting the browser's records for any reveal still being reported.
+    if (reportTimer === undefined) shiftObserver?.disconnect()
+  }
+
+  document.addEventListener('DOMContentLoaded', measure, { once: true })
   // Discover boundaries from the shell once. Later batches only search the
   // nodes they added or the comments they changed.
   discover(document.documentElement)
   measure()
 
   return () => {
-    observer.disconnect()
+    stopMeasuring()
     shiftObserver?.disconnect()
     clearTimeout(reportTimer)
-    clearInterval(timer)
   }
 }

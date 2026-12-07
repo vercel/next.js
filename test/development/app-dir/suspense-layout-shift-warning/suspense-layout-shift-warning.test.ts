@@ -33,8 +33,8 @@ describe('suspense-layout-shift-warning', () => {
   it('only scores browser records that match the measured reveal', async () => {
     const outputIndex = next.cliOutput.length
     await next.browser('/shift', {
-      beforePageLoad(page) {
-        return page.addInitScript(() => {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
           window.PerformanceObserver = class extends PerformanceObserver {
             constructor(callback: PerformanceObserverCallback) {
               super(callback)
