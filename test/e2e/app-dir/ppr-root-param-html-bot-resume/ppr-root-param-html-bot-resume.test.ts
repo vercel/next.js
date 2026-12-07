@@ -40,6 +40,36 @@ function expectNoClientRenderFallback(html: string, market = MARKET) {
   expect(html).not.toContain('$RX(')
 }
 
+const DIAGNOSTIC_HEADERS = [
+  'x-vercel-cache',
+  'x-vercel-id',
+  'age',
+  'cache-control',
+  'x-next-prelude-metadata',
+  'x-nextjs-postponed',
+  'x-nextjs-prerender',
+]
+
+// Shows which cache state (MISS, HIT, STALE, BYPASS, PRERENDER) served each
+// response, so a deploy failure tells whether the platform resumed a shell it
+// just generated, a cached shell without the metadata marker, or one with it.
+function describeResponse(
+  res: { status: number; headers: { get(name: string): string | null } },
+  html: string
+) {
+  const titleIndex = html.indexOf('<title>')
+  const headEndIndex = html.indexOf('</head>')
+  return {
+    status: res.status,
+    ...Object.fromEntries(
+      DIAGNOSTIC_HEADERS.map((name) => [name, res.headers.get(name)])
+    ),
+    titleInHead:
+      titleIndex !== -1 && headEndIndex !== -1 && titleIndex < headEndIndex,
+    clientRenderFallback: html.includes('$RX('),
+  }
+}
+
 describe('ppr-root-param-html-bot-resume', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -56,7 +86,7 @@ describe('ppr-root-param-html-bot-resume', () => {
   )
   it.each(cases)(
     'renders %s without a client-render fallback for %s',
-    async (pathname, _name, userAgent) => {
+    async (pathname, name, userAgent) => {
       const warmup = await next.fetch(pathname, {
         headers: { 'user-agent': BROWSER_UA },
       })
@@ -65,8 +95,15 @@ describe('ppr-root-param-html-bot-resume', () => {
       const res = await next.fetch(pathname, {
         headers: { 'user-agent': userAgent },
       })
-      expect(res.status).toBe(200)
       const html = await res.text()
+      console.log(
+        `[browser-warmed-shell] ${JSON.stringify({
+          userAgent: name,
+          pathname,
+          ...describeResponse(res, html),
+        })}`
+      )
+      expect(res.status).toBe(200)
       expect(html).toContain(`market ${MARKET}`)
       expectNoClientRenderFallback(html)
     }
@@ -80,12 +117,27 @@ describe('ppr-root-param-html-bot-resume', () => {
     'renders a market only requested by %s without a client-render fallback',
     async (name, userAgent) => {
       const market = `only-${name.replace(/\W+/g, '-').toLowerCase()}`
+      // Make every attempt before asserting, so a failure still records how
+      // the platform served the later attempts.
+      const attempts: Array<{ status: number; html: string }> = []
       for (let attempt = 0; attempt < 3; attempt++) {
         const res = await next.fetch(`/${market}`, {
           headers: { 'user-agent': userAgent },
         })
-        expect(res.status).toBe(200)
         const html = await res.text()
+        console.log(
+          `[bot-only-shell] ${JSON.stringify({
+            userAgent: name,
+            market,
+            attempt,
+            ...describeResponse(res, html),
+          })}`
+        )
+        attempts.push({ status: res.status, html })
+      }
+
+      for (const { status, html } of attempts) {
+        expect(status).toBe(200)
         expect(html).toContain(`market ${market}`)
         expectNoClientRenderFallback(html, market)
       }
