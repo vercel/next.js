@@ -29,7 +29,10 @@ type RequestOverrides = Partial<
 function createRequest({
   spans = [],
   ...overrides
-}: RequestOverrides & { source?: RequestInsightSource } = {}): RequestInsight {
+}: RequestOverrides & {
+  kind?: 'request' | 'background'
+  source?: RequestInsightSource
+} = {}): RequestInsight {
   return {
     kind: 'request',
     requestId: 'request-1',
