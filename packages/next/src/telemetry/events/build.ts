@@ -65,7 +65,11 @@ export function eventAnalyzeCompleted(
 ) {
   return {
     eventName: EVENT_ANALYZE_COMPLETED,
-    payload: { ...outcome, mode, fromSkill: process.env.NEXT_TELEMETRY_SKILL },
+    payload: {
+      ...outcome,
+      mode,
+      fromSkill: process.env.NEXT_TELEMETRY_SKILL?.slice(0, 64),
+    },
   }
 }
 
