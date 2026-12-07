@@ -1787,6 +1787,37 @@ describe('request insights', () => {
         await browser.hasElementByCss('nextjs-portal .request-insights-panel')
       ).toBe(true)
     })
+
+    await traceRows.press('Enter')
+    await browser.waitForElementByCss('.request-insights-trace-inspector')
+    await closeButton.click()
+    expect(
+      await browser.eval(
+        () =>
+          document.querySelector('nextjs-portal')?.shadowRoot?.activeElement
+            ?.className
+      )
+    ).toContain('request-insights-trace-rows')
+
+    await traceRows.press('Enter')
+    await browser.waitForElementByCss('.request-insights-trace-inspector')
+    await browser
+      .locator('nextjs-portal .request-insights-trace-inspector strong')
+      .first()
+      .click()
+    await browser
+      .locator('nextjs-portal .request-insights-trace-inspector')
+      .press('Escape')
+    await retry(async () => {
+      expect(
+        await browser.hasElementByCss(
+          'nextjs-portal .request-insights-trace-inspector'
+        )
+      ).toBe(false)
+      expect(
+        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
+      ).toBe(true)
+    })
   })
 
   it('classifies an App Route before its handler completes', async () => {
