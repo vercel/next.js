@@ -16,7 +16,8 @@ Default: diagnose. Edit only on explicit request.
 - **Server request:** For slow or intermittent App Router requests, keep the
   current development server running. Reproduce the affected request, then use
   its local `next experimental-request-insights list` to find the page or API
-  request and `get` to inspect it. Pass `--url` if lockfile discovery cannot
+  request and `get` to inspect it. Always prefix each `list` and `get` command
+  with `NEXT_TELEMETRY_SKILL=next-performance`. Pass `--url` if lockfile discovery cannot
   find a custom dev server. The server retains up to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
   setting `experimental.requestInsights: true` in `next.config`. Once the user

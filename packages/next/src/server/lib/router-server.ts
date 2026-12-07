@@ -59,6 +59,8 @@ import type { ServerInitResult } from './render-server'
 import { filterInternalHeaders } from './server-ipc/utils'
 import { blockCrossSiteDEV } from './router-utils/block-cross-site-dev'
 import { traceGlobals } from '../../trace/shared'
+import type { Telemetry } from '../../telemetry/storage'
+import { eventRequestInsightsUsed } from '../../telemetry/events/request-insights'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import {
   RouterServerContextSymbol,
@@ -419,6 +421,16 @@ export async function initialize(opts: {
                 'Request Insights is not enabled. Set experimental.requestInsights = true and restart next dev.',
             })
           )
+          return
+        }
+
+        if (req.method === 'POST') {
+          const telemetry = traceGlobals.get('telemetry') as
+            | Telemetry
+            | undefined
+          telemetry?.record(eventRequestInsightsUsed('web-ui'))
+          res.statusCode = 204
+          res.end()
           return
         }
 
