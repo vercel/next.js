@@ -1,5 +1,13 @@
 import { readFileSync, readdirSync } from 'fs'
-import { dirname, join, resolve } from 'path'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'path'
 import findUp from 'next/dist/compiled/find-up'
 
 function getGitProjectRoot(dotGitFile: string): string | undefined {
@@ -8,9 +16,18 @@ function getGitProjectRoot(dotGitFile: string): string | undefined {
       /^gitdir:\s*(.+?)\s*$/m
     )
     if (!gitWorktreePath) return undefined
+    const resolvedGitDir = resolve(dirname(dotGitFile), gitWorktreePath[1])
     // The format here is <project>/.git/worktrees/<name>
-    // So we are trying to get to project directory
-    return dirname(dirname(dirname(resolve(dotGitFile, gitWorktreePath[1]))))
+    // Ignore other .git file targets such as submodules (<project>/.git/modules/<name>).
+    const worktreesDir = dirname(resolvedGitDir)
+    const dotGitDir = dirname(worktreesDir)
+    if (
+      basename(worktreesDir) !== 'worktrees' ||
+      basename(dotGitDir) !== '.git'
+    ) {
+      return undefined
+    }
+    return dirname(dotGitDir)
   } catch {
     return undefined
   }
@@ -29,10 +46,17 @@ export function getGitWorktreeInfo(cwd: string): GitWorktreeInfo | undefined {
   const projectRoot = getGitProjectRoot(found)
   if (!projectRoot) return undefined
 
+  const worktreeRoot = dirname(found)
+  const rel = relative(projectRoot, worktreeRoot)
+
   return {
-    worktreeRoot: dirname(found),
+    worktreeRoot,
     mainRepoRoot: projectRoot,
-    isChild: dirname(found).startsWith(projectRoot),
+    isChild:
+      rel !== '' &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
+      !isAbsolute(rel),
   }
 }
 
@@ -52,7 +76,7 @@ export function listLinkedWorktreeRoots(mainRepoRoot: string): string[] {
         join(worktreesDir, name, 'gitdir'),
         'utf8'
       ).trim()
-      if (gitdir) roots.push(dirname(gitdir))
+      if (gitdir) roots.push(dirname(resolve(worktreesDir, name, gitdir)))
     } catch {}
   }
   return roots
