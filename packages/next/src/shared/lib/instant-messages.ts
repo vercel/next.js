@@ -1,3 +1,6 @@
+export const UNRENDERED_SEGMENT_EXPLANATION =
+  'Next.js did not reach part of the route during its validation render. The route can still render normally.'
+
 export function createUnrenderedSegmentError(
   route: string,
   missingFiles: readonly string[],
@@ -6,13 +9,13 @@ export function createUnrenderedSegmentError(
   let message = `Route "${route}": Could not validate that a segment in your UI has instant navigation.`
   if (missingFiles.length > 0) {
     const label =
-      missingFiles.length === 1 ? 'Dropped segment' : 'Dropped segments'
+      missingFiles.length === 1 ? 'Affected segment' : 'Affected segments'
     message +=
-      `\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.` +
+      `\n\n${UNRENDERED_SEGMENT_EXPLANATION}` +
       `\n\n${label}:\n${missingFiles.map((p) => `  ${p}`).join('\n')}` +
       `\n\nWays to fix this:` +
-      `\n  - [render] Render the dropped segment` +
-      `\n  - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation` +
+      `\n  - [render] Render the segment` +
+      `\n  - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment` +
       `\n\nLearn more: https://nextjs.org/docs/messages/instant-unrendered-segment`
   }
   return new Error(message, cause === undefined ? undefined : { cause })

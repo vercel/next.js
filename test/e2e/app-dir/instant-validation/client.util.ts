@@ -411,7 +411,9 @@ export function registerClientTests(ctx: InstantValidationCaseContext) {
           description:
             'Next.js could not validate that a segment in your UI has instant navigation.',
           label: 'Instant',
-          source: expect.stringContaining('page.tsx ← dropped from rendering'),
+          source: expect.stringContaining(
+            'page.tsx ← not reached during validation'
+          ),
           cause: [
             expect.objectContaining({
               label: 'Possible cause',
@@ -422,7 +424,7 @@ export function registerClientTests(ctx: InstantValidationCaseContext) {
       } else {
         const result = await prerender(route)
         const error = extractBuildValidationError(result.cliOutput)
-        expect(error).toContain(`Dropped segment:\n  app${route}/page.tsx`)
+        expect(error).toContain(`Affected segment:\n  app${route}/page.tsx`)
         expect(error).toContain(bailoutMessage)
         expect(error).toContain(
           'https://nextjs.org/docs/messages/instant-unrendered-segment'

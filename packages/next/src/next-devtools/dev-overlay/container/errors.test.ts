@@ -1,3 +1,4 @@
+import { createUnrenderedSegmentError } from '../../../shared/lib/instant-messages'
 import {
   createRuntimeBodyErrorInStaticRoute,
   createDynamicBodyErrorInStaticRoute,
@@ -678,7 +679,7 @@ describe('card sets for all error families', () => {
   it('unrendered-segment', () => {
     expect(
       getCards('unrendered-segment', 'runtime').map((card) => card.id)
-    ).toEqual(['render-the-dropped-segment', 'skip-validation-on-the-segment'])
+    ).toEqual(['render-the-segment', 'skip-validation-on-the-segment'])
   })
 
   it('link-prefetch-partial', () => {
@@ -800,24 +801,6 @@ describe('card sets for all error families', () => {
 })
 
 describe('getUnrenderedSegmentErrorDetails', () => {
-  function createUnrenderedSegmentError(
-    route: string,
-    files: string[] = []
-  ): Error {
-    let message = `Route "${route}": Could not validate that a segment in your UI has instant navigation.`
-    if (files.length > 0) {
-      const label = files.length === 1 ? 'Dropped segment' : 'Dropped segments'
-      message +=
-        `\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.` +
-        `\n\n${label}:\n${files.map((p) => `  ${p}`).join('\n')}` +
-        `\n\nWays to fix this:` +
-        `\n  - [render] Render the dropped segment` +
-        `\n  - [ignore] Set \`export const instant = false\` on the dropped segment to skip validation` +
-        `\n\nLearn more: https://nextjs.org/docs/messages/instant-unrendered-segment`
-    }
-    return new Error(message)
-  }
-
   it('parses route and a single unrendered segment file', () => {
     const error = createUnrenderedSegmentError(ROUTE, ['app/example/page.tsx'])
     expect(getUnrenderedSegmentErrorDetails(error)).toEqual({
@@ -902,12 +885,6 @@ describe('getLinkPrefetchPartialErrorDetails', () => {
 })
 
 describe('isInstantNavigationError', () => {
-  function createUnrenderedSegmentError(route: string): Error {
-    return new Error(
-      `Route "${route}": Could not validate that a segment in your UI has instant navigation.\n\nDropped segment:\n  app/example/page.tsx`
-    )
-  }
-
   it('returns true for navigation-phase blocking-route errors', () => {
     expect(
       isInstantNavigationError(createRuntimeBodyErrorInNavigation(ROUTE))
@@ -921,9 +898,11 @@ describe('isInstantNavigationError', () => {
   })
 
   it('returns true for unrendered-segment errors', () => {
-    expect(isInstantNavigationError(createUnrenderedSegmentError(ROUTE))).toBe(
-      true
-    )
+    expect(
+      isInstantNavigationError(
+        createUnrenderedSegmentError(ROUTE, ['app/example/page.tsx'])
+      )
+    ).toBe(true)
   })
 
   it('returns true for link-prefetch-partial warnings', () => {

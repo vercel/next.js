@@ -296,7 +296,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ multi-depth-deferred-fallback/
            │ │  │  │  ├─ inner/
-           │             └─ page.tsx ← dropped from rendering
+           │             └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -309,14 +309,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/multi-depth-deferred-fallback/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/multi-depth-deferred-fallback/inner/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -353,7 +353,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-firstmod/
            │ │  │  │  ├─ inter/
-           │             └─ layout.tsx ← dropped from rendering
+           │             └─ layout.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -366,14 +366,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-firstmod/inter/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/test-firstmod/inter/layout.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -408,8 +408,8 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-multi-unrendered/
            │ │  │  │  ├─ @sidebar/
-           │ │  │  │  │  └─ page.tsx ← dropped from rendering
-           │          └─ page.tsx ← dropped from rendering
+           │ │  │  │  │  └─ page.tsx ← not reached during validation
+           │          └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -422,15 +422,15 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-multi-unrendered": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segments:
+         Affected segments:
            app/suspense-in-root/static/test-multi-unrendered/@sidebar/page.tsx
            app/suspense-in-root/static/test-multi-unrendered/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
