@@ -1,7 +1,7 @@
 ---
-title: How to diagnose performance problems with React Performance Tracks
-nav_title: Profiling performance
-description: Profile a Next.js app in the Chrome Performance panel and React DevTools to find data waterfalls, slow Suspense boundaries, and blocking interactions (a React profiler workflow).
+title: Debugging Next.js with React Performance Tracks
+nav_title: React Performance Tracks
+description: Use React Performance Tracks and React Developer Tools to find server data waterfalls, inspect Suspense reveals, and diagnose blocking interactions in a Next.js app.
 related:
   description: Guides for fixing the problems you find.
   links:
@@ -11,9 +11,7 @@ related:
     - app/guides/ai-agents/react-introspection
 ---
 
-Browsers ship dev tools that measure and show what your app actually did. This guide uses the [Chrome Performance panel](https://developer.chrome.com/docs/devtools/performance/reference) and the [React Developer Tools](https://react.dev/learn/react-developer-tools) extension to profile a Next.js app and find what makes it slow.
-
-The goal is to use these tools instead of guessing from the source or scattering `console.log` timings. Use the walkthrough to find and fix a problem, or [capture the same trace from the terminal](#capture-a-trace-from-the-terminal).
+Use React Performance Tracks in the [Chrome Performance panel](https://developer.chrome.com/docs/devtools/performance/reference) and the [React Developer Tools](https://react.dev/learn/react-developer-tools) extension to see when your Next.js app fetches data, reveals content, and renders after an interaction. You can also [capture a trace from the terminal](#capture-a-trace-from-the-terminal).
 
 ## The DevTools
 
@@ -128,7 +126,7 @@ for (const event of timingEvents) {
 console.table(spans)
 ```
 
-With the spans as data, a script can flag the waterfall (two reads back to back on the same track) or hand the timings to an agent. Compare the start time of dependent work, not the raw span count: a read that resolves before a slower sibling in the same `Promise.all` never gets a span.
+With the spans as data, a script can flag a possible waterfall (two reads back to back on the same track) or hand the timings to an agent. Use the trace alongside the source: the Server Components track shows what suspended rendering, so a span count is not a count of requests.
 
 </details>
 
@@ -162,7 +160,7 @@ Record again. The waterfall is gone: the reads now start together instead of one
 
 {/* TODO: screenshot, Server Components track after parallelizing (after) */}
 
-Notice that after the fix the track shows `getUser` then `getTeams`, with no `getNotifications` span even though it still ran. In this app `getNotifications` finishes in 250ms while `getTeams` takes 300ms, so `getTeams` is the one holding up the render, and the span takes its name.
+In the new recording, check that the two independent reads no longer show up as consecutive waits. If you need to verify that both requests ran and overlapped, use the Network track for browser requests or check the timings at the server data source.
 
 Often the better structure is to move each read into the component that uses it, so the read starts when that component renders instead of blocking the page up front.
 
@@ -314,22 +312,39 @@ async function getTeams(teamIds: string[]) {
   'use cache'
   cacheLife('days')
   cacheTag('teams')
-  // served from cache until a team edit calls revalidateTag('teams')
+  // Read the teams from your data source.
 }
 ```
 
-The same reasoning covers the other reads: cache the ones that change rarely, and keep genuinely live data dynamic. `Stats` reads `getStats`, so caching that read the same way puts `Stats` in the static shell with no fallback. `WhoIsOnline` is real-time, so you do not cache it. It keeps its `<Suspense>` boundary from the last step and streams per request:
+Cache reads that change rarely and keep live data dynamic. Caching `getStats` does not put `Stats` in the static shell if the page still waits for request-specific user data before returning it. If `Stats` does not need that user data, render it outside the boundary that reads it. Move the `getUser()` call into the personalized section:
 
 ```tsx filename="app/dashboard/page.tsx"
-{/* cached: in the static shell, no fallback */}
-<Stats />
-<Suspense fallback={<WhoIsOnlineSkeleton />}>
-  {/* live: streams per request */}
-  <WhoIsOnline teamIds={user.teamIds} />
-</Suspense>
+export default function DashboardPage() {
+  return (
+    <>
+      <Stats />
+      <Suspense fallback={<TeamSectionSkeleton />}>
+        <TeamSection />
+      </Suspense>
+    </>
+  )
+}
+
+async function TeamSection() {
+  const user = await getUser()
+
+  return (
+    <>
+      <h2>Your team</h2>
+      <Suspense fallback={<WhoIsOnlineSkeleton />}>
+        <WhoIsOnline teamIds={user.teamIds} />
+      </Suspense>
+    </>
+  )
+}
 ```
 
-Each read you cache is one less waterfall and one less fallback at request time. That answers the tradeoff Step 2 ended on: the cached sections are part of the static shell, on the page from the first byte with no reveal, so only the live data streams. You are back to a couple of dynamic holes instead of a page full of staggered reveals, and revalidation keeps the cached parts current.
+When `getStats` is available during prerendering, `Stats` can be part of the static shell. The team section still streams after `getUser()` resolves, and the nested boundary lets the online list reveal separately.
 
 > **Good to know:** In development the cache starts cold, so a `use cache` read still runs on the first render and the tracks show the waterfall.
 
