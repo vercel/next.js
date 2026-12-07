@@ -19,7 +19,10 @@ import type {
   PartialTransportNode,
   TransportSegment,
 } from '../../../shared/lib/rsc-transport'
-import { readFulfilledValue } from '../../../shared/lib/rsc-transport'
+import {
+  RuntimeDataStage,
+  readFulfilledValue,
+} from '../../../shared/lib/rsc-transport'
 import {
   type MinLedgerValue,
   readMinLedger,
@@ -37,6 +40,7 @@ import {
   PAGE_SEGMENT_KEY,
 } from '../../../shared/lib/segment'
 import { InvariantError } from '../../../shared/lib/invariant-error'
+import { AppStage } from './types'
 import {
   doesStaticSegmentAppearInURL,
   getCacheKeyForDynamicParam,
@@ -190,6 +194,7 @@ export function createNavigationSeed(
             : readFulfilledIsPartial(transportHead.p),
         varyParams: decodeVaryParams(transportHead.v, rootVaryParams),
         staleTimeSeconds: decodeStaleTimeSeconds(transportHead.s),
+        runtimeDataStage: decodeRuntimeDataStage(transportHead.u),
       }
     }
   } else {
@@ -649,6 +654,8 @@ function decodeTransportNode(
       varyParams: decodeVaryParams(nodeData.v, rootVaryParams),
       // Per-node staleTime (same buffered-read reasoning as `p` above).
       staleTimeSeconds: decodeStaleTimeSeconds(nodeData.s),
+      // Per-node runtime data (same buffered-read reasoning as `p` above).
+      runtimeDataStage: decodeRuntimeDataStage(nodeData.u),
     }
   }
 
@@ -700,6 +707,34 @@ function decodeStaleTimeSeconds(
     return null
   }
   return staleTimeSeconds
+}
+
+/**
+ * Reads the first stage a runtime request would render more of a segment's
+ * (or the head's) own output. See RSCSegmentData['runtimeDataStage'].
+ *
+ * The server's stages are mapped one by one. Anything else, including a
+ * total that hasn't settled, which a fully-buffered response doesn't have,
+ * reads as the shell: we'd rather send a runtime request we didn't need than
+ * skip one we did.
+ */
+function decodeRuntimeDataStage(
+  runtimeData: MinLedgerValue | undefined
+): AppStage | null | undefined {
+  if (runtimeData === undefined) {
+    return undefined
+  }
+  const firstAffectedStage = readMinLedger(runtimeData, null)
+  if (firstAffectedStage === undefined) {
+    return null
+  }
+  if (firstAffectedStage === RuntimeDataStage.Navigation) {
+    return AppStage.Navigation
+  }
+  if (firstAffectedStage === RuntimeDataStage.Prefetch) {
+    return AppStage.Prefetch
+  }
+  return AppStage.Shell
 }
 
 /**

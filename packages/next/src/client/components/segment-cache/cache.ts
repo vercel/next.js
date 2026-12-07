@@ -203,6 +203,14 @@ export type RSCSegmentData = {
    * governs this segment.
    */
   staleTimeSeconds: number | null
+  /**
+   * With built-in Ledgers, the first stage a runtime request would render
+   * more of the segment's own output, read from a static prerender's full
+   * response (see TransportSegmentData['u']). Null if the output read no
+   * runtime data. Undefined if the response doesn't say, in which case the
+   * response-level `u` governs this segment.
+   */
+  runtimeDataStage: AppStage | null | undefined
 }
 
 export type RouteTree<TData> = {
@@ -2979,6 +2987,13 @@ function writeResponsePayloadsIntoCache(
   const fullStage =
     fullPayload.u !== undefined ? AppStage.Navigation : expectedStage
 
+  // With built-in Ledgers, the stage each segment's own runtime data first
+  // affects, as the full payload says. The full payload is always written
+  // first, and the shell payload's write reuses them.
+  const runtimeDataStages: RuntimeDataStages | null = process.env.__NEXT_LEDGERS
+    ? new Map()
+    : null
+
   let fulfilledEntries: Array<FulfilledSegmentCacheEntry> | null
   if (shellPayload === null) {
     if (expectedStage === AppStage.Shell) {
@@ -2996,6 +3011,7 @@ function writeResponsePayloadsIntoCache(
         fullStage,
         fullPayload,
         prefetchStageNeedsRuntimeRequest,
+        runtimeDataStages,
         baseTree,
         predictedFrom,
         renderedPathname,
@@ -3022,6 +3038,7 @@ function writeResponsePayloadsIntoCache(
       fullStage,
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
+      runtimeDataStages,
       baseTree,
       predictedFrom,
       renderedPathname,
@@ -3045,6 +3062,7 @@ function writeResponsePayloadsIntoCache(
       fullStage,
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
+      runtimeDataStages,
       baseTree,
       predictedFrom,
       renderedPathname,
@@ -3074,6 +3092,7 @@ function writeResponsePayloadsIntoCache(
       fullStage,
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
+      runtimeDataStages,
       baseTree,
       predictedFrom,
       renderedPathname,
@@ -3091,6 +3110,7 @@ function writeResponsePayloadsIntoCache(
       AppStage.Shell,
       shellPayload,
       undefined,
+      runtimeDataStages,
       baseTree,
       predictedFrom,
       renderedPathname,
@@ -3187,6 +3207,10 @@ function writeServerResponseIntoCache(
   // The response's `u` as of the end of the prefetch stage, if the response
   // lists where that is (see the `a` field). Undefined otherwise.
   prefetchStageNeedsRuntimeRequest: NavigationFlightResponse['u'],
+  // With built-in Ledgers, the stage each segment's own runtime data first
+  // affects, shared by the writes of one response's payloads. See
+  // RuntimeDataStages. Null without Ledgers.
+  runtimeDataStages: RuntimeDataStages | null,
   // The base router state the response overlays. Null when the response's
   // tree is root-anchored (per-segment prefetch payloads).
   baseTree: FlightRouterState | null,
@@ -3299,8 +3323,14 @@ function writeServerResponseIntoCache(
   // says how far: we record the payload at the deepest stage that didn't
   // read runtime data. We check the payload's own stage first, then the
   // prefetch stage. If neither works, it needs a runtime request.
+  //
+  // With built-in Ledgers, each segment also says which stage its own
+  // runtime data first affects, and a segment that says applies the same
+  // rule to its own runtime data instead of the page's (see
+  // getSegmentStageWithoutRuntimeData).
   let payloadStage = stage
   let payloadCompleteness: Completeness
+  let segmentRuntimeData: SegmentRuntimeData | null = null
   if (process.env.__NEXT_CACHE_COMPONENTS && response.u === undefined) {
     payloadCompleteness = Completeness.CacheComplete
   } else {
@@ -3311,6 +3341,13 @@ function writeServerResponseIntoCache(
     const payloadReadRuntimeData =
       response.u !== undefined &&
       readFulfilledValue(response.u, false, /* rejectedValue */ true) === true
+    if (
+      runtimeDataStages !== null &&
+      response.u !== undefined &&
+      payloadCompleteness === Completeness.CacheComplete
+    ) {
+      segmentRuntimeData = { stage, runtimeDataStages }
+    }
     if (
       payloadCompleteness === Completeness.CacheComplete &&
       payloadReadRuntimeData
@@ -3323,12 +3360,13 @@ function writeServerResponseIntoCache(
           false,
           /* rejectedValue */ true
         ) === true
-      if (!prefetchStageReadRuntimeData) {
-        // The payload has content past the prefetch stage, but we record it
-        // as the prefetch stage anyway. That way a link that only needs the
-        // prefetch stage stops here, and a link that needs more sends a
-        // runtime request.
-        payloadStage = AppStage.Prefetch
+      const stageWithoutRuntimeData = getStageWithoutRuntimeData(
+        stage,
+        payloadReadRuntimeData,
+        prefetchStageReadRuntimeData
+      )
+      if (stageWithoutRuntimeData !== null) {
+        payloadStage = stageWithoutRuntimeData
       } else {
         payloadCompleteness = Completeness.NeedsRuntime
       }
@@ -3347,6 +3385,7 @@ function writeServerResponseIntoCache(
     payloadStage,
     payloadCompleteness,
     response.u,
+    segmentRuntimeData,
     routeTree,
     staleAt,
     spawnedEntries,
@@ -3363,11 +3402,27 @@ function writeServerResponseIntoCache(
         ? now + getStaleTimeMs(headData.staleTimeSeconds)
         : staleAt
 
+    let headStage = payloadStage
+    let headCompleteness = payloadCompleteness
+    if (segmentRuntimeData !== null) {
+      const stageWithoutRuntimeData = getSegmentStageWithoutRuntimeData(
+        segmentRuntimeData,
+        metadataTree.requestKey,
+        headData.runtimeDataStage
+      )
+      if (stageWithoutRuntimeData !== undefined) {
+        headStage = stageWithoutRuntimeData ?? segmentRuntimeData.stage
+        headCompleteness =
+          stageWithoutRuntimeData !== null
+            ? Completeness.CacheComplete
+            : Completeness.NeedsRuntime
+      }
+    }
     const writtenHeadEntry = writeSegmentDataIntoCache(
       now,
       map,
-      payloadStage,
-      payloadCompleteness,
+      headStage,
+      headCompleteness,
       response.u,
       headData.rsc,
       // The decode already resolved the head's partiality from the wire
@@ -3402,12 +3457,91 @@ function writeServerResponseIntoCache(
   return writtenEntries.length > 0 ? writtenEntries : null
 }
 
+/**
+ * Where to record a static prerender's cache-complete content, given whether
+ * the content up to the payload's stage read runtime data, and whether the
+ * content up to the prefetch stage did. Null if it needs a runtime request.
+ */
+function getStageWithoutRuntimeData(
+  stage: AppStage,
+  readRuntimeData: boolean,
+  prefetchStageReadRuntimeData: boolean
+): AppStage | null {
+  if (!readRuntimeData) {
+    return stage
+  }
+  if (!prefetchStageReadRuntimeData) {
+    // The payload has content past the prefetch stage, but we record it as
+    // the prefetch stage anyway. That way a link that only needs the
+    // prefetch stage stops here, and a link that needs more sends a runtime
+    // request.
+    return AppStage.Prefetch
+  }
+  return null
+}
+
+/**
+ * With built-in Ledgers, the stage each segment's (and the head's) own
+ * runtime data first affects, by request key, as a static prerender's full
+ * payload says (RSCSegmentData['runtimeDataStage']). Shared by the writes of
+ * one response's payloads: the full payload's write records them, and the
+ * shell payload's write reuses them. A shell decode is a prefix of the
+ * response, and can be missing writes the server made during the shell.
+ */
+type RuntimeDataStages = Map<SegmentRequestKey, AppStage | null>
+
+/**
+ * With built-in Ledgers, what a static prerender payload's write needs to
+ * record each segment by its own runtime data.
+ */
+type SegmentRuntimeData = {
+  // The stage the payload reached, before the response-level `u` moved it.
+  stage: AppStage
+  runtimeDataStages: RuntimeDataStages
+}
+
+/**
+ * Where to record a segment (or the head) of a static prerender's
+ * cache-complete payload, by the same rule as the whole payload (see
+ * writeServerResponseIntoCache), but going by the stage the segment's own
+ * runtime data first affects: content up to a stage read runtime data iff
+ * that stage is at or after it. Null if it needs a runtime request.
+ * Undefined if the response doesn't say, in which case the response-level
+ * `u` governs the segment.
+ */
+function getSegmentStageWithoutRuntimeData(
+  segmentRuntimeData: SegmentRuntimeData,
+  requestKey: SegmentRequestKey,
+  // From this payload's own decode. Only used if the full payload's write
+  // didn't record one.
+  ownRuntimeDataStage: AppStage | null | undefined
+): AppStage | null | undefined {
+  const { stage, runtimeDataStages } = segmentRuntimeData
+  let runtimeDataStage = runtimeDataStages.get(requestKey)
+  if (runtimeDataStage === undefined) {
+    runtimeDataStage = ownRuntimeDataStage
+    if (runtimeDataStage === undefined) {
+      return undefined
+    }
+    runtimeDataStages.set(requestKey, runtimeDataStage)
+  }
+  return getStageWithoutRuntimeData(
+    stage,
+    runtimeDataStage !== null && runtimeDataStage <= stage,
+    runtimeDataStage !== null && runtimeDataStage <= AppStage.Prefetch
+  )
+}
+
 function writeTreeDataIntoCache(
   now: number,
   map: CacheMap<SegmentCacheEntry>,
   stage: AppStage,
   payloadCompleteness: Completeness,
   needsRuntimeRequest: NavigationFlightResponse['u'],
+  // With built-in Ledgers, how to record each segment of a static
+  // prerender's cache-complete payload by its own runtime data. Null
+  // otherwise.
+  segmentRuntimeData: SegmentRuntimeData | null,
   tree: RouteTree<RSCSegmentData | null>,
   staleAt: number,
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry> | null,
@@ -3427,11 +3561,27 @@ function writeTreeDataIntoCache(
       data.staleTimeSeconds !== null
         ? now + getStaleTimeMs(data.staleTimeSeconds)
         : staleAt
+    let entryStage = stage
+    let entryCompleteness = payloadCompleteness
+    if (segmentRuntimeData !== null) {
+      const stageWithoutRuntimeData = getSegmentStageWithoutRuntimeData(
+        segmentRuntimeData,
+        tree.requestKey,
+        data.runtimeDataStage
+      )
+      if (stageWithoutRuntimeData !== undefined) {
+        entryStage = stageWithoutRuntimeData ?? segmentRuntimeData.stage
+        entryCompleteness =
+          stageWithoutRuntimeData !== null
+            ? Completeness.CacheComplete
+            : Completeness.NeedsRuntime
+      }
+    }
     const writtenEntry = writeSegmentDataIntoCache(
       now,
       map,
-      stage,
-      payloadCompleteness,
+      entryStage,
+      entryCompleteness,
       needsRuntimeRequest,
       data.rsc,
       data.isPartial,
@@ -3463,6 +3613,7 @@ function writeTreeDataIntoCache(
         stage,
         payloadCompleteness,
         needsRuntimeRequest,
+        segmentRuntimeData,
         childTree,
         staleAt,
         spawnedEntries,

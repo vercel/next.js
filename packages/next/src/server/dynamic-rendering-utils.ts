@@ -13,6 +13,7 @@ import type {
 } from './app-render/work-unit-async-storage.external'
 import { workUnitAsyncStorage } from './app-render/work-unit-async-storage.external'
 import { getServerReact, getClientReact } from './runtime-reacts.external'
+import type { MinLedger } from './app-render/ledgers'
 
 export function isHangingPromiseRejectionError(
   err: unknown
@@ -273,6 +274,23 @@ export type PrerenderDataTracking = {
    */
   readonly runtimeDataAccessed: PromiseWithResolvers<boolean>
 
+  /**
+   * With `experimental.ledgers`, the built-in runtime data ledger. Each
+   * access also records the first stage it affects, at the time of the
+   * access, so React attributes it to the segment whose output made the
+   * access. Each segment's total is then the earliest stage a runtime request
+   * would render more of that segment (`TransportSegmentData['u']`). Null
+   * without Ledgers.
+   */
+  readonly runtimeDataLedger: MinLedger | null
+
+  /**
+   * Writes an access's first affected stage to `runtimeDataLedger`. Passed in
+   * by the render, because this module is also loaded by servers that never
+   * render a page, and the write needs React.
+   */
+  readonly addRuntimeDataStage: AddRuntimeDataStage
+
   /** Corresponds to `PrefetchHint.ShouldAttemptStaticShell`. */
   shouldAttemptStaticShell: boolean
   /** Corresponds to `PrefetchHint.ShouldAttemptStaticPrefetch`. */
@@ -281,9 +299,20 @@ export type PrerenderDataTracking = {
   shouldAttemptStaticNavigation: boolean
 }
 
-export function createPrerenderDataTracking(): PrerenderDataTracking {
+export type AddRuntimeDataStage = (
+  ledger: MinLedger,
+  firstAffectedStage: StaticPrerenderStage
+) => void
+
+export function createPrerenderDataTracking(
+  // The built-in identity, read through ComponentMod. Only used with Ledgers.
+  runtimeDataLedger: MinLedger | null,
+  addRuntimeDataStage: AddRuntimeDataStage
+): PrerenderDataTracking {
   return {
     runtimeDataAccessed: createPromiseWithResolvers(),
+    runtimeDataLedger: process.env.__NEXT_LEDGERS ? runtimeDataLedger : null,
+    addRuntimeDataStage,
     shouldAttemptStaticShell: true,
     shouldAttemptStaticPrefetch: true,
     shouldAttemptStaticNavigation: true,
@@ -437,6 +466,7 @@ function trackRuntimeDataAccessed(
               stagedRendering,
               firstAffectedStage
             )
+            recordRuntimeDataAccess(prerenderDataTracking, firstAffectedStage)
           }
           break
         }
@@ -471,6 +501,7 @@ function trackRuntimeDataAccessed(
                 stagedRendering,
                 firstAffectedStage
               )
+              recordRuntimeDataAccess(prerenderDataTracking, firstAffectedStage)
             }
             break
           }
@@ -498,6 +529,7 @@ function trackRuntimeDataAccessed(
               stagedRendering,
               firstAffectedStage
             )
+            recordRuntimeDataAccess(prerenderDataTracking, firstAffectedStage)
           }
           break
         }
@@ -522,7 +554,7 @@ function trackRuntimeDataAccessed(
   }
 }
 
-type StaticPrerenderStage =
+export type StaticPrerenderStage =
   | RenderStage.ShellStatic
   | RenderStage.PrefetchStatic
   | RenderStage.NavigationStatic
@@ -619,6 +651,29 @@ function markRuntimeDataAccessWhenStageReached(
     stageController.onStage(
       targetStage,
       runtimeDataAccessed.resolve.bind(null, true)
+    )
+  }
+}
+
+/**
+ * Records the first stage a runtime data access affects in the runtime data
+ * ledger, if the prerender tracks each segment's runtime data. React
+ * attributes the write to the segment whose Flight task made the access, so
+ * this must run at the access, in its own context.
+ *
+ * Unlike `runtimeDataAccessed`, this isn't delayed until the affected stage:
+ * the value says which stage it affects, so it doesn't matter where in the
+ * stream the write lands.
+ */
+function recordRuntimeDataAccess(
+  prerenderDataTracking: PrerenderDataTracking,
+  firstAffectedStage: StaticPrerenderStage
+): void {
+  const { runtimeDataLedger } = prerenderDataTracking
+  if (runtimeDataLedger !== null) {
+    prerenderDataTracking.addRuntimeDataStage(
+      runtimeDataLedger,
+      firstAffectedStage
     )
   }
 }

@@ -62,6 +62,11 @@ type SegmentSource = {
    * page carries none; the response's page-wide stale time is used instead.
    */
   staleTime: MinLedgerValue | undefined
+  /**
+   * The segment's own runtime data total, forwarded as-is. Undefined when the
+   * page carries none.
+   */
+  runtimeData: MinLedgerValue | undefined
 }
 
 /**
@@ -505,6 +510,7 @@ export async function collectPrefetchHints(
       rsc: head,
       varyParams: initialRSCPayload.t.h.v,
       staleTime: initialRSCPayload.t.h.s,
+      runtimeData: initialRSCPayload.t.h.u,
     },
     rootVaryParamsIterable,
     clientModules,
@@ -629,7 +635,12 @@ async function collectPrefetchHintsImpl(
     const [, buffer] = await renderSegmentPrefetch(
       buildId,
       pageStaleTime,
-      { rsc: nodeRsc, varyParams: node.d.v, staleTime: node.d.s },
+      {
+        rsc: nodeRsc,
+        varyParams: node.d.v,
+        staleTime: node.d.s,
+        runtimeData: node.d.u,
+      },
       requestKey,
       spine,
       null,
@@ -960,6 +971,7 @@ async function PrefetchTreeData({
     rsc: head,
     varyParams: initialRSCPayload.t.h.v,
     staleTime: initialRSCPayload.t.h.s,
+    runtimeData: initialRSCPayload.t.h.u,
   }
   const rootSpine: SegmentSpine = {
     segment: createPrefetchTransportSegment(
@@ -1072,6 +1084,7 @@ function collectSegmentDataImpl(
   const varyParams = node.d.v
   // Likewise the segment's own stale time, when the page carries one.
   const ownStaleTime = node.d.s
+  const ownRuntimeData = node.d.u
 
   // If static prefetching is disabled for this segment (prefetch: 'force-disabled'),
   // it still participates in the bundle chain but with null data.
@@ -1101,7 +1114,14 @@ function collectSegmentDataImpl(
     if (nodeRsc !== null) {
       childBundle = {
         data:
-          rsc !== null ? { rsc, varyParams, staleTime: ownStaleTime } : null,
+          rsc !== null
+            ? {
+                rsc,
+                varyParams,
+                staleTime: ownStaleTime,
+                runtimeData: ownRuntimeData,
+              }
+            : null,
         next: parentBundle,
       }
     }
@@ -1128,7 +1148,12 @@ function collectSegmentDataImpl(
           renderSegmentPrefetch(
             buildId,
             pageStaleTime,
-            { rsc, varyParams, staleTime: ownStaleTime },
+            {
+              rsc,
+              varyParams,
+              staleTime: ownStaleTime,
+              runtimeData: ownRuntimeData,
+            },
             requestKey,
             spine,
             bundle,
@@ -1475,12 +1500,16 @@ function createStagedSegmentData(
     })
     resolve()
   })
-  return {
+  const segmentData: TransportSegmentData = {
     r: data.rsc,
     p: contentIsComplete,
     v: data.varyParams,
     s: data.staleTime ?? pageStaleTime,
   }
+  if (data.runtimeData !== undefined) {
+    segmentData.u = data.runtimeData
+  }
+  return segmentData
 }
 
 /**
