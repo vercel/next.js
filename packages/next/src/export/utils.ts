@@ -23,22 +23,16 @@ export function getExportPathPageKey({
   return page !== path ? `${page}: ${path}` : path
 }
 
-// Route paths are user-controlled. Escape control characters so a path can't
-// forge additional log lines or terminal output, and cap the length to avoid
-// log flooding. Paths at or below the cap are logged in full.
-const MAX_LOGGED_EXPORT_PATH_LENGTH = 100
-const TRUNCATED_LOGGED_EXPORT_PATH_LENGTH = 90
+// Export diagnostics can include both a page template and a concrete path.
+// Leave room for nested routes while bounding the escaped text in each label.
+const MAX_LOGGED_EXPORT_PATH_LENGTH = 1024
 
 export function formatLoggedExportPath(path: string): string {
-  const truncated =
-    path.length > MAX_LOGGED_EXPORT_PATH_LENGTH
-      ? path.slice(0, TRUNCATED_LOGGED_EXPORT_PATH_LENGTH) + '…'
-      : path
-
-  // Leave benign paths untouched so normal build output is unchanged.
-  // C0 controls (including newline and tab), DEL, and C1 controls are escaped.
+  // Bound the input before escaping control characters and limit the output
+  // too, since an escape sequence can take up several characters.
+  const prefix = path.slice(0, MAX_LOGGED_EXPORT_PATH_LENGTH + 1)
   // eslint-disable-next-line no-control-regex
-  return truncated.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => {
+  const escaped = prefix.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => {
     switch (char) {
       case '\n':
         return '\\n'
@@ -50,4 +44,7 @@ export function formatLoggedExportPath(path: string): string {
         return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
     }
   })
+  return escaped.length > MAX_LOGGED_EXPORT_PATH_LENGTH
+    ? escaped.slice(0, MAX_LOGGED_EXPORT_PATH_LENGTH - 1) + '…'
+    : escaped
 }

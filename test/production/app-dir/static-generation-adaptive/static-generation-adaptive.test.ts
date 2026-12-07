@@ -41,8 +41,9 @@ describe.each([
       expect(next.cliOutput).toContain(workerKillMessage)
       expect(next.cliOutput.split(workerKillMessage)).toHaveLength(2)
     }
+    // The scheduler can first notice an exit through the replacement worker.
     expect(next.cliOutput).toMatch(
-      /Retrying \d+ page\(s\) from a crashed build worker one at a time: .*\/crash-once/
+      /Retrying \d+ page\(s\) from a (?:crashed|restarted) build worker one at a time: .*\/crash-once/
     )
     expect(next.cliOutput.split('adaptive crash-once stdout')).toHaveLength(2)
     expect(next.cliOutput.split('adaptive crash-once stderr')).toHaveLength(2)
