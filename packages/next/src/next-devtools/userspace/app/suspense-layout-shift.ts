@@ -203,32 +203,34 @@ const DOCS_URL =
   'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
-  const movement = shift.movement
-  const movementMessage = movement
-    ? `${movement.element} after it moved ${Math.abs(movement.by)}px ${movement.by > 0 ? 'down' : 'up'}.`
-    : 'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
+  const grouped = shift.count !== undefined && shift.count > 1
+  const movement = grouped ? undefined : shift.movement
+  const movementMessage = grouped
+    ? 'Nearby content moved during these reveals.'
+    : movement
+      ? `${movement.element} after it moved ${Math.abs(movement.by)}px ${movement.by > 0 ? 'down' : 'up'}.`
+      : 'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
   // A score that rounds to zero says nothing.
   const score =
-    shift.score && shift.score >= 0.0005
+    !grouped && shift.score && shift.score >= 0.0005
       ? ` Browser layout shift score near the reveal: ${shift.score.toFixed(3)}.`
       : ''
+  const fallback = grouped ? 'each fallback' : 'the fallback'
   const heights =
     shift.fallbackHeight === 0
-      ? `its fallback took no space and the content is ${shift.contentHeight}px tall`
-      : `the fallback (${shift.fallback}) was ${shift.fallbackHeight}px tall and ` +
+      ? `${grouped ? 'each fallback' : 'its fallback'} took no space and the content is ${shift.contentHeight}px tall`
+      : `${fallback} (${shift.fallback}) was ${shift.fallbackHeight}px tall and ` +
         (shift.contentHeight === 0
           ? 'the content took no space'
           : `the content is ${shift.contentHeight}px`)
-  const others =
-    shift.count && shift.count > 1
-      ? ` ${shift.count - 1} more ${shift.count === 2 ? 'boundary' : 'boundaries'} on the page did the same.`
-      : ''
   const boundaryHint = movement
     ? ''
     : 'If you use agent-browser, list candidate Suspense boundaries with `agent-browser react suspense --json`. '
   return (
-    `A Suspense boundary changed height when its content arrived: ${heights}. ` +
-    `${movementMessage}${others}${score} ` +
+    (grouped
+      ? `${shift.count} Suspense boundaries changed height when their content arrived: `
+      : 'A Suspense boundary changed height when its content arrived: ') +
+    `${heights}. ${movementMessage}${score} ` +
     `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
     boundaryHint +
     `Debug this layout shift: ${DOCS_URL}`
@@ -269,52 +271,45 @@ export function watchSuspenseLayoutShifts(
   // waits a moment for its score. Boundaries revealed in that time with the
   // same fallback and heights, such as one per item of a list, are reported
   // once with a count.
-  const scheduleReport = (item: (typeof waiting)[number]) => {
-    waiting.push(item)
+  const scheduleReport = (reveal: (typeof waiting)[number]) => {
+    waiting.push(reveal)
     if (reportTimer !== undefined) return
     reportTimer = setTimeout(() => {
-      const groups = new Map<
-        string,
-        {
-          shift: SuspenseLayoutShift
-          movement?: Movement
-          browserMovement?: Movement
-          entries: Set<BrowserLayoutShift>
-          count: number
-        }
-      >()
-      for (const { shift, candidates, revealedAt } of waiting) {
-        const browser = findBrowserMovement(candidates, revealedAt, shifts)
-        const movement = browser?.movement ?? candidates[0]
+      const groups = new Map<string, typeof waiting>()
+      for (const item of waiting) {
+        const { shift } = item
         const { fallback, fallbackHeight, contentHeight } = shift
-        const key = `${fallback} ${fallbackHeight} ${contentHeight} ${!!movement}`
-        let group = groups.get(key)
-        if (!group) {
-          group = { shift, movement, entries: new Set(), count: 0 }
-          groups.set(key, group)
-        }
-        group.count++
-        if (browser) {
-          group.browserMovement ??= browser.movement
-          if (!browser.entry.hadRecentInput) group.entries.add(browser.entry)
-        }
+        const key = `${fallback} ${fallbackHeight} ${contentHeight}`
+        const group = groups.get(key)
+        if (group) group.push(item)
+        else groups.set(key, [item])
       }
+      const browserShifts = shifts.splice(0)
       waiting = []
-      shifts.length = 0
       reportTimer = undefined
       for (const group of groups.values()) {
-        const movement = group.browserMovement ?? group.movement
-        const score = Array.from(group.entries).reduce(
-          (sum, entry) => sum + entry.value,
-          0
+        const { shift, candidates, revealedAt } = group[0]
+        if (group.length > 1) {
+          // A browser entry can contain movement from multiple reveals.
+          // Report their common heights without assigning that movement or
+          // its score to a representative boundary.
+          report({ ...shift, count: group.length })
+          continue
+        }
+        const browser = findBrowserMovement(
+          candidates,
+          revealedAt,
+          browserShifts
         )
+        const movement = browser?.movement ?? candidates[0]
+        const score =
+          browser && !browser.entry.hadRecentInput ? browser.entry.value : 0
         report({
-          ...group.shift,
+          ...shift,
           movement: movement && {
             element: describe(movement.element),
             by: movement.by,
           },
-          ...(group.count > 1 ? { count: group.count } : null),
           ...(score > 0 ? { score } : null),
         })
       }

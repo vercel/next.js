@@ -35,4 +35,6 @@ Open the affected page in a browser while running `next dev`. The warning appear
 
 The warning reports the fallback and content heights. When it can identify what moved, it reports the distance in CSS pixels and any matching browser layout shift score around the reveal. See [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts) to inspect the movement and find the fallback. Check narrow and wide viewports if the content wraps or changes columns.
 
+When several boundaries with the same fallback and heights reveal within a short time, the warning reports their count and shared heights. Use the Layout shifts track in Chrome Performance to inspect how nearby content moved during the reveals.
+
 > **Good to know**: The warning is advisory. It doesn't measure the page's total Cumulative Layout Shift (CLS), cover client-side navigations or sideways shifts, or run in `next start`. It can miss boundaries that finish before the dev client starts observing them.

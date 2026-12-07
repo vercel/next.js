@@ -9,7 +9,7 @@ describe('suspense-layout-shift-warning', () => {
   const warnings = (output: string) =>
     output
       .split('\n')
-      .filter((line) => line.includes('A Suspense boundary changed height'))
+      .filter((line) => /Suspense boundar(?:y|ies) changed height/.test(line))
 
   it('warns when the content is a different height than the fallback and moves what follows', async () => {
     const outputIndex = next.cliOutput.length
@@ -115,11 +115,13 @@ describe('suspense-layout-shift-warning', () => {
     await retry(() => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
-    // Each button is named as moved by its own boundary alone, not by the
-    // boundaries above it.
-    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'the fallback (<p.stock>) was 20px tall and the content is 40px. <button.add> after it moved 20px down. 2 more boundaries on the page did the same.'
+    const [warning] = warnings(next.cliOutput.slice(outputIndex))
+    expect(warning).toContain(
+      '3 Suspense boundaries changed height when their content arrived: each fallback (<p.stock>) was 20px tall and the content is 40px. Nearby content moved during these reveals.'
     )
+    expect(warning).not.toContain('px down')
+    expect(warning).not.toContain('layout shift score')
+    expect(warning).toContain('agent-browser react suspense --json')
   })
 
   it('does not count the follower margin when the fallback took no space', async () => {
