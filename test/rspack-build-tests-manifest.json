@@ -2889,13 +2889,6 @@
   },
   "test/e2e/app-dir/cache-components-errors/use-cache.test.ts": {
     "passed": [
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes nested should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes slow cache should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 microtasky cache should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 nested should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 slow cache should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` catching an error at runtime should log an error at runtime",
       "Cache Components Errors Build With --prerender-debug Inside `use cache` connection should error the build",
       "Cache Components Errors Build With --prerender-debug Inside `use cache` cookies should error the build",
       "Cache Components Errors Build With --prerender-debug Inside `use cache` draftMode should error the build",
@@ -2904,19 +2897,6 @@
       "Cache Components Errors Build With --prerender-debug Inside `use cache` in ignore-listed code cookies should error the build",
       "Cache Components Errors Build With --prerender-debug Inside `use cache` in ignore-listed code draftMode should error the build",
       "Cache Components Errors Build With --prerender-debug Inside `use cache` in ignore-listed code headers should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` reading fallback params should error the build",
-      "Cache Components Errors Build With --prerender-debug Inside `use cache` throwing an error at runtime should log an error at runtime",
-      "Cache Components Errors Build With --prerender-debug With `use cache: private` in `unstable_cache` should error the build",
-      "Cache Components Errors Build With --prerender-debug With `use cache: private` in `use cache` should error the build",
-      "Cache Components Errors Build With --prerender-debug With `use cache: private` with `connection()` should not fail the build and show no runtime error (caught in userland)",
-      "Cache Components Errors Build With --prerender-debug With `use cache: private` without Suspense should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes nested should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes slow cache should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 microtasky cache should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 nested should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 slow cache should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` catching an error at runtime should log an error at runtime",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` connection should error the build",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` cookies should error the build",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` draftMode should error the build",
@@ -2924,7 +2904,43 @@
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` in ignore-listed code connection should error the build",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` in ignore-listed code cookies should error the build",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` in ignore-listed code draftMode should error the build",
-      "Cache Components Errors Build Without --prerender-debug Inside `use cache` in ignore-listed code headers should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` in ignore-listed code headers should error the build"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/cache-components-errors/use-cache-lifetimes.test.ts": {
+    "passed": [
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes nested should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes slow cache should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 microtasky cache should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 nested should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` cacheLife with revalidate: 0 slow cache should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes nested should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with expire < 5 minutes slow cache should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 microtasky cache should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 nested should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` cacheLife with revalidate: 0 slow cache should error the build"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/cache-components-errors/use-cache-diagnostics.test.ts": {
+    "passed": [
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` catching an error at runtime should log an error at runtime",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` reading fallback params should error the build",
+      "Cache Components Errors Build With --prerender-debug Inside `use cache` throwing an error at runtime should log an error at runtime",
+      "Cache Components Errors Build With --prerender-debug With `use cache: private` in `unstable_cache` should error the build",
+      "Cache Components Errors Build With --prerender-debug With `use cache: private` in `use cache` should error the build",
+      "Cache Components Errors Build With --prerender-debug With `use cache: private` with `connection()` should not fail the build and show no runtime error (caught in userland)",
+      "Cache Components Errors Build With --prerender-debug With `use cache: private` without Suspense should error the build",
+      "Cache Components Errors Build Without --prerender-debug Inside `use cache` catching an error at runtime should log an error at runtime",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` reading fallback params should error the build",
       "Cache Components Errors Build Without --prerender-debug Inside `use cache` throwing an error at runtime should log an error at runtime",
       "Cache Components Errors Build Without --prerender-debug With `use cache: private` in `unstable_cache` should error the build",
@@ -5125,6 +5141,13 @@
     "runtimeError": false
   },
   "test/e2e/app-dir/instant-validation/app-shell-validation.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/app-shell-validation-excluded-caches.partial-prefetching.test.ts": {
     "passed": [],
     "failed": [],
     "pending": ["instant validation TODO: snapshot tests for webpack"],
@@ -18136,34 +18159,50 @@
   },
   "test/e2e/next-image-legacy/default/default.test.ts": {
     "passed": [
-      "Image Component Tests should apply filter style after image loads",
-      "Image Component Tests should apply style inheritance for img elements but not wrapper elements",
-      "Image Component Tests should be valid HTML",
       "Image Component Tests should callback native onError when error occurred while loading image",
       "Image Component Tests should callback native onLoad in most cases",
       "Image Component Tests should callback onLoadingComplete when image is fully loaded",
+      "Image Component Tests should initially load only two of four images using lazyroot",
+      "Image Component Tests should load the images",
+      "Image Component Tests should not pass through user-provided srcset (causing a flash)",
+      "Image Component Tests should preload priority images",
+      "Image Component Tests should re-lazyload images after src changes",
+      "Image Component Tests should update the image on src change",
+      "Image Component Tests should work with image with blob src"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-legacy/default/default-rendering.test.ts": {
+    "passed": [
+      "Image Component Tests should apply filter style after image loads",
+      "Image Component Tests should apply style inheritance for img elements but not wrapper elements",
+      "Image Component Tests should be valid HTML",
       "Image Component Tests should correctly ignore prose styles",
       "Image Component Tests should correctly rotate image",
       "Image Component Tests should emit image for next/dynamic with non ssr case",
       "Image Component Tests should handle the styles prop appropriately",
       "Image Component Tests should have blurry placeholder when enabled",
-      "Image Component Tests should initially load only two of four images using lazyroot",
-      "Image Component Tests should load the images",
-      "Image Component Tests should not create an image folder in server/chunks",
-      "Image Component Tests should not pass through user-provided srcset (causing a flash)",
       "Image Component Tests should not use blurry placeholder for <noscript> image",
-      "Image Component Tests should preload priority images",
-      "Image Component Tests should re-lazyload images after src changes",
       "Image Component Tests should remove blurry placeholder after image loads",
-      "Image Component Tests should update the image on src change",
       "Image Component Tests should work when using flexbox",
-      "Image Component Tests should work with image with blob src",
       "Image Component Tests should work with layout-fill to fill the parent and stretch with viewport",
       "Image Component Tests should work with layout-fill to fill the parent but NOT stretch with viewport",
       "Image Component Tests should work with layout-fixed so resizing window does not resize image",
       "Image Component Tests should work with layout-intrinsic so resizing window maintains image aspect ratio",
       "Image Component Tests should work with layout-responsive so resizing window maintains image aspect ratio",
       "Image Component Tests should work with sizes and automatically use layout-responsive"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-legacy/default/default-diagnostics.test.ts": {
+    "passed": [
+      "Image Component Tests should not create an image folder in server/chunks"
     ],
     "failed": [],
     "pending": [],
@@ -23458,8 +23497,7 @@
   },
   "test/production/create-next-app/templates/matrix-app-1.test.ts": {
     "passed": [
-      "CNA options matrix - app --app --js --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --tailwind",
-      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind"
+      "CNA options matrix - app --app --js --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --tailwind"
     ],
     "failed": [],
     "pending": [],
@@ -23468,8 +23506,7 @@
   },
   "test/production/create-next-app/templates/matrix-app-2.test.ts": {
     "passed": [
-      "CNA options matrix - app --app --js --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --no-tailwind",
-      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind"
+      "CNA options matrix - app --app --js --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --no-tailwind"
     ],
     "failed": [],
     "pending": [],
@@ -23478,8 +23515,7 @@
   },
   "test/production/create-next-app/templates/matrix-app-3.test.ts": {
     "passed": [
-      "CNA options matrix - app --app --js --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind",
-      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --no-tailwind"
+      "CNA options matrix - app --app --js --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind"
     ],
     "failed": [],
     "pending": [],
@@ -23488,8 +23524,43 @@
   },
   "test/production/create-next-app/templates/matrix-app-4.test.ts": {
     "passed": [
-      "CNA options matrix - app --app --js --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind",
+      "CNA options matrix - app --app --js --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-app-5.test.ts": {
+    "passed": [
       "CNA options matrix - app --app --ts --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-app-6.test.ts": {
+    "passed": [
+      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --no-tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-app-7.test.ts": {
+    "passed": [
+      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-app-8.test.ts": {
+    "passed": [
+      "CNA options matrix - app --app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind"
     ],
     "failed": [],
     "pending": [],

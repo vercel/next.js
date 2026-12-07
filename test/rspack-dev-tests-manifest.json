@@ -53,20 +53,33 @@
   "test/development/acceptance-app/ReactRefreshLogBox.test.ts": {
     "passed": [
       "ReactRefreshLogBox app Should not show __webpack_exports__ when exporting anonymous arrow function",
-      "ReactRefreshLogBox app Unhandled errors and rejections opens up in the minimized state",
       "ReactRefreshLogBox app boundaries",
       "ReactRefreshLogBox app conversion to class component (1)",
-      "ReactRefreshLogBox app css syntax errors",
+      "ReactRefreshLogBox app module init error not shown"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/acceptance-app/ReactRefreshLogBox-error-interactions.test.ts": {
+    "passed": [
+      "ReactRefreshLogBox app Unhandled errors and rejections opens up in the minimized state",
       "ReactRefreshLogBox app logbox: anchors links in error messages",
-      "ReactRefreshLogBox app module init error not shown",
-      "ReactRefreshLogBox app should strip whitespace correctly with newline",
+      "ReactRefreshLogBox app should strip whitespace correctly with newline"
+    ],
+    "failed": [],
+    "pending": ["ReactRefreshLogBox app non-Error errors are handled properly"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/acceptance-app/ReactRefreshLogBox-syntax.test.ts": {
+    "passed": [
+      "ReactRefreshLogBox app css syntax errors",
       "ReactRefreshLogBox app unterminated JSX"
     ],
     "failed": [],
-    "pending": [
-      "ReactRefreshLogBox app internal package errors",
-      "ReactRefreshLogBox app non-Error errors are handled properly"
-    ],
+    "pending": ["ReactRefreshLogBox app internal package errors"],
     "flakey": [],
     "runtimeError": false
   },
@@ -403,20 +416,44 @@
   },
   "test/development/acceptance/ReactRefreshLogBox.test.ts": {
     "passed": [
-      "ReactRefreshLogBox Call stack count is correct for pages error",
       "ReactRefreshLogBox boundaries",
       "ReactRefreshLogBox conversion to class component (1)",
-      "ReactRefreshLogBox css syntax errors",
-      "ReactRefreshLogBox logbox: anchors links in error messages",
-      "ReactRefreshLogBox module init error not shown",
-      "ReactRefreshLogBox non-Error errors are handled properly",
+      "ReactRefreshLogBox module init error not shown"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/acceptance/ReactRefreshLogBox-stack-traces.test.ts": {
+    "passed": [
+      "ReactRefreshLogBox Call stack count is correct for pages error",
       "ReactRefreshLogBox should collapse nodejs internal stack frames from stack trace by default",
-      "ReactRefreshLogBox should show anonymous frames from stack trace",
-      "ReactRefreshLogBox should strip whitespace correctly with newline",
+      "ReactRefreshLogBox should show anonymous frames from stack trace"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/acceptance/ReactRefreshLogBox-syntax.test.ts": {
+    "passed": [
+      "ReactRefreshLogBox css syntax errors",
       "ReactRefreshLogBox unterminated JSX"
     ],
     "failed": [],
     "pending": ["ReactRefreshLogBox internal package errors"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/acceptance/ReactRefreshLogBox-error-interactions.test.ts": {
+    "passed": [
+      "ReactRefreshLogBox logbox: anchors links in error messages",
+      "ReactRefreshLogBox non-Error errors are handled properly",
+      "ReactRefreshLogBox should strip whitespace correctly with newline"
+    ],
+    "failed": [],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },
@@ -2959,15 +2996,39 @@
     "passed": [
       "config-output-export \"i18n\" config should error with \"i18n\" config",
       "config-output-export api routes function should error with api routes function",
+      "config-output-export middleware function should error with middleware function",
+      "config-output-export static homepage should work with static homepage"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/config-output-export/config-output-export-page-data.test.ts": {
+    "passed": [
       "config-output-export getServerSideProps should error with getServerSideProps without fallback",
-      "config-output-export getStaticPaths with fallback blocking should error with getStaticPaths and fallback blocking",
-      "config-output-export getStaticPaths with fallback false should work with getStaticPaths and fallback false",
-      "config-output-export getStaticPaths with fallback true should error with getStaticPaths and fallback true",
       "config-output-export getStaticProps with revalidate 10 (ISR) should error with getStaticProps and revalidate 10 seconds (ISR)",
       "config-output-export getStaticProps with revalidate false should work with getStaticProps and revalidate false",
-      "config-output-export getStaticProps without revalidate should work with getStaticProps and without revalidate",
-      "config-output-export middleware function should error with middleware function",
-      "config-output-export static homepage should work with static homepage",
+      "config-output-export getStaticProps without revalidate should work with getStaticProps and without revalidate"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/config-output-export/config-output-export-fallback.test.ts": {
+    "passed": [
+      "config-output-export getStaticPaths with fallback blocking should error with getStaticPaths and fallback blocking",
+      "config-output-export getStaticPaths with fallback false should work with getStaticPaths and fallback false",
+      "config-output-export getStaticPaths with fallback true should error with getStaticPaths and fallback true"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/config-output-export/config-output-export-routing-config.test.ts": {
+    "passed": [
       "config-output-export when hasNextSupport = false \"headers\" config should error with \"headers\" config",
       "config-output-export when hasNextSupport = false \"redirects\" config should error with \"redirects\" config",
       "config-output-export when hasNextSupport = false \"rewrites\" config should error with \"rewrites\" config",
@@ -6742,13 +6803,6 @@
   },
   "test/e2e/app-dir/cache-components-errors/use-cache.test.ts": {
     "passed": [
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes nested should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes slow cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 microtasky cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 nested should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 slow cache should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` catching an error at runtime should show a collapsed redbox error",
       "Cache Components Errors Dev Inside `use cache` connection should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` cookies should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` draftMode should show a redbox error",
@@ -6756,7 +6810,30 @@
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code connection should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code cookies should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` in ignore-listed code draftMode should show a redbox error",
-      "Cache Components Errors Dev Inside `use cache` in ignore-listed code headers should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` in ignore-listed code headers should show a redbox error"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/cache-components-errors/use-cache-lifetimes.test.ts": {
+    "passed": [
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes microtasky cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes nested should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with expire < 5 minutes slow cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 microtasky cache should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 nested should show a redbox error",
+      "Cache Components Errors Dev Inside `use cache` cacheLife with revalidate: 0 slow cache should show a redbox error"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/cache-components-errors/use-cache-diagnostics.test.ts": {
+    "passed": [
+      "Cache Components Errors Dev Inside `use cache` catching an error at runtime should show a collapsed redbox error",
       "Cache Components Errors Dev Inside `use cache` reading fallback params should clear the redbox after adding generateStaticParams via HMR",
       "Cache Components Errors Dev Inside `use cache` reading fallback params should show a redbox error",
       "Cache Components Errors Dev Inside `use cache` throwing an error at runtime should show a redbox error",
@@ -8973,12 +9050,6 @@
   },
   "test/e2e/app-dir/instant-validation/app-shell-validation.partial-prefetching.test.ts": {
     "passed": [
-      "instant validation dev - client navigation app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with cold caches",
-      "instant validation dev - client navigation app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with warm caches",
-      "instant validation dev - client navigation app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with cold caches",
-      "instant validation dev - client navigation app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with warm caches",
-      "instant validation dev - client navigation app shell validation excluded caches valid - unguarded non-prerenderable cache with cold caches",
-      "instant validation dev - client navigation app shell validation excluded caches valid - unguarded non-prerenderable cache with warm caches",
       "instant validation dev - client navigation app shell validation invalid - unguarded navigation() in a shell",
       "instant validation dev - client navigation app shell validation invalid - unguarded params in a runtime-prefetchable shell",
       "instant validation dev - client navigation app shell validation invalid - unguarded prefetch() in a shell",
@@ -8993,12 +9064,6 @@
       "instant validation dev - client navigation app shell validation valid - static params guarded by suspense in a shell",
       "instant validation dev - client navigation app shell validation valid - unguarded root param",
       "instant validation dev - client navigation app shell validation valid - unguarded root param accessed via params prop",
-      "instant validation dev - initial load app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with cold caches",
-      "instant validation dev - initial load app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with warm caches",
-      "instant validation dev - initial load app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with cold caches",
-      "instant validation dev - initial load app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with warm caches",
-      "instant validation dev - initial load app shell validation excluded caches valid - unguarded non-prerenderable cache with cold caches",
-      "instant validation dev - initial load app shell validation excluded caches valid - unguarded non-prerenderable cache with warm caches",
       "instant validation dev - initial load app shell validation invalid - unguarded navigation() in a shell",
       "instant validation dev - initial load app shell validation invalid - unguarded params in a runtime-prefetchable shell",
       "instant validation dev - initial load app shell validation invalid - unguarded prefetch() in a shell",
@@ -9013,6 +9078,26 @@
       "instant validation dev - initial load app shell validation valid - static params guarded by suspense in a shell",
       "instant validation dev - initial load app shell validation valid - unguarded root param",
       "instant validation dev - initial load app shell validation valid - unguarded root param accessed via params prop"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/app-shell-validation-excluded-caches.partial-prefetching.test.ts": {
+    "passed": [
+      "instant validation dev - client navigation app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with cold caches",
+      "instant validation dev - client navigation app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with warm caches",
+      "instant validation dev - client navigation app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with cold caches",
+      "instant validation dev - client navigation app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with warm caches",
+      "instant validation dev - client navigation app shell validation excluded caches valid - unguarded non-prerenderable cache with cold caches",
+      "instant validation dev - client navigation app shell validation excluded caches valid - unguarded non-prerenderable cache with warm caches",
+      "instant validation dev - initial load app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with cold caches",
+      "instant validation dev - initial load app shell validation excluded caches invalid - unguarded cache with a shorter-than-shell staleTime with warm caches",
+      "instant validation dev - initial load app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with cold caches",
+      "instant validation dev - initial load app shell validation excluded caches valid - cache with a shorter-than-shell staleTime with suspense with warm caches",
+      "instant validation dev - initial load app shell validation excluded caches valid - unguarded non-prerenderable cache with cold caches",
+      "instant validation dev - initial load app shell validation excluded caches valid - unguarded non-prerenderable cache with warm caches"
     ],
     "failed": [],
     "pending": [],
@@ -21840,32 +21925,56 @@
   },
   "test/e2e/next-image-legacy/default/default.test.ts": {
     "passed": [
-      "Image Component Tests should apply filter style after image loads",
-      "Image Component Tests should apply style inheritance for img elements but not wrapper elements",
-      "Image Component Tests should be valid HTML",
       "Image Component Tests should callback native onError when error occurred while loading image",
       "Image Component Tests should callback native onLoad in most cases",
       "Image Component Tests should callback onLoadingComplete when image is fully loaded",
+      "Image Component Tests should initially load only two of four images using lazyroot",
+      "Image Component Tests should load the images",
+      "Image Component Tests should not pass through user-provided srcset (causing a flash)",
+      "Image Component Tests should preload priority images",
+      "Image Component Tests should re-lazyload images after src changes",
+      "Image Component Tests should update the image on src change",
+      "Image Component Tests should work with image with blob src"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-legacy/default/default-rendering.test.ts": {
+    "passed": [
+      "Image Component Tests should apply filter style after image loads",
+      "Image Component Tests should apply style inheritance for img elements but not wrapper elements",
+      "Image Component Tests should be valid HTML",
       "Image Component Tests should correctly ignore prose styles",
       "Image Component Tests should emit image for next/dynamic with non ssr case",
       "Image Component Tests should handle the styles prop appropriately",
       "Image Component Tests should have blurry placeholder when enabled",
-      "Image Component Tests should initially load only two of four images using lazyroot",
-      "Image Component Tests should load the images",
-      "Image Component Tests should not pass through user-provided srcset (causing a flash)",
       "Image Component Tests should not use blurry placeholder for <noscript> image",
+      "Image Component Tests should remove blurry placeholder after image loads",
+      "Image Component Tests should work when using flexbox",
+      "Image Component Tests should work with layout-fill to fill the parent and stretch with viewport",
+      "Image Component Tests should work with layout-fill to fill the parent but NOT stretch with viewport",
+      "Image Component Tests should work with layout-fixed so resizing window does not resize image",
+      "Image Component Tests should work with layout-intrinsic so resizing window maintains image aspect ratio",
+      "Image Component Tests should work with layout-responsive so resizing window maintains image aspect ratio",
+      "Image Component Tests should work with sizes and automatically use layout-responsive"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-legacy/default/default-diagnostics.test.ts": {
+    "passed": [
       "Image Component Tests should not warn when Image is child of p",
       "Image Component Tests should not warn when svg, even if with loader prop or without",
-      "Image Component Tests should preload priority images",
-      "Image Component Tests should re-lazyload images after src changes",
-      "Image Component Tests should remove blurry placeholder after image loads",
       "Image Component Tests should show error when not numeric string width or height",
       "Image Component Tests should show error when static import and placeholder=blur and blurDataUrl is missing",
       "Image Component Tests should show error when string src and placeholder=blur and blurDataURL is missing",
       "Image Component Tests should show invalid src error",
       "Image Component Tests should show invalid src error when protocol-relative",
       "Image Component Tests should show missing src error",
-      "Image Component Tests should update the image on src change",
       "Image Component Tests should warn at most once even after state change",
       "Image Component Tests should warn when img with layout=fill is inside a container without position relative",
       "Image Component Tests should warn when img with layout=responsive is inside flex container",
@@ -21873,15 +21982,7 @@
       "Image Component Tests should warn when priority prop is missing on LCP image",
       "Image Component Tests should warn when quality is 50",
       "Image Component Tests should warn when using a very small image with placeholder=blur",
-      "Image Component Tests should warn when using sizes with incorrect layout",
-      "Image Component Tests should work when using flexbox",
-      "Image Component Tests should work with image with blob src",
-      "Image Component Tests should work with layout-fill to fill the parent and stretch with viewport",
-      "Image Component Tests should work with layout-fill to fill the parent but NOT stretch with viewport",
-      "Image Component Tests should work with layout-fixed so resizing window does not resize image",
-      "Image Component Tests should work with layout-intrinsic so resizing window maintains image aspect ratio",
-      "Image Component Tests should work with layout-responsive so resizing window maintains image aspect ratio",
-      "Image Component Tests should work with sizes and automatically use layout-responsive"
+      "Image Component Tests should warn when using sizes with incorrect layout"
     ],
     "failed": [],
     "pending": [],

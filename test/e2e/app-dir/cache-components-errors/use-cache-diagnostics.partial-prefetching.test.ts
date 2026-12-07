@@ -8,7 +8,7 @@ process.env.__NEXT_PARTIAL_PREFETCHING = 'true'
 // @force-gate !deploy
 describe('Cache Components Errors', () => {
   runCacheComponentsErrorsTests((ctx) => {
-    registerUseCacheTests(ctx, 'diagnostics')
+    registerUseCacheTests(ctx, ['runtime-diagnostics', 'ignore-listed'])
     registerUseCachePrivateTests(ctx)
   })
 })

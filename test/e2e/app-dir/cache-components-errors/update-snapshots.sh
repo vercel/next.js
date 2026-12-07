@@ -15,6 +15,8 @@ TESTS=(
   "$SCRIPT_DIR/sync-dynamic.test.ts"
   "$SCRIPT_DIR/error-attribution.test.ts"
   "$SCRIPT_DIR/use-cache.test.ts"
+  "$SCRIPT_DIR/use-cache-lifetimes.test.ts"
+  "$SCRIPT_DIR/use-cache-diagnostics.test.ts"
   "$SCRIPT_DIR/sync-io-time-and-random.test.ts"
   "$SCRIPT_DIR/sync-io-node-crypto.test.ts"
 )

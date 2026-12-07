@@ -63,6 +63,8 @@
       "test/development/acceptance-app/ReactRefreshLogBox-scss.test.ts",
       "test/development/acceptance-app/ReactRefreshLogBox-stack-traces.test.ts",
       "test/development/acceptance-app/ReactRefreshLogBox.test.ts",
+      "test/development/acceptance-app/ReactRefreshLogBox-error-interactions.test.ts",
+      "test/development/acceptance-app/ReactRefreshLogBox-syntax.test.ts",
       "test/development/acceptance-app/ReactRefreshLogBoxMisc.test.ts",
       "test/development/acceptance-app/ReactRefreshModule.test.ts",
       "test/development/acceptance-app/ReactRefreshRegression.test.ts",
