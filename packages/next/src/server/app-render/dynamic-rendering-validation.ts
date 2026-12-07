@@ -382,6 +382,7 @@ export type InstantValidationState = {
   dynamicErrors: Array<Error>
   validationPreventingErrors: Array<Error>
   thrownErrorsOutsideBoundary: Array<unknown>
+  browserBailoutsOutsideBoundary: Error[]
   /** Per-slot config factories. Index 0 is the root config (fallback).
    * Indices 1+ correspond to slot marker components in the tree. */
   slotStacks: Array<(() => Error) | null>
@@ -399,6 +400,7 @@ export function createInstantValidationState(
     dynamicErrors: [],
     validationPreventingErrors: [],
     thrownErrorsOutsideBoundary: [],
+    browserBailoutsOutsideBoundary: [],
     slotStacks,
   }
 }
@@ -655,7 +657,18 @@ export function trackThrownErrorInNavigation(
   if (!boundaryLocation) {
     if (source === 'browser-bailout') {
       // Browser-only rendering outside the validation boundary can omit the
-      // target segment. Let the missing-boundary check report it if it did.
+      // target segment. Keep the context for the missing-boundary diagnostic
+      // without treating the bailout as a render error.
+      const cause = thrownValue instanceof Error ? thrownValue.cause : undefined
+      const reason =
+        getReactBrowserBailoutReason(thrownValue) ??
+        (typeof cause === 'string' ? cause : undefined)
+      const message = reason
+        ? `Browser-only rendering was requested during validation: ${reason}`
+        : 'Browser-only rendering was requested by `browser()` during validation.'
+      dynamicValidation.browserBailoutsOutsideBoundary.push(
+        addErrorContext(new Error(message), componentStack, null)
+      )
       return
     }
 
@@ -1137,7 +1150,15 @@ export function getNavigationDisallowedDynamicReasons(
         }
       }
       missingFiles.sort()
-      return createUnrenderedSegmentError(workStore.route, missingFiles)
+      const bailouts = dynamicValidation.browserBailoutsOutsideBoundary
+      const cause =
+        bailouts.length > 1
+          ? new AggregateError(
+              bailouts,
+              'Browser-only rendering was requested during validation.'
+            )
+          : bailouts[0]
+      return createUnrenderedSegmentError(workStore.route, missingFiles, cause)
     } else if (process.env.__NEXT_DEV_SERVER && devRenderDidError) {
       // Errors outside the boundary likely blocked it from rendering,
       // but they're already being reported to the user via the dev

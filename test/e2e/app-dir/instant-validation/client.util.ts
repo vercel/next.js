@@ -400,18 +400,30 @@ export function registerClientTests(ctx: InstantValidationCaseContext) {
     it('unable to validate - CSR bailout from next/dynamic blocks children', async () => {
       const route =
         '/suspense-in-root/static/invalid-csr-bailout-blocks-children'
+      const bailoutMessage =
+        'Browser-only rendering was requested during validation: next/dynamic'
       if (isNextDev) {
         const browser = await navigateTo(route)
-        expect(await getInstantInsight(browser)).toMatchObject({
+        await waitForValidation(await browser.url(), getCliOutputSinceMark)
+        await openRedbox(browser)
+        await browser.waitForElementByCss('[data-nextjs-error-cause]')
+        expect(await createRedboxSnapshot(browser, next)).toMatchObject({
           description:
             'Next.js could not validate that a segment in your UI has instant navigation.',
           label: 'Instant',
           source: expect.stringContaining('page.tsx ← dropped from rendering'),
+          cause: [
+            expect.objectContaining({
+              label: 'Possible cause',
+              message: bailoutMessage,
+            }),
+          ],
         })
       } else {
         const result = await prerender(route)
         const error = extractBuildValidationError(result.cliOutput)
         expect(error).toContain(`Dropped segment:\n  app${route}/page.tsx`)
+        expect(error).toContain(bailoutMessage)
         expect(error).toContain(
           'https://nextjs.org/docs/messages/instant-unrendered-segment'
         )
