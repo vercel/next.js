@@ -274,8 +274,8 @@ export default defineConfig({
     vcpus: 32,
     // Allow horizontal fan-out with `storm exec --sandboxes <N>` and `pnpm test-storm --sandboxes <N>`.
     sandboxes: { max: 32 },
-    // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
-    timeout: '90m',
+    // Match the default test timeout in .github/workflows/build_reusable.yml.
+    timeout: '30m',
     // Shared test env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
     env: {
       __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',
