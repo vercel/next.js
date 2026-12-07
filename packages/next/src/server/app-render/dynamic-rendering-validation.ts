@@ -647,10 +647,8 @@ export function trackThrownErrorInNavigation(
   dynamicValidation: InstantValidationState,
   thrownValue: unknown,
   componentStack: string,
-  {
-    reactBrowserBailout,
-    source,
-  }: { reactBrowserBailout: boolean; source: 'error' | 'browser-bailout' }
+  reactBrowserBailout: boolean,
+  source: 'error' | 'browser-bailout'
 ) {
   const boundaryLocation =
     hasInstantValidationBoundaryRegex.exec(componentStack)
