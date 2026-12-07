@@ -31,12 +31,16 @@ const CLIENT_COMPONENT_LOADING_SPAN_TYPE =
 type RequestInsightsListener = (insight: RequestInsight) => void
 type RequestInsightIdentity = Readonly<{
   requestId?: string
-  parentRequestId?: string
   source?: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId?: string
   route?: string
   url?: string
+}>
+type RequestInsightStart = Readonly<{
+  requestId: string
+  // Set only for Instant Insights: the request it validated.
+  parentRequestId?: string
 }>
 
 const REDACTED_VALUE = 'redacted'
@@ -59,7 +63,9 @@ const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'next.span_type',
 ])
 class InMemoryRequestInsightsStore {
-  private readonly activeRequests = new Set<string>()
+  // Request ID -> the request an Instant Insights render validates. Rows take
+  // their relation from here, so spans and fetches only need the request ID.
+  private readonly activeRequests = new Map<string, string | undefined>()
   private readonly requests = new Map<string, RequestInsight>()
   private readonly requestTimings = new Map<
     string,
@@ -69,13 +75,10 @@ class InMemoryRequestInsightsStore {
   private readonly completedRequestOrder: string[] = []
   private readonly listeners = new Set<RequestInsightsListener>()
 
-  startRequest(identity: RequestInsightIdentity): void {
-    if (!identity.requestId) {
-      return
-    }
-    const requestId = identity.requestId
+  startRequest(identity: RequestInsightStart): void {
+    const { requestId, parentRequestId } = identity
     if (this.requests.get(requestId)?.completedAt === undefined) {
-      this.activeRequests.add(requestId)
+      this.activeRequests.set(requestId, parentRequestId)
     }
   }
 
@@ -92,7 +95,6 @@ class InMemoryRequestInsightsStore {
     const insight = this.getOrCreateRequest(
       {
         requestId: span.requestId,
-        parentRequestId: span.parentRequestId,
         source: span.requestInsightSource,
         proxyStatus: span.requestInsightProxyStatus,
         htmlRequestId: span.htmlRequestId,
@@ -291,12 +293,9 @@ class InMemoryRequestInsightsStore {
       if (!this.activeRequests.has(requestId)) {
         return
       }
-      // Only Instant Insights names a parent: the request it validated.
-      const relation: RequestInsightRelation = identity.parentRequestId
-        ? {
-            kind: 'instant-insights',
-            parentRequestId: identity.parentRequestId,
-          }
+      const parentRequestId = this.activeRequests.get(requestId)
+      const relation: RequestInsightRelation = parentRequestId
+        ? { kind: 'instant-insights', parentRequestId }
         : { kind: 'request', source: identity.source ?? 'unknown' }
       insight = {
         ...relation,
@@ -498,7 +497,7 @@ export function completeRequestInsight(identity: RequestInsightIdentity): void {
   getRequestInsightsStore().completeRequest(identity)
 }
 
-export function startRequestInsight(identity: RequestInsightIdentity): void {
+export function startRequestInsight(identity: RequestInsightStart): void {
   if (isRequestInsightsEnabled()) {
     getRequestInsightsStore().startRequest(identity)
   }

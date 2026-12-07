@@ -5127,11 +5127,13 @@ async function runInstantInsightsWithTracing<T>(
 
   const identity = {
     requestId: generateRenderRequestId(),
-    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
-  startRequestInsight(identity)
+  startRequestInsight({
+    requestId: identity.requestId,
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+  })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
       {

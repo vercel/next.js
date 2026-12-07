@@ -212,7 +212,6 @@ describe('request insights', () => {
     importRequestInsightSpans(
       {
         requestId: 'instant_1',
-        parentRequestId: 'req_1',
         htmlRequestId: 'html_1',
         url: '/dashboard',
       },
@@ -441,7 +440,7 @@ describe('request insights', () => {
       ['page', false],
       ['rsc', true],
     ] as const) {
-      startRequestInsight({ requestId, source: 'page' })
+      startRequestInsight({ requestId })
       recordSpan({
         name: requestId,
         requestId,
@@ -457,7 +456,7 @@ describe('request insights', () => {
 
     for (let index = 0; index < MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; index++) {
       const requestId = `api-${index}`
-      startRequestInsight({ requestId, source: 'app-route' })
+      startRequestInsight({ requestId })
       recordSpan({
         name: requestId,
         requestId,
@@ -520,7 +519,6 @@ describe('request insights', () => {
       recordSpan({
         name: 'first span',
         requestId: 'waiting',
-        parentRequestId: kind === 'instant-insights' ? 'parent' : undefined,
       })
       expect(getRequestInsightsSnapshot().requests).toHaveLength(
         MAX_LIVE_COMPLETED_REQUEST_INSIGHTS + 1
@@ -541,7 +539,6 @@ describe('request insights', () => {
     const span = {
       name: 'Instant Insights',
       requestId: identity.requestId,
-      parentRequestId: identity.parentRequestId,
       durationMs: 1,
       attributes: { 'next.span_type': 'AppRender.instantInsights' },
     }
@@ -593,7 +590,6 @@ describe('request insights', () => {
       recordSpan({
         name: 'Instant span',
         requestId: 'not-recorded-instant',
-        parentRequestId: identity.requestId,
       })
       expect(getRequestInsightsSnapshot().requests).toEqual([])
     }
@@ -657,7 +653,6 @@ describe('request insights', () => {
     recordSpan({
       name: 'render route',
       requestId: 'instant_source',
-      parentRequestId: 'req',
       attributes: {
         'next.span_type': 'AppRouteRouteHandlers.runHandler',
       },
@@ -687,7 +682,7 @@ describe('request insights', () => {
   })
 
   it('records an authoritative static asset source after tracing starts', () => {
-    const identity: Parameters<typeof recordRequestInsightSource>[0] = {
+    const identity = {
       requestId: 'req_asset',
     }
     startRequestInsight(identity)
@@ -701,7 +696,7 @@ describe('request insights', () => {
     })
     recordRequestInsightSource(identity, 'asset')
 
-    expect(identity.source).toBeUndefined()
+    expect(identity).toEqual({ requestId: 'req_asset' })
     expect(getRequestInsightsSnapshot().requests[0]).toEqual(
       expect.objectContaining({ source: 'asset' })
     )

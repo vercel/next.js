@@ -260,7 +260,6 @@ function getLocalSpanAsyncStorage() {
 type RequestIdentity = Pick<
   SpanStoreRecord,
   | 'requestId'
-  | 'parentRequestId'
   | 'requestInsightSource'
   | 'requestInsightProxyStatus'
   | 'htmlRequestId'
@@ -676,7 +675,6 @@ function getCurrentRequestIdentity(): RequestIdentity {
 
     return {
       requestId: requestInsightsIdentity?.requestId ?? workStore?.requestId,
-      parentRequestId: requestInsightsIdentity?.parentRequestId,
       requestInsightSource: requestInsightsIdentity?.source,
       requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
       htmlRequestId:

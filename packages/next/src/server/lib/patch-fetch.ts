@@ -199,7 +199,6 @@ function trackFetchMetric(
       recordRequestInsightFetch(
         {
           requestId: requestInsightsRequestId,
-          parentRequestId: requestInsightsIdentity?.parentRequestId,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
         },
