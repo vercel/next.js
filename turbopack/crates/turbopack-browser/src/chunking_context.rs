@@ -1031,7 +1031,7 @@ impl ChunkingContext for BrowserChunkingContext {
                 let hmr_other_assets = Vc::cell(hmr_chunks.into_iter().collect());
 
                 let ident = if let Some(input_availability_info_ident) =
-                    input_availability_info.ident().await?
+                    input_availability_info.modules_ident().await?
                 {
                     ident
                         .owned()

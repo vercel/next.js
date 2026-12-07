@@ -1,11 +1,13 @@
 use anyhow::{Context, Result, bail};
 use rustc_hash::FxHashSet;
 use turbo_tasks::{FixintU64, ReadRef, ResolvedVc, Vc};
-use turbo_tasks_hash::Xxh3Hash64Hasher;
 
-use crate::module_graph::{
-    ModuleGraph,
-    chunk_group_info::{ChunkGroupId, ChunkGroupSetId, sort_chunk_group_ids},
+use crate::{
+    module::Module,
+    module_graph::{
+        ModuleGraph,
+        chunk_group_info::{ChunkGroupId, ChunkGroupSetId, IdentHashSum, sort_chunk_group_ids},
+    },
 };
 
 /// Chunk groups whose content is already available.
@@ -168,189 +170,65 @@ impl AvailableChunkGroups {
         .cell())
     }
 
-    /// A hash identifying the modules that are available, unlike [`AvailableChunkGroups::hash`],
-    /// which identifies the chunk groups. Chunk group identities depend on the shape of the whole
-    /// module graph, so they can change while the same modules stay available.
+    /// A hash identifying the modules and async loaders that are available: those in a chunk
+    /// group of this set.
+    ///
+    /// Unlike a hash of the chunk groups, it is the same in every cache (chunk group ids are
+    /// cache-local), and it doesn't change when chunk groups that aren't available change.
     #[turbo_tasks::function]
     pub async fn modules_hash(&self) -> Result<Vc<FixintU64>> {
         let chunk_group_info = self.module_graph.chunk_group_info();
-        let modules = chunk_group_info
-            .module_ident_hashes_by_chunk_groups()
-            .await?;
+        let hashes = chunk_group_info.ident_hashes_by_chunk_groups().await?;
         // Both change whenever a module's chunk groups do, so reading them whole costs no extra
         // invalidation.
         let sets = chunk_group_info.chunk_group_sets().await?;
         let available = self.members.iter().copied().collect::<FxHashSet<_>>();
-        let (mut sum, mut count) = (0u64, 0u64);
-        for modules in modules.iter() {
+        let mut result = IdentHashSum::default();
+        for idents in hashes.iter() {
             let members = sets
-                .get(&modules.chunk_groups)
+                .get(&idents.chunk_groups)
                 .context("a set of chunk groups of a module is not part of the module graph")?;
             if members.iter().any(|member| available.contains(member)) {
-                sum = sum.wrapping_add(modules.ident_hash_sum);
-                count += modules.count;
+                result.add(idents.idents);
             }
         }
-        let mut hasher = Xxh3Hash64Hasher::new();
-        hasher.write_value(count);
-        hasher.write_value(sum);
-        Ok(Vc::cell(hasher.finish()))
+        Ok(Vc::cell(result.finish()))
     }
 
-    /// A hash identifying the available chunk groups, used to distinguish assets that are
-    /// generated for different availability.
+    /// A hash identifying this availability as seen by the async chunk group of `module` (and
+    /// everything chunked from it), for the names of its async loader and the assets behind it.
     ///
-    /// This value reaches asset idents and therefore output file names (see
-    /// [`crate::chunk::availability_info::AvailabilityInfo::ident`]), so it must mean the same
-    /// thing in every cache. It is derived from the rendered identity of each available chunk
-    /// group (module idents and merge tags), through
-    /// [`ChunkGroupInfo::chunk_group_id_to_name_hash`], never from task ids or indices.
+    /// Equal hashes produce equal chunks. Usually it identifies the modules and async loaders of
+    /// the observed sets that this availability hits (see
+    /// [`AsyncLoaderRelevantChunkGroups::available_idents`]), so it doesn't change when a chunk
+    /// group that isn't available joins those sets, e.g. when a route is added that shares
+    /// modules with the async chunk group. The canonical availability of an async loader (see
+    /// [`crate::chunk::availability_info::AvailabilityInfo::canonicalize_for_async_loader`])
+    /// contains such chunk groups, so a hash of its members would change. Without relevant chunk
+    /// groups, it falls back to [`AvailableChunkGroups::modules_hash`].
     ///
-    /// [`ChunkGroupInfo::chunk_group_id_to_name_hash`]:
-    /// crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_group_id_to_name_hash
+    /// [`AsyncLoaderRelevantChunkGroups::available_idents`]:
+    /// crate::module_graph::chunk_group_info::AsyncLoaderRelevantChunkGroups::available_idents
     #[turbo_tasks::function]
-    pub async fn hash(&self) -> Result<Vc<FixintU64>> {
-        // One read of the whole map rather than a keyed read per member: every keyed read is
-        // persisted as a forward edge in the reader and a reverse edge on the map, which for
-        // availabilities with many members costs more cache than the narrower invalidation saves.
-        let name_hashes = self
-            .module_graph
-            .chunk_group_info()
-            .chunk_group_id_to_name_hash()
-            .await?;
-        let hashes = self
-            .members
-            .iter()
-            .map(|ident| {
-                name_hashes
-                    .get(ident)
-                    .copied()
-                    .context("an available chunk group is not part of the module graph")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Vc::cell(hash_chunk_group_ident_hashes(hashes)))
-    }
-}
-
-/// Hashes the identity hashes of the available chunk groups.
-///
-/// The hashes are sorted first: chunk groups are iterated in index order, which differs between
-/// graphs, so the set has to be put into an order that only depends on the identities themselves.
-fn hash_chunk_group_ident_hashes(mut hashes: Vec<u64>) -> u64 {
-    hashes.sort_unstable();
-
-    let mut hasher = Xxh3Hash64Hasher::new();
-    hasher.write_value(hashes.len());
-    for hash in hashes {
-        hasher.write_value(hash);
-    }
-    hasher.finish()
-}
-
-#[cfg(test)]
-mod tests {
-    use anyhow::Result;
-    use turbo_tasks::{Completion, OperationVc, TurboTasks, Vc};
-    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-
-    use crate::{
-        chunk::available_chunk_groups::hash_chunk_group_ident_hashes,
-        module_graph::chunk_group_info::{ChunkGroupId, ChunkGroupKey, chunk_group_ident_hash},
-    };
-
-    async fn isolated_merged(parent: &ChunkGroupKey, merge_tag: &str) -> Result<ChunkGroupKey> {
-        Ok(ChunkGroupKey::IsolatedMerged {
-            parent: ChunkGroupId::new(parent.clone()).await?,
-            merge_tag: merge_tag.into(),
-        })
-    }
-
-    /// The hash `AvailableChunkGroups::hash` produces for the chunk groups `keys`, in this order.
-    ///
-    /// Hashes the keys the way `ChunkGroupInfo::chunk_group_id_to_name_hash` does. Every key here
-    /// is module-free, so rendering resolves no module idents.
-    async fn hash_of(keys: &[&ChunkGroupKey]) -> Result<u64> {
-        let mut hashes = Vec::new();
-        for key in keys {
-            hashes.push(chunk_group_ident_hash(&key.ident_str().await?));
-        }
-        Ok(hash_chunk_group_ident_hashes(hashes))
-    }
-
-    async fn run(operation: fn() -> OperationVc<Completion>) {
-        let tt = TurboTasks::new(TurboTasksBackend::new(
-            BackendOptions::default(),
-            noop_backing_storage(),
-        ));
-        tt.run_once(async move {
-            operation().read_strongly_consistent().await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    }
-
-    #[turbo_tasks::function(operation, root)]
-    async fn hash_does_not_depend_on_chunk_group_order_operation() -> Result<Vc<Completion>> {
-        // Chunk groups are iterated in index order, which differs between graphs.
-        let entry = ChunkGroupKey::Entry(vec![]);
-        let shared = ChunkGroupKey::SharedMultiple(vec![]);
-        let merged = isolated_merged(&entry, "x").await?;
-        assert_eq!(
-            hash_of(&[&entry, &shared, &merged]).await?,
-            hash_of(&[&merged, &entry, &shared]).await?,
-            "the same chunk groups must hash equally regardless of their order"
-        );
-        Ok(Completion::new())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hash_does_not_depend_on_chunk_group_order() {
-        run(hash_does_not_depend_on_chunk_group_order_operation).await
-    }
-
-    #[turbo_tasks::function(operation, root)]
-    async fn hash_distinguishes_different_chunk_groups_operation() -> Result<Vc<Completion>> {
-        let entry = ChunkGroupKey::Entry(vec![]);
-        let shared = ChunkGroupKey::SharedMultiple(vec![]);
-        let merged_x = isolated_merged(&entry, "x").await?;
-        let merged_y = isolated_merged(&entry, "y").await?;
-        let merged_x_of_shared = isolated_merged(&shared, "x").await?;
-
-        // Different variants, merge tags, parents and set sizes must all stay apart.
-        assert_ne!(hash_of(&[&entry]).await?, hash_of(&[&shared]).await?);
-        assert_ne!(hash_of(&[&merged_x]).await?, hash_of(&[&merged_y]).await?);
-        assert_ne!(
-            hash_of(&[&merged_x]).await?,
-            hash_of(&[&merged_x_of_shared]).await?
-        );
-        assert_ne!(
-            hash_of(&[&entry]).await?,
-            hash_of(&[&entry, &shared]).await?
-        );
-        Ok(Completion::new())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hash_distinguishes_different_chunk_groups() {
-        run(hash_distinguishes_different_chunk_groups_operation).await
-    }
-
-    #[turbo_tasks::function(operation, root)]
-    async fn merged_chunk_group_renders_its_parent_operation() -> Result<Vc<Completion>> {
-        // The parent is referenced by id, which is cache-local, so the rendering (and with it
-        // every output name) must spell out the parent's key instead.
-        let entry = ChunkGroupKey::Entry(vec![]);
-        let merged = isolated_merged(&entry, "x").await?;
-        assert_eq!(
-            merged.ident_str().await?,
-            r#"IsolatedMerged { parent: Entry([]), merge_tag: "x" }"#
-        );
-        Ok(Completion::new())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn merged_chunk_group_renders_its_parent() {
-        run(merged_chunk_group_renders_its_parent_operation).await
+    pub async fn async_loader_hash(
+        self: Vc<Self>,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Vc<FixintU64>> {
+        let this = self.await?;
+        let chunk_group_info = this.module_graph.chunk_group_info();
+        let Some(relevant) = chunk_group_info
+            .async_loader_relevant_chunk_groups()
+            .get(&module)
+            .await?
+        else {
+            return Ok(self.modules_hash());
+        };
+        let hashes = chunk_group_info.ident_hashes_by_chunk_groups().await?;
+        Ok(
+            match relevant.available_idents(&this.members, &hashes).await? {
+                Some(idents) => Vc::cell(idents.finish()),
+                None => self.modules_hash(),
+            },
+        )
     }
 }
