@@ -46,8 +46,8 @@ export function getServerRuntimeErrors(): ServerRuntimeErrorEntry[] {
 
 export function recordServerRuntimeError(error: unknown): void {
   const entries = getServerRuntimeErrors()
-  entries.push({ error, timestamp: Date.now() })
-  if (entries.length > MAX_SERVER_RUNTIME_ERRORS) {
-    entries.splice(0, entries.length - MAX_SERVER_RUNTIME_ERRORS)
+  while (entries.length >= MAX_SERVER_RUNTIME_ERRORS) {
+    entries.shift()
   }
+  entries.push({ error, timestamp: Date.now() })
 }
