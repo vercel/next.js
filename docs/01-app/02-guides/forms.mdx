@@ -273,7 +273,7 @@ export function Signup() {
 }
 ```
 
-> **Good to know:** When a form action completes without throwing, React resets the form's uncontrolled fields. To keep the submitted values when the action returns a validation error, return them from the action and pass them to each field's `defaultValue`. See [Displaying validation errors and preserving form values](https://react.dev/reference/react/useActionState#displaying-validation-errors-and-preserving-form-values) and [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs.
+React resets uncontrolled fields after the action completes. To keep the submitted values, return them in `state` and pass them to each field's `defaultValue`, as shown in the React docs for [`useActionState`](https://react.dev/reference/react/useActionState#displaying-validation-errors-and-preserving-form-values) and [`<form>`](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action).
 
 ## Pending states
 
