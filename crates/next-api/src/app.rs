@@ -57,7 +57,10 @@ use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{
     ModuleAssetContext,
-    module_options::{ModuleOptionsContext, RuleCondition, transition_rule::TransitionRule},
+    module_options::{
+        ModuleOptionsContext, ModuleRule, ModuleRuleEffect, ModuleType, RuleCondition,
+        transition_rule::TransitionRule,
+    },
     transition::{FullContextTransition, Transition, TransitionOptions},
 };
 use turbopack_core::{
@@ -97,6 +100,7 @@ use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
     go_config::go_entry_config,
+    go_import::GoImportModuleType,
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -260,12 +264,13 @@ impl AppProject {
         ))
     }
 
+    /// The RSC options, plus the module rule that makes a `.go` file a Go import.
     #[turbo_tasks::function]
     async fn native_rsc_runtime_module_options_context(
         self: Vc<Self>,
     ) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let mut options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.native_rsc_runtime_ty().owned().await?,
@@ -277,7 +282,16 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        )
+        .owned()
+        .await?;
+        options.module_rules.push(ModuleRule::new(
+            RuleCondition::ResourcePathEndsWith(".go".to_string()),
+            vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
+                ResolvedVc::upcast(GoImportModuleType::new(project).to_resolved().await?),
+            ))],
+        ));
+        Ok(options.cell())
     }
 
     #[turbo_tasks::function]
@@ -2044,8 +2058,9 @@ fn insert_go_shim<'a>(
     Ok(())
 }
 
-/// Session for Go compilation in this project. Framework inputs are translated here.
-async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
+/// Session for Go compilation in this project, used by route.go and by Go imports on the native
+/// RSC runtime. Framework inputs are translated here.
+pub(crate) async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
     let owner = project
         .await?
         .go_sessions
