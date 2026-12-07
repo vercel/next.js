@@ -872,17 +872,27 @@ export function completeSoftNavigation(
   let hashFragment: string | null
   if (scrollBehavior === ScrollBehavior.NoScroll) {
     // The user explicitly opted out of scrolling (e.g. scroll={false}
-    // on a Link or router.push).
+    // on a Link or router.push), or this is a refresh.
     //
-    // If this navigation created new scroll targets (scrollRef !== null),
-    // neutralize them. If it didn't, any prior scroll targets carried
-    // forward on reused cache nodes remain active.
-    if (scrollRef !== null) {
-      scrollRef.current = false
+    // If this navigation created new scroll targets (scrollRef !== null)
+    // or changed the hash, neutralize them and invalidate any prior
+    // pending scroll/hash. Otherwise (e.g. a refresh), any prior scroll
+    // targets carried forward on reused cache nodes remain active.
+    if (scrollRef !== null || onlyHashChange) {
+      if (scrollRef !== null) {
+        scrollRef.current = false
+      }
+      const oldScrollRef = oldState.scrollRef.scrollRef
+      if (oldScrollRef !== null) {
+        oldScrollRef.current = false
+      }
+      activeScrollRef = null
+      hashFragment = null
+    } else {
+      activeScrollRef = oldState.scrollRef.scrollRef
+      hashFragment = oldState.scrollRef.hashFragment
     }
-    activeScrollRef = oldState.scrollRef.scrollRef
     forceScroll = false
-    hashFragment = oldState.scrollRef.hashFragment
   } else if (onlyHashChange) {
     // Hash-only navigations should scroll regardless of per-node state.
     // Create a fresh ref so the first segment to scroll consumes it.
@@ -903,21 +913,21 @@ export function completeSoftNavigation(
     forceScroll = true
     hashFragment = nextHashFragment
   } else {
-    // Default case. Use the accumulated scrollRef (may be null if no
-    // new segments were created). The handler checks per-node refs, so
-    // unchanged parallel route slots won't scroll.
-    activeScrollRef = scrollRef
-
-    // If this navigation created new scroll targets, invalidate any
-    // pending scroll (and pending hash) from a previous navigation.
+    // Default case. If this navigation created new scroll targets,
+    // use the accumulated scrollRef and invalidate any pending scroll
+    // (and pending hash) from a previous navigation. Otherwise (e.g. a
+    // revalidating server action on the same route), leave any prior
+    // pending scroll and hash intact.
     if (scrollRef !== null) {
       const oldScrollRef = oldState.scrollRef.scrollRef
       if (oldScrollRef !== null) {
         oldScrollRef.current = false
       }
+      activeScrollRef = scrollRef
       hashFragment = nextHashFragment
     } else {
-      hashFragment = nextHashFragment ?? oldState.scrollRef.hashFragment
+      activeScrollRef = oldState.scrollRef.scrollRef
+      hashFragment = oldState.scrollRef.hashFragment
     }
     forceScroll = false
   }
