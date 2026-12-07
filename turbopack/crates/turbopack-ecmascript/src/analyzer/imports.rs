@@ -1431,7 +1431,13 @@ impl Visit for Analyzer<'_> {
         self.program_decl_usage
             .exports
             .insert(exported, local.to_id());
-        n.visit_children_with(self);
+        // Exporting a local declaration is not a top-level read of it: its usage is tied to the
+        // liveness of the export via `program_decl_usage.exports`, so visiting `orig` would mark it
+        // as a top-level usage and keep every import it uses, even when the export is unused.
+        // Exporting an imported binding is still treated as a read of the import.
+        if self.data.get_binding(&local.to_id()).is_some() {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_specifier(&mut self, n: &ExportDefaultSpecifier) {
