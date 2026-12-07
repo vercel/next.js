@@ -191,7 +191,7 @@ export const config = {
 >
 > - Requests outside the `basePath`, such as `/dashboard`, don't match. Including the `basePath` in a matcher, such as `/docs/dashboard`, makes it match `/docs/docs/dashboard` instead.
 > - Cloning `request.nextUrl` and setting `pathname` keeps the `basePath` in the resulting URL. A URL built from the pathname alone, such as `new URL('/login', request.url)`, does not include the `basePath`, so the redirect leaves your application.
-> - Patterns that require a character after the leading `/`, such as `'/((?!api|_next/static|_next/image|favicon.ico).*)'`, don't match the bare `basePath` (`/docs`). Add `'/'` to the `matcher` array to also run Proxy on it.
+> - A pattern such as `'/((?!api|_next/static|_next/image|favicon.ico).*)'` requires a `/` after the `basePath`, so it matches `/docs/` but not `/docs`. Add `'/'` to the `matcher` array to also run Proxy on `/docs`.
 
 ## Params
 
