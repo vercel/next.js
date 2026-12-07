@@ -82,6 +82,17 @@ let loadingLogTimer: NodeJS.Timeout | null = null
 let traceSpan: Span | null = null
 let logging = true
 
+function stopCompileSpan() {
+  if (loadingLogTimer) {
+    clearTimeout(loadingLogTimer)
+    loadingLogTimer = null
+  }
+  if (traceSpan) {
+    traceSpan.stop()
+    traceSpan = null
+  }
+}
+
 store.subscribe((state) => {
   // Update persisted logging state
   if ('logging' in state) {
@@ -106,11 +117,17 @@ store.subscribe((state) => {
       trigger = formatTrigger(state.trigger)
       triggerUrl = state.url
       if (trigger !== 'initial') {
+        const activeSpan = getActiveLocalSpan()
         traceSpan = trace(
           'compile-path',
           undefined,
           { trigger: trigger },
-          { parent: getActiveLocalSpan(), recordToInsights: true }
+          {
+            // A finished setup-dev-bundler span stays active for background
+            // recompiles; only a live parent (a request) should own them.
+            parent: activeSpan?.isRecording() ? activeSpan : undefined,
+            recordToInsights: true,
+          }
         )
         if (!loadingLogTimer) {
           // Only log compiling if compiled is not finished quickly
@@ -137,6 +154,7 @@ store.subscribe((state) => {
   if (state.errors) {
     // Log compilation errors
     Log.error(state.errors[0])
+    stopCompileSpan()
 
     startTime = 0
     // Ensure traces are flushed after each compile in development mode
@@ -162,6 +180,7 @@ store.subscribe((state) => {
 
   if (state.warnings) {
     Log.warn(state.warnings.join('\n\n'))
+    stopCompileSpan()
     // Ensure traces are flushed after each compile in development mode
     flushAllTraces()
     teardownTraceSubscriber()
@@ -178,14 +197,7 @@ store.subscribe((state) => {
   if (trigger === 'initial') {
     trigger = ''
   } else {
-    if (loadingLogTimer) {
-      clearTimeout(loadingLogTimer)
-      loadingLogTimer = null
-    }
-    if (traceSpan) {
-      traceSpan.stop()
-      traceSpan = null
-    }
+    stopCompileSpan()
     trigger = ''
   }
 
