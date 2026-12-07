@@ -1,0 +1,16 @@
+{
+  "$schema": "https://turborepo.org/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    // @next/swc's fingerprint of every Rust input, including the root Cargo.toml and
+    // .cargo/.
+    "build-native-auto": {
+      "dependsOn": ["@next/swc#rust-fingerprint"],
+      "inputs": ["../../target/.rust-fingerprint"],
+      "outputs": [
+        "../../packages/next/native/next-native-imports.*.node",
+        "native.d.ts",
+      ],
+    },
+  },
+}

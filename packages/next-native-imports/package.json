@@ -1,0 +1,30 @@
+{
+  "name": "@next/native-imports",
+  "version": "16.5.0-canary.62",
+  "private": true,
+  "description": "The Node addon that loads and calls native imports on the native RSC runtime",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/next.js",
+    "directory": "packages/next-native-imports"
+  },
+  "author": "Next.js Team <support@vercel.com>",
+  "license": "MIT",
+  "scripts": {
+    "build-native": "napi build --platform -p next-native-imports-napi --manifest-path ../../Cargo.toml --release --no-js -o ../next/native --dts ../../next-native-imports/native.d.ts",
+    "build-native-auto": "node maybe-build-native.mjs",
+    "clean": "node ../../scripts/rm.mjs native.d.ts ../next/native"
+  },
+  "napi": {
+    "binaryName": "next-native-imports",
+    "targets": [
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu"
+    ]
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.7.2"
+  }
+}
