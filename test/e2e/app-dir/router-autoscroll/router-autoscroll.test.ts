@@ -321,6 +321,37 @@ describe('router autoscrolling on navigation', () => {
       })
     })
 
+    it('should not leak a pending hash into a subsequent navigation without a hash', async () => {
+      const browser = await next.browser('/loading-above-segment')
+      await browser.eval(
+        `document.getElementById("to-slow-hash").scrollIntoView()`
+      )
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+
+      await browser.elementByCss('#to-slow-hash').click()
+      await browser.waitForElementByCss('#loading-above-segment-fallback')
+      await retry(async () => {
+        expect(
+          await browser.eval('document.getElementById("hash-target") === null')
+        ).toBe(true)
+        expect(await browser.eval('window.scrollY')).toBe(0)
+      })
+
+      // Before /slow resolves, scroll down on the loading fallback and
+      // navigate away to a URL without a hash. The pending hash must not
+      // leak into the new navigation and suppress its scroll-to-top.
+      await browser.eval(
+        `document.getElementById("cancel-to-loading-above-segment").scrollIntoView()`
+      )
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+
+      await browser.elementByCss('#cancel-to-loading-above-segment').click()
+      await browser.waitForElementByCss('#to-slow')
+      await retry(async () => {
+        expect(await browser.eval('window.scrollY')).toBe(0)
+      })
+    })
+
     it('should scroll to the loading fallback when a path param changes and the loading boundary is above it', async () => {
       const browser = await next.browser('/loading-above-segment/dynamic/1')
       await retry(async () => {

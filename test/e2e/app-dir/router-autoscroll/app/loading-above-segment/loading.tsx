@@ -1,5 +1,14 @@
+import Link from 'next/link'
+
 export default function Loading() {
-  return <LongLoading id="loading-above-segment-fallback" />
+  return (
+    <>
+      <LongLoading id="loading-above-segment-fallback" />
+      <Link href="/loading-above-segment" id="cancel-to-loading-above-segment">
+        Back to loading-above-segment
+      </Link>
+    </>
+  )
 }
 
 export function LongLoading({ id }: { id: string }) {
