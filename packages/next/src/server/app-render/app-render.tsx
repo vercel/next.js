@@ -5133,6 +5133,7 @@ async function runInstantInsightsWithTracing<T>(
   startRequestInsight({
     requestId: identity.requestId,
     parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+    route: ctx.pagePath,
   })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
