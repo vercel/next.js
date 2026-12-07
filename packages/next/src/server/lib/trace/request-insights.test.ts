@@ -997,7 +997,7 @@ describe('request insights', () => {
     expect(JSON.stringify(snapshot)).not.toContain('user:pass')
   })
 
-  it('caps spans and fetches per request but keeps the request span', () => {
+  it('caps spans and fetches per request, keeping parents and the request span', () => {
     startRequestInsight({ requestId: 'busy' })
     for (let index = 0; index < 2005; index++) {
       recordSpan({ name: `work ${index}`, requestId: 'busy' })
@@ -1009,13 +1009,17 @@ describe('request insights', () => {
     recordSpan({
       name: 'GET /busy',
       requestId: 'busy',
+      durationMs: 1,
+      requestInsightRoot: true,
       attributes: { 'next.span_type': 'BaseServer.handleRequest' },
     })
+    recordSpan({ name: 'late', requestId: 'busy' })
 
     const [request] = getRequestInsightsSnapshot().requests
-    expect(request.spans).toHaveLength(2001)
+    expect(request.spans).toHaveLength(2000)
+    expect(request.spans[0].name).toBe('work 6')
     expect(request.spans.at(-1)?.name).toBe('GET /busy')
-    expect(request.omittedSpans).toBe(5)
+    expect(request.omittedSpans).toBe(7)
     expect(request.fetches).toHaveLength(1000)
     expect(request.omittedFetches).toBe(1005)
   })

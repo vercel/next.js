@@ -147,8 +147,15 @@ class InMemoryRequestInsightsStore {
           ? 'ok'
           : insight.status
 
-    // The request span ends last and roots the trace, so it is never dropped.
-    if (isRequestSpan || insight.spans.length < MAX_REQUEST_INSIGHT_SPANS) {
+    if (insight.completedAt === undefined) {
+      // Spans end children-first, so evicting the oldest keeps every retained
+      // span's ancestors. The request span ends last and is always kept.
+      insight.spans.push(recordedSpan)
+      if (insight.spans.length > MAX_REQUEST_INSIGHT_SPANS) {
+        insight.spans.shift()
+        insight.omittedSpans = (insight.omittedSpans ?? 0) + 1
+      }
+    } else if (insight.spans.length < MAX_REQUEST_INSIGHT_SPANS) {
       insight.spans.push(recordedSpan)
     } else {
       insight.omittedSpans = (insight.omittedSpans ?? 0) + 1
