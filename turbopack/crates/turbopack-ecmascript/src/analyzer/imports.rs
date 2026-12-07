@@ -1004,7 +1004,7 @@ impl ImportMap {
 }
 
 mod analyzer_state {
-    use swc_core::ecma::ast::{Id, Ident};
+    use swc_core::ecma::ast::Id;
 
     use super::Analyzer;
 
@@ -1030,12 +1030,12 @@ mod analyzer_state {
         /// Runs `visitor` with the current top level declaration identifier
         pub(super) fn enter_top_level_decl<T>(
             &mut self,
-            name: &Ident,
+            name: Id,
             visitor: impl FnOnce(&mut Self) -> T,
         ) -> T {
             let is_top_level_fn = self.state.cur_top_level_decl_name.is_none();
             if is_top_level_fn {
-                self.state.cur_top_level_decl_name = Some(name.to_id());
+                self.state.cur_top_level_decl_name = Some(name);
             }
             let result = visitor(self);
             if is_top_level_fn {
@@ -1412,8 +1412,18 @@ impl Visit for Analyzer<'_> {
             .insert(rcstr!("default"), (id.clone(), n.span));
         self.program_decl_usage
             .exports
-            .insert(rcstr!("default"), id);
-        n.visit_children_with(self);
+            .insert(rcstr!("default"), id.clone());
+        match &n.decl {
+            // The function body only runs when the function is called, so like a function
+            // declaration, its usages are tied to the liveness of the `default` export.
+            DefaultDecl::Fn(_) => {
+                self.enter_top_level_decl(id, |this| n.visit_children_with(this));
+            }
+            // Class heritage and static members are evaluated with the module.
+            DefaultDecl::Class(_) | DefaultDecl::TsInterfaceDecl(_) => {
+                n.visit_children_with(self);
+            }
+        }
     }
 
     fn visit_export_default_expr(&mut self, n: &ExportDefaultExpr) {
@@ -1440,8 +1450,37 @@ impl Visit for Analyzer<'_> {
             ),
         );
 
-        self.register_assignment_scope(default_id);
-        n.visit_children_with(self);
+        self.register_assignment_scope(default_id.clone());
+        self.program_decl_usage
+            .exports
+            .insert(rcstr!("default"), default_id.clone());
+
+        let mut expr = &*n.expr;
+        while let Expr::Paren(paren) = expr {
+            expr = &paren.expr;
+        }
+        match expr {
+            // `export default f` for a local binding only reads `f` itself when the module is
+            // evaluated, so the declaration is only needed when the `default` export is used.
+            // Imported bindings are excluded: reading them requires the import.
+            Expr::Ident(ident)
+                if self.data.get_binding(&ident.to_id()).is_none()
+                    && !is_unresolved(ident, self.unresolved_mark) =>
+            {
+                self.program_decl_usage
+                    .decl_usages
+                    .entry(ident.to_id())
+                    .or_default()
+                    .add_usage(&default_id);
+            }
+            // Function bodies only run when the function is called, so like a function
+            // declaration, their usages are tied to the liveness of the `default` export.
+            Expr::Fn(_) | Expr::Arrow(_) => {
+                self.enter_top_level_decl(default_id, |this| n.visit_children_with(this));
+            }
+            // Any other expression is evaluated with the module.
+            _ => n.visit_children_with(self),
+        }
     }
 
     fn visit_export_named_specifier(&mut self, n: &ExportNamedSpecifier) {
@@ -1671,7 +1710,7 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_fn_decl(&mut self, node: &FnDecl) {
-        self.enter_top_level_decl(&node.ident, |this| {
+        self.enter_top_level_decl(node.ident.to_id(), |this| {
             node.visit_children_with(this);
         });
     }
