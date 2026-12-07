@@ -135,8 +135,7 @@ const SUPPORTED_PLATFORMS: [(&str, &str); 4] = [
 
 /// Scans the package in `directory` and reports its problems. A clean package is compiled into
 /// a C shared library, emitted with the page's chunks, and the module is its generated JS
-/// wrapper. Calling the library isn't implemented yet, so a compiled package is a build error
-/// too.
+/// wrapper.
 #[turbo_tasks::function]
 async fn go_package_module(
     project: ResolvedVc<Project>,
@@ -212,25 +211,6 @@ async fn go_package_module(
             .position
             .file,
     )?;
-    let names = exports
-        .functions
-        .iter()
-        .map(|function| format!("`{}`", function.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    GoImportIssue {
-        path: file.clone(),
-        source: None,
-        title: rcstr!("Calling Go functions isn't implemented yet"),
-        description: format!(
-            "The Go package `{}` compiles and exports {names}. Pages on the native RSC runtime \
-             will be able to call them, but the server can't load the library yet.",
-            exports.package
-        )
-        .into(),
-    }
-    .resolved_cell()
-    .emit();
     let layer = Vc::upcast::<Box<dyn AssetContext>>(*module_asset_context)
         .into_trait_ref()
         .await?
@@ -252,7 +232,8 @@ async fn go_package_module(
     }
     .resolved_cell();
     // The renderer's native-imports module, precompiled with the renderer, through a module
-    // that picks its bundle by `process.env.NODE_ENV`.
+    // that picks its bundle by `process.env.NODE_ENV`. The wrapper can't import it by the
+    // renderer's `#engine-native-imports` alias, which exists only in the precompile.
     let next_package = get_next_package(project.project_path().owned().await?).await?;
     let native_imports = module_asset_context
         .process(

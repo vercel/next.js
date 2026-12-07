@@ -59,6 +59,7 @@ const OUTPUTS = {
 const FORKS = {
   'engine-config': 'engine',
   'engine-http': 'engine',
+  'engine-native-imports': 'engine',
 }
 
 // The reviewed list of a bundle's externals: modules the precompile leaves as
@@ -77,6 +78,9 @@ const EXTERNALS = [
   'next/dist/server/lib/cache-control',
   'next/dist/server/pipe-readable',
   'next/dist/server/web/spec-extension/adapters/next-request',
+  // The native imports addon's loader, for the Node fork of `#engine-native-imports`. A
+  // require of `next`'s own file at runtime, whose binaries the app's build traces.
+  'next/dist/server/lib/native-imports-addon.external',
 ]
 
 function bundleName(entry, bundleType) {
