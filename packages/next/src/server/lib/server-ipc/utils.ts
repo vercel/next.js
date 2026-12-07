@@ -1,3 +1,5 @@
+import { NEXT_VARIANTS_HEADER } from '../../../lib/constants'
+
 export const ipcForbiddenHeaders = [
   'accept-encoding',
   'keepalive',
@@ -54,6 +56,7 @@ export const INTERNAL_HEADERS = [
   'x-nextjs-switchyard-connection',
   'x-next-resume-state-length',
   'next-resume',
+  NEXT_VARIANTS_HEADER,
 ]
 
 export const filterInternalHeaders = (
