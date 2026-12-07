@@ -136,7 +136,9 @@ To spot fallbacks that shift the layout on initial page load, enable [`experimen
 
 To see what moved, record a page reload in Chrome DevTools' **Performance** panel. After the content appears, select a shift in the **Layout shifts** track and inspect the affected elements. You can also record while switching routes to investigate shifts during client-side navigation. [Chrome's Layout shifts track documentation](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts)
 
-If the affected elements don't tell you which fallback to inspect, open the route with React inspection enabled and use `agent-browser react suspense --json` to find candidate boundaries. [List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries)
+To identify the fallback, use the **Suspense** tab in React DevTools to toggle a boundary between its fallback and resolved content. [Visualize loading states](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools)
+
+From the terminal, open the route with React inspection enabled and run `agent-browser react suspense --json` to list candidate boundaries. [List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries)
 
 Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
 
