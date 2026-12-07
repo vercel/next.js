@@ -285,7 +285,13 @@ jobs:
         run: pnpm install
         if: ${{ inputs.skipInstallBuild != 'yes' }}
 
-      - run: pnpm playwright install-deps
+      # Only Chromium's system packages are installed here, because Chromium
+      # is the only browser the next step downloads. Without a browser name,
+      # Playwright also installs the packages for Firefox and WebKit. The
+      # pinned Playwright uses its Ubuntu 24.04 package list on newer Ubuntu
+      # releases, and the WebKit part of that list names packages that Ubuntu
+      # 26.04 doesn't have (libicu74, libvpx9, libxml2, libx264-164).
+      - run: pnpm playwright install-deps chromium
         if: ${{ inputs.skipInstallBuild != 'yes' }}
 
       - run: pnpm playwright install chromium

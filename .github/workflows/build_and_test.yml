@@ -890,13 +890,23 @@ jobs:
     uses: ./.github/workflows/build_reusable.yml
     with:
       afterBuild: |
-        pnpm playwright install
+        # The reusable workflow only installs Chromium and its system packages.
+        pnpm playwright install --with-deps firefox
 
         # these all run without concurrency because they're heavier
         export TEST_CONCURRENCY=1
 
         BROWSER_NAME=firefox node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts
+
+        # The pinned Playwright (1.48.0) has WebKit builds for Ubuntu releases
+        # up to 24.04. They need libraries that Ubuntu 26.04 doesn't have, so
+        # they can't start there. 1.61.0 is the first release with a WebKit
+        # build for Ubuntu 26.04, and the Safari runs below use it. It is
+        # installed here instead of in package.json so that every Chromium and
+        # Firefox run stays on the pinned version.
+        pnpm add --workspace-root --save-dev playwright@1.61.0
+        pnpm playwright install --with-deps webkit
 
         NEXT_TEST_MODE=start BROWSER_NAME=safari node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
