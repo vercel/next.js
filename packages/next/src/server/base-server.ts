@@ -120,7 +120,6 @@ import {
   SpanStatusCode,
 } from './lib/trace/tracer'
 import { BaseServerSpan } from './lib/trace/constants'
-import { getRequestSpanName } from './lib/trace/utils'
 import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
@@ -1005,11 +1004,9 @@ export default abstract class Server<
 
                 const route = rootSpanAttributes.get('next.route')
                 if (route) {
-                  const name = getRequestSpanName(
-                    method,
-                    String(route),
-                    isRSCRequest
-                  )
+                  const name = isRSCRequest
+                    ? `RSC ${method} ${route}`
+                    : `${method} ${route}`
 
                   span.setAttributes({
                     'next.route': route,

@@ -98,6 +98,10 @@ export function getActiveLocalSpan(): Span | undefined {
   return getLocalSpanAsyncStorage().getStore()?.span
 }
 
+export function getActiveRootSpanId(): number | undefined {
+  return getLocalSpanAsyncStorage().getStore()?.rootSpanId
+}
+
 export function getLocalParentSpan(
   publicContext: SpanContext | undefined
 ): Span | undefined {
@@ -163,9 +167,10 @@ export function isOpenTelemetryIsolatedSpan(span: Span): boolean {
 export function withLocalSpan<T>(
   span: Span,
   fn: () => T,
-  publicContext?: SpanContext
+  publicContext?: SpanContext,
+  rootSpanId = getActiveRootSpanId()
 ): T {
-  return getLocalSpanAsyncStorage().run({ span, publicContext }, fn)
+  return getLocalSpanAsyncStorage().run({ span, publicContext, rootSpanId }, fn)
 }
 
 /**
@@ -261,6 +266,7 @@ export type LocalSpanRecorder = {
   captureOpenTelemetrySpanRecorder: typeof captureOpenTelemetrySpanRecorder
   createLocalSpan: typeof createLocalSpan
   getActiveLocalSpan: typeof getActiveLocalSpan
+  getActiveRootSpanId: typeof getActiveRootSpanId
   getLocalParentSpan: typeof getLocalParentSpan
   getOpenTelemetrySpan: typeof getOpenTelemetrySpan
   isLocalRecordingSpan: typeof isLocalRecordingSpan
@@ -280,6 +286,7 @@ function getLocalSpanRecorderApi({
     captureOpenTelemetrySpanRecorder,
     createLocalSpan,
     getActiveLocalSpan,
+    getActiveRootSpanId,
     getLocalParentSpan,
     getOpenTelemetrySpan,
     isLocalRecordingSpan,
@@ -305,6 +312,8 @@ function getLocalSpanAsyncStorage() {
   return getOrCreateGlobalAsyncLocalStorage<{
     span: Span
     publicContext: SpanContext | undefined
+    // Mirrors the tracer's OTel root span key, which is lost without a context manager.
+    rootSpanId: number | undefined
   }>('local-span-storage')
 }
 
