@@ -24,7 +24,9 @@ const STATIC_ROUTE = '/example'
 const DYNAMIC_ROUTE_TEMPLATE = '/posts/[slug]'
 const CATCH_ALL_ROUTE_TEMPLATE = '/docs/[...slug]'
 
-function createRequestInsight(durationMs: number): RequestInsight {
+function createRequestInsight(
+  durationMs: number
+): Extract<RequestInsight, { kind: 'request' }> {
   return {
     requestId: 'shared-request',
     kind: 'request',

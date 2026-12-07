@@ -18,7 +18,6 @@ type RequestInsight = {
     | 'image'
     | 'asset'
     | 'proxy'
-    | 'instant-insights'
     | 'unknown'
   proxyStatus?: 'matched' | 'bypassed'
   htmlRequestId: string
@@ -1215,10 +1214,13 @@ describe('request insights', () => {
         candidate.kind !== 'instant-insights'
     )
     expect(request?.fetches.length).toBeGreaterThan(0)
-    expect(request?.fetches.every((fetch) => fetch.parentSpanId)).toBe(true)
+    const fetchSpans = request!.spans.filter(
+      (span) => span.attributes?.['next.span_type'] === 'AppRender.fetch'
+    )
+    expect(fetchSpans.length).toBeGreaterThan(0)
     expect(
-      request?.fetches.every((fetch) =>
-        request.spans.some((span) => span.spanId === fetch.parentSpanId)
+      fetchSpans.every((fetchSpan) =>
+        request!.spans.some((span) => span.spanId === fetchSpan.parentSpanId)
       )
     ).toBe(true)
 
@@ -1977,9 +1979,6 @@ describe('request insights', () => {
     expect(templateRequests).toEqual([
       expect.objectContaining({ requestId: templateMatch.requestId }),
     ])
-    expect(templateRequests[0]).not.toHaveProperty('htmlRequestId')
-    expect(templateRequests[0]).not.toHaveProperty('completedAt')
-    expect(templateRequests[0]).not.toHaveProperty('hasProxyActivity')
 
     const byUrl = await runWithResponse(
       { requests: [templateMatch, urlMatch, createRequest(3)] },

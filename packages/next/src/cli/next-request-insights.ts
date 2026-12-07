@@ -2,15 +2,14 @@ import path from 'path'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import { formatDuration } from '../shared/lib/format-duration'
-import type {
-  RequestInsight,
-  RequestInsightFetch,
-  RequestInsightsSnapshot,
-} from '../shared/lib/request-insights'
 import {
-  summarizeRequestInsight,
-  type RequestInsightSummary,
-} from '../shared/lib/request-insights-summary'
+  findRequestInsight,
+  type RequestInsight,
+  type RequestInsightFetch,
+  type RequestInsightsSnapshot,
+  type RequestInsightWithValidations,
+} from '../shared/lib/request-insights'
+import { summarizeRequestInsight } from '../shared/lib/request-insights-summary'
 import { loadDistDirForDevServer } from '../server/config'
 import { printAndExit } from '../server/lib/utils'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
@@ -59,7 +58,7 @@ export async function listRequestInsights(
   if (options.json) {
     console.log(
       JSON.stringify(
-        { requests: visibleRequests.map(summarizeListRequest) },
+        { requests: visibleRequests.map(summarizeRequestInsight) },
         null,
         2
       )
@@ -98,20 +97,19 @@ export async function getRequestInsight(
   directory?: string
 ) {
   const snapshot = await loadSnapshot(options, directory)
-  const { request, instantInsights } = findRequest(snapshot.requests, requestId)
+  const found = findRequest(snapshot.requests, requestId)
 
   if (options.json) {
+    const { request, instantInsights } = found
     console.log(JSON.stringify({ request, instantInsights }, null, 2))
     return
   }
-  if (request) {
-    printRequestDetails(request, snapshot.requests)
+  if (found.request) {
+    printRequestDetails(found.request, snapshot.requests)
   } else {
-    console.log(
-      `Request ${instantInsights[0].parentRequestId} is no longer retained.`
-    )
+    console.log(`Request ${found.requestId} is no longer retained.`)
   }
-  for (const entry of instantInsights) {
+  for (const entry of found.instantInsights) {
     console.log()
     console.log('Instant Insights validation:')
     printRequestDetails(entry, snapshot.requests)
@@ -152,49 +150,6 @@ async function loadSnapshot(
   }
 
   return data
-}
-
-type RequestInsightListEntry = Pick<
-  RequestInsightSummary,
-  | 'requestId'
-  | 'parentRequestId'
-  | 'kind'
-  | 'source'
-  | 'route'
-  | 'url'
-  | 'startTime'
-  | 'durationMs'
-  | 'status'
-  | 'statusCode'
-  | 'isRsc'
-  | 'spanCount'
-  | 'fetchCount'
-  | 'cacheStatuses'
-  | 'hasError'
->
-
-function summarizeListRequest(
-  request: RequestInsight
-): RequestInsightListEntry {
-  const summary = summarizeRequestInsight(request)
-  // Keep list JSON small; get --json returns the full request.
-  return {
-    requestId: summary.requestId,
-    parentRequestId: summary.parentRequestId,
-    kind: summary.kind,
-    source: summary.source,
-    route: summary.route,
-    url: summary.url,
-    startTime: summary.startTime,
-    durationMs: summary.durationMs,
-    status: summary.status,
-    statusCode: summary.statusCode,
-    isRsc: summary.isRsc,
-    spanCount: summary.spanCount,
-    fetchCount: summary.fetchCount,
-    cacheStatuses: summary.cacheStatuses,
-    hasError: summary.hasError,
-  }
 }
 
 function printRequestSummary(
@@ -326,62 +281,46 @@ function matchesRoute(request: RequestInsight, route: string): boolean {
   }
 }
 
-function matchId<T>(
-  items: T[],
-  id: string,
-  idOf: (item: T) => string | undefined
-): T[] {
-  const exact = items.filter((item) => idOf(item) === id)
-  return exact.length > 0
-    ? exact
-    : items.filter((item) => idOf(item)?.startsWith(id))
+function matchIds(ids: string[], id: string): Set<string> {
+  return ids.includes(id)
+    ? new Set([id])
+    : new Set(ids.filter((candidate) => candidate.startsWith(id)))
 }
 
 function findRequest(
   requests: RequestInsight[],
   id: string
-): { request?: RequestInsight; instantInsights: RequestInsight[] } {
-  const matches = matchId(requests, id, (request) => request.requestId)
-  if (matches.length > 1) {
-    const list = matches
-      .map(
-        (request) =>
-          `  ${request.requestId} ${request.kind} ${request.route ?? request.url ?? '-'}`
-      )
-      .join('\n')
-    return printAndExit(
-      `Request ID prefix "${id}" is ambiguous (${matches.length} matches).\nCandidates:\n${list}`
-    )
-  }
-  const [request] = matches
-  if (request) {
-    return {
-      request,
-      instantInsights: requests.filter(
-        (candidate) => candidate.parentRequestId === request.requestId
-      ),
-    }
-  }
-
+): RequestInsightWithValidations & { requestId: string } {
+  const requestIds = matchIds(
+    requests.map((request) => request.requestId),
+    id
+  )
   // The page request can be evicted before its validation render; its ID
   // should still reach that render.
-  const orphans = matchId(
-    requests,
-    id,
-    (candidate) => candidate.parentRequestId
-  )
-  const parentIds = new Set(
-    orphans.map((candidate) => candidate.parentRequestId)
-  )
-  if (parentIds.size === 0) {
+  const candidates =
+    requestIds.size > 0
+      ? requestIds
+      : matchIds(
+          requests.flatMap((request) => request.parentRequestId ?? []),
+          id
+        )
+  if (candidates.size === 0) {
     return printAndExit(`No retained request matches "${id}".`)
   }
-  if (parentIds.size > 1) {
+  if (candidates.size > 1) {
+    const lines = [...candidates].map((candidate) => {
+      const request = requests.find((r) => r.requestId === candidate)
+      return request
+        ? `  ${candidate} ${request.kind} ${request.route ?? request.url ?? '-'}`
+        : `  ${candidate} (evicted)`
+    })
     return printAndExit(
-      `Request ID prefix "${id}" is ambiguous (${parentIds.size} matches).\nCandidates:\n${[...parentIds].map((parentId) => `  ${parentId} (evicted)`).join('\n')}`
+      `Request ID prefix "${id}" is ambiguous (${candidates.size} matches).\nCandidates:\n${lines.join('\n')}`
     )
   }
-  return { instantInsights: orphans }
+
+  const [requestId] = candidates
+  return { requestId, ...findRequestInsight(requests, requestId) }
 }
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {

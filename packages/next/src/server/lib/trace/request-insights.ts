@@ -1,6 +1,5 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
-  getRequestInsightSource,
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
@@ -298,14 +297,10 @@ class InMemoryRequestInsightsStore {
             kind: 'instant-insights',
             parentRequestId: identity.parentRequestId,
           }
-        : { kind: 'request' }
+        : { kind: 'request', source: identity.source ?? 'unknown' }
       insight = {
         ...relation,
         requestId,
-        source: getRequestInsightSource({
-          kind: relation.kind,
-          source: identity.source,
-        }),
         proxyStatus: identity.proxyStatus,
         htmlRequestId: identity.htmlRequestId ?? requestId,
         route: identity.route,
@@ -335,8 +330,10 @@ class InMemoryRequestInsightsStore {
     identity: RequestInsightIdentity,
     span?: SpanStoreRecord
   ): void {
-    const source = identity.source ?? getSourceFromSpan(span)
-    insight.source = refineSource(insight.source, source)
+    if (insight.kind === 'request') {
+      const source = identity.source ?? getSourceFromSpan(span)
+      insight.source = refineSource(insight.source, source)
+    }
     insight.proxyStatus = identity.proxyStatus ?? insight.proxyStatus
   }
 
@@ -344,12 +341,11 @@ class InMemoryRequestInsightsStore {
     insight: RequestInsight,
     sanitizedFetch: RequestInsightFetch
   ): void {
-    const existingFetch = insight.fetches.find((candidate) =>
-      isSameRequestInsightFetch(candidate, sanitizedFetch)
-    )
-    if (existingFetch) {
-      existingFetch.parentSpanId ??= sanitizedFetch.parentSpanId
-    } else {
+    if (
+      !insight.fetches.some((existingFetch) =>
+        isSameRequestInsightFetch(existingFetch, sanitizedFetch)
+      )
+    ) {
       insight.fetches.push(sanitizedFetch)
     }
   }
@@ -382,16 +378,16 @@ class InMemoryRequestInsightsStore {
       this.completedRequestOrder.length > MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
     ) {
       const evictIndex = this.completedRequestOrder.findIndex(
-        (key) => !retained.has(key)
+        (id) => !retained.has(id)
       )
-      const [completedInsightKey] = this.completedRequestOrder.splice(
+      const [evictedRequestId] = this.completedRequestOrder.splice(
         evictIndex,
         1
       )
-      if (completedInsightKey) {
-        this.requests.delete(completedInsightKey)
-        this.requestTimings.delete(completedInsightKey)
-        const completedIndex = this.requestOrder.indexOf(completedInsightKey)
+      if (evictedRequestId) {
+        this.requests.delete(evictedRequestId)
+        this.requestTimings.delete(evictedRequestId)
+        const completedIndex = this.requestOrder.indexOf(evictedRequestId)
         if (completedIndex !== -1) {
           this.requestOrder.splice(completedIndex, 1)
         }
@@ -460,8 +456,7 @@ function refineSource(
     candidate === 'app-route' ||
     candidate === 'pages-api' ||
     candidate === 'image' ||
-    candidate === 'asset' ||
-    candidate === 'instant-insights'
+    candidate === 'asset'
   ) {
     return candidate
   }
@@ -540,7 +535,6 @@ function getFetchInsight(span: SpanStoreRecord): RequestInsightFetch | null {
   }
 
   return {
-    parentSpanId: span.parentSpanId,
     url: sanitizeUrl(getStringAttribute(attributes['http.url']) ?? span.url),
     method: getStringAttribute(attributes['http.method']),
     statusCode: getNumberAttribute(attributes['http.status_code']),

@@ -1,5 +1,4 @@
 import {
-  getRequestInsightSource,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
@@ -146,7 +145,7 @@ export function hasRequestInsightProxyActivity(
   request: RequestInsight
 ): boolean {
   return (
-    getRequestInsightSource(request) === 'proxy' ||
+    request.source === 'proxy' ||
     request.proxyStatus === 'matched' ||
     request.spans.some(
       (span) =>
@@ -165,47 +164,13 @@ export function getRequestInsightTags(
   request: RequestInsight
 ): Set<RequestInsightFilter> {
   const tags = new Set<RequestInsightFilter>()
-  const source = getRequestInsightSource(request)
-  switch (source) {
-    case 'page':
-      tags.add('source:page')
-      break
-    case 'app-route':
-    case 'pages-api':
-      tags.add('source:api')
-      break
-    case 'image':
-      tags.add('source:image')
-      break
-    case 'asset':
-      tags.add('source:asset')
-      break
-    case 'unknown':
-      tags.add('source:unknown')
-      break
-    case 'proxy':
-    case 'instant-insights':
-      break
-  }
-
-  if (source === 'page') {
-    const isRsc = getRequestInsightIsRsc(request)
-    tags.add(
-      isRsc === true
-        ? 'representation:rsc'
-        : isRsc === false
-          ? 'representation:html'
-          : 'representation:unknown'
-    )
-  } else if (source === 'unknown') {
-    tags.add('representation:unknown')
-  }
-
-  if (hasRequestInsightProxyActivity(request)) {
-    tags.add('activity:proxy')
-  }
   if (request.kind === 'instant-insights') {
     tags.add('activity:instant-insights')
+  } else {
+    addSourceTags(tags, request)
+  }
+  if (hasRequestInsightProxyActivity(request)) {
+    tags.add('activity:proxy')
   }
 
   if (hasRequestInsightError(request)) {
@@ -239,6 +204,46 @@ export function getRequestInsightTags(
   }
 
   return tags
+}
+
+function addSourceTags(
+  tags: Set<RequestInsightFilter>,
+  request: Extract<RequestInsight, { kind: 'request' }>
+): void {
+  const source = request.source
+  switch (source) {
+    case 'page':
+      tags.add('source:page')
+      break
+    case 'app-route':
+    case 'pages-api':
+      tags.add('source:api')
+      break
+    case 'image':
+      tags.add('source:image')
+      break
+    case 'asset':
+      tags.add('source:asset')
+      break
+    case 'unknown':
+      tags.add('source:unknown')
+      break
+    case 'proxy':
+      break
+  }
+
+  if (source === 'page') {
+    const isRsc = getRequestInsightIsRsc(request)
+    tags.add(
+      isRsc === true
+        ? 'representation:rsc'
+        : isRsc === false
+          ? 'representation:html'
+          : 'representation:unknown'
+    )
+  } else if (source === 'unknown') {
+    tags.add('representation:unknown')
+  }
 }
 
 export function matchesRequestInsightFilters(

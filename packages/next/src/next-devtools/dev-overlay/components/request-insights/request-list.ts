@@ -1,5 +1,4 @@
 import {
-  getRequestInsightSource,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightRelation,
@@ -147,7 +146,10 @@ export function getRequestInsightRowType(
   request: RequestInsight,
   pageLoad = false
 ): RequestInsightRowTypePresentation {
-  switch (getRequestInsightSource(request)) {
+  if (request.kind === 'instant-insights') {
+    return REQUEST_INSIGHT_ROW_TYPES['instant-insights']
+  }
+  switch (request.source) {
     case 'page': {
       if (getRequestInsightIsRsc(request) === true) {
         return REQUEST_INSIGHT_ROW_TYPES.rsc
@@ -163,8 +165,6 @@ export function getRequestInsightRowType(
       return REQUEST_INSIGHT_ROW_TYPES.asset
     case 'proxy':
       return REQUEST_INSIGHT_ROW_TYPES.proxy
-    case 'instant-insights':
-      return REQUEST_INSIGHT_ROW_TYPES['instant-insights']
     case 'unknown':
       return REQUEST_INSIGHT_ROW_TYPES.unknown
   }
@@ -207,7 +207,10 @@ export type RequestInsightRepresentation =
 export function getRequestInsightRepresentation(
   request: RequestInsight
 ): RequestInsightRepresentation {
-  switch (getRequestInsightSource(request)) {
+  if (request.kind === 'instant-insights') {
+    return 'not-applicable'
+  }
+  switch (request.source) {
     case 'page': {
       const isRsc = getRequestInsightIsRsc(request)
       return isRsc === true ? 'rsc' : isRsc === false ? 'html' : 'unknown'
@@ -219,7 +222,6 @@ export function getRequestInsightRepresentation(
     case 'image':
     case 'asset':
     case 'proxy':
-    case 'instant-insights':
       return 'not-applicable'
   }
 }
@@ -248,8 +250,7 @@ export function isPageLoadRequest(
   initialRequestId: string | undefined
 ): boolean {
   return (
-    request.kind === 'request' &&
-    getRequestInsightSource(request) === 'page' &&
+    request.source === 'page' &&
     getRequestInsightIsRsc(request) === false &&
     request.htmlRequestId === initialRequestId
   )

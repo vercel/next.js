@@ -2476,7 +2476,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId: GenerateRequestId = () => {
+const generateRenderRequestId = (): string => {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return crypto.randomUUID()
   } else {
@@ -5126,7 +5126,7 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: await generateRenderRequestId(ctx.url.href),
+    requestId: generateRenderRequestId(),
     parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
