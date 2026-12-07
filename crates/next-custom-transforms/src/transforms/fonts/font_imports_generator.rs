@@ -98,6 +98,12 @@ impl FontImportsGenerator<'_> {
                 let import_decl = self.check_call_expr(call_expr, &ident);
 
                 if let Some(mut import_decl) = import_decl {
+                    // The import replaces the declaration, so give it the declaration's span, like
+                    // user-written code. Turbopack identifies import references by span: with
+                    // `DUMMY_SP` on both this import and the generated `export { ident }`, they
+                    // would be merged into one reference, leaving the binding undefined for local
+                    // uses.
+                    import_decl.span = var_decl.span;
                     match var_decl.kind {
                         VarDeclKind::Const => {}
                         _ => {
@@ -166,7 +172,8 @@ impl Visit for FontImportsGenerator<'_> {
                         .font_exports
                         .push(ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(
                             NamedExport {
-                                span: DUMMY_SP,
+                                // Distinct from the import's span (the inner `var_decl`'s span).
+                                span: export_decl.span,
                                 specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
                                     orig: ModuleExportName::Ident(ident),
                                     span: DUMMY_SP,
