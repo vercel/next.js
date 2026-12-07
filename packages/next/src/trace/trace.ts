@@ -2,7 +2,7 @@ import { getTimestamp, toHrTime } from '../server/lib/trace/utils'
 import { reporter } from './report'
 import {
   createRecordingSpan,
-  type LocalRecordingSpan,
+  LocalRecordingSpan,
   type LocalSpanOptions,
   recordSpan as recordSpanCallback,
 } from '../server/lib/trace/local-span-recorder'
@@ -147,12 +147,10 @@ export type TraceSpanSource = {
   event?: RecordedTraceEvent
 }
 
-const traceSources = new WeakMap<OpenTelemetrySpan, TraceSpanSource>()
-
 export function getTraceSpanSource(
   span: OpenTelemetrySpan
 ): TraceSpanSource | undefined {
-  return traceSources.get(span)
+  return span instanceof LocalRecordingSpan ? span.traceSource : undefined
 }
 
 export function createTraceSpan(
@@ -201,7 +199,7 @@ export function createTraceSpan(
       )
     }
   )
-  traceSources.set(span, source)
+  span.traceSource = source
   return span
 }
 

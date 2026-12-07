@@ -29,6 +29,7 @@ import { api, getTracerInstance } from './otel-api'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp, hrTimeToMilliseconds, toHrTime } from './utils'
 import { AppRenderSpan } from './constants'
+import type { TraceSpanSource } from '../../../trace/trace'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -362,6 +363,9 @@ function getLocalSpanAsyncStorage() {
 
 export class LocalRecordingSpan implements Span {
   public name: string
+  // Legacy .next/trace identity; a field rather than a WeakMap, which cost
+  // ~0.2us per build span.
+  public traceSource: TraceSpanSource | undefined = undefined
 
   public attributes: Record<string, unknown>
   private events: SpanStoreEvent[]
