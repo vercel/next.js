@@ -615,6 +615,9 @@ export type DynamicPrerenderManifestRouteRuntime =
     // Collecting page info: unresolved params eligible for specialization, derived
     // from generateStaticParams results and explicit param-matching policy.
     | 'remainingPrerenderableParams'
+    // Collecting page info: whether an empty static shell fails the build; also
+    // determines which fallback params remain deferred during staged rendering.
+    | 'throwOnEmptyStaticShell'
     // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
     | 'dataRoute'
     // Collecting page info: params restricted by the route's param-matching policy.
