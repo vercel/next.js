@@ -1929,7 +1929,10 @@ describe('request insights', () => {
       { requests: [createRequest(1), request] },
       ['get', 'request-12345678', '--json']
     )
-    expect(JSON.parse(json.result.stdout)).toEqual({ request })
+    expect(JSON.parse(json.result.stdout)).toEqual({
+      request,
+      instantInsights: [],
+    })
   })
 
   it('lists bounded summaries matching a route template or URL pathname', async () => {
@@ -2009,7 +2012,7 @@ describe('request insights', () => {
     expect(result.stderr).toContain(message)
   })
 
-  it('resolves an Instant Insights entry by the request it validated', async () => {
+  it('returns a request with its Instant Insights validation renders', async () => {
     const request = createRequest(1)
     const instantInsights = {
       ...createRequest(2),
@@ -2023,21 +2026,27 @@ describe('request insights', () => {
     const byParent = await runWithResponse(body, [
       'get',
       request.requestId,
-      '--kind',
-      'instant-insights',
       '--json',
     ])
     expect(byParent.result.code).toBe(0)
     expect(JSON.parse(byParent.result.stdout)).toEqual({
-      request: instantInsights,
+      request,
+      instantInsights: [instantInsights],
     })
+
+    const text = await runWithResponse(body, ['get', request.requestId])
+    expect(text.result.stdout).toContain('Instant Insights validation:')
+    expect(text.result.stdout).toContain(`request ${instantInsights.requestId}`)
 
     const byId = await runWithResponse(body, [
       'get',
-      request.requestId,
+      instantInsights.requestId,
       '--json',
     ])
-    expect(JSON.parse(byId.result.stdout)).toEqual({ request })
+    expect(JSON.parse(byId.result.stdout)).toEqual({
+      request: instantInsights,
+      instantInsights: [],
+    })
 
     const listed = await runWithResponse(body, ['list', '--json'])
     expect(JSON.parse(listed.result.stdout).requests).toContainEqual(
@@ -2051,23 +2060,19 @@ describe('request insights', () => {
     const evicted = await runWithResponse({ requests: [instantInsights] }, [
       'get',
       request.requestId,
-      '--kind',
-      'instant-insights',
       '--json',
     ])
     expect(evicted.result.code).toBe(0)
     expect(JSON.parse(evicted.result.stdout)).toEqual({
-      request: instantInsights,
+      instantInsights: [instantInsights],
     })
 
-    // Without --kind, the parent's ID never resolves to its validation entry.
-    const evictedWithoutKind = await runWithResponse(
-      { requests: [instantInsights] },
-      ['get', request.requestId, '--json']
-    )
-    expect(evictedWithoutKind.result.code).toBe(1)
-    expect(evictedWithoutKind.result.stderr).toContain(
-      `No retained request matches "${request.requestId}".`
+    const evictedText = await runWithResponse({ requests: [instantInsights] }, [
+      'get',
+      request.requestId,
+    ])
+    expect(evictedText.result.stdout).toContain(
+      `Request ${request.requestId} is no longer retained.`
     )
   })
 
@@ -2109,16 +2114,6 @@ describe('request insights', () => {
     expect(ambiguous.result.code).toBe(1)
     expect(ambiguous.result.stderr).toContain(first.requestId)
     expect(ambiguous.result.stderr).toContain(second.requestId)
-
-    const byKind = await runWithResponse({ requests: [first, second] }, [
-      'get',
-      'TDKQ5iNL',
-      '--kind',
-      'request',
-      '--json',
-    ])
-    expect(byKind.result.code).toBe(0)
-    expect(JSON.parse(byKind.result.stdout)).toEqual({ request: first })
   })
 
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(

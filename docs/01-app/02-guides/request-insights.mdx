@@ -132,7 +132,7 @@ next experimental-request-insights get UCnuZCvP
     +112 ms 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
 ```
 
-`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests or `instant-insights` validation renders under `Overlapping requests` with the amount of shared time.
+`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests or `instant-insights` validation renders under `Overlapping requests` with the amount of shared time. Validation renders the request started follow its output under `Instant Insights validation`.
 
 Add `--json` to `list` for machine-readable summaries, or to `get` for the complete request with span attributes. If automatic lockfile discovery cannot find a custom dev server, pass its origin with `--url http://localhost:3000`.
 
