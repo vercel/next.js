@@ -35,6 +35,14 @@ describe('turbopack-import-assertions-use', () => {
     expect($('#json-type-2').text()).toBe('Hello from JSON module type 2')
   })
 
+  it('should keep the loader output separate from a plain import with turbopackModuleType', async () => {
+    const $ = await next.render$('/loader-and-type')
+    expect($('#loader-and-type').text()).toBe(
+      'Value is: replaced by the loader'
+    )
+    expect($('#loader-and-type-original').text()).toBe('Value is: PLACEHOLDER')
+  })
+
   describe('without turbopackLoader', () => {
     it('should override the built-in image handling with turbopackModuleType raw', async () => {
       const $ = await next.render$('/svg')
