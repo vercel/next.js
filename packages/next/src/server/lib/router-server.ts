@@ -845,6 +845,7 @@ export async function initialize(opts: {
           handleIndex,
           {
             invokeOutput: matchedOutput.itemPath,
+            ensuredPage: matchedOutput.ensuredPage,
             ...(matchedOutput.didMatchLocalePrefixedPath
               ? { didMatchLocalePrefixedPath: true }
               : undefined),

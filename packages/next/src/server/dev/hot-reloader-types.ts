@@ -331,6 +331,11 @@ export type TurbopackMessageSentToBrowser =
       hmrVersion?: string
     }
 
+/** The dispatch information produced by compiling a development route. */
+export type EnsuredPage =
+  | { type: 'native'; entryPath: string }
+  | { type: 'nodejs' | 'edge' }
+
 export interface NextJsHotReloaderInterface {
   turbopackProject?: Project
   activeWebpackConfigs?: Array<Awaited<ReturnType<typeof getBaseWebpackConfig>>>
@@ -402,7 +407,6 @@ export interface NextJsHotReloaderInterface {
     appPaths,
     definition,
     isApp,
-    fromAppRouteManifest,
     url,
     subscribeToChanges,
   }: {
@@ -411,8 +415,6 @@ export interface NextJsHotReloaderInterface {
     appPaths?: ReadonlyArray<string> | null
     isApp?: boolean
     definition?: RouteDefinition
-    /** Turbopack only: `page` is an emitted App Route manifest key. */
-    fromAppRouteManifest?: boolean
     url?: string
     /**
      * Whether to wire HMR change subscriptions for the compiled entry.
@@ -423,6 +425,6 @@ export interface NextJsHotReloaderInterface {
      * keep firing on every file change for the life of the dev server.
      */
     subscribeToChanges?: boolean
-  }): Promise<void>
+  }): Promise<EnsuredPage | void>
   close(): void
 }

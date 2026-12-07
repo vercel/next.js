@@ -4,6 +4,7 @@ import type { UrlWithParsedQuery } from 'url'
 import type { BaseNextRequest } from './base-http'
 import type { CloneableBody } from './body-streams'
 import type { RouteMatch } from './route-matches/route-match'
+import type { EnsuredPage } from './dev/hot-reloader-types'
 import type { NEXT_RSC_UNION_QUERY } from '../client/components/app-router-headers'
 import type {
   ResponseCacheEntry,
@@ -210,6 +211,9 @@ export interface RequestMeta {
    * The specific page output we should be matching
    */
   invokeOutput?: string
+
+  /** Dispatch information from fsChecker's development compilation. */
+  ensuredPage?: EnsuredPage
 
   /**
    * The status we are invoking the request with from routing

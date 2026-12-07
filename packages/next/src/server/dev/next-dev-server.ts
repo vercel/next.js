@@ -84,7 +84,10 @@ import {
 } from '../lib/router-utils/instrumentation-globals.external'
 import type { PrerenderManifest } from '../../build'
 import { getRouteRegex } from '../../shared/lib/router/utils/route-regex'
-import { HMR_MESSAGE_SENT_TO_BROWSER } from './hot-reloader-types'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  type EnsuredPage,
+} from './hot-reloader-types'
 import { registerLocalSpanRecorder } from '../lib/trace/local-span-recorder'
 import { registerRequestInsightsExporter } from '../lib/trace/request-insights'
 
@@ -609,6 +612,10 @@ export default class DevServer extends Server {
     this.bundlerService.logErrorWithOriginalStack(err, type)
   }
 
+  protected override getRouteDefinitions(): ReadonlyArray<RouteDefinition> {
+    return this.bundlerService.getRouteDefinitions()
+  }
+
   protected getPagesManifest(): PagesManifest | undefined {
     return (
       requireManifest(pathJoin(this.serverDistDir, PAGES_MANIFEST)) ?? undefined
@@ -663,7 +670,7 @@ export default class DevServer extends Server {
   }
 
   protected async ensureMiddleware(url: string) {
-    return this.ensurePage({
+    await this.ensurePage({
       page: this.actualMiddlewareFile!,
       clientOnly: false,
       definition: undefined,
@@ -709,7 +716,7 @@ export default class DevServer extends Server {
     appPaths: string[] | null
     url: string
   }) {
-    return this.ensurePage({
+    await this.ensurePage({
       page,
       appPaths,
       clientOnly: false,
@@ -947,10 +954,9 @@ export default class DevServer extends Server {
     clientOnly: boolean
     appPaths?: ReadonlyArray<string> | null
     definition?: RouteDefinition | undefined
-    fromAppRouteManifest?: boolean
     url?: string
-  }): Promise<void> {
-    await this.bundlerService.ensurePage(opts)
+  }): Promise<EnsuredPage | void> {
+    return this.bundlerService.ensurePage(opts)
   }
 
   protected async findPageComponents({

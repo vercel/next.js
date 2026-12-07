@@ -1895,10 +1895,9 @@ export default abstract class Server<
   }
 
   private getAppRouteRouteDefinition(
-    page: string,
-    appPathsManifest: PagesManifest | undefined
+    page: string
   ): AppRouteRouteDefinition | AppGoRouteRouteDefinition | undefined {
-    const filename = appPathsManifest?.[page]
+    const filename = this.appPathsManifest?.[page]
     if (!filename) return
 
     const pathname = this.appNormalizers.pathname.normalize(page)
@@ -1914,10 +1913,9 @@ export default abstract class Server<
     }
   }
 
-  private getRouteDefinitions(): RouteDefinition[] {
-    // Route definitions are rebuilt from the manifests instead of being held
-    // by route matcher providers. This keeps direct BaseServer entrypoints
-    // working when requests do not pass through router-server's fsChecker.
+  protected getRouteDefinitions(): ReadonlyArray<RouteDefinition> {
+    // Production has a complete manifest. Development overrides this with the
+    // watcher's source routes, including routes that have not been compiled.
     const definitions: RouteDefinition[] = []
 
     if (this.enabledDirectories.pages) {
@@ -1949,19 +1947,10 @@ export default abstract class Server<
         }
       }
 
-      // Direct requests can see handlers emitted after startup. Only refresh
-      // the handler manifest here; dev App Pages use the watcher's route map.
-      const appPathsManifest =
-        this.dev && this.nextConfig.experimental.goRoutes
-          ? this.getAppPathsManifest()
-          : this.appPathsManifest
-      for (const page of Object.keys(appPathsManifest || {})) {
+      for (const page of Object.keys(this.appPathsManifest || {})) {
         if (!isAppRouteRoute(page)) continue
 
-        const definition = this.getAppRouteRouteDefinition(
-          page,
-          appPathsManifest
-        )
+        const definition = this.getAppRouteRouteDefinition(page)
 
         if (definition) {
           definitions.push(definition)

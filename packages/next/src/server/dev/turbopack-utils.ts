@@ -37,6 +37,7 @@ import {
   type TopLevelIssuesMap,
 } from '../../shared/lib/turbopack/utils'
 import { MIDDLEWARE_FILENAME, PROXY_FILENAME } from '../../lib/constants'
+import { PageNotFoundError } from '../../shared/lib/utils'
 
 const onceErrorSet = new Set()
 /**
@@ -180,7 +181,7 @@ export async function handleRouteType({
   // hooks.subscribeToChanges may be omitted to skip HMR subscriptions for
   // one-shot compilations (e.g. the compile_route MCP tool).
   hooks?: HandleRouteTypeHooks // dev
-}) {
+}): Promise<Exclude<WrittenEndpoint, { type: 'none' }> | void> {
   switch (route.type) {
     case 'page': {
       const clientKey = getEntryKey('pages', 'client', page)
@@ -431,6 +432,12 @@ export async function handleRouteType({
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
+      if (writtenEndpoint.value.type === 'none') {
+        // A failed build graph also returns no output. Preserve its compiler
+        // errors before treating an issue-free result as a disappeared route.
+        processIssues(currentEntryIssues, key, writtenEndpoint, true, logErrors)
+        throw new PageNotFoundError(page)
+      }
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
       if (dev) {
         // Advance the hot-reloader's HMR refresh hash whenever this route
@@ -495,7 +502,7 @@ export async function handleRouteType({
         processIssues(currentEntryIssues, key, writtenEndpoint, true, logErrors)
       }
 
-      break
+      return writtenEndpoint.value
     }
     default: {
       // TODO(as-any): pre-existing cast, not yet reviewed

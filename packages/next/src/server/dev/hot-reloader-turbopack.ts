@@ -11,6 +11,7 @@ import type { ActionManifest } from '../../build/webpack/plugins/flight-client-e
 import { store as consoleStore } from '../../build/output/store'
 import type {
   CompilationError,
+  EnsuredPage,
   HmrMessageSentToBrowser,
   RuntimeErrorStateMessage,
   NextJsHotReloaderInterface,
@@ -2320,7 +2321,6 @@ export async function createHotReloaderTurbopack(
       appPaths,
       definition,
       isApp,
-      fromAppRouteManifest,
       url: requestUrl,
       subscribeToChanges = true,
     }) {
@@ -2346,20 +2346,16 @@ export async function createHotReloaderTurbopack(
 
           await currentEntriesHandling
 
-          // A compiled App Route manifest key is enough to look up the
-          // current entrypoint, even if its source file was replaced.
-          const routeDef = fromAppRouteManifest
-            ? undefined
-            : (definition ??
-              (await findPagePathData(
-                projectPath,
-                inputPage,
-                nextConfig.pageExtensions,
-                opts.pagesDir,
-                opts.appDir,
-                !!nextConfig.experimental.globalNotFound
-              )))
-          const routePage = routeDef?.page ?? inputPage
+          const routeDef =
+            definition ??
+            (await findPagePathData(
+              projectPath,
+              inputPage,
+              nextConfig.pageExtensions,
+              opts.pagesDir,
+              opts.appDir,
+              !!nextConfig.experimental.globalNotFound
+            ))
 
           // If the route is actually an app page route, then we should have access
           // to the app route definition, and therefore, the appPaths from it.
@@ -2367,18 +2363,7 @@ export async function createHotReloaderTurbopack(
             appPaths = definition.appPaths
           }
 
-          // Check if this is a deferred entry and wait for non-deferred entries first
-          if (hasDeferredEntriesConfig) {
-            const isDeferred = isDeferredEntry(routePage, deferredEntriesConfig)
-            if (isDeferred) {
-              await processDeferredEntry()
-            } else {
-              // Track non-deferred entry as building
-              nonDeferredBuildingEntries.add(routePage)
-            }
-          }
-
-          let page = routePage
+          let page = routeDef.page
           if (appPaths) {
             const normalizedPage = normalizeAppPath(page)
 
@@ -2425,33 +2410,25 @@ export async function createHotReloaderTurbopack(
             return
           }
 
-          const isInsideAppDir =
-            fromAppRouteManifest || routeDef?.bundlePath.startsWith('app/')
-          let appEntryKey = page
+          const isInsideAppDir = routeDef.bundlePath.startsWith('app/')
           if (
-            routeDef &&
             isMetadataRouteFile(
               routeDef.filename.replace(opts.appDir || '', ''),
               nextConfig.pageExtensions,
               true
             )
           ) {
-            appEntryKey = normalizedPageToTurbopackStructureRoute(
+            // Use the entrypoint identity for both lookup and bookkeeping.
+            // The generated manifest pathname can include a metadata id that
+            // is not part of Turbopack's source entrypoint key.
+            page = normalizedPageToTurbopackStructureRoute(
               page,
               extname(routeDef.filename) !== '.xml'
             )
-          } else if (
-            fromAppRouteManifest &&
-            !currentEntrypoints.app.has(page) &&
-            page.endsWith('/[__metadata_id__]/route')
-          ) {
-            // The manifest includes the generated metadata parameter. The
-            // entrypoint is still keyed by its original metadata convention.
-            appEntryKey = normalizedPageToTurbopackStructureRoute(page, true)
           }
 
           const route = isInsideAppDir
-            ? currentEntrypoints.app.get(appEntryKey)
+            ? currentEntrypoints.app.get(page)
             : currentEntrypoints.page.get(page)
 
           if (!route) {
@@ -2473,6 +2450,16 @@ export async function createHotReloaderTurbopack(
             throw new Error(`mis-matched route type: isApp && page for ${page}`)
           }
 
+          // Only register a build after resolving the entry, so a disappeared
+          // route cannot leave deferred requests waiting for a build forever.
+          if (hasDeferredEntriesConfig) {
+            if (isDeferredEntry(page, deferredEntriesConfig)) {
+              await processDeferredEntry()
+            } else {
+              nonDeferredBuildingEntries.add(page)
+            }
+          }
+
           const finishBuilding = startBuilding(pathname, requestUrl, false)
           // Set by `handleWrittenEndpoint` below, so the pull is gated on the
           // same predicate as the require-cache handling rather than a second,
@@ -2480,7 +2467,7 @@ export async function createHotReloaderTurbopack(
           let shouldPullServerHmr = false
           let serverHmrEntryPaths: string[] = []
           try {
-            await handleRouteType({
+            const writtenEndpoint = await handleRouteType({
               dev,
               page,
               pathname,
@@ -2530,11 +2517,24 @@ export async function createHotReloaderTurbopack(
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
               await serverHmr?.apply(serverHmrEntryPaths)
             }
+
+            if (writtenEndpoint?.type === 'native') {
+              if (!writtenEndpoint.entryPath) {
+                throw new Error('Invariant: native route has no entry path')
+              }
+              return {
+                type: 'native',
+                entryPath: writtenEndpoint.entryPath,
+              } satisfies EnsuredPage
+            }
+            if (writtenEndpoint) {
+              return { type: writtenEndpoint.type } satisfies EnsuredPage
+            }
           } finally {
             finishBuilding()
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
-              nonDeferredBuildingEntries.delete(routePage)
+              nonDeferredBuildingEntries.delete(page)
             }
           }
         })

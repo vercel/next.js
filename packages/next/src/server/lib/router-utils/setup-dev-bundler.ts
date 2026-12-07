@@ -9,6 +9,7 @@ import type { AppPageRouteDefinition } from '../../route-definitions/app-page-ro
 import type { AppRouteRouteDefinition } from '../../route-definitions/app-route-route-definition'
 import type { AppGoRouteRouteDefinition } from '../../route-definitions/app-go-route-route-definition'
 import type { LocaleRouteDefinition } from '../../route-definitions/locale-route-definition'
+import type { RouteDefinition } from '../../route-definitions/route-definition'
 
 import { createDefineEnv } from '../../../build/swc'
 import { installBindings } from '../../../build/swc/install-bindings'
@@ -279,6 +280,7 @@ async function startWatcher(
   )
 
   const serverFields: ServerFields = {}
+  let routeDefinitions: ReadonlyArray<RouteDefinition> = []
 
   // Update logging state once based on next.config.js when initializing
   consoleStore.setState({
@@ -413,7 +415,7 @@ async function startWatcher(
 
     // Static-info lookup needs the concrete grouped or parallel app path to
     // discover segment configuration such as `runtime = 'edge'`.
-    await hotReloader.ensurePage({
+    return hotReloader.ensurePage({
       clientOnly: false,
       page: definition.page,
       isApp: item.type === 'appFile',
@@ -1331,6 +1333,7 @@ async function startWatcher(
 
       opts.fsChecker.setRouteDefinitions('pageFile', pageRouteDefinitions)
       opts.fsChecker.setRouteDefinitions('appFile', appRouteDefinitions)
+      routeDefinitions = [...pageRouteDefinitions, ...appRouteDefinitions]
 
       const routeKinds = new Map(
         [...pageRouteDefinitions, ...appRouteDefinitions].map((definition) => [
@@ -1702,6 +1705,9 @@ async function startWatcher(
     hotReloader,
     requestHandler,
     logErrorWithOriginalStack,
+    // Direct render requests must see the same complete source routes as
+    // fsChecker, not just the subset emitted by earlier requests.
+    getRouteDefinitions: () => routeDefinitions,
 
     async ensureMiddleware(requestUrl?: string) {
       if (!serverFields.actualMiddlewareFile) return
@@ -1714,7 +1720,7 @@ async function startWatcher(
       ) {
         throw new ModuleBuildError(serverFields.goProxyConfigError)
       }
-      return hotReloader.ensurePage({
+      await hotReloader.ensurePage({
         page: serverFields.actualMiddlewareFile,
         clientOnly: false,
         definition: undefined,
