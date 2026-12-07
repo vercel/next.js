@@ -113,11 +113,9 @@ describe('native-rsc-runtime build errors', () => {
     skipStart: true,
   })
 
-  // Builds with `files` patched in and expects the build to fail with each of
-  // `messages`, then restores the fixture.
-  async function expectBuildErrors(
-    files: Record<string, string | ((content: string | undefined) => string)>,
-    messages: string[]
+  // Builds with `files` patched in, then restores the fixture.
+  async function build(
+    files: Record<string, string | ((content: string | undefined) => string)>
   ) {
     const originals = new Map<string, string | undefined>()
     for (const [name, content] of Object.entries(files)) {
@@ -128,11 +126,7 @@ describe('native-rsc-runtime build errors', () => {
       await next.patchFile(name, content)
     }
     try {
-      const { exitCode, cliOutput } = await next.runCommand(['build'])
-      expect(exitCode).not.toBe(0)
-      for (const message of messages) {
-        expect(cliOutput).toContain(message)
-      }
+      return await next.runCommand(['build'])
     } finally {
       for (const [name, original] of originals) {
         if (original !== undefined) {
@@ -142,6 +136,20 @@ describe('native-rsc-runtime build errors', () => {
         }
       }
     }
+  }
+
+  // Builds with `files` patched in and expects the build to fail with each of
+  // `messages`. Returns the build's output.
+  async function expectBuildErrors(
+    files: Record<string, string | ((content: string | undefined) => string)>,
+    messages: string[]
+  ): Promise<string> {
+    const { exitCode, cliOutput } = await build(files)
+    expect(exitCode).not.toBe(0)
+    for (const message of messages) {
+      expect(cliOutput).toContain(message)
+    }
+    return cliOutput
   }
 
   it('requires experimental.nativeRscRuntime', async () => {
@@ -263,5 +271,128 @@ describe('native-rsc-runtime build errors', () => {
         'app/@slot/inslot/page.tsx',
       ]
     )
+  })
+
+  describe('Go imports', () => {
+    const onlyOnRuntime =
+      'Go can only be imported by pages on the native RSC runtime'
+    const notImplemented = "Go imports aren't implemented yet"
+
+    // Any `.go` file of a package imports the whole package. The fixture declares
+    // the module type itself.
+    const goPackage = {
+      'go.d.ts': "declare module '*.go'\n",
+      'greet/greet.go': [
+        'package greet',
+        '',
+        'func Greet(name string) string {',
+        '  return "Hello, " + name + "!"',
+        '}',
+      ].join('\n'),
+    }
+    // The root layout no longer opts in, so each page chooses its runtime.
+    const layoutOnAppRouter = {
+      'app/layout.tsx': (layout: string | undefined) =>
+        layout!.replace(
+          'export const experimental_nativeRscRuntime = true',
+          ''
+        ),
+    }
+    const pageImporting = (from: string, onRuntime: boolean) =>
+      [
+        `import { Greet } from '${from}'`,
+        '',
+        ...(onRuntime
+          ? ['export const experimental_nativeRscRuntime = true', '']
+          : []),
+        'export default function Page() {',
+        "  return <p>{Greet('Andrew')}</p>",
+        '}',
+      ].join('\n')
+
+    it("aren't implemented yet on the runtime", async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'app/page.tsx': pageImporting('../greet/greet.go', true),
+        },
+        [notImplemented, 'app/page.tsx']
+      )
+      expect(output).not.toContain(onlyOnRuntime)
+    })
+
+    it('are a build error everywhere else', async () => {
+      const output = await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'app/other/page.tsx': [
+            "import { Greet } from '../../greet/greet.go'",
+            "import { Client } from './client'",
+            '',
+            'export default function Page() {',
+            "  return <Client name={Greet('Andrew')} />",
+            '}',
+          ].join('\n'),
+          'app/other/client.tsx': [
+            "'use client'",
+            '',
+            "import { Greet } from '../../greet/greet.go'",
+            '',
+            'export function Client({ name }: { name: string }) {',
+            '  return <p>{Greet(name)}</p>',
+            '}',
+          ].join('\n'),
+          'app/api/route.ts': [
+            "import { Greet } from '../../greet/greet.go'",
+            '',
+            'export function GET() {',
+            "  return new Response(Greet('Andrew'))",
+            '}',
+          ].join('\n'),
+        },
+        [
+          onlyOnRuntime,
+          'app/other/page.tsx',
+          'app/other/client.tsx',
+          'app/api/route.ts',
+        ]
+      )
+      expect(output).not.toContain(notImplemented)
+    })
+
+    it('leave `.go` files alone with experimental.nativeRscRuntime off', async () => {
+      const { exitCode, cliOutput } = await build({
+        ...goPackage,
+        ...layoutOnAppRouter,
+        'next.config.ts': (config) =>
+          config!.replace('nativeRscRuntime: true,', ''),
+        'app/page.tsx': [
+          "const source = new URL('../greet/greet.go', import.meta.url)",
+          '',
+          'export default function Page() {',
+          '  return <p>{source.pathname}</p>',
+          '}',
+        ].join('\n'),
+      })
+      expect(cliOutput).not.toContain(onlyOnRuntime)
+      expect(exitCode).toBe(0)
+    })
+
+    // A module that both kinds of page import compiles once per layer, so only
+    // the App Router side can't import Go.
+    it('are checked per layer in code both runtimes share', async () => {
+      await expectBuildErrors(
+        {
+          ...goPackage,
+          ...layoutOnAppRouter,
+          'lib/shared.ts': "export { Greet } from '../greet/greet.go'",
+          'app/page.tsx': pageImporting('../lib/shared', true),
+          'app/other/page.tsx': pageImporting('../../lib/shared', false),
+        },
+        [onlyOnRuntime, notImplemented, 'lib/shared.ts']
+      )
+    })
   })
 })

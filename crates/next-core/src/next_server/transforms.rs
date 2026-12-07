@@ -54,7 +54,10 @@ pub async fn get_next_server_transforms_rules(
         rules.push(get_next_image_rule().await?);
     }
 
-    if !matches!(context_ty, ServerContextType::AppRSC { .. }) {
+    if !matches!(
+        context_ty,
+        ServerContextType::AppRSC { .. } | ServerContextType::NativeRscRuntime { .. }
+    ) {
         rules.extend([
             // Ignore the inner EcmascriptCssModule -> CssModule references
             // The CSS Module module itself (and the Analyze reference) is still needed to generate
@@ -118,7 +121,7 @@ pub async fn get_next_server_transforms_rules(
 
             false
         }
-        ServerContextType::AppRSC { .. } => {
+        ServerContextType::AppRSC { .. } | ServerContextType::NativeRscRuntime { .. } => {
             rules.push(
                 get_server_actions_transform_rule(
                     mode,
@@ -249,7 +252,7 @@ pub async fn get_next_server_internal_transforms_rules(
         ServerContextType::AppSSR { .. } => {
             rules.push(get_next_font_transform_rule(mdx_rs).await?);
         }
-        ServerContextType::AppRSC { .. } => {
+        ServerContextType::AppRSC { .. } | ServerContextType::NativeRscRuntime { .. } => {
             rules.push(get_next_font_transform_rule(mdx_rs).await?);
         }
         ServerContextType::AppRoute { .. } => {}

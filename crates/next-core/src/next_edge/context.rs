@@ -29,7 +29,10 @@ use crate::{
     next_config::{
         EDGE_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
     },
-    next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_edge_import_map},
+    next_import_map::{
+        get_next_edge_and_server_fallback_import_map, get_next_edge_import_map,
+        get_next_server_resolved_map,
+    },
     next_server::context::ServerContextType,
     next_shared::resolve::NextSharedRuntimeResolvePlugin,
     util::{
@@ -138,6 +141,11 @@ pub async fn get_edge_resolve_options_context(
         custom_conditions,
         import_map: Some(next_edge_import_map),
         fallback_import_map: Some(next_edge_fallback_import_map),
+        resolved_map: get_next_server_resolved_map(
+            ty.clone(),
+            *next_config.enable_native_rsc_runtime().await?,
+        )
+        .await?,
         module: true,
         browser: true,
         // A request starting with `/` is resolved from the project directory, which is not

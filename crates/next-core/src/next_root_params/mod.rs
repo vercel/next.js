@@ -99,7 +99,9 @@ impl NextRootParamsMapper {
         let this = self.await?;
         Ok(match &this.context_type {
             Either::Left(server_ty) => match &server_ty {
-                ServerContextType::AppRSC { .. } | ServerContextType::AppRoute { .. } => {
+                ServerContextType::AppRSC { .. }
+                | ServerContextType::NativeRscRuntime { .. }
+                | ServerContextType::AppRoute { .. } => {
                     let collected_root_params = *this.collected_root_params.ok_or_else(|| {
                         anyhow!(
                             "Invariant: Root params should have been collected for context {:?}. \
