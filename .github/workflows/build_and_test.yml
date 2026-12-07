@@ -904,7 +904,8 @@ jobs:
         # they can't start there. 1.61.0 is the first release with a WebKit
         # build for Ubuntu 26.04, and the Safari runs below use it. It is
         # installed here instead of in package.json so that every Chromium and
-        # Firefox run stays on the pinned version.
+        # Firefox run stays on the pinned version. Remove this step once the
+        # pinned Playwright is 1.61.0 or newer.
         pnpm add --workspace-root --save-dev playwright@1.61.0
         pnpm playwright install --with-deps webkit
 
