@@ -10,44 +10,51 @@ use crate::{
     source_map::{GenerateSourceMap, SourceMapType},
 };
 
-/// A [Source] with the content of another [Source], but with a modifier added to its ident (see
-/// [`AssetIdent::with_modifier`]).
+/// A [Source] with the content of another [Source] that is processed with a module type requested
+/// by a `turbopackModuleType` import attribute instead of the module rules.
 ///
-/// Use it when the same file is processed in a way that produces a different module than the
-/// default processing, so the two modules don't share an ident.
+/// Its ident gets a modifier with the requested module type (see [`AssetIdent::with_modifier`]),
+/// so the module doesn't share an ident with the module that the module rules create for an
+/// import of the same file without the attribute.
 #[turbo_tasks::value]
-pub struct ModifiedSource {
+pub struct SourceWithTurbopackModuleType {
     source: ResolvedVc<Box<dyn Source>>,
-    modifier: RcStr,
+    module_type: RcStr,
 }
 
 #[turbo_tasks::value_impl]
-impl ModifiedSource {
+impl SourceWithTurbopackModuleType {
     #[turbo_tasks::function]
-    pub fn new(source: ResolvedVc<Box<dyn Source>>, modifier: RcStr) -> Vc<Self> {
-        ModifiedSource { source, modifier }.cell()
+    pub fn new(source: ResolvedVc<Box<dyn Source>>, module_type: RcStr) -> Vc<Self> {
+        SourceWithTurbopackModuleType {
+            source,
+            module_type,
+        }
+        .cell()
     }
 }
 
 #[turbo_tasks::value_impl]
-impl Source for ModifiedSource {
+impl Source for SourceWithTurbopackModuleType {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
         let ident = self.source.ident().await?;
         Ok(ReadRef::into_owned(ident)
-            .with_modifier(self.modifier.clone())
+            .with_modifier(format!("turbopackModuleType {}", self.module_type).into())
             .into_vc())
     }
 
     #[turbo_tasks::function]
     async fn description(&self) -> Result<Vc<RcStr>> {
         let inner = self.source.description().await?;
-        Ok(Vc::cell(format!("{} ({})", inner, self.modifier).into()))
+        Ok(Vc::cell(
+            format!("{} with turbopackModuleType {}", inner, self.module_type).into(),
+        ))
     }
 }
 
 #[turbo_tasks::value_impl]
-impl Asset for ModifiedSource {
+impl Asset for SourceWithTurbopackModuleType {
     #[turbo_tasks::function]
     fn content(&self) -> Vc<AssetContent> {
         self.source.content()
@@ -55,7 +62,7 @@ impl Asset for ModifiedSource {
 }
 
 #[turbo_tasks::value_impl]
-impl GenerateSourceMap for ModifiedSource {
+impl GenerateSourceMap for SourceWithTurbopackModuleType {
     #[turbo_tasks::function]
     fn generate_source_map(&self, ty: SourceMapType) -> Vc<FileContent> {
         match ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(self.source) {

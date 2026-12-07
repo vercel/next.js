@@ -36,16 +36,11 @@ describe('turbopack-module-type-attribute', () => {
     expect(assetSvg).toContain('.svg')
   })
 
-  it('should treat turbopackModuleType css on a .css file as a no-op', async () => {
-    const browser = await next.browser('/same-type-css')
+  it('should import a .css file with turbopackModuleType css next to a plain import', async () => {
+    const browser = await next.browser('/css-with-type')
     expect(
       await browser.elementByCss('#module-type-css').getComputedCss('color')
     ).toBe('rgb(0, 128, 0)')
-  })
-
-  it('should treat turbopackModuleType ecmascript on a .js file as a no-op', async () => {
-    const $ = await next.render$('/same-type-js')
-    expect($('#module-type-ecmascript').text()).toBe('true')
   })
 
   it('should override a configured type with turbopackModuleType', async () => {
@@ -58,13 +53,13 @@ describe('turbopack-module-type-attribute', () => {
     )
   })
 
-  it('should treat turbopackModuleType as a no-op when it matches the configured type', async () => {
+  it('should use turbopackModuleType instead of the configured rule, even for the same type', async () => {
     const $ = await next.render$('/configured-text')
     expect($('#configured-text').text()).toBe(
       'Value is: replaced by the loader\n'
     )
-    expect($('#configured-text-same').text()).toBe(
-      'Value is: replaced by the loader\n'
+    expect($('#configured-text-with-type').text()).toBe(
+      'Value is: PLACEHOLDER\n'
     )
   })
 
