@@ -325,40 +325,34 @@ function findRequest(
   const candidates = kind
     ? requests.filter((request) => request.kind === kind)
     : requests
-  // An Instant Insights entry also answers to the ID of the request it
-  // validated, so it stays reachable after that request is evicted.
-  const aliases = candidates.flatMap((request) =>
-    (request.parentRequestId
+  // Only an explicit --kind instant-insights resolves the validated request's
+  // ID, so the entry stays reachable after that request is evicted.
+  const idsOf = (request: RequestInsight) =>
+    kind === 'instant-insights' && request.parentRequestId
       ? [request.requestId, request.parentRequestId]
       : [request.requestId]
-    ).map((alias) => ({ alias, request }))
-  )
-  const exact = aliases.filter(({ alias }) => alias === id)
+  const exact = candidates.filter((request) => idsOf(request).includes(id))
   const matches =
     exact.length > 0
       ? exact
-      : aliases.filter(({ alias }) => alias.startsWith(id))
-  const matchedIds = new Set(matches.map(({ alias }) => alias))
-  const related = candidates.filter((request) =>
-    matches.some((match) => match.request === request)
-  )
-  if (matchedIds.size === 0) {
+      : candidates.filter((request) =>
+          idsOf(request).some((candidateId) => candidateId.startsWith(id))
+        )
+  if (matches.length === 0) {
     return printAndExit(`No retained request matches "${id}".`)
   }
-  if (matchedIds.size > 1) {
-    const list = related
+  if (matches.length > 1) {
+    const list = matches
       .map(
         (request) =>
           `  ${request.requestId} ${request.kind} ${request.route ?? request.url ?? '-'}`
       )
       .join('\n')
     return printAndExit(
-      `Request ID prefix "${id}" is ambiguous (${matchedIds.size} matches).\nCandidates:\n${list}`
+      `Request ID${exact.length > 0 ? '' : ' prefix'} "${id}" is ambiguous (${matches.length} matches).\nCandidates:\n${list}`
     )
   }
-  // `get` shows one entry; the request wins over its Instant Insights entry
-  // unless --kind asks for the latter.
-  return related.find((request) => request.kind === 'request') ?? related[0]
+  return matches[0]
 }
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {

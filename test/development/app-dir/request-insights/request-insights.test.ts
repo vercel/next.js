@@ -2059,6 +2059,16 @@ describe('request insights', () => {
     expect(JSON.parse(evicted.result.stdout)).toEqual({
       request: instantInsights,
     })
+
+    // Without --kind, the parent's ID never resolves to its validation entry.
+    const evictedWithoutKind = await runWithResponse(
+      { requests: [instantInsights] },
+      ['get', request.requestId, '--json']
+    )
+    expect(evictedWithoutKind.result.code).toBe(1)
+    expect(evictedWithoutKind.result.stderr).toContain(
+      `No retained request matches "${request.requestId}".`
+    )
   })
 
   it('prints unique IDs, timeline offsets, overlaps, and ambiguity candidates', async () => {
