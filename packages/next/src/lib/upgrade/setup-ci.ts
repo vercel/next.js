@@ -1126,6 +1126,13 @@ export async function setupUpgradeCI({
     // A single-quoted YAML scalar; the app path check already rejects line
     // breaks.
     const scalar = (value: string) => "'" + value.replaceAll("'", "''") + "'"
+    // Keep the invoking user's telemetry preference in the generated workflow.
+    const telemetryProjectDir = process.cwd()
+    const telemetryDisabled = !new Telemetry({
+      projectDir: telemetryProjectDir,
+      distDir: telemetryProjectDir,
+      skipNotify: true,
+    }).isEnabled
     // An empty model or effort keeps the agent CLI's default.
     const substitutions = [
       [
@@ -1153,7 +1160,7 @@ export async function setupUpgradeCI({
       ],
       [
         '      telemetry-disabled: __NEXT_UPGRADE_TELEMETRY_DISABLED__',
-        `      telemetry-disabled: ${!new Telemetry({ distDir: process.cwd(), skipNotify: true }).isEnabled}`,
+        `      telemetry-disabled: ${telemetryDisabled}`,
       ],
     ]
     const lines = template.trimEnd().split('\n')

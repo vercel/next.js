@@ -213,7 +213,9 @@ async function exportAppImpl(
     ))
 
   const distDir = join(dir, getBuildDistDir(nextConfig))
-  const telemetry = options.buildExport ? null : new Telemetry({ distDir })
+  const telemetry = options.buildExport
+    ? null
+    : new Telemetry({ projectDir: dir, distDir })
 
   if (telemetry) {
     telemetry.record(

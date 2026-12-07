@@ -53,23 +53,19 @@ export function eventLintCheckCompleted(event: EventLintCheckCompleted): {
 }
 
 const EVENT_ANALYZE_COMPLETED = 'NEXT_ANALYZE_COMPLETED'
-type AnalyzeEventCompleted =
-  | {
-      durationInSeconds: number
-      success: true
-      totalPageCount: number
-    }
-  | {
-      success: false
-    }
+export type AnalyzeMode = 'output' | 'server' | 'build'
 
-export function eventAnalyzeCompleted(event: AnalyzeEventCompleted): {
-  eventName: string
-  payload: AnalyzeEventCompleted
-} {
+type AnalyzeOutcome =
+  | { success: true; durationInSeconds: number; totalPageCount: number }
+  | { success: false }
+
+export function eventAnalyzeCompleted(
+  mode: AnalyzeMode,
+  outcome: AnalyzeOutcome
+) {
   return {
     eventName: EVENT_ANALYZE_COMPLETED,
-    payload: event,
+    payload: { ...outcome, mode, fromSkill: process.env.NEXT_TELEMETRY_SKILL },
   }
 }
 
