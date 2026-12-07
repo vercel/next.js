@@ -145,8 +145,8 @@ function firstRendered(start: Comment, end: Comment): Element | null {
   return null
 }
 
-const DOCS_URL =
-  'https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback'
+const CHROME_LAYOUT_SHIFTS_URL =
+  'https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts'
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   const movement = shift.movement
@@ -169,11 +169,15 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
     shift.count && shift.count > 1
       ? ` ${shift.count - 1} more ${shift.count === 2 ? 'boundary' : 'boundaries'} on the page did the same.`
       : ''
+  const boundaryHint = movement
+    ? ''
+    : 'If you use agent-browser, list candidate Suspense boundaries with `agent-browser react suspense --json`. '
   return (
     `A Suspense boundary changed height when its content arrived: ${heights}. ` +
     `${movementMessage}${others}${score} ` +
     `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
-    `Learn more: ${DOCS_URL}`
+    boundaryHint +
+    `Inspect the Layout shifts track in Chrome Performance: ${CHROME_LAYOUT_SHIFTS_URL}`
   )
 }
 
