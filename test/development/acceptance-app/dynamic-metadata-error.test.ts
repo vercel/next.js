@@ -83,16 +83,19 @@ describe('dynamic metadata error', () => {
     const ogImageFilePath = 'app/opengraph-image.tsx'
     const ogImageFileContentWithoutDefaultExport = `
     // Missing default export
-    export function foo() {}  
+    export function generateImageMetadata() { return [{ id: 'og' }] }
     `
 
     await using _sandbox = await createSandbox(
       next,
       new Map([[ogImageFilePath, ogImageFileContentWithoutDefaultExport]]),
-      '/opengraph-image'
+      '/opengraph-image/og'
     )
     await retry(async () => {
-      expect(next.cliOutput).toContain(`Default export is missing in`)
+      expect(next.cliOutput).toContain(ogImageFilePath)
+      expect(next.cliOutput).toContain(
+        'Export a default function that returns an image.'
+      )
     })
   })
 })

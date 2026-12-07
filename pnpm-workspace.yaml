@@ -44,6 +44,7 @@ allowBuilds:
 blockExoticSubdeps: true
 minimumReleaseAge: 2880 # 48 hrs
 minimumReleaseAgeExclude:
+  - '@cnc-tools/storm'
   - '@mswjs/interceptors@0.42.6'
   - '@next/*'
   - '@turbo/*'
@@ -79,10 +80,10 @@ overrides:
   '@types/react-dom': 19.2.4
   '@types/retry': 0.12.0
   jest-snapshot: 30.0.0-alpha.6
-  react: 'npm:react@19.3.0-canary-edae846a-20261125'
-  react-dom: 'npm:react-dom@19.3.0-canary-edae846a-20261125'
-  react-is: 'npm:react-is@19.3.0-canary-edae846a-20261125'
-  scheduler: 'npm:scheduler@0.28.0-canary-edae846a-20261125'
+  react: '19.3.0-canary-a1612768-20261130'
+  react-dom: '19.3.0-canary-a1612768-20261130'
+  react-is: '19.3.0-canary-a1612768-20261130'
+  scheduler: '0.28.0-canary-a1612768-20261130'
 
 packageExtensions:
   # alex requires supports-color from its CLI but does not declare it. v9 is ESM-only.

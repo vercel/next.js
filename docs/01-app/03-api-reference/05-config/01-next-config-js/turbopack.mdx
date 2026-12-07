@@ -71,17 +71,13 @@ Turbopack uses the [`loader-runner`](https://github.com/webpack/loader-runner) l
 
 **Module loading:**
 
-- [`importModule`](https://webpack.js.org/api/loaders/#thisimportmodule) - No support
+- [`importModule`](https://webpack.js.org/api/loaders/#thisimportmodule) - Partial support: the `options` argument is ignored.
 - [`loadModule`](https://webpack.js.org/api/loaders/#thisloadmodule) - No support
 
 **File system and output:**
 
 - [`fs`](https://webpack.js.org/api/loaders/#thisfs) - Partial support: asynchronous `fs.readFile` and `fs.stat` are implemented. Other methods, including synchronous filesystem methods, are not supported.
 - [`emitFile`](https://webpack.js.org/api/loaders/#thisemitfile) - No support
-
-**Utilities:**
-
-- [`utils`](https://webpack.js.org/api/loaders/#thisutils) - No support
 
 If you have a loader that is critically dependent upon one of these features please file an issue.
 
@@ -456,6 +452,7 @@ The option automatically adds a polyfill for debug IDs to the JavaScript bundle 
 | Version  | Changes                                                    |
 | -------- | ---------------------------------------------------------- |
 | `16.5.0` | `experimental.turbopackDetectGlobalVirtualStore` was added |
+| `16.5.0` | Webpack loader `utils` and `fs.stat` are supported.        |
 | `16.4.0` | `experimental.turbopackAdditionalRoots` was added          |
 | `16.2.0` | `turbopackLoader` import attributes were added.            |
 | `16.2.0` | `turbopack.rules.*.type` was added.                        |

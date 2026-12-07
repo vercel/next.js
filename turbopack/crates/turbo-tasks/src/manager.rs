@@ -22,7 +22,7 @@ use anyhow::{Result, anyhow};
 use auto_hash_map::AutoMap;
 use bincode::{Decode, Encode};
 use either::Either;
-use futures::FutureExt;
+use futures::{FutureExt, TryFutureExt};
 use rustc_hash::{FxBuildHasher, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -1246,11 +1246,9 @@ impl<B: Backend + 'static> TurboTasks<B> {
         Fut: Future<Output = Result<Vc<T>>> + Send + 'static,
     {
         let id = self.backend.create_transient_task(
-            TransientTaskType::Once(Box::pin(async move {
-                mark_top_level_task();
-                let raw_vc = future.await?.node;
-                raw_vc.to_non_local().await
-            })),
+            TransientTaskType::Once(Box::pin(
+                in_top_level_task(future).and_then(|vc| vc.node.to_non_local()),
+            )),
             self,
         );
         self.schedule(id, TaskPriority::initial());
@@ -1282,16 +1280,22 @@ impl<B: Backend + 'static> TurboTasks<B> {
         &self,
         future: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
+        self.spawn_run_once(future).await?
+    }
+
+    /// Spawns `future` as a top-level task, returning a receiver for its result. Shared by
+    /// [`run_once`](Self::run_once) and the [`TurboTasksCallApi`] `run_once*` methods.
+    fn spawn_run_once<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Result<T>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.spawn_once_task(async move {
-            mark_top_level_task();
-            let result = future.await;
+        self.spawn_once_task(in_top_level_task(future).map(move |result| {
             tx.send(result)
                 .map_err(|_| anyhow!("unable to send result"))?;
             Ok(Completion::new())
-        });
-
-        rx.await?
+        }));
+        rx
     }
 
     /// Runs `future` as a top-level task and returns its result.
@@ -1402,14 +1406,9 @@ impl<B: Backend + 'static> TurboTasks<B> {
             match registry::get_value_type(cell_id.type_id()).get_trait_method(trait_method) {
                 Some(native_fn) => {
                     if let Some(filter) = native_fn.arg_meta.filter_owned {
-                        let (resolved, mut arg) = (filter)(arg);
-                        return self.dynamic_call(
-                            native_fn,
-                            Some(this),
-                            &mut arg,
-                            resolved,
-                            persistence,
-                        );
+                        return (filter)(arg, &mut |resolved, arg| {
+                            self.dynamic_call(native_fn, Some(this), arg, resolved, persistence)
+                        });
                     } else {
                         return self.dynamic_call(
                             native_fn,
@@ -1846,14 +1845,20 @@ struct TurboTasksExecutor;
 /// explains what happened, so it's not reported as a bug.
 ///
 /// [`PersistentCacheUnreadablePanic`]: crate::PersistentCacheUnreadablePanic
-async fn abort_on_panic<F: Future>(f: F) -> F::Output {
-    match AssertUnwindSafe(f).catch_unwind().await {
-        Ok(r) => r,
-        Err(payload) => {
-            eprintln!("\n{}\n\nAborting.", abort_on_panic_message(&*payload));
-            abort();
-        }
-    }
+///
+/// This is a plain function returning a combinator instead of an `async fn`: an `async fn` would
+/// store `f` twice in its state machine, once as the captured argument and once inside the awaited
+/// `CatchUnwind`. This wraps every task execution, so the extra size matters.
+fn abort_on_panic<F: Future>(f: F) -> impl Future<Output = F::Output> {
+    AssertUnwindSafe(f)
+        .catch_unwind()
+        .map(|result| match result {
+            Ok(r) => r,
+            Err(payload) => {
+                eprintln!("\n{}\n\nAborting.", abort_on_panic_message(&*payload));
+                abort();
+            }
+        })
 }
 
 /// The message printed by [`abort_on_panic`] for a panic with `payload`.
@@ -2169,7 +2174,9 @@ impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
         future: Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
         let this = self.pin();
-        Box::pin(async move { this.run_once(future).await })
+        // Spawns lazily, on the first poll, like an `async fn` would. This doesn't call the
+        // `async fn run_once`, which would store `future` a second time.
+        Box::pin(async move { this.spawn_run_once(future).await? })
     }
 
     #[track_caller]
@@ -2183,7 +2190,8 @@ impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
             reason_set.insert(reason);
         }
         let this = self.pin();
-        Box::pin(async move { this.run_once(future).await })
+        // See `run_once` above.
+        Box::pin(async move { this.spawn_run_once(future).await? })
     }
 
     #[track_caller]
@@ -2569,12 +2577,12 @@ pub async fn run_once<T: Send + 'static>(
 ) -> Result<T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
-    tt.run_once(Box::pin(async move {
-        let result = future.await?;
-        tx.send(result)
+    // `map` instead of an `async` block, which would store `future` twice in the boxed task.
+    tt.run_once(Box::pin(future.map(move |result| {
+        tx.send(result?)
             .map_err(|_| anyhow!("unable to send result"))?;
         Ok(())
-    }))
+    })))
     .await?;
 
     Ok(rx.await?)
@@ -2589,12 +2597,12 @@ pub async fn run_once_with_reason<T: Send + 'static>(
 
     tt.run_once_with_reason(
         (Arc::new(reason) as Arc<dyn InvalidationReason>).into(),
-        Box::pin(async move {
-            let result = future.await?;
-            tx.send(result)
+        // `map` instead of an `async` block, which would store `future` twice in the boxed task.
+        Box::pin(future.map(move |result| {
+            tx.send(result?)
                 .map_err(|_| anyhow!("unable to send result"))?;
             Ok(())
-        }),
+        })),
     )
     .await?;
 
@@ -2756,6 +2764,14 @@ pub fn mark_stateful() {
         })
     }
     // No-op when verify_determinism is not enabled
+}
+
+/// Equivalent to `async move { mark_top_level_task(); future.await }`.
+///
+/// Built from combinators because an `async` block would store `future` twice: once as the
+/// captured variable and once as the awaited value.
+fn in_top_level_task<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    futures::future::lazy(|_| mark_top_level_task()).then(move |()| future)
 }
 
 /// Marks the current task context as being in a top-level task. When in a top-level task,

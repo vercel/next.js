@@ -630,8 +630,12 @@ export async function startServer(
           publicServer.setRouteTable(initResult.getSwitchyardRouteTable())
         }
 
-        // Log experimental features after config is loaded
+        // Log config-dependent startup information.
         if (isDev) {
+          if (initResult.mcpServer) {
+            Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+          }
+
           logExperimentalInfo({
             experimentalFeatures: initResult.experimentalFeatures,
             cacheComponents: initResult.cacheComponents,
