@@ -205,36 +205,36 @@ const DOCS_URL =
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   const grouped = shift.count !== undefined && shift.count > 1
   const movement = grouped ? undefined : shift.movement
-  const movementMessage = grouped
-    ? 'Nearby content moved during these reveals.'
-    : movement
-      ? `${movement.element} after it moved ${Math.abs(movement.by)}px ${movement.by > 0 ? 'down' : 'up'}.`
-      : 'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
-  // A score that rounds to zero says nothing.
-  const score =
-    !grouped && shift.score && shift.score >= 0.0005
-      ? ` Browser layout shift score near the reveal: ${shift.score.toFixed(3)}.`
-      : ''
-  const fallback = grouped ? 'each fallback' : 'the fallback'
-  const heights =
-    shift.fallbackHeight === 0
-      ? `${grouped ? 'each fallback' : 'its fallback'} took no space and the content is ${shift.contentHeight}px tall`
-      : `${fallback} (${shift.fallback}) was ${shift.fallbackHeight}px tall and ` +
-        (shift.contentHeight === 0
-          ? 'the content took no space'
-          : `the content is ${shift.contentHeight}px`)
-  const boundaryHint = movement
-    ? ''
-    : 'If you use agent-browser, list candidate Suspense boundaries with `agent-browser react suspense --json`. '
-  return (
-    (grouped
-      ? `${shift.count} Suspense boundaries changed height when their content arrived: `
-      : 'A Suspense boundary changed height when its content arrived: ') +
-    `${heights}. ${movementMessage}${score} ` +
-    `Give the fallback the same height as the content, or reserve the space, so the page does not shift while it loads. ` +
-    boundaryHint +
-    `Debug this layout shift: ${DOCS_URL}`
+  const message = ['Suspense layout shift.']
+  if (grouped) message.push(`${shift.count} matching reveals.`)
+  const fallback = shift.fallbackHeight === 0 ? '' : ` ${shift.fallback}`
+  message.push(
+    `Fallback${fallback} ${shift.fallbackHeight}px → ${shift.contentHeight}px${grouped ? ' each' : ''}.`
   )
+  if (movement) {
+    const direction = movement.by > 0 ? 'down' : 'up'
+    message.push(
+      `${movement.element} moved ${Math.abs(movement.by)}px ${direction}.`
+    )
+  } else {
+    message.push(
+      grouped
+        ? 'Nearby content moved.'
+        : 'Could not isolate this boundary’s effect on nearby movement.'
+    )
+  }
+  // A score that rounds to zero says nothing.
+  if (!grouped && shift.score && shift.score >= 0.0005) {
+    message.push(`Browser shift score ${shift.score.toFixed(3)}.`)
+  }
+  message.push('Match fallback and content heights or reserve space.')
+  if (!movement) {
+    message.push(
+      'Inspect candidates with `agent-browser react suspense --json`.'
+    )
+  }
+  message.push(DOCS_URL)
+  return message.join(' ')
 }
 
 export function watchSuspenseLayoutShifts(

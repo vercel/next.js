@@ -7,9 +7,7 @@ describe('suspense-layout-shift-warning', () => {
   })
 
   const warnings = (output: string) =>
-    output
-      .split('\n')
-      .filter((line) => /Suspense boundar(?:y|ies) changed height/.test(line))
+    output.split('\n').filter((line) => line.includes('Suspense layout shift.'))
 
   it('warns when the content is a different height than the fallback and moves what follows', async () => {
     const outputIndex = next.cliOutput.length
@@ -20,10 +18,10 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'the fallback (<ul.fallback>) was 600px tall and the content is 200px. <footer#footer> after it moved 400px up.'
+      'Fallback <ul.fallback> 600px → 200px. <footer#footer> moved 400px up.'
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Debug this layout shift: https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
+      'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).not.toContain(
       'agent-browser react suspense'
@@ -102,7 +100,7 @@ describe('suspense-layout-shift-warning', () => {
       const lines = warnings(next.cliOutput.slice(outputIndex))
       expect(lines).toHaveLength(1)
       expect(lines[0]).toContain(
-        '<footer#footer> after it moved 400px up. Browser layout shift score near the reveal: 0.125.'
+        '<footer#footer> moved 400px up. Browser shift score 0.125.'
       )
     })
   })
@@ -117,10 +115,10 @@ describe('suspense-layout-shift-warning', () => {
     })
     const [warning] = warnings(next.cliOutput.slice(outputIndex))
     expect(warning).toContain(
-      '3 Suspense boundaries changed height when their content arrived: each fallback (<p.stock>) was 20px tall and the content is 40px. Nearby content moved during these reveals.'
+      '3 matching reveals. Fallback <p.stock> 20px → 40px each. Nearby content moved.'
     )
     expect(warning).not.toContain('px down')
-    expect(warning).not.toContain('layout shift score')
+    expect(warning).not.toContain('Browser shift score')
     expect(warning).toContain('agent-browser react suspense --json')
   })
 
@@ -133,7 +131,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'its fallback took no space and the content is 200px tall. <footer#footer> after it moved 200px down.'
+      'Fallback 0px → 200px. <footer#footer> moved 200px down.'
     )
   })
 
@@ -146,7 +144,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'the fallback (<ul.fallback>) was 300px tall and the content took no space. <footer#footer> after it moved 300px up.'
+      'Fallback <ul.fallback> 300px → 0px. <footer#footer> moved 300px up.'
     )
   })
 
@@ -159,7 +157,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      '<footer#footer> after it moved 400px up.'
+      '<footer#footer> moved 400px up.'
     )
   })
 
@@ -171,14 +169,12 @@ describe('suspense-layout-shift-warning', () => {
     await retry(() => {
       const lines = warnings(next.cliOutput.slice(outputIndex))
       expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('Fallback <ul.fallback> 100px → 200px.')
       expect(lines[0]).toContain(
-        'the fallback (<ul.fallback>) was 100px tall and the content is 200px.'
-      )
-      expect(lines[0]).toContain(
-        'Nearby content moved during the reveal, but its movement could not be attributed to this boundary alone.'
+        'Could not isolate this boundary’s effect on nearby movement.'
       )
       expect(lines[0]).not.toContain('<footer#footer>')
-      expect(lines[0]).not.toContain('Browser layout shift score')
+      expect(lines[0]).not.toContain('Browser shift score')
       expect(lines[0]).toContain('agent-browser react suspense --json')
     })
   })
