@@ -6,7 +6,6 @@ import { createNowRouteMatches, retry } from 'next-test-utils'
 const MARKET = 'de'
 const PATHNAME = `/${MARKET}`
 const MATCHED_PATH = '/[market]'
-const TITLE = `<title>ppr-root-param-html-bot-resume ${MARKET}</title>`
 const MISMATCH_ERROR = 'React will fallback to client rendering'
 
 const BROWSER_UA =
@@ -31,9 +30,11 @@ const USER_AGENTS = {
 
 // A resume response only contains the shell's postponed holes: the session
 // boundary and the metadata.
-function expectNoClientRenderFallback(html: string) {
+function expectNoClientRenderFallback(html: string, market = MARKET) {
   expect(html).toContain('session: anonymous')
-  expect(html).toContain(TITLE)
+  expect(html).toContain(
+    `<title>ppr-root-param-html-bot-resume ${market}</title>`
+  )
   // `$RX` is React's instruction to client-render an errored boundary, which
   // is what a resume tree mismatch produces.
   expect(html).not.toContain('$RX(')
@@ -47,21 +48,47 @@ describe('ppr-root-param-html-bot-resume', () => {
   // The market's shell is generated on its first request. In deploy mode, the
   // platform caches it and serves it to later requests, resuming its postponed
   // state, unless its bypass policy sends the user agent to a full render.
-  it.each(Object.entries(USER_AGENTS))(
-    'renders the market page without a client-render fallback for %s',
-    async (_name, userAgent) => {
-      const warmup = await next.fetch(PATHNAME, {
+  // `/` reaches the same route through a proxy rewrite.
+  const cases = [PATHNAME, '/'].flatMap((pathname) =>
+    Object.entries(USER_AGENTS).map(
+      ([name, userAgent]) => [pathname, name, userAgent] as const
+    )
+  )
+  it.each(cases)(
+    'renders %s without a client-render fallback for %s',
+    async (pathname, _name, userAgent) => {
+      const warmup = await next.fetch(pathname, {
         headers: { 'user-agent': BROWSER_UA },
       })
       expect(warmup.status).toBe(200)
 
-      const res = await next.fetch(PATHNAME, {
+      const res = await next.fetch(pathname, {
         headers: { 'user-agent': userAgent },
       })
       expect(res.status).toBe(200)
       const html = await res.text()
       expect(html).toContain(`market ${MARKET}`)
       expectNoClientRenderFallback(html)
+    }
+  )
+
+  // A proxy that puts request properties into the market segment can give
+  // crawlers market values that browsers never request, so those shells are
+  // generated and served under bot traffic only. Each user agent gets its own
+  // never-requested market and requests it repeatedly, without a warm-up.
+  it.each(Object.entries(USER_AGENTS))(
+    'renders a market only requested by %s without a client-render fallback',
+    async (name, userAgent) => {
+      const market = `only-${name.replace(/\W+/g, '-').toLowerCase()}`
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const res = await next.fetch(`/${market}`, {
+          headers: { 'user-agent': userAgent },
+        })
+        expect(res.status).toBe(200)
+        const html = await res.text()
+        expect(html).toContain(`market ${market}`)
+        expectNoClientRenderFallback(html, market)
+      }
     }
   )
 })

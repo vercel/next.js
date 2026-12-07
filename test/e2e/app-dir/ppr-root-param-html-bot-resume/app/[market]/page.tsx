@@ -2,8 +2,6 @@ import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
 
-const MARKETS = ['de', 'no']
-
 async function getPageContent(market: string) {
   'use cache'
   return { title: `ppr-root-param-html-bot-resume ${market}` }
@@ -32,6 +30,8 @@ export default async function Page({
   params: Promise<{ market: string }>
 }) {
   const { market } = await params
-  if (!MARKETS.includes(market)) notFound()
+  // Any other value stands for a market, like the request-context segments that
+  // a proxy rewrites requests to.
+  if (market === '__notFound__') notFound()
   return <h1 id="market">{`market ${market}`}</h1>
 }
