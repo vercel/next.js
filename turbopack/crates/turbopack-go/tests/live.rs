@@ -2945,3 +2945,160 @@ async fn internal_route_packages_are_imported_through_generated_packages() -> Re
     session.stop().await;
     Ok(())
 }
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn write_stored_zip(path: &Path, entries: &[(&str, &[u8])]) -> Result<()> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let offset = u32::try_from(out.len())?;
+        let crc = crc32(data);
+        let size = u32::try_from(data.len())?;
+        let name_len = u16::try_from(name.len())?;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let central_offset = u32::try_from(out.len())?;
+    let central_size = u32::try_from(central.len())?;
+    let count = u16::try_from(entries.len())?;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn versioned_dependency_with_embed_in_module_cache() -> Result<()> {
+    let mut session = Session::new().await?;
+    #[cfg(windows)]
+    assert!(
+        !session.go_context.module_cache.starts_with(r"\\?\"),
+        "GoBuildContext::host must normalize GOMODCACHE on Windows: {}",
+        session.go_context.module_cache
+    );
+    session
+        .write(
+            "go.mod",
+            "module example.com/native-fixture\ngo 1.24\nrequire example.com/embedlib v1.0.0\n",
+        )
+        .await?;
+    session
+        .write(
+            "main.go",
+            "package main\nimport (\"fmt\"; \"example.com/embedlib\")\nfunc main() { \
+             fmt.Print(embedlib.Message()) }\n",
+        )
+        .await?;
+
+    let proxy_root = session.temp.path().join("proxy");
+    let v_dir = proxy_root.join("example.com/embedlib/@v");
+    std::fs::create_dir_all(&v_dir)?;
+    std::fs::write(
+        v_dir.join("v1.0.0.info"),
+        r#"{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}"#,
+    )?;
+    let mod_bytes = b"module example.com/embedlib\n\ngo 1.24\n";
+    std::fs::write(v_dir.join("v1.0.0.mod"), mod_bytes)?;
+    let lib_bytes = b"package embedlib\n\nimport _ \"embed\"\n\n//go:embed data/message.txt\nvar message string\n\nfunc Message() string { return message }\n";
+    write_stored_zip(
+        &v_dir.join("v1.0.0.zip"),
+        &[
+            ("example.com/embedlib@v1.0.0/go.mod", mod_bytes),
+            ("example.com/embedlib@v1.0.0/embedlib.go", lib_bytes),
+            (
+                "example.com/embedlib@v1.0.0/data/message.txt",
+                b"embedded-dep-v1",
+            ),
+        ],
+    )?;
+
+    let cache = session.temp.path().join("modules");
+    std::fs::create_dir_all(&cache)?;
+    let cache = std::fs::canonicalize(&cache)?;
+    #[cfg(windows)]
+    let cache = {
+        use omnipath::WinPathExt;
+        cache.to_winuser_path().unwrap_or(cache)
+    };
+    session.go_context.module_cache = cache.to_string_lossy().into_owned().into();
+
+    let proxy = proxy_root.to_string_lossy().replace('\\', "/");
+    let proxy = if cfg!(windows) {
+        format!("file:///{proxy}")
+    } else {
+        format!("file://{proxy}")
+    };
+    let output = tokio::process::Command::new(session.go_context.go.as_str())
+        .current_dir(&session.project)
+        .env("GOENV", "off")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOWORK", "off")
+        .env("GOPROXY", proxy)
+        .env("GOSUMDB", "off")
+        .env("GOMODCACHE", session.go_context.module_cache.as_str())
+        .env("GOFLAGS", "-modcacherw")
+        .args(["mod", "tidy"])
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    session.invalidate().await?;
+
+    let bytes = session.fetch(&["main.go"]).await?;
+    assert_eq!(session.run_bytes(bytes).await?.trim(), "embedded-dep-v1");
+    session.stop().await;
+    Ok(())
+}

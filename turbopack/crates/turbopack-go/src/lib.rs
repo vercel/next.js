@@ -24,6 +24,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use bincode::{Decode, Encode};
+#[cfg(windows)]
+use omnipath::WinPathExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -286,10 +288,15 @@ impl GoBuildContext {
                     .to_str()
                     .context("non-UTF8 Go cache")?
                     .into(),
-                module_cache: std::fs::canonicalize(module_cache)?
-                    .to_str()
-                    .context("non-UTF8 module cache")?
-                    .into(),
+                module_cache: {
+                    let module_cache = std::fs::canonicalize(module_cache)?;
+                    #[cfg(windows)]
+                    let module_cache = module_cache.to_winuser_path().unwrap_or(module_cache);
+                    module_cache
+                        .to_str()
+                        .context("non-UTF8 module cache")?
+                        .into()
+                },
                 gopath: gopath.as_str().into(),
                 path: std::env::join_paths(path)?
                     .to_str()
@@ -438,6 +445,12 @@ pub fn filesystem_with_poll_interval(
 
 #[turbo_tasks::function]
 fn disk_filesystem(path: RcStr, poll_interval_ms: Option<u64>) -> Vc<DiskFileSystem> {
+    #[cfg(windows)]
+    let path: RcStr =
+        turbo_tasks_fs::windows::to_verbatim_with_case_folded_disk(Path::new(path.as_str()))
+            .ok()
+            .and_then(|verbatim| verbatim.to_str().map(RcStr::from))
+            .unwrap_or(path);
     DiskFileSystem::new_with_options(
         rcstr!("go"),
         Vc::cell(path),
@@ -2006,5 +2019,26 @@ mod tests {
         assert_eq!(requirements[0].path, "example.com/dependency");
         assert_eq!(requirements[0].version, "v1.2.3");
         assert!(serde_json::from_str::<ModuleConfig>(r#"{"Require":{}}"#).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn host_module_cache_uses_winuser_path() -> Result<()> {
+        let tool = std::env::var("TURBOPACK_GO").unwrap_or_else(|_| "go".into());
+        let context = GoBuildContext::host(Path::new(&tool), None, "").await?;
+        assert!(
+            !context.module_cache.starts_with(r"\\?\"),
+            "GOMODCACHE must not keep a verbatim \\\\?\\ prefix: {}",
+            context.module_cache
+        );
+        let verbatim = turbo_tasks_fs::windows::to_verbatim_with_case_folded_disk(Path::new(
+            context.module_cache.as_str(),
+        ))?;
+        assert!(
+            verbatim.to_string_lossy().starts_with(r"\\?\"),
+            "DiskFileSystem root must be verbatim on Windows: {}",
+            verbatim.display()
+        );
+        Ok(())
     }
 }
