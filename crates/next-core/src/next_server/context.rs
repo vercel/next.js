@@ -273,6 +273,7 @@ pub async fn get_server_resolve_options_context(
         fallback_import_map: Some(next_server_fallback_import_map),
         resolved_map: get_next_server_resolved_map(
             ty.clone(),
+            NextRuntime::NodeJs,
             *next_config.enable_native_rsc_runtime().await?,
         )
         .await?,

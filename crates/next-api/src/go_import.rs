@@ -1,6 +1,7 @@
-//! `.go` imports on the native RSC runtime. Importing any `.go` file imports its whole package,
-//! the file's directory. Every exported function of the package is importable, so an export
-//! that can't be called with JSON arguments and results is a build error, not a skip.
+//! `.go` imports in App Router's server layers and on the native RSC runtime. Importing any `.go`
+//! file imports its whole package, the file's directory. Every exported function of the package
+//! is importable, so an export that can't be called with JSON arguments and results is a build
+//! error, not a skip. App Router can only import a package whose functions are all async.
 //!
 //! The package is compiled into a C shared library (`go build -buildmode=c-shared`) through a
 //! generated `main` package, `templates/go_native_import_main.go`, which exports the native
@@ -39,8 +40,8 @@ use turbopack_ecmascript::{
     utils::StringifyJs,
 };
 use turbopack_go::{
-    GoBuildOutcome, GoExportedFunction, GoExports, GoSourceSelection, go_exports, go_module_path,
-    go_shared_library_from_sources, go_source_set,
+    GoBuildOutcome, GoExportedFunction, GoExports, GoSourcePosition, GoSourceSelection, go_exports,
+    go_module_path, go_shared_library_from_sources, go_source_set,
 };
 
 use crate::{app::go_session, project::Project};
@@ -48,17 +49,23 @@ use crate::{app::go_session, project::Project};
 /// The module of the generated `main` package.
 const MAIN_MODULE: &str = "next.local/native-import";
 
-/// The module type of a `.go` file in the native RSC runtime's layer.
+/// The module type of a `.go` file in a layer that can import Go. With `async_only`, a package
+/// with sync functions is a build error.
 #[turbo_tasks::value]
 pub struct GoImportModuleType {
     project: ResolvedVc<Project>,
+    async_only: bool,
 }
 
 #[turbo_tasks::value_impl]
 impl GoImportModuleType {
     #[turbo_tasks::function]
-    pub fn new(project: ResolvedVc<Project>) -> Vc<Self> {
-        GoImportModuleType { project }.cell()
+    pub fn new(project: ResolvedVc<Project>, async_only: bool) -> Vc<Self> {
+        GoImportModuleType {
+            project,
+            async_only,
+        }
+        .cell()
     }
 }
 
@@ -71,7 +78,7 @@ impl CustomModuleType for GoImportModuleType {
         module_asset_context: Vc<ModuleAssetContext>,
         _reference_type: ReferenceType,
     ) -> Vc<Box<dyn Module>> {
-        go_import_module(*self.project, source, module_asset_context)
+        go_import_module(*self.project, source, module_asset_context, self.async_only)
     }
 
     #[turbo_tasks::function]
@@ -92,6 +99,7 @@ async fn go_import_module(
     project: ResolvedVc<Project>,
     source: ResolvedVc<Box<dyn Source>>,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
+    async_only: bool,
 ) -> Result<Vc<Box<dyn Module>>> {
     let path = source.ident().await?.path.clone();
     let directory = path.parent();
@@ -121,6 +129,7 @@ async fn go_import_module(
         *project,
         directory,
         *module_asset_context,
+        async_only,
     ))
 }
 
@@ -141,8 +150,9 @@ async fn go_package_module(
     project: ResolvedVc<Project>,
     directory: FileSystemPath,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
+    async_only: bool,
 ) -> Result<Vc<Box<dyn Module>>> {
-    let package = go_package(project, directory.clone()).await?;
+    let package = go_package(project, directory.clone(), async_only).await?;
     let GoPackage {
         exports,
         root,
@@ -174,19 +184,48 @@ async fn go_package_module(
                 }
                 GoImportIssue {
                     path: file.clone(),
-                    source: Some(IssueSource::from_single_line_col(
-                        ResolvedVc::upcast(FileSource::new(file).to_resolved().await?),
-                        SourcePos {
-                            line: problem.position.line.saturating_sub(1),
-                            column: problem.position.column.saturating_sub(1),
-                        },
-                    )),
+                    source: Some(issue_source(file, &problem.position).await?),
                     title: title.into(),
                     description: description.into(),
                 }
                 .resolved_cell()
                 .emit();
             }
+            return failed_module(directory, module_asset_context).await;
+        }
+        GoLibrary::SyncFunctions => {
+            let sync = exports
+                .functions
+                .iter()
+                .filter(|function| !function.r#async)
+                .collect::<Vec<_>>();
+            let first = sync.first().context("no sync Go functions")?;
+            let file = root.join(&first.position.file)?;
+            let mut names = sync
+                .iter()
+                .map(|function| format!("`{}`", function.name))
+                .collect::<Vec<_>>();
+            let last = names.pop().context("no sync Go functions")?;
+            let names = if names.is_empty() {
+                format!("a sync function, {last}")
+            } else {
+                format!("sync functions: {} and {last}", names.join(", "))
+            };
+            GoImportIssue {
+                path: file.clone(),
+                source: Some(issue_source(file, &first.position).await?),
+                title: rcstr!("App Router can only call async Go functions"),
+                description: format!(
+                    "The Go package `{}` has {names}. Give each exported function a \
+                     context.Context as its first parameter, which makes it async: its export \
+                     returns a Promise. Only pages on the native RSC runtime can call sync Go \
+                     functions.",
+                    exports.package
+                )
+                .into(),
+            }
+            .resolved_cell()
+            .emit();
             return failed_module(directory, module_asset_context).await;
         }
         GoLibrary::Failed(message) => {
@@ -354,13 +393,20 @@ enum GoLibrary {
     Built(ResolvedVc<FileContent>),
     /// The scan found problems, so the package wasn't compiled.
     Problems,
+    /// The package has sync functions, and the importer can only call async ones, so the package
+    /// wasn't compiled.
+    SyncFunctions,
     /// Why the package couldn't be compiled: the compiler's message, or a missing go.mod.
     Failed(RcStr),
 }
 
 /// Scans the package in `directory` and, when it can be imported, compiles it, through the
-/// project's Go sessions.
-async fn go_package(project: ResolvedVc<Project>, directory: FileSystemPath) -> Result<GoPackage> {
+/// project's Go sessions. With `async_only`, a package with sync functions can't be imported.
+async fn go_package(
+    project: ResolvedVc<Project>,
+    directory: FileSystemPath,
+    async_only: bool,
+) -> Result<GoPackage> {
     let source_root = project.project_root_path().owned().await?;
     let session = go_session(project).await?.to_resolved().await?;
     let goos = session.await?.go_context.goos.clone();
@@ -379,6 +425,14 @@ async fn go_package(project: ResolvedVc<Project>, directory: FileSystemPath) -> 
             exports,
             root,
             library: GoLibrary::Problems,
+            goos,
+        });
+    }
+    if async_only && exports.functions.iter().any(|function| !function.r#async) {
+        return Ok(GoPackage {
+            exports,
+            root,
+            library: GoLibrary::SyncFunctions,
             goos,
         });
     }
@@ -534,11 +588,13 @@ impl EcmascriptChunkPlaceable for GoLibraryModule {
     }
 }
 
-/// The emitted library, next to the server's chunks. Its name has a hash of its content, so a
-/// new build writes a new file rather than overwriting one a running server may have loaded,
-/// which macOS punishes by killing the process. It doesn't ask the chunking context for
-/// `chunk_path`, as `turbopack-wasm`'s asset does: the server's (Node) chunking context names
-/// that path by the asset's ident alone, which stays the same across rebuilds.
+/// The emitted library, in `server/chunks`. Its name has a hash of its content, so a new build
+/// writes a new file rather than overwriting one a running server may have loaded, which macOS
+/// punishes by killing the process. It doesn't ask the chunking context for `chunk_path`, as
+/// `turbopack-wasm`'s asset does: the server's (Node) chunking context names that path by the
+/// asset's ident alone, which stays the same across rebuilds. Nor is it in the chunking
+/// context's chunk root: pages' and route handlers' chunks are in different directories, and a
+/// copy in each would load a second Go runtime into the process.
 #[turbo_tasks::value]
 struct GoLibraryAsset {
     module: ResolvedVc<GoLibraryModule>,
@@ -559,8 +615,9 @@ impl OutputAsset for GoLibraryAsset {
         let name = format!("go-{}-{hash}{}", module.package, module.extension);
         Ok(self
             .chunking_context
-            .chunk_root_path()
+            .output_root()
             .await?
+            .join("server/chunks")?
             .join(&name)?
             .cell())
     }
@@ -621,6 +678,17 @@ pub(crate) async fn report_multiple_go_packages(module_graph: Vc<ModuleGraph>) -
     Ok(Vc::cell(()))
 }
 
+/// Where an issue about a Go declaration at `position` in `file` points.
+async fn issue_source(file: FileSystemPath, position: &GoSourcePosition) -> Result<IssueSource> {
+    Ok(IssueSource::from_single_line_col(
+        ResolvedVc::upcast(FileSource::new(file).to_resolved().await?),
+        SourcePos {
+            line: position.line.saturating_sub(1),
+            column: position.column.saturating_sub(1),
+        },
+    ))
+}
+
 fn capitalize(message: &str) -> String {
     let mut chars = message.chars();
     match chars.next() {
@@ -662,7 +730,7 @@ impl Issue for GoImportIssue {
 
 #[cfg(test)]
 mod tests {
-    use turbopack_go::{GoParameter, GoSourcePosition};
+    use turbopack_go::GoParameter;
 
     use super::*;
 
