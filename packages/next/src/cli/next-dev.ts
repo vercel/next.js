@@ -16,6 +16,7 @@ import {
 } from '../server/lib/utils'
 import * as Log from '../build/output/log'
 import { getProjectDir } from '../lib/get-project-dir'
+import { realpathSync } from '../lib/realpath'
 import { warnMissingReactDependencies } from '../lib/warn-missing-react-dependencies'
 import { ensureProfilesDir } from '../lib/profiles-dir'
 import path from 'path'
@@ -274,6 +275,24 @@ process.on('exit', () => {
   }
 })
 
+function getWorkerCwdOverride(projectDir: string): string | undefined {
+  const parentCwd = process.cwd()
+  if (
+    process.platform !== 'win32' ||
+    !path.isAbsolute(path.relative(parentCwd, projectDir))
+  ) {
+    return undefined
+  }
+
+  // A junction can put the inherited cwd and the real project directory
+  // on different drives. Use the real cwd if it makes the paths relative.
+  const realCwd = realpathSync(parentCwd)
+  if (path.isAbsolute(path.relative(realCwd, projectDir))) {
+    return undefined
+  }
+  return realCwd
+}
+
 const nextDev = async (
   options: NextDevOptions,
   portSource: PortSource,
@@ -481,6 +500,7 @@ const nextDev = async (
   }
 
   const startServerPath = require.resolve('../server/lib/start-server')
+  const cwd = getWorkerCwdOverride(dir)
 
   async function startServer(startServerOptions: StartServerOptions) {
     return new Promise<void>((resolve) => {
@@ -558,6 +578,7 @@ const nextDev = async (
       serverTelemetrySettings = undefined
       // Pipe output through us so it can be held while the menu is open.
       child = fork(startServerPath, {
+        cwd,
         stdio: humanUpgrade ? ['inherit', 'pipe', 'pipe', 'ipc'] : 'inherit',
         execArgv,
         env: {
