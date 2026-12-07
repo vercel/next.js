@@ -118,6 +118,7 @@ import {
   eventPackageUsedInGetServerSideProps,
   eventBuildCompleted,
   eventBuildFailed,
+  eventAnalyzeCompleted,
 } from '../telemetry/events'
 import type { EventBuildFeatureUsage } from '../telemetry/events'
 import { Telemetry } from '../telemetry/storage'
@@ -133,7 +134,7 @@ import { isWriteable } from './is-writeable'
 import * as Log from './output/log'
 import createSpinner, { finishSpinner } from './spinner'
 import { trace, flushAllTraces, setGlobal, type Span } from '../trace'
-import { publishAnalyzeSnapshot } from './analyze/publish-snapshot'
+import { readAnalyzeRoutes, writeAnalyzeSnapshot } from './analyze/snapshot'
 import {
   detectConflictingPaths,
   printPrerenderMatchers,
@@ -238,7 +239,7 @@ import {
   sortPagesObject,
   sortSortableRouteObjects,
 } from '../shared/lib/router/utils/sortable-routes'
-import { mkdir } from 'fs/promises'
+import { cp, mkdir } from 'fs/promises'
 import {
   createRouteTypesManifest,
   writeRouteTypesManifest,
@@ -5034,15 +5035,34 @@ export default async function build(
       await shutdownPromise
 
       if (NextBuildContext.analyze) {
-        await publishAnalyzeSnapshot({
+        const analyzeDir = path.join(distDir, 'diagnostics/analyze')
+        await cp(path.join(__dirname, '../bundle-analyzer'), analyzeDir, {
+          recursive: true,
+        })
+
+        await mkdir(path.join(analyzeDir, 'data'), {
+          recursive: true,
+        })
+
+        const routes = readAnalyzeRoutes(path.join(analyzeDir, 'data'))
+
+        // Capture this build alongside any prior builds so the analyzer UI
+        // can offer it as a comparison baseline in the future.
+        writeAnalyzeSnapshot({
           projectDir: dir,
-          distDir,
+          analyzeDir,
+          routes,
           appDirOnly,
           noMangling: NextBuildContext.noMangling ?? false,
-          mode: 'build',
-          startedAt: buildStartTime,
-          telemetry,
         })
+
+        telemetry.record(
+          eventAnalyzeCompleted('build', {
+            success: true,
+            durationInSeconds: Math.floor((Date.now() - buildStartTime) / 1000),
+            totalPageCount: routes.length,
+          })
+        )
       }
 
       await pendingUpgradeNudge

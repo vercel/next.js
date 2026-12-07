@@ -10,15 +10,20 @@ import { turbopackAnalyze, type AnalyzeContext } from '../turbopack-analyze'
 import { durationToString } from '../duration-to-string'
 import { Lockfile } from '../lockfile'
 import { installBindings } from '../swc/install-bindings'
-import { mkdirSync, rmSync } from 'node:fs'
-import { snapshotNameSchema, type SnapshotMetadata } from './snapshot'
-import { publishAnalyzeSnapshot } from './publish-snapshot'
+import { cpSync, mkdirSync, rmSync } from 'node:fs'
+import {
+  readAnalyzeRoutes,
+  writeAnalyzeSnapshot,
+  snapshotNameSchema,
+  type SnapshotMetadata,
+} from './snapshot'
 import http from 'node:http'
 
 // @ts-expect-error types are in @types/serve-handler
 import serveHandler from 'next/dist/compiled/serve-handler'
 import { Telemetry } from '../../telemetry/storage'
 import { eventAnalyzeCompleted } from '../../telemetry/events/build'
+import { traceGlobals } from '../../trace/shared'
 import { Bundler } from '../../lib/bundler'
 
 export type AnalyzeOptions = {
@@ -33,58 +38,34 @@ export type AnalyzeOptions = {
 }
 
 export default async function analyze({
+  dir,
+  reactProductionProfiling = false,
+  noMangling = false,
+  appDirOnly = false,
   output = false,
   port = 4000,
-  ...options
+  snapshot,
 }: AnalyzeOptions): Promise<SnapshotMetadata> {
-  const { metadata, analyzeDir, analyzeDuration } = await capture(
-    options,
-    output ? 'output' : 'server'
-  )
-
-  let logMessage = `Analyze completed in ${durationToString(analyzeDuration)}.`
-  if (output) {
-    logMessage += ` Results written to ${analyzeDir}.\nTo explore the analyze results interactively, run \`next analyze\` without \`--output\`.`
-  }
-  Log.event(logMessage)
-
-  if (!output) {
-    await startServer(analyzeDir, port)
-  }
-  return metadata
-}
-
-async function capture(
-  {
-    dir,
-    reactProductionProfiling = false,
-    noMangling = false,
-    appDirOnly = false,
-    snapshot,
-  }: Omit<AnalyzeOptions, 'output' | 'port'>,
-  mode: 'output' | 'server'
-) {
-  const startedAt = Date.now()
   if (snapshot !== undefined) snapshotNameSchema.parse(snapshot)
-  // analyze is Turbopack-only. Mirror what parseBundlerArgs does for build/dev
-  // so every process.env.TURBOPACK consumer in this run agrees with the bundler choice.
-  process.env.TURBOPACK ??= '1'
-  const config: NextConfigComplete = await loadConfig(PHASE_ANALYZE, dir, {
-    silent: false,
-    reactProductionProfiling,
-    bundler: Bundler.Turbopack,
-  })
-
-  process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
-
-  const distDir = path.join(dir, config.distDir)
-  const telemetry = new Telemetry({ projectDir: dir, distDir })
-  setGlobal('phase', PHASE_ANALYZE)
-  setGlobal('distDir', distDir)
-  setGlobal('telemetry', telemetry)
-
   let lockfile: Lockfile | undefined
   try {
+    // analyze is Turbopack-only. Mirror what parseBundlerArgs does for build/dev
+    // so every process.env.TURBOPACK consumer in this run agrees with the bundler choice.
+    process.env.TURBOPACK ??= '1'
+    const config: NextConfigComplete = await loadConfig(PHASE_ANALYZE, dir, {
+      silent: false,
+      reactProductionProfiling,
+      bundler: Bundler.Turbopack,
+    })
+
+    process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
+
+    const distDir = path.join(dir, config.distDir)
+    const telemetry = new Telemetry({ projectDir: dir, distDir })
+    setGlobal('phase', PHASE_ANALYZE)
+    setGlobal('distDir', distDir)
+    setGlobal('telemetry', telemetry)
+
     // Native locks require synchronous access to bindings. Like next build,
     // install them before acquiring the lock, but still lock before writes.
     await installBindings(config.experimental?.useWasmBinary)
@@ -115,22 +96,57 @@ async function capture(
     const { duration: analyzeDuration, shutdownPromise } =
       await turbopackAnalyze(analyzeContext)
 
+    const durationString = durationToString(analyzeDuration)
+    const analyzeDir = path.join(distDir, 'diagnostics/analyze')
+
     await shutdownPromise
 
-    const published = await publishAnalyzeSnapshot({
+    cpSync(path.join(__dirname, '../../bundle-analyzer'), analyzeDir, {
+      recursive: true,
+    })
+    mkdirSync(path.join(analyzeDir, 'data'), { recursive: true })
+    const routes = readAnalyzeRoutes(path.join(analyzeDir, 'data'))
+
+    // Capture this build alongside any prior builds so the analyzer UI can
+    // offer it as a comparison baseline in the future.
+    const metadata = writeAnalyzeSnapshot({
       projectDir: dir,
-      distDir,
+      analyzeDir,
+      routes,
       appDirOnly,
       noMangling,
       snapshot,
-      mode,
-      startedAt,
-      telemetry,
     })
-    return { ...published, analyzeDuration }
-  } catch (error) {
-    telemetry.record(eventAnalyzeCompleted(mode, { success: false }))
-    throw error
+
+    let logMessage = `Analyze completed in ${durationString}.`
+    if (output) {
+      logMessage += ` Results written to ${analyzeDir}.\nTo explore the analyze results interactively, run \`next analyze\` without \`--output\`.`
+    }
+    Log.event(logMessage)
+
+    telemetry.record(
+      eventAnalyzeCompleted(output ? 'output' : 'server', {
+        success: true,
+        durationInSeconds: Math.round(analyzeDuration),
+        totalPageCount: routes.length,
+      })
+    )
+
+    if (!output) {
+      await startServer(analyzeDir, port)
+    }
+    return metadata
+  } catch (e) {
+    const telemetry = traceGlobals.get('telemetry') as Telemetry | undefined
+    if (telemetry) {
+      telemetry.record(
+        eventAnalyzeCompleted(output ? 'output' : 'server', {
+          success: false,
+        })
+      )
+    }
+
+    throw e
   } finally {
     await lockfile?.unlock()
   }
