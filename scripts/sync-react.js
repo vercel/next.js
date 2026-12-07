@@ -29,7 +29,7 @@ const {
 const repoOwner = 'vercel'
 const repoName = 'next.js'
 const pullRequestLabels = ['type: react-sync']
-const pullRequestReviewers = ['eps1lon']
+const pullRequestReviewers = ['acdlite']
 /**
  * Set to `null` to automatically sync the React version of Pages Router with App Router React version.
  * Set to a specific version to override the Pages Router React version e.g. `^19.0.0`.
@@ -43,9 +43,8 @@ const activePagesRouterReact = '^19.0.0'
 
 const defaultLatestChannel = 'canary'
 const filesReferencingReactPeerDependencyVersion = [
-  'run-tests.js',
   'packages/create-next-app/templates/index.ts',
-  'test/lib/next-modes/base.ts',
+  'test/lib/default-test-deps.js',
 ]
 const libraryManifestsSupportingNextjsReact = [
   'packages/third-parties/package.json',
@@ -105,6 +104,51 @@ function getPackageVersion(packageName, versionStr) {
   return `npm:${packageName}@${versionStr}`
 }
 
+/**
+ * The value for an `overrides` entry. pnpm only rewrites `peerDependencies`
+ * for overrides that are version ranges, not for `npm:` aliases, so a plain
+ * version is needed for `next`'s `react` peer to resolve to this release.
+ *
+ * @param {string} packageName
+ * @param {string} versionStr An NPM version or a file URL to a React checkout
+ * @returns {string}
+ */
+function getOverrideVersion(packageName, versionStr) {
+  if (versionStr.startsWith('file://') || versionStr.startsWith('vp:')) {
+    return getPackageVersion(packageName, versionStr)
+  }
+  return versionStr
+}
+
+/**
+ * Replaces an existing entry of the top-level `overrides` map in
+ * `pnpm-workspace.yaml`, leaving the rest of the file (comments, ordering,
+ * quoting) untouched.
+ *
+ * @param {string} workspaceYaml
+ * @param {string} packageName
+ * @param {string} version
+ * @returns {string}
+ */
+function setPnpmWorkspaceOverride(workspaceYaml, packageName, version) {
+  const overridesMatch = /^overrides:\n((?:[ #].*\n|\n)*)/m.exec(workspaceYaml)
+  if (overridesMatch === null) {
+    throw new Error('Expected an `overrides` map in pnpm-workspace.yaml')
+  }
+  const entry = new RegExp(`^  '?${packageName}'?:.*$`, 'm')
+  if (!entry.test(overridesMatch[1])) {
+    throw new Error(
+      `Expected an override for "${packageName}" in pnpm-workspace.yaml`
+    )
+  }
+  const overridesStart = overridesMatch.index + 'overrides:\n'.length
+  return (
+    workspaceYaml.slice(0, overridesStart) +
+    overridesMatch[1].replace(entry, `  ${packageName}: '${version}'`) +
+    workspaceYaml.slice(overridesStart + overridesMatch[1].length)
+  )
+}
+
 async function sync({ channel, newVersionStr, noInstall }) {
   const useExperimental = channel === 'experimental'
   const cwd = process.cwd()
@@ -112,7 +156,8 @@ async function sync({ channel, newVersionStr, noInstall }) {
     await fsp.readFile(path.join(cwd, 'package.json'), 'utf-8')
   )
   const devDependencies = pkgJson.devDependencies
-  const pnpmOverrides = pkgJson.pnpm.overrides
+  /** @type {Record<string, string>} */
+  const pnpmOverrides = {}
   const baseVersionStr = devDependencies[
     useExperimental ? 'react-experimental-builtin' : 'react-builtin'
   ].replace(/^npm:react@/, '')
@@ -132,7 +177,10 @@ async function sync({ channel, newVersionStr, noInstall }) {
     ] = getPackageVersion(packageName, newVersionStr)
 
     if (!useExperimental) {
-      pnpmOverrides[packageName] = getPackageVersion(packageName, newVersionStr)
+      pnpmOverrides[packageName] = getOverrideVersion(
+        packageName,
+        newVersionStr
+      )
     }
   }
 
@@ -148,7 +196,7 @@ async function sync({ channel, newVersionStr, noInstall }) {
     `scheduler-${useExperimental ? 'experimental-' : ''}builtin`
   ] = getPackageVersion('scheduler', newSchedulerVersionStr)
   if (!useExperimental) {
-    pnpmOverrides.scheduler = getPackageVersion(
+    pnpmOverrides.scheduler = getOverrideVersion(
       'scheduler',
       newSchedulerVersionStr
     )
@@ -159,11 +207,7 @@ async function sync({ channel, newVersionStr, noInstall }) {
       : newVersionStr.startsWith('vp:')
         ? getPackageVersion('react-is', newVersionStr)
         : `npm:react-is@${newVersionStr}`
-    pnpmOverrides['react-is'] = newVersionStr.startsWith('file://')
-      ? new URL('react-is', newVersionStr).href
-      : newVersionStr.startsWith('vp:')
-        ? getPackageVersion('react-is', newVersionStr)
-        : `npm:react-is@${newVersionStr}`
+    pnpmOverrides['react-is'] = getOverrideVersion('react-is', newVersionStr)
   }
 
   await fsp.writeFile(
@@ -172,6 +216,17 @@ async function sync({ channel, newVersionStr, noInstall }) {
       // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
       '\n'
   )
+
+  const pnpmWorkspacePath = path.join(cwd, 'pnpm-workspace.yaml')
+  let pnpmWorkspace = await fsp.readFile(pnpmWorkspacePath, 'utf-8')
+  for (const [packageName, version] of Object.entries(pnpmOverrides)) {
+    pnpmWorkspace = setPnpmWorkspaceOverride(
+      pnpmWorkspace,
+      packageName,
+      version
+    )
+  }
+  await fsp.writeFile(pnpmWorkspacePath, pnpmWorkspace)
 }
 
 /**
@@ -301,6 +356,43 @@ async function findHighestNPMReactVersion(versionLike) {
       })[0]
 }
 
+/**
+ * Assigns `actor` to the given Pull Request if they can be assigned.
+ * On scheduled runs `github.actor` often resolves to a bot like
+ * `github-actions[bot]`, which cannot be assigned. User tokens silently
+ * ignore non-assignable assignees but GitHub App tokens fail the whole
+ * request with 403, so check assignability first and skip instead.
+ * @param {InstanceType<typeof Octokit>} octokit
+ * @param {string | undefined} actor
+ * @param {number} pullRequestNumber
+ */
+async function assignActorIfAssignable(octokit, actor, pullRequestNumber) {
+  if (actor === undefined) {
+    return null
+  }
+  try {
+    await octokit.rest.issues.checkUserCanBeAssigned({
+      owner: repoOwner,
+      repo: repoName,
+      assignee: actor,
+    })
+  } catch (error) {
+    if (error instanceof Error && 'status' in error && error.status === 404) {
+      console.warn(
+        `'${actor}' cannot be assigned in ${repoOwner}/${repoName}. Skipping assignment.`
+      )
+      return null
+    }
+    throw error
+  }
+  return octokit.rest.issues.addAssignees({
+    owner: repoOwner,
+    repo: repoName,
+    issue_number: pullRequestNumber,
+    assignees: [actor],
+  })
+}
+
 async function main() {
   const cwd = process.cwd()
   const errors = []
@@ -309,7 +401,7 @@ async function main() {
     .options('actor', {
       type: 'string',
       description:
-        'Required with `--create-pull`. The actor (GitHub username) that runs this script. Will be used for notifications but not commit attribution.',
+        'Required with `--create-pull`. The actor (GitHub username) that runs this script. Will be assigned to the Pull Request for notifications, but neither the commits nor the Pull Request are attributed to them.',
     })
     .options('create-pull', {
       default: false,
@@ -356,12 +448,6 @@ async function main() {
         'Pass an actor via `--actor "some-actor"`.'
     )
   }
-  const githubToken = process.env.GITHUB_TOKEN
-  if (createPull && !githubToken) {
-    throw new Error(
-      `Environment variable 'GITHUB_TOKEN' not specified but required when --create-pull is specified.`
-    )
-  }
   const releaseGithubToken = process.env.RELEASE_GITHUB_TOKEN
   const releaseAppSlug = process.env.RELEASE_GITHUB_APP_SLUG
   const releaseAppUserId = process.env.RELEASE_GITHUB_APP_USER_ID
@@ -382,7 +468,8 @@ async function main() {
     // succeed even on CI runners that don't have a default git identity.
     // The values themselves are discarded by the GitHub REST API: the
     // GPG-signed commits on the remote are attributed to the app token's
-    // identity regardless of local git config.
+    // identity regardless of local git config. The same app token opens the
+    // Pull Request, so the PR author matches the commit author.
     const botUserName = `${releaseAppSlug}[bot]`
     const botUserEmail = `${releaseAppUserId}+${releaseAppSlug}[bot]@users.noreply.github.com`
     await execa('git', ['config', 'user.name', botUserName])
@@ -664,7 +751,7 @@ Or run this command again without the --no-install flag to do both automatically
   }
 
   if (createPull) {
-    const octokit = new Octokit({ auth: githubToken })
+    const octokit = new Octokit({ auth: releaseGithubToken })
     const prTitle = `Upgrade React from \`${baseSha}-${baseDateString}\` to \`${newSha}-${newDateString}\``
 
     await execa('git', ['checkout', '-b', branchName])
@@ -684,7 +771,7 @@ Or run this command again without the --no-install flag to do both automatically
       await execa('git', ['rev-parse', 'HEAD'])
     ).stdout.trim()
 
-    const finalSignedSha = await replayLocalCommitsAsSigned({
+    const { headSha: finalSignedSha } = await replayLocalCommitsAsSigned({
       token: releaseGithubToken,
       owner: repoOwner,
       repo: repoName,
@@ -713,15 +800,33 @@ Or run this command again without the --no-install flag to do both automatically
     })
     console.log('Created pull request %s', pullRequest.data.html_url)
 
-    await Promise.all([
-      actor
-        ? octokit.rest.issues.addAssignees({
-            owner: repoOwner,
-            repo: repoName,
-            issue_number: pullRequest.data.number,
-            assignees: [actor],
-          })
-        : Promise.resolve(),
+    // Enable GitHub auto-merge with the squash method so the PR merges
+    // automatically once required checks pass. GitHub has no REST field for
+    // this, so it must be enabled via the GraphQL mutation on the PR node id.
+    // The commit title is left to GitHub's default (the PR title with the PR
+    // number), while an explicit empty commitBody keeps the squash commit
+    // description empty regardless of the repo's squash message setting.
+    await octokit.graphql(
+      `mutation ($pullRequestId: ID!) {
+         enablePullRequestAutoMerge(
+           input: {
+             pullRequestId: $pullRequestId
+             mergeMethod: SQUASH
+             commitBody: ""
+           }
+         ) {
+           pullRequest {
+             autoMergeRequest {
+               enabledAt
+             }
+           }
+         }
+       }`,
+      { pullRequestId: pullRequest.data.node_id }
+    )
+
+    const finalizeResults = await Promise.allSettled([
+      assignActorIfAssignable(octokit, actor, pullRequest.data.number),
       octokit.rest.pulls.requestReviewers({
         owner: repoOwner,
         repo: repoName,
@@ -735,6 +840,16 @@ Or run this command again without the --no-install flag to do both automatically
         labels: pullRequestLabels,
       }),
     ])
+    const failures = finalizeResults.filter(
+      (result) => result.status === 'rejected'
+    )
+    if (failures.length > 0) {
+      // eslint-disable-next-line no-undef -- Defined in Node.js
+      throw new AggregateError(
+        failures.map((failure) => failure.reason),
+        `${failures.length} of ${finalizeResults.length} requests to finalize the Pull Request failed.`
+      )
+    }
   }
 
   console.log(prDescription)

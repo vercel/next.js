@@ -6,15 +6,49 @@ const execa = require('execa')
 const semver = require('semver')
 const { Sema } = require('async-sema')
 const fs = require('fs/promises')
-const {
-  getGitHubToken,
-  getGitHubTokenMissingMessage,
-} = require('./release-github-auth')
+const { readReleaseVersion } = require('./release-version')
 
 const cwd = process.cwd()
 const dryRun = process.argv.includes('--dry-run')
 const maxPublishAttempts = 4
 const publishRetryDelaySeconds = 15
+// npm's metadata can lag a few minutes behind a publish, so pnpm may not see
+// a package published by an earlier attempt yet. Wait longer before retrying
+// the workspace publish to give it time to catch up.
+const workspacePublishRetryDelaySeconds = 60
+
+// npm rejects publishing a version that already exists with one of these
+// messages. The 409 "staged" variant is returned shortly after the version
+// was published.
+const alreadyPublishedErrors = [
+  'cannot publish over the previously published versions',
+  'cannot publish over previously staged version',
+]
+
+/**
+ * pnpm prints publish errors in a box and wraps them, splitting the messages
+ * above across lines, e.g.:
+ *
+ *   × Failed to publish package @next/swc-darwin-x64@16.5.0-rc.3 (status 403
+ *   │ Forbidden): {"success":false,"error":"You cannot publish over the
+ *   │ previously published versions: 16.5.0-rc.3."}
+ *
+ * Remove ANSI escapes and the box characters, collapse whitespace and
+ * lowercase the output so the messages can be matched wherever it wraps.
+ *
+ * @param {string} output
+ */
+const isAlreadyPublishedOutput = (output) => {
+  const normalizedOutput = output
+    // eslint-disable-next-line no-control-regex -- strips ANSI color escapes
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/[│×]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+  return alreadyPublishedErrors.some((message) =>
+    normalizedOutput.includes(message)
+  )
+}
 
 ;(async function () {
   if (dryRun) {
@@ -22,12 +56,10 @@ const publishRetryDelaySeconds = 15
   }
   const publishSema = new Sema(2)
 
-  const { version } = JSON.parse(
-    await fs.readFile(path.join(cwd, 'lerna.json'), 'utf-8')
-  )
+  const version = readReleaseVersion()
   const parsedVersion = semver.parse(version)
   if (parsedVersion === null) {
-    throw new Error(`Invalid version in lerna.json: ${version}`)
+    throw new Error(`Invalid version: ${version}`)
   }
   const prereleaseChannel = parsedVersion.prerelease[0]
   const isPrerelease = prereleaseChannel != null
@@ -61,7 +93,23 @@ const publishRetryDelaySeconds = 15
 
   console.log(`Publishing as "${npmDistTag}" dist tag...`)
 
-  const publish = async (label, args, attempt = 1) => {
+  /**
+   * @param {string} label
+   * @param {string[]} args
+   * @param {object} options
+   * @param {boolean} options.ignoreAlreadyPublished Treat "version already
+   *   exists" errors as success. Only safe when `args` publishes a single
+   *   package: `pnpm publish --recursive` stops at the first failure, so the
+   *   remaining packages would be left unpublished.
+   * @param {number} [options.retryDelaySeconds]
+   * @param {number} [attempt]
+   */
+  const publish = async (
+    label,
+    args,
+    { ignoreAlreadyPublished, retryDelaySeconds = publishRetryDelaySeconds },
+    attempt = 1
+  ) => {
     let output = ''
     try {
       await publishSema.acquire()
@@ -80,9 +128,7 @@ const publishRetryDelaySeconds = 15
         err
       )
 
-      if (
-        output.includes('cannot publish over the previously published versions')
-      ) {
+      if (ignoreAlreadyPublished && isAlreadyPublishedOutput(output)) {
         console.error('Ignoring already published error', label)
         return
       }
@@ -94,11 +140,16 @@ const publishRetryDelaySeconds = 15
       publishSema.release()
     }
     // Recursive call need to be outside of the publishSema
-    console.log(`retrying ${label} in ${publishRetryDelaySeconds}s`)
+    console.log(`retrying ${label} in ${retryDelaySeconds}s`)
     await new Promise((resolve) =>
-      setTimeout(resolve, publishRetryDelaySeconds * 1000)
+      setTimeout(resolve, retryDelaySeconds * 1000)
     )
-    await publish(label, args, attempt + 1)
+    await publish(
+      label,
+      args,
+      { ignoreAlreadyPublished, retryDelaySeconds },
+      attempt + 1
+    )
   }
 
   // Copy binaries to package folders, update version, and publish
@@ -136,17 +187,21 @@ const publishRetryDelaySeconds = 15
         path.join(pkgDir, 'package.json'),
         JSON.stringify(pkg, null, 2)
       )
-      await publish(platform, [
-        'publish',
-        pkgDir,
-        '--access',
-        'public',
-        '--no-git-checks',
-        '--ignore-scripts',
-        '--tag',
-        npmDistTag,
-        ...(dryRun ? ['--dry-run'] : []),
-      ])
+      await publish(
+        platform,
+        [
+          'publish',
+          pkgDir,
+          '--access',
+          'public',
+          '--no-git-checks',
+          '--ignore-scripts',
+          '--tag',
+          npmDistTag,
+          ...(dryRun ? ['--dry-run'] : []),
+        ],
+        { ignoreAlreadyPublished: true }
+      )
     })
   )
 
@@ -172,17 +227,21 @@ const publishRetryDelaySeconds = 15
         path.join(pkgDir, 'package.json'),
         JSON.stringify(wasmPkg, null, 2)
       )
-      await publish(`wasm-${wasmTarget}`, [
-        'publish',
-        pkgDir,
-        '--access',
-        'public',
-        '--no-git-checks',
-        '--ignore-scripts',
-        '--tag',
-        npmDistTag,
-        ...(dryRun ? ['--dry-run'] : []),
-      ])
+      await publish(
+        `wasm-${wasmTarget}`,
+        [
+          'publish',
+          pkgDir,
+          '--access',
+          'public',
+          '--no-git-checks',
+          '--ignore-scripts',
+          '--tag',
+          npmDistTag,
+          ...(dryRun ? ['--dry-run'] : []),
+        ],
+        { ignoreAlreadyPublished: true }
+      )
     })
   )
 
@@ -228,89 +287,83 @@ const publishRetryDelaySeconds = 15
     JSON.stringify(nextPkg, null, 2)
   )
 
-  await publish('workspace', [
-    '--filter',
-    './packages/**',
-    'publish',
-    '--recursive',
-    '--access',
-    'public',
-    '--no-git-checks',
-    '--ignore-scripts',
-    '--report-summary',
-    '--tag',
-    npmDistTag,
-    ...(dryRun ? ['--dry-run'] : []),
-  ])
-
-  if (dryRun) {
-    console.log('Dry run: skipping GitHub release un-draft')
-    return
-  }
-
-  const githubToken = getGitHubToken()
-
-  if (!githubToken) {
-    throw new Error(getGitHubTokenMissingMessage())
-  }
-
   if (isPrerelease) {
-    try {
-      const ghHeaders = {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${githubToken}`,
-        'X-GitHub-Api-Version': '2022-11-28',
+    // Lerna does not update peerDependencies at version time, and a static
+    // range like "^16.0.0" never satisfies a fresh prerelease version.
+    // Append the release version to any peer dependency on packages published
+    // from this repo so the published prerelease accepts its own version while
+    // keeping the stable ranges.
+    // Stable releases keep their wide ranges untouched so a published package
+    // keeps working with newer Next.js minors.
+    // TODO: Use `|| workspace:*` once pnpm supports that. Only a lone `workspace:*`
+    // works at the moment
+    const pnpmListJson = await execa('pnpm', [
+      '--silent',
+      '--recursive',
+      '--filter',
+      './packages/**',
+      'list',
+      '--depth',
+      '-1',
+      '--json',
+    ])
+    const workspacePackages = JSON.parse(pnpmListJson.stdout)
+    const publishedPackageNames = new Set(
+      workspacePackages
+        .filter((workspacePackage) => !workspacePackage.private)
+        .map((workspacePackage) => workspacePackage.name)
+    )
+
+    for (const workspacePackage of workspacePackages) {
+      if (workspacePackage.private) {
+        continue
       }
-      const tag = `v${version}`
 
-      let release
-      let releasesData
+      const packageJsonPath = path.join(workspacePackage.path, 'package.json')
+      const manifest = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'))
+      const peerDependencies = manifest.peerDependencies ?? {}
+      let updated = false
 
-      // The release might take a minute to show up in
-      // the list so retry a bit
-      for (let i = 0; i < 6; i++) {
-        try {
-          const releaseUrlRes = await fetch(
-            `https://api.github.com/repos/vercel/next.js/releases`,
-            {
-              headers: ghHeaders,
-            }
-          )
-          releasesData = await releaseUrlRes.json()
-
-          release = releasesData.find((release) => release.tag_name === tag)
-        } catch (err) {
-          console.log(`Fetching release failed`, err)
+      for (const dependencyName of Object.keys(peerDependencies)) {
+        if (publishedPackageNames.has(dependencyName)) {
+          peerDependencies[dependencyName] =
+            `${peerDependencies[dependencyName]} || ${version}`
+          updated = true
         }
-        if (!release) {
-          console.log(`Retrying in 10s...`)
-          await new Promise((resolve) => setTimeout(resolve, 10 * 1000))
-        }
       }
 
-      if (!release) {
-        console.log(`Failed to find release`, releasesData)
-        return
+      if (updated) {
+        await fs.writeFile(packageJsonPath, JSON.stringify(manifest, null, 2))
+        console.log(
+          `Appended ${version} to peer dependencies in ${workspacePackage.name}`
+        )
       }
-
-      const undraftRes = await fetch(release.url, {
-        headers: ghHeaders,
-        method: 'PATCH',
-        body: JSON.stringify({
-          draft: false,
-          name: tag,
-        }),
-      })
-
-      if (undraftRes.ok) {
-        console.log(`un-drafted ${prereleaseChannel} release successfully`)
-      } else {
-        console.log(`Failed to undraft`, await undraftRes.text())
-      }
-    } catch (err) {
-      console.error(`Failed to undraft release`, err)
     }
   }
+
+  // pnpm skips packages whose version is already on the registry, so a retry
+  // continues with the packages a failed attempt didn't get to.
+  await publish(
+    'workspace',
+    [
+      '--filter',
+      './packages/**',
+      'publish',
+      '--recursive',
+      '--access',
+      'public',
+      '--no-git-checks',
+      '--ignore-scripts',
+      '--report-summary',
+      '--tag',
+      npmDistTag,
+      ...(dryRun ? ['--dry-run'] : []),
+    ],
+    {
+      ignoreAlreadyPublished: false,
+      retryDelaySeconds: workspacePublishRetryDelaySeconds,
+    }
+  )
 })().catch((err) => {
   console.error(err)
   process.exit(1)

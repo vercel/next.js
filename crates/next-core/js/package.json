@@ -2,7 +2,7 @@
   "name": "@vercel/turbopack-next",
   "version": "0.0.0",
   "description": "turbopack next runtime",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build": "pnpm check",

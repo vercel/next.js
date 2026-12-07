@@ -1,4 +1,13 @@
 import {
+  createRuntimeBodyErrorInStaticRoute,
+  createDynamicBodyErrorInStaticRoute,
+  createNonPrerenderableBodyErrorInStaticRoute,
+  createRuntimeMetadataErrorInStaticRoute,
+  createDynamicMetadataErrorInStaticRoute,
+  createNonPrerenderableMetadataErrorInStaticRoute,
+  createRuntimeViewportErrorInStaticRoute,
+  createDynamicViewportErrorInStaticRoute,
+  createNonPrerenderableViewportErrorInStaticRoute,
   createDynamicBodyError,
   createDynamicBodyErrorInNavigation,
   createDynamicMetadataError,
@@ -10,6 +19,15 @@ import {
   createRuntimeBodyErrorInNavigation,
   createRuntimeMetadataError,
   createRuntimeViewportError,
+  createLinkBodyErrorInNavigation,
+  createLinkMetadataError,
+  createLinkViewportError,
+  createNavigationBodyErrorInNavigation,
+  createPrefetchBodyErrorInNavigation,
+  createNavigationMetadataError,
+  createPrefetchMetadataError,
+  createNavigationViewportError,
+  createPrefetchViewportError,
 } from '../../../server/app-render/blocking-route-messages'
 import {
   createSyncIOClientError,
@@ -18,50 +36,208 @@ import {
   type SyncIOApiType,
 } from '../../../server/app-render/sync-io-messages'
 import { ClientHookDynamicError } from '../../../server/dynamic-rendering-utils'
-import { getCards } from '../components/instant/instant-guidance-data'
+import {
+  CACHE_STAGE_METADATA_EXPLANATION,
+  CACHE_STAGE_VIEWPORT_EXPLANATION,
+  getCards,
+  getStaticRouteDocsUrl,
+} from '../components/instant/instant-guidance-data'
 import {
   deriveCauseFromCodeFrame,
   getBlockingRouteErrorDetails,
+  getErrorTypeLabel,
+  getLinkPrefetchPartialErrorDetails,
   getUnrenderedSegmentErrorDetails,
   isInstantNavigationError,
-  isRuntimeVariant,
+  getGuidanceVariant,
   isSyncIOClientError,
   isSyncIOError,
 } from './errors'
 
 const ROUTE = '/example'
 
-describe('isRuntimeVariant', () => {
-  it('returns true for runtime body factory output', () => {
-    expect(isRuntimeVariant(createRuntimeBodyError(ROUTE).message)).toBe(true)
+describe('getErrorTypeLabel', () => {
+  function getLabel(instance: Error) {
+    const details = getBlockingRouteErrorDetails(instance)
+    if (!details) {
+      throw new Error('Expected Instant Insight details')
+    }
+    return getErrorTypeLabel(instance, 'runtime', details)
+  }
+
+  it('labels warning-only validation messages as Instant', () => {
+    expect(getLabel(createNavigationMetadataError(ROUTE))).toBe('Instant')
+    expect(getLabel(createPrefetchMetadataError(ROUTE))).toBe('Instant')
+    expect(getLabel(createNavigationViewportError(ROUTE))).toBe('Instant')
+    expect(getLabel(createPrefetchViewportError(ROUTE))).toBe('Instant')
+    expect(getLabel(createLinkBodyErrorInNavigation(ROUTE))).toBe('Instant')
   })
 
-  it('returns false for dynamic body factory output', () => {
-    expect(isRuntimeVariant(createDynamicBodyError(ROUTE).message)).toBe(false)
+  it('labels prerender failures as Blocking Route', () => {
+    expect(getLabel(createRuntimeMetadataError(ROUTE))).toBe('Blocking Route')
+    expect(getLabel(createRuntimeViewportError(ROUTE))).toBe('Blocking Route')
+  })
+})
+
+describe('navigation stage Insight messages', () => {
+  it.each([
+    {
+      error: () => createNavigationMetadataError(ROUTE),
+      detail:
+        "Metadata can already stream without blocking the route's UI, so delaying it until navigation may be unintentional.",
+      fix: '[remove] Remove `navigation()` from `generateMetadata()`',
+      secondFix:
+        '[mark] Render a marker component that calls `await navigation()` inside `<Suspense>` on the page',
+      docs: 'instant-navigation-stage-metadata',
+      explanation:
+        'Metadata can already stream, so delaying it may be unintentional.',
+    },
+    {
+      error: () => createPrefetchMetadataError(ROUTE),
+      detail:
+        "Metadata can already stream without blocking the route's UI, so delaying it until a per-link prefetch or navigation may be unintentional.",
+      fix: '[remove] Remove `prefetch()` from `generateMetadata()`',
+      secondFix:
+        '[mark] Render a marker component that calls `await prefetch()` inside `<Suspense>` on the page',
+      docs: 'instant-navigation-stage-metadata',
+      explanation:
+        'Metadata can already stream, so delaying it may be unintentional.',
+    },
+    {
+      error: () => createNavigationViewportError(ROUTE),
+      detail:
+        'This prevents Next.js from creating the App Shell, leading to a slower user experience.',
+      fix: '[remove] Remove `navigation()` from `generateViewport()`',
+      secondFix:
+        '[ignore] Set `export const instant = false` to disable validation for this segment',
+      docs: 'instant-navigation-stage-viewport',
+      explanation:
+        'This prevents Next.js from creating the App Shell, leading to a slower user experience.',
+    },
+    {
+      error: () => createPrefetchViewportError(ROUTE),
+      detail:
+        'This prevents Next.js from creating the App Shell, leading to a slower user experience.',
+      fix: '[remove] Remove `prefetch()` from `generateViewport()`',
+      secondFix:
+        '[ignore] Set `export const instant = false` to disable validation for this segment',
+      docs: 'instant-navigation-stage-viewport',
+      explanation:
+        'This prevents Next.js from creating the App Shell, leading to a slower user experience.',
+    },
+  ])(
+    'keeps the stage behavior and dedicated docs link',
+    ({ error, detail, fix, secondFix, docs, explanation }) => {
+      const instance = error()
+      expect(instance.message).toContain(detail)
+      expect(instance.message).toContain(fix)
+      expect(instance.message).toContain(secondFix)
+      expect(instance.message).toContain(
+        `Learn more: https://nextjs.org/docs/messages/${docs}`
+      )
+      expect(getBlockingRouteErrorDetails(instance)).toMatchObject({
+        explanation,
+      })
+    }
+  )
+})
+
+describe('getGuidanceVariant', () => {
+  describe('classifies runtime messages as runtime', () => {
+    it.each([
+      { description: 'body', error: () => createRuntimeBodyError(ROUTE) },
+      {
+        description: 'body in navigation',
+        error: () => createRuntimeBodyErrorInNavigation(ROUTE),
+      },
+      {
+        description: 'metadata',
+        error: () => createRuntimeMetadataError(ROUTE),
+      },
+      {
+        description: 'viewport',
+        error: () => createRuntimeViewportError(ROUTE),
+      },
+    ])('$description', ({ error }) => {
+      expect(getGuidanceVariant(error().message)).toBe('runtime')
+    })
   })
 
-  it('returns true for runtime metadata factory output', () => {
-    expect(isRuntimeVariant(createRuntimeMetadataError(ROUTE).message)).toBe(
-      true
-    )
+  describe('classifies link messages as link', () => {
+    it.each([
+      {
+        description: 'body',
+        error: () => createLinkBodyErrorInNavigation(ROUTE),
+      },
+      {
+        description: 'metadata',
+        error: () => createLinkMetadataError(ROUTE),
+      },
+      {
+        description: 'viewport',
+        error: () => createLinkViewportError(ROUTE),
+      },
+    ])('$description', ({ error }) => {
+      expect(getGuidanceVariant(error().message)).toBe('link')
+    })
   })
 
-  it('returns false for dynamic metadata factory output', () => {
-    expect(isRuntimeVariant(createDynamicMetadataError(ROUTE).message)).toBe(
-      false
-    )
+  describe('classifies navigation messages as navigation', () => {
+    it.each([
+      {
+        description: 'body',
+        error: () => createNavigationBodyErrorInNavigation(ROUTE),
+      },
+      {
+        description: 'metadata',
+        error: () => createNavigationMetadataError(ROUTE),
+      },
+      {
+        description: 'viewport',
+        error: () => createNavigationViewportError(ROUTE),
+      },
+    ])('$description', ({ error }) => {
+      expect(getGuidanceVariant(error().message)).toBe('navigation')
+    })
   })
 
-  it('returns true for runtime viewport factory output', () => {
-    expect(isRuntimeVariant(createRuntimeViewportError(ROUTE).message)).toBe(
-      true
-    )
+  describe('classifies prefetch messages as prefetch', () => {
+    it.each([
+      {
+        description: 'body',
+        error: () => createPrefetchBodyErrorInNavigation(ROUTE),
+      },
+      {
+        description: 'metadata',
+        error: () => createPrefetchMetadataError(ROUTE),
+      },
+      {
+        description: 'viewport',
+        error: () => createPrefetchViewportError(ROUTE),
+      },
+    ])('$description', ({ error }) => {
+      expect(getGuidanceVariant(error().message)).toBe('prefetch')
+    })
   })
 
-  it('returns false for dynamic viewport factory output', () => {
-    expect(isRuntimeVariant(createDynamicViewportError(ROUTE).message)).toBe(
-      false
-    )
+  describe('classifies dynamic messages as dynamic', () => {
+    it.each([
+      { description: 'body', error: () => createDynamicBodyError(ROUTE) },
+      {
+        description: 'body in navigation',
+        error: () => createDynamicBodyErrorInNavigation(ROUTE),
+      },
+      {
+        description: 'metadata',
+        error: () => createDynamicMetadataError(ROUTE),
+      },
+      {
+        description: 'viewport',
+        error: () => createDynamicViewportError(ROUTE),
+      },
+    ])('$description', ({ error }) => {
+      expect(getGuidanceVariant(error().message)).toBe('dynamic')
+    })
   })
 })
 
@@ -181,6 +357,36 @@ describe('getBlockingRouteErrorDetails', () => {
     })
   })
 
+  it('classifies createLinkBodyErrorInNavigation as blocking-route + link + inNavigation', () => {
+    expect(
+      getBlockingRouteErrorDetails(createLinkBodyErrorInNavigation(ROUTE))
+    ).toEqual({
+      type: 'blocking-route',
+      variant: 'link',
+      inNavigation: true,
+    })
+  })
+
+  it('classifies createNavigationBodyErrorInNavigation as blocking-route + navigation + inNavigation', () => {
+    expect(
+      getBlockingRouteErrorDetails(createNavigationBodyErrorInNavigation(ROUTE))
+    ).toEqual({
+      type: 'blocking-route',
+      variant: 'navigation',
+      inNavigation: true,
+    })
+  })
+
+  it('classifies createPrefetchBodyErrorInNavigation as blocking-route + prefetch + inNavigation', () => {
+    expect(
+      getBlockingRouteErrorDetails(createPrefetchBodyErrorInNavigation(ROUTE))
+    ).toEqual({
+      type: 'blocking-route',
+      variant: 'prefetch',
+      inNavigation: true,
+    })
+  })
+
   it('classifies createDynamicOrRuntimeBodyError as blocking-route + dynamic (SSR-only)', () => {
     // The "either" factory has no clear runtime signal — falls into the
     // dynamic branch by `isRuntimeVariant`. Documents current behavior.
@@ -199,6 +405,32 @@ describe('getBlockingRouteErrorDetails', () => {
     ).toEqual({ type: 'dynamic-metadata', variant: 'runtime' })
   })
 
+  it('classifies createLinkMetadataError as dynamic-metadata + link', () => {
+    expect(
+      getBlockingRouteErrorDetails(createLinkMetadataError(ROUTE))
+    ).toEqual({ type: 'dynamic-metadata', variant: 'link' })
+  })
+
+  it('classifies createNavigationMetadataError as dynamic-metadata + navigation', () => {
+    expect(
+      getBlockingRouteErrorDetails(createNavigationMetadataError(ROUTE))
+    ).toEqual({
+      type: 'dynamic-metadata',
+      variant: 'navigation',
+      explanation: CACHE_STAGE_METADATA_EXPLANATION,
+    })
+  })
+
+  it('classifies createPrefetchMetadataError as dynamic-metadata + prefetch', () => {
+    expect(
+      getBlockingRouteErrorDetails(createPrefetchMetadataError(ROUTE))
+    ).toEqual({
+      type: 'dynamic-metadata',
+      variant: 'prefetch',
+      explanation: CACHE_STAGE_METADATA_EXPLANATION,
+    })
+  })
+
   it('classifies createDynamicMetadataError as dynamic-metadata + dynamic', () => {
     expect(
       getBlockingRouteErrorDetails(createDynamicMetadataError(ROUTE))
@@ -215,6 +447,32 @@ describe('getBlockingRouteErrorDetails', () => {
     expect(
       getBlockingRouteErrorDetails(createRuntimeViewportError(ROUTE))
     ).toEqual({ type: 'dynamic-viewport', variant: 'runtime' })
+  })
+
+  it('classifies createLinkViewportError as dynamic-viewport + link', () => {
+    expect(
+      getBlockingRouteErrorDetails(createLinkViewportError(ROUTE))
+    ).toEqual({ type: 'dynamic-viewport', variant: 'link' })
+  })
+
+  it('classifies createNavigationViewportError as dynamic-viewport + navigation', () => {
+    expect(
+      getBlockingRouteErrorDetails(createNavigationViewportError(ROUTE))
+    ).toEqual({
+      type: 'dynamic-viewport',
+      variant: 'navigation',
+      explanation: CACHE_STAGE_VIEWPORT_EXPLANATION,
+    })
+  })
+
+  it('classifies createPrefetchViewportError as dynamic-viewport + prefetch', () => {
+    expect(
+      getBlockingRouteErrorDetails(createPrefetchViewportError(ROUTE))
+    ).toEqual({
+      type: 'dynamic-viewport',
+      variant: 'prefetch',
+      explanation: CACHE_STAGE_VIEWPORT_EXPLANATION,
+    })
   })
 
   it('classifies createDynamicViewportError as dynamic-viewport + dynamic', () => {
@@ -348,6 +606,30 @@ describe('card sets for all error families', () => {
     ])
   })
 
+  it.each(['prefetch', 'navigation'] as const)('metadata %s', (variant) => {
+    const cards = getCards('metadata', variant)
+    expect(cards.map((card) => card.id)).toEqual([
+      'remove-the-api-call',
+      'confirm-the-metadata-delay',
+    ])
+    expect(cards[0]).toMatchObject({
+      title: 'Remove the API call',
+      group: 'remove',
+    })
+    expect(cards[1]).toMatchObject({
+      title: 'Confirm the metadata delay',
+      group: 'mark',
+    })
+    expect(cards[0].snippets).toContainEqual({
+      text: `-  await ${variant}()`,
+      highlight: true,
+    })
+    expect(cards[1].snippets).toContainEqual({
+      text: `await ${variant}()`,
+      highlight: true,
+    })
+  })
+
   it('metadata dynamic', () => {
     expect(getCards('metadata', 'dynamic').map((card) => card.id)).toEqual([
       'cache-the-metadata',
@@ -368,6 +650,18 @@ describe('card sets for all error families', () => {
     ])
   })
 
+  it.each(['prefetch', 'navigation'] as const)('viewport %s', (variant) => {
+    const cards = getCards('viewport', variant)
+    expect(cards.map((card) => card.id)).toEqual([
+      'remove-the-api-call',
+      'disable-validation-on-this-route',
+    ])
+    expect(cards[0].snippets).toContainEqual({
+      text: `-  await ${variant}()`,
+      highlight: true,
+    })
+  })
+
   it('viewport dynamic', () => {
     expect(getCards('viewport', 'dynamic').map((card) => card.id)).toEqual([
       'cache-the-viewport-data',
@@ -385,6 +679,58 @@ describe('card sets for all error families', () => {
     expect(
       getCards('unrendered-segment', 'runtime').map((card) => card.id)
     ).toEqual(['render-the-dropped-segment', 'skip-validation-on-the-segment'])
+  })
+
+  it('link-prefetch-partial', () => {
+    expect(
+      getCards('link-prefetch-partial', 'runtime').map((card) => card.id)
+    ).toEqual([
+      'opt-into-partial-prefetching',
+      'use-the-default-prefetch',
+      'disable-validation-on-this-route',
+    ])
+  })
+
+  it.each<[SyncIOApiType, string]>([
+    ['time', 'Date.now()'],
+    ['random', 'Math.random()'],
+    ['crypto', 'crypto.randomUUID()'],
+  ])('distinguishes server and client sync IO fixes for %s', (type, cause) => {
+    const serverCards = getCards('sync-io', 'runtime', cause)
+    expect(serverCards[0].snippets).toContainEqual({
+      text: 'await io()',
+      highlight: true,
+    })
+    const clientExample = serverCards
+      .find((card) => card.group === 'client')
+      ?.snippets.map(({ text }) => text)
+      .join('\n')
+    expect(clientExample).toMatch(
+      /<Suspense fallback=.*>\s+<\w+ \/>\s+<\/Suspense>/
+    )
+
+    for (const factory of [createSyncIOError, createSyncIORuntimeError]) {
+      const message = factory(ROUTE, cause, type).message
+      expect(message).toContain('`await io()` before this read')
+      expect(message).toContain(
+        'Client Component and wrap it in a parent `<Suspense>` boundary'
+      )
+    }
+
+    const clientCards = getCards('sync-io-client', 'runtime', cause)
+    expect(clientCards[0]).toMatchObject({
+      id: 'wrap-in-or-move-into-suspense',
+      group: 'stream',
+    })
+    const handler = clientCards
+      .find((card) => card.group === 'defer')
+      ?.snippets.map(({ text }) => text)
+      .join('\n')
+      .match(/onClick=\{\(\) => \{([^}]+)\}/)?.[1]
+    expect(handler).toContain(cause)
+    expect(createSyncIOClientError(ROUTE, cause, type).message).toContain(
+      '[stream] Wrap the Client Component in `<Suspense fallback={...}>`'
+    )
   })
 
   it('sync-io math', () => {
@@ -519,6 +865,42 @@ describe('getUnrenderedSegmentErrorDetails', () => {
   })
 })
 
+describe('getLinkPrefetchPartialErrorDetails', () => {
+  function createLinkPrefetchPartialError(pathname: string): Error {
+    return new Error(
+      `Next.js encountered dynamic data during prefetching for "${pathname}".\n\n` +
+        `This will lead to slower, more expensive prefetches.`
+    )
+  }
+
+  it('parses the pathname', () => {
+    expect(
+      getLinkPrefetchPartialErrorDetails(
+        createLinkPrefetchPartialError('/dashboard')
+      )
+    ).toEqual({
+      type: 'link-prefetch-partial',
+      pathname: '/dashboard',
+    })
+  })
+
+  it('returns null for an unrelated error', () => {
+    expect(getLinkPrefetchPartialErrorDetails(new Error('regular bug'))).toBe(
+      null
+    )
+  })
+
+  it('returns null when the headline matches but the prefix is wrong', () => {
+    expect(
+      getLinkPrefetchPartialErrorDetails(
+        new Error(
+          'Some preamble: Next.js encountered dynamic data during prefetching for "/x".'
+        )
+      )
+    ).toBe(null)
+  })
+})
+
 describe('isInstantNavigationError', () => {
   function createUnrenderedSegmentError(route: string): Error {
     return new Error(
@@ -533,10 +915,35 @@ describe('isInstantNavigationError', () => {
     expect(
       isInstantNavigationError(createDynamicBodyErrorInNavigation(ROUTE))
     ).toBe(true)
+    expect(
+      isInstantNavigationError(createLinkBodyErrorInNavigation(ROUTE))
+    ).toBe(true)
   })
 
   it('returns true for unrendered-segment errors', () => {
     expect(isInstantNavigationError(createUnrenderedSegmentError(ROUTE))).toBe(
+      true
+    )
+  })
+
+  it('returns true for link-prefetch-partial warnings', () => {
+    const error = new Error(
+      `Next.js encountered dynamic data during prefetching for "/dashboard".`
+    )
+    expect(isInstantNavigationError(error)).toBe(true)
+  })
+
+  it('returns true for prefetch and navigation in metadata and viewport', () => {
+    expect(isInstantNavigationError(createNavigationMetadataError(ROUTE))).toBe(
+      true
+    )
+    expect(isInstantNavigationError(createPrefetchMetadataError(ROUTE))).toBe(
+      true
+    )
+    expect(isInstantNavigationError(createNavigationViewportError(ROUTE))).toBe(
+      true
+    )
+    expect(isInstantNavigationError(createPrefetchViewportError(ROUTE))).toBe(
       true
     )
   })
@@ -546,7 +953,7 @@ describe('isInstantNavigationError', () => {
     expect(isInstantNavigationError(createDynamicBodyError(ROUTE))).toBe(false)
   })
 
-  it('returns false for metadata/viewport/sync-io errors', () => {
+  it('returns false for blocking metadata/viewport/sync-io errors', () => {
     expect(isInstantNavigationError(createDynamicMetadataError(ROUTE))).toBe(
       false
     )
@@ -617,4 +1024,90 @@ describe('deriveCauseFromCodeFrame', () => {
       deriveCauseFromCodeFrame('blocking-route', 'dynamic', frame)
     ).toBeUndefined()
   })
+})
+
+describe('fully static route errors', () => {
+  const runtimeDataExplanation =
+    'This route is configured to be fully static, but runtime data from `cookies()`, `headers()`, `params`, `searchParams`, or a short-lived cache requires rendering at request time.'
+  const uncachedDataExplanation =
+    'This route is configured to be fully static, but an uncached `fetch(...)`, database call, or `connection()` requires rendering at request time.'
+  const combinedDataExplanation =
+    'This route is configured to be fully static, but some data requires rendering at request time.'
+
+  it.each([
+    [createRuntimeBodyErrorInStaticRoute, runtimeDataExplanation],
+    [createDynamicBodyErrorInStaticRoute, uncachedDataExplanation],
+    [createNonPrerenderableBodyErrorInStaticRoute, combinedDataExplanation],
+    [createRuntimeMetadataErrorInStaticRoute, runtimeDataExplanation],
+    [createDynamicMetadataErrorInStaticRoute, uncachedDataExplanation],
+    [createNonPrerenderableMetadataErrorInStaticRoute, combinedDataExplanation],
+    [createRuntimeViewportErrorInStaticRoute, runtimeDataExplanation],
+    [createDynamicViewportErrorInStaticRoute, uncachedDataExplanation],
+    [createNonPrerenderableViewportErrorInStaticRoute, combinedDataExplanation],
+  ] as const)(
+    'preserves the primary guidance for %p',
+    (createError, explanation) => {
+      expect(createError(ROUTE).message.split('\n\n')[1]).toBe(explanation)
+    }
+  )
+
+  it.each([
+    [createRuntimeBodyErrorInStaticRoute, 'static-route', 'runtime'],
+    [createDynamicBodyErrorInStaticRoute, 'static-route', 'dynamic'],
+    [createNonPrerenderableBodyErrorInStaticRoute, 'static-route', 'dynamic'],
+    [createRuntimeMetadataErrorInStaticRoute, 'static-metadata', 'runtime'],
+    [createDynamicMetadataErrorInStaticRoute, 'static-metadata', 'dynamic'],
+    [
+      createNonPrerenderableMetadataErrorInStaticRoute,
+      'static-metadata',
+      'dynamic',
+    ],
+    [createRuntimeViewportErrorInStaticRoute, 'static-viewport', 'runtime'],
+    [createDynamicViewportErrorInStaticRoute, 'static-viewport', 'dynamic'],
+    [
+      createNonPrerenderableViewportErrorInStaticRoute,
+      'static-viewport',
+      'dynamic',
+    ],
+  ] as const)('classifies %p as %s (%s)', (createError, kind, variant) => {
+    const error = createError(ROUTE)
+    expect(getBlockingRouteErrorDetails(error)).toEqual({
+      type: 'static-route',
+      kind,
+      variant,
+      headline: error.message.split('\n')[0].replace(`Route "${ROUTE}": `, ''),
+    })
+    // This is a build constraint, not optional instant-navigation validation.
+    expect(isInstantNavigationError(error)).toBe(false)
+    const cards = getCards(kind, variant)
+    expect(cards.length).toBeGreaterThan(0)
+    expect(cards.map((card) => card.group)).not.toContain('stream')
+    expect(cards.map((card) => card.group)).not.toContain('block')
+    expect(cards.map((card) => card.group)).toEqual(
+      Array.from(
+        error.message.matchAll(/^\s*-\s*\[([a-z-]+)\]/gm),
+        (match) => match[1]
+      )
+    )
+    for (const card of cards) {
+      expect(card.link?.split('#')[0]).toBe(
+        getStaticRouteDocsUrl(kind, variant)
+      )
+    }
+  })
+
+  it.each(['static-route', 'static-metadata', 'static-viewport'] as const)(
+    'filters the cache card for connection() in %s',
+    (kind) => {
+      const cause = deriveCauseFromCodeFrame(
+        kind,
+        'dynamic',
+        '> 4 | await connection()'
+      )
+      expect(cause).toBe('connection')
+      expect(
+        getCards(kind, 'dynamic', cause).map((card) => card.group)
+      ).not.toContain('cache')
+    }
+  )
 })

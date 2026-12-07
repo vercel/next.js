@@ -1,5 +1,5 @@
 import { Suspense, Fragment, lazy } from 'react'
-import { BailoutToCSR } from './dynamic-bailout-to-csr'
+import { BailoutToCSRForNextDynamic } from './dynamic-bailout-to-csr'
 import type { ComponentModule } from './types'
 import { PreloadChunks } from './preload-chunks'
 
@@ -40,7 +40,25 @@ interface LoadableOptions {
 
 function Loadable(options: LoadableOptions) {
   const opts = { ...defaultOptions, ...options }
-  const Lazy = lazy(() => opts.loader().then(convertModule))
+
+  // A single load is shared by `preload()` and `React.lazy`, so the loader
+  // runs at most once.
+  let loadPromise: Promise<{ default: React.ComponentType<any> }> | undefined
+  function load() {
+    if (!loadPromise) {
+      let loaderPromise: ReturnType<typeof opts.loader>
+      try {
+        loaderPromise = opts.loader()
+      } catch (err) {
+        // Share a synchronous throw as a rejection, like an async failure.
+        loaderPromise = Promise.reject(err)
+      }
+      loadPromise = loaderPromise.then(convertModule)
+    }
+    return loadPromise
+  }
+
+  const Lazy = lazy(load)
   const Loading = opts.loading
 
   function LoadableComponent(props: any) {
@@ -61,15 +79,22 @@ function Loadable(options: LoadableOptions) {
         <Lazy {...props} />
       </>
     ) : (
-      <BailoutToCSR reason="next/dynamic">
+      <BailoutToCSRForNextDynamic>
         <Lazy {...props} />
-      </BailoutToCSR>
+      </BailoutToCSRForNextDynamic>
     )
 
     return <Wrap {...wrapProps}>{children}</Wrap>
   }
 
   LoadableComponent.displayName = 'LoadableComponent'
+  LoadableComponent.preload = async (): Promise<void> => {
+    // `ssr: false` modules must never be loaded on the server.
+    if (!opts.ssr && typeof window === 'undefined') {
+      return
+    }
+    await load()
+  }
 
   return LoadableComponent
 }

@@ -1,14 +1,10 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import { retry, waitFor, waitForNoErrorToast } from 'next-test-utils'
 
 describe('use-cache-size-zero', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
   })
-
-  if (skipped) {
-    return
-  }
 
   it('serves the stale cached value on a warm reload, then converges to a fresh one', async () => {
     const browser = await next.browser('/reload', {
@@ -24,38 +20,36 @@ describe('use-cache-size-zero', () => {
     expect(await browser.elementByCss('p', { waitUntil: false }).text()).toBe(
       'Loading...'
     )
-    await retry(async () => {
-      expect(
-        await browser.elementByCss('p', { waitUntil: false }).text()
-      ).toBeDateString()
-    })
+    // After observing the streamed fallback, wait for the initial document to
+    // finish loading so the cold request is fully settled before reloading.
     const coldValue = await browser
-      .elementByCss('p', { waitUntil: false })
+      .elementByCss('#value', { waitUntil: 'load' })
       .text()
+    expect(coldValue).toBeDateString()
 
     // Warm reload: `cacheMaxMemorySize: 0` still caches in development, so the
-    // reload serves the same (stale) cached value instead of regenerating it.
-    // The forced `revalidate: 0` keeps the value a dynamic hole, so it still
-    // streams behind the loading boundary - but it's the cached value, served
-    // fast, not a fresh generation.
+    // reload serves the previously cached value fast instead of regenerating
+    // it. The entry keeps its default (non-dynamic) cache life, so it's served
+    // straight from the cache rather than treated as a dynamic hole. A
+    // background revalidation regenerates a fresh entry for the next reload
+    // (asserted below).
     await browser.refresh({ waitUntil: 'commit' })
-    await retry(async () => {
-      expect(
-        await browser.elementByCss('p', { waitUntil: false }).text()
-      ).toBeDateString()
-    })
-    expect(await browser.elementByCss('p', { waitUntil: false }).text()).toBe(
-      coldValue
-    )
+    expect(
+      await browser.elementByCss('#value', { waitUntil: false }).text()
+    ).toBe(coldValue)
 
-    // That warm reload regenerated a fresh entry in the background, so a later
-    // reload converges to the new value. Read after "load" here (a plain
-    // refresh) since we want the settled value, not the streaming inspection
-    // above.
+    // That warm reload regenerates a fresh entry in the background. Poll with
+    // independent requests so we can observe convergence without navigating
+    // away from (and potentially cancelling) the warm browser request.
     await retry(async () => {
-      await browser.refresh()
-      expect(await browser.elementById('value').text()).not.toBe(coldValue)
+      const $ = await next.render$('/reload')
+      expect($('#value').text()).not.toBe(coldValue)
     })
+
+    // Once independent requests observe convergence, confirm the next browser
+    // reload also exposes a fresh value through the user-visible path.
+    await browser.refresh()
+    expect(await browser.elementById('value').text()).not.toBe(coldValue)
   })
 
   it('shows the Cold cache badge on an initial cold load and not on a warm reload', async () => {
@@ -72,7 +66,7 @@ describe('use-cache-size-zero', () => {
     })
     expect(
       await browser
-        .elementByCss('[data-cold-cache-badge] [data-issues-open]')
+        .elementByCss('[data-cold-cache-badge] [data-cache-label]')
         .text()
     ).toBe('Cold cache')
 
@@ -83,5 +77,24 @@ describe('use-cache-size-zero', () => {
     await browser.elementById('value')
     await waitFor(500)
     expect(await browser.hasElementByCss('[data-cold-cache-badge]')).toBe(false)
+  })
+
+  it('does not surface a blocking-route error on a warm reload of a fully cached route', async () => {
+    const browser = await next.browser('/')
+
+    // Cold load: the page-level `'use cache'` misses and fills in the
+    // background while the result streams in immediately.
+    await retry(async () => {
+      expect(await browser.elementByCss('p').text()).toBe('Hello, world!')
+    })
+
+    // Warm reload (the second request): the dev cache serves the cached value.
+    // The route has no dynamic data, so serving it from cache must not surface
+    // a false-positive blocking-route red box.
+    await browser.refresh()
+    await retry(async () => {
+      expect(await browser.elementByCss('p').text()).toBe('Hello, world!')
+    })
+    await waitForNoErrorToast(browser)
   })
 })

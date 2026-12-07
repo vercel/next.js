@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use anyhow::Result;
 use lightningcss::{
     stylesheet::StyleSheet,
-    values::url::Url,
+    values::{image::Image, url::Url},
     visit_types,
     visitor::{Visit, Visitor},
 };
@@ -132,7 +132,7 @@ pub async fn resolve_url_reference(
     Ok(Vc::cell(None))
 }
 
-pub fn replace_url_references<'i, 'o>(ss: &mut StyleSheet<'i, 'o>, urls: &FxHashMap<RcStr, RcStr>) {
+pub fn replace_url_references<'i>(ss: &mut StyleSheet<'i>, urls: &FxHashMap<RcStr, RcStr>) {
     let mut replacer = AssetReferenceReplacer { urls };
     ss.visit(&mut replacer).unwrap();
 }
@@ -145,7 +145,23 @@ impl Visitor<'_> for AssetReferenceReplacer<'_> {
     type Error = Infallible;
 
     fn visit_types(&self) -> lightningcss::visitor::VisitTypes {
-        visit_types!(URLS)
+        visit_types!(URLS | IMAGES)
+    }
+
+    fn visit_image(&mut self, image: &mut Image<'_>) -> std::result::Result<(), Self::Error> {
+        match image {
+            // lightningcss excludes the image of an `image-set()` option from the option's
+            // visited child types, so a visitor that only visits URLs never reaches it. Visit
+            // the option images explicitly to replace the same URLs that
+            // `ModuleReferencesVisitor` (which visits all types) found.
+            Image::ImageSet(image_set) => {
+                for option in &mut image_set.options {
+                    option.image.visit(self)?;
+                }
+                Ok(())
+            }
+            _ => image.visit_children(self),
+        }
     }
 
     fn visit_url(&mut self, u: &mut Url) -> std::result::Result<(), Self::Error> {

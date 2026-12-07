@@ -46,7 +46,9 @@ function unescapeSegments(str: string) {
 }
 
 export function matchHas(
-  req: BaseNextRequest | IncomingMessage,
+  req:
+    | Pick<BaseNextRequest, 'headers' | 'cookies'>
+    | Pick<IncomingMessage, 'headers'>,
   query: Params,
   has: RouteHas[] = [],
   missing: RouteHas[] = []
@@ -264,7 +266,10 @@ export function prepareDestination(args: {
 
   let destHostnameCompiler
   if (destHostname) {
-    destHostnameCompiler = safeCompile(destHostname, { validate: false })
+    destHostnameCompiler = safeCompile(destHostname, {
+      validate: false,
+      encode: encodeURIComponent,
+    })
   }
 
   // update any params in query values

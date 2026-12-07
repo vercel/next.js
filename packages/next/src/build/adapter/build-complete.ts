@@ -11,9 +11,18 @@ import { recursiveReadDir } from '../../lib/recursive-readdir'
 import { isDynamicRoute } from '../../shared/lib/router/utils'
 import type { Revalidate } from '../../server/lib/cache-control'
 import type { NextConfigComplete } from '../../server/config-shared'
-import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
-import { AdapterOutputType, type PHASE_TYPE } from '../../shared/lib/constants'
+import {
+  createAppPageEntryLookup,
+  normalizeAppPath,
+  selectAppPageEntry,
+} from '../../shared/lib/router/utils/app-paths'
+import {
+  APP_PATHS_MANIFEST,
+  AdapterOutputType,
+  type PHASE_TYPE,
+} from '../../shared/lib/constants'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
+import { normalizePathSep } from '../../shared/lib/page-path/normalize-path-sep'
 import {
   convertRedirects,
   convertRewrites,
@@ -28,6 +37,7 @@ import type {
 import type {
   RoutesManifest,
   PrerenderManifest,
+  PrerenderManifestRoute,
   ManifestRewriteRoute,
   FunctionsConfigManifest,
   DynamicPrerenderManifestRoute,
@@ -38,6 +48,8 @@ import {
   CACHE_ONE_YEAR_SECONDS,
   HTML_CONTENT_TYPE_HEADER,
   JSON_CONTENT_TYPE_HEADER,
+  NEXT_CACHE_IMPLICIT_TAG_ID,
+  NEXT_CACHE_TAGS_HEADER,
   NEXT_QUERY_PARAM_PREFIX,
   NEXT_RESUME_HEADER,
 } from '../../lib/constants'
@@ -52,8 +64,21 @@ import { escapeStringRegexp } from '../../shared/lib/escape-regexp'
 import { sortSortableRoutes } from '../../shared/lib/router/utils/sortable-routes'
 import { defaultOverrides } from '../../server/require-hook'
 import { generateRoutesManifest } from '../generate-routes-manifest'
+import { collectFallbackShellRuns } from './fallback-shell-runs'
 import { Bundler } from '../../lib/bundler'
 import { resolveCacheHandlerPathToFilesystem } from '../../lib/format-dynamic-import-path'
+import { InvariantError } from '../../shared/lib/invariant-error'
+import type { __ApiPreviewProps } from '../../server/api-utils'
+import { mapNftFileEntries, type NftJson } from '../nft'
+import {
+  createAdapterSyntheticSymlinkDirectory,
+  type SyntheticSymlinkManager,
+} from './synthetic-symlinks'
+import { getRouteCacheKey } from '../../server/lib/route-cache-key'
+import { RouteKind } from '../../server/route-kind'
+import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness'
+import { NEXT_PRELUDE_METADATA_HEADER } from '../../client/components/app-router-headers'
+import { HTML_LIMITED_BOT_UA_RE_STRING } from '../../shared/lib/router/utils/is-bot'
 
 interface SharedRouteFields {
   /**
@@ -70,14 +95,14 @@ interface SharedRouteFields {
   pathname: string
 
   /**
-   * sourcePage is the original source in the app or pages folder
+   * sourcePage identifies the original app/page source, or a root proxy source.
    */
   sourcePage: string
 
   /**
    * runtime is which runtime the entrypoint is built for
    */
-  runtime: 'nodejs' | 'edge'
+  runtime: 'nodejs' | 'edge' | 'go'
 
   /**
    * assets are all necessary traced assets that could be
@@ -141,6 +166,101 @@ interface SharedRouteFields {
   }
 }
 
+/**
+ * Classification metadata for a prerendered response. App Router HTML and
+ * full-route RSC outputs have independent classifications. Pages Router data
+ * and static segment-prefetch outputs omit these fields.
+ */
+type PrerenderClassification =
+  | {
+      /**
+       * Which kind of canonical response this output represents.
+       *
+       * - `route`: a non-UI route, such as a Route Handler.
+       * - `page`: a page whose URL has no missing prerenderable params.
+       * - `shell`: the most specific reusable page shell for its URL class.
+       * - `fallback`: a reusable page response that can be specialized by
+       *   filling more prerenderable params.
+       */
+      routeType: 'route' | 'fallback' | 'shell' | 'page'
+
+      /**
+       * How complete the response is before any request-time work.
+       *
+       * - `empty`: no initial page response can be served.
+       * - `initial`: an initial response can be served, but it is not the
+       *   completed page UI.
+       * - `complete`: the response is complete. This can still describe a
+       *   zero-byte response body, such as a 204 Route Handler response.
+       */
+      response: 'empty' | 'initial' | 'complete'
+
+      /**
+       * The request-time compute mode for serving this output.
+       *
+       * - `blocking`: wait for a usable prerender before serving the response.
+       * - `dynamic`: request-time rendering produces the first response bytes.
+       * - `resuming`: initial content is served while postponed work resumes.
+       * - `static`: generated output needs no per-request server rendering.
+       *
+       * A blocking output requires generation or revalidation when no usable
+       * cached prerender exists. The result can still be partial. A dynamic
+       * render can reuse cached postponed state and stream without waiting for
+       * a separate prerender first.
+       */
+      compute: 'blocking' | 'dynamic' | 'resuming' | 'static'
+
+      /**
+       * The byte size of the prerendered HTML shell. Only the HTML output
+       * exposes this; sibling RSC/data/segment outputs omit it.
+       */
+      htmlSize?: number
+    }
+  | {
+      routeType?: never
+      response?: never
+      compute?: never
+      htmlSize?: never
+    }
+
+// App paths sharing a pathname collapse into one Adapter output. Put the
+// canonical entry first because later paths only merge assets into that output.
+function orderAppPageKeysByEntry(appPageKeys: readonly string[]): string[] {
+  const appPathsByPathname = new Map<string, string[]>()
+
+  for (const page of appPageKeys) {
+    const pathname = normalizeAppPath(page)
+    const appPaths = appPathsByPathname.get(pathname)
+
+    if (appPaths) {
+      appPaths.push(page)
+    } else {
+      appPathsByPathname.set(pathname, [page])
+    }
+  }
+
+  const orderedAppPageKeys: string[] = []
+  for (const [pathname, appPaths] of appPathsByPathname) {
+    const entryPage = selectAppPageEntry(pathname, appPaths)
+    orderedAppPageKeys.push(entryPage)
+
+    for (const appPath of appPaths) {
+      if (appPath !== entryPage) {
+        orderedAppPageKeys.push(appPath)
+      }
+    }
+  }
+
+  return orderedAppPageKeys
+}
+
+export type PrerenderBypassCondition =
+  | RouteHas
+  | {
+      type: 'method'
+      value: string
+    }
+
 export interface AdapterOutput {
   /**
    * `PAGES` represents all the React pages that are under `pages/`.
@@ -165,7 +285,7 @@ export interface AdapterOutput {
 
   /**
    * `APP_ROUTE` represents all the API routes and metadata routes that are under `app/` with the
-   * filename of `route.{j,t}s{,x}`.
+   * filename of `route.{j,t}s{,x}` or experimental `route.go`.
    */
   APP_ROUTE: SharedRouteFields & {
     type: AdapterOutputType.APP_ROUTE
@@ -191,6 +311,13 @@ export interface AdapterOutput {
      * revalidated together
      */
     groupId: number
+
+    /**
+     * route is the source route matcher this prerender belongs to, aligned
+     * with the route on the filesystem — it keeps dynamic segments (e.g.
+     * `/blog/[slug]` for the prerendered path `/blog/first`).
+     */
+    route: string
 
     pprChain?: {
       headers: Record<string, string>
@@ -257,7 +384,7 @@ export interface AdapterOutput {
        * bypass for is a list of has conditions the cache
        * should be bypassed and invoked directly e.g. action header
        */
-      bypassFor?: RouteHas[]
+      bypassFor?: PrerenderBypassCondition[]
       /**
        * renderingMode signals PPR or not for a prerender
        */
@@ -274,7 +401,7 @@ export interface AdapterOutput {
        */
       bypassToken?: string
     }
-  }
+  } & PrerenderClassification
 
   /**
    * `STATIC_FILE` represents a static file (ie /_next/static) or a purely
@@ -334,6 +461,83 @@ export interface AdapterOutputs {
   staticFiles: Array<AdapterOutput['STATIC_FILE']>
 }
 
+// Time-based or explicit tag-based revalidation requires a runtime route,
+// even when the initial response can be served without compute.
+function hasRevalidation(prerender: PrerenderManifestRoute): boolean {
+  if (prerender.initialRevalidateSeconds !== false) {
+    return true
+  }
+
+  const tags =
+    prerender.initialHeaders?.[NEXT_CACHE_TAGS_HEADER]?.split(',') ?? []
+  return tags.some((tag) => tag && !tag.startsWith(NEXT_CACHE_IMPLICIT_TAG_ID))
+}
+
+function getPrerenderClassification(
+  route: string,
+  routeType: PrerenderManifestRoute['routeType'],
+  response: PrerenderManifestRoute['response'],
+  compute: PrerenderManifestRoute['compute'],
+  htmlSize: PrerenderManifestRoute['htmlSize']
+): PrerenderClassification {
+  if (
+    routeType === undefined &&
+    response === undefined &&
+    compute === undefined &&
+    htmlSize === undefined
+  ) {
+    return {}
+  }
+
+  if (
+    routeType === undefined ||
+    response === undefined ||
+    compute === undefined
+  ) {
+    throw new InvariantError(
+      `Expected complete prerender classification for route "${route}"`
+    )
+  }
+
+  return {
+    routeType,
+    response,
+    compute,
+    ...(typeof htmlSize === 'number' && { htmlSize }),
+  }
+}
+
+function getRscPrerenderClassification(
+  route: PrerenderManifestRoute | DynamicPrerenderManifestRoute | undefined
+): PrerenderClassification {
+  if (
+    route === undefined ||
+    route.routeType === undefined ||
+    route.routeType === 'route' ||
+    route.compute === undefined
+  ) {
+    return {}
+  }
+
+  const response = getRscPrerenderCompleteness(route)
+  if (response === undefined) {
+    return {}
+  }
+
+  const compute =
+    response === 'complete' || route._isEnsureStaticPage
+      ? 'static'
+      : route.compute === 'blocking'
+        ? 'blocking'
+        : 'dynamic'
+
+  return {
+    routeType: route.routeType,
+    response,
+    compute,
+  }
+}
+
 type RewriteItem = {
   source: string
   sourceRegex: string
@@ -364,8 +568,32 @@ type Route = {
   priority?: boolean
 }
 
+export interface NextAdapterCapabilities {
+  /**
+   * The deployment target honors the configured `htmlLimitedBots` pattern when
+   * serving prerendered pages. Matching user agents receive complete metadata
+   * in the initial HTML `<head>`.
+   */
+  supportsHtmlLimitedBotPrerenders?: boolean
+  /**
+   * The deployment target supports HTTP method conditions in prerender cache
+   * bypass rules.
+   */
+  supportsPrerenderMethodBypass?: boolean
+}
+
 export interface NextAdapter {
   name: string
+  /**
+   * Returns deployment capabilities before Next.js creates adapter outputs.
+   * Omitted capabilities preserve the existing output behavior.
+   */
+  getCapabilities?: (ctx: {
+    /**
+     * The resolved configuration, with modifyConfig applied.
+     */
+    config: NextConfigComplete
+  }) => NextAdapterCapabilities
   /**
    * modifyConfig is called for any CLI command that loads the next.config
    * to only apply for specific commands the "phase" should be used
@@ -460,6 +688,30 @@ function normalizePathnames(
   }
 }
 
+function isActionHeaderBypass(condition: RouteHas) {
+  return (
+    condition.type === 'header' &&
+    condition.key.toLowerCase() === 'next-action' &&
+    condition.value === undefined
+  )
+}
+
+function isMultipartBypass(condition: RouteHas) {
+  return (
+    condition.type === 'header' &&
+    condition.key.toLowerCase() === 'content-type' &&
+    condition.value === 'multipart/form-data;.*'
+  )
+}
+
+function getRscHeaders(
+  initialHeaders: Record<string, string | string[]> | undefined
+) {
+  const headers = { ...initialHeaders }
+  delete headers[NEXT_PRELUDE_METADATA_HEADER]
+  return headers
+}
+
 export async function handleBuildComplete({
   dir,
   config,
@@ -477,9 +729,9 @@ export async function handleBuildComplete({
   nextVersion,
   hasStatic404,
   hasStatic500,
+  previewProps,
   routesManifest,
   serverPropsPages,
-  hasNodeMiddleware,
   prerenderManifest,
   middlewareManifest,
   requiredServerFiles,
@@ -501,9 +753,9 @@ export async function handleBuildComplete({
   nextVersion: string
   hasStatic404: boolean
   hasStatic500: boolean
+  previewProps: __ApiPreviewProps
   bundler: Bundler
   staticPages: Set<string>
-  hasNodeMiddleware: boolean
   config: NextConfigComplete
   pageKeys: readonly string[]
   serverPropsPages: Set<string>
@@ -520,6 +772,46 @@ export async function handleBuildComplete({
   ) as NextAdapter
 
   if (typeof adapterMod.onBuildComplete === 'function') {
+    const capabilities = adapterMod.getCapabilities?.({ config })
+    const htmlLimitedBotsPattern = `.*(?:${
+      config.htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
+    }).*`
+    const getPrerenderBypassFor = (
+      bypassFor: RouteHas[] | undefined
+    ): PrerenderBypassCondition[] | undefined => {
+      if (
+        !bypassFor ||
+        (!capabilities?.supportsHtmlLimitedBotPrerenders &&
+          !capabilities?.supportsPrerenderMethodBypass)
+      ) {
+        return bypassFor
+      }
+
+      const useMethodBypass =
+        capabilities.supportsPrerenderMethodBypass === true &&
+        bypassFor.some(isActionHeaderBypass) &&
+        bypassFor.some(isMultipartBypass)
+      const conditions = bypassFor.filter((condition) => {
+        if (
+          capabilities.supportsHtmlLimitedBotPrerenders === true &&
+          condition.type === 'header' &&
+          condition.key.toLowerCase() === 'user-agent' &&
+          condition.value === htmlLimitedBotsPattern
+        ) {
+          return false
+        }
+        return (
+          !useMethodBypass ||
+          (!isActionHeaderBypass(condition) && !isMultipartBypass(condition))
+        )
+      })
+
+      return useMethodBypass
+        ? [{ type: 'method', value: 'POST' }, ...conditions]
+        : conditions
+    }
+
+    const syntheticSymlinks = createAdapterSyntheticSymlinkDirectory(distDir)
     const outputs: AdapterOutputs = {
       pages: [],
       pagesApi: [],
@@ -528,6 +820,16 @@ export async function handleBuildComplete({
       prerenders: [],
       staticFiles: [],
     }
+
+    const clientHashes: Record<string, string> | undefined =
+      bundler === Bundler.Turbopack && config.supportsImmutableAssets
+        ? JSON.parse(
+            await fs.readFile(
+              path.join(distDir, 'immutable-static-hashes.json'),
+              'utf8'
+            )
+          )
+        : undefined
 
     if (config.output === 'export') {
       // collect export assets and provide as static files
@@ -540,27 +842,17 @@ export async function handleBuildComplete({
 
         pathname = pathname.startsWith('/') ? pathname : `/${pathname}`
 
+        const immutableId = normalizePathSep(file).replace(/^\/?_next\//, '')
         outputs.staticFiles.push({
           id: file,
           pathname,
           filePath: path.join(configOutDir, file),
           type: AdapterOutputType.STATIC_FILE,
-          immutableHash: undefined,
+          immutableHash: clientHashes?.[immutableId],
         } satisfies AdapterOutput['STATIC_FILE'])
       }
     } else {
       const staticFiles = await recursiveReadDir(path.join(distDir, 'static'))
-
-      const clientHashes: Record<string, string> | undefined =
-        bundler === Bundler.Turbopack &&
-        config.experimental.supportsImmutableAssets
-          ? JSON.parse(
-              await fs.readFile(
-                path.join(distDir, 'immutable-static-hashes.json'),
-                'utf8'
-              )
-            )
-          : undefined
 
       for (const file of staticFiles) {
         const pathname = path.posix.join('/_next/static', file)
@@ -582,6 +874,8 @@ export async function handleBuildComplete({
         pagesSharedNodeAssetsHashes,
         appPagesSharedNodeAssets,
         appPagesSharedNodeAssetsHashes,
+        routeSharedNodeAssets,
+        routeSharedNodeAssetsHashes,
       } = await getSharedNodeAssets({
         distDir,
         requiredServerFiles,
@@ -591,11 +885,12 @@ export async function handleBuildComplete({
         bundler,
         hasInstrumentationHook,
         config,
+        syntheticSymlinks,
       })
 
       async function handleTraceFiles(
         entryFilePath: string,
-        type: 'pages' | 'app' | 'neutral'
+        type: 'pages' | 'app' | 'proxy' | 'go-proxy'
       ) {
         const assets: Record<string, string> = {}
         const assetsHashes: Record<string, string> = {}
@@ -603,20 +898,28 @@ export async function handleBuildComplete({
           assets,
           assetsHashes,
           repoRoot,
-          `${entryFilePath}.nft.json`
+          `${entryFilePath}.nft.json`,
+          syntheticSymlinks,
+          config.outputHashSalt || ''
         )
-        Object.assign(
-          assets,
-          sharedNodeAssets,
-          type === 'pages' ? pagesSharedNodeAssets : {},
-          type === 'app' ? appPagesSharedNodeAssets : {}
-        )
-        Object.assign(
-          assetsHashes,
-          sharedNodeAssetsHashes,
-          type === 'pages' ? pagesSharedNodeAssetsHashes : {},
-          type === 'app' ? appPagesSharedNodeAssetsHashes : {}
-        )
+        // Go proxies only need their native trace, not Node.js bootstrap or
+        // instrumentation files.
+        if (type !== 'go-proxy') {
+          Object.assign(
+            assets,
+            sharedNodeAssets,
+            type !== 'proxy' ? routeSharedNodeAssets : {},
+            type === 'pages' ? pagesSharedNodeAssets : {},
+            type === 'app' ? appPagesSharedNodeAssets : {}
+          )
+          Object.assign(
+            assetsHashes,
+            sharedNodeAssetsHashes,
+            type !== 'proxy' ? routeSharedNodeAssetsHashes : {},
+            type === 'pages' ? pagesSharedNodeAssetsHashes : {},
+            type === 'app' ? appPagesSharedNodeAssetsHashes : {}
+          )
+        }
         if (entryHash) {
           assetsHashes[path.relative(repoRoot, entryFilePath)] = entryHash
         }
@@ -656,15 +959,17 @@ export async function handleBuildComplete({
           ? normalizeAppPath(route)
           : route === '/index'
             ? '/'
-            : route
+            : route.replace(/\/index$/, '')
+        const functionConfig = functionsConfigManifest.functions[pathname] || {}
         const edgeEntrypointRelativePath = page.entrypoint
         const edgeEntrypointPath = path.join(
           distDir,
           edgeEntrypointRelativePath
         )
 
-        const output: Omit<AdapterOutput[typeof type], 'type'> & {
+        const output: Omit<AdapterOutput[typeof type], 'type' | 'runtime'> & {
           type: any
+          runtime: 'edge'
         } = {
           type,
           id: page.name,
@@ -682,6 +987,7 @@ export async function handleBuildComplete({
           // Computing assetsHash for edge functions isn't implemented for now
           wasmAssets: {},
           config: {
+            maxDuration: functionConfig.maxDuration,
             env: page.env,
             preferredRegion: page.regions,
           },
@@ -718,7 +1024,7 @@ export async function handleBuildComplete({
                   {
                     type: 'header',
                     key: 'x-prerender-revalidate',
-                    value: prerenderManifest.preview.previewModeId,
+                    value: previewProps.previewModeId,
                   },
                 ],
               }
@@ -773,6 +1079,8 @@ export async function handleBuildComplete({
 
       const rscFallbackPath = path.join(distDir, 'server', 'rsc-fallback.json')
 
+      const emittedStaticFilePathnames = new Set<string>()
+
       if (appPageKeys && appPageKeys.length > 0 && pageKeys.length > 0) {
         await fs.writeFile(rscFallbackPath, '{}')
       }
@@ -809,6 +1117,7 @@ export async function handleBuildComplete({
               } satisfies AdapterOutput['STATIC_FILE']
 
               outputs.staticFiles.push(localeOutput)
+              emittedStaticFilePathnames.add(localeOutput.pathname)
 
               if (appPageKeys && appPageKeys.length > 0) {
                 outputs.staticFiles.push({
@@ -830,6 +1139,7 @@ export async function handleBuildComplete({
             } satisfies AdapterOutput['STATIC_FILE']
 
             outputs.staticFiles.push(staticOutput)
+            emittedStaticFilePathnames.add(staticOutput.pathname)
 
             if (appPageKeys && appPageKeys.length > 0) {
               outputs.staticFiles.push({
@@ -841,8 +1151,12 @@ export async function handleBuildComplete({
               })
             }
           }
-          // if was a static file output don't create page output as well
-          continue
+          if (page !== '/404') {
+            // If it was a static file output don't create page output as well.
+            // However, don't skip the 404 output to be able to add it to other Pages routes so that
+            // they can render 404s at runtime.
+            continue
+          }
         }
 
         const { assets, assetsHashes } = await handleTraceFiles(
@@ -943,27 +1257,62 @@ export async function handleBuildComplete({
         }
       }
 
-      if (hasNodeMiddleware) {
-        const middlewareFile = path.join(distDir, 'server', 'middleware.js')
+      const middlewareConfig = functionsConfigManifest.functions['/_middleware']
+      if (middlewareConfig) {
+        const isGoProxy = middlewareConfig.runtime === 'go'
+        const middlewareFile = path.join(
+          distDir,
+          'server',
+          isGoProxy ? middlewareConfig.nativeEntry : 'middleware.js'
+        )
         const { assets, assetsHashes } = await handleTraceFiles(
           middlewareFile,
-          'neutral'
+          isGoProxy ? 'go-proxy' : 'proxy'
         )
-        const functionConfig =
-          functionsConfigManifest.functions['/_middleware'] || {}
+        let filePath = middlewareFile
+        let sourcePage = 'middleware'
+        if (isGoProxy) {
+          const descriptor = JSON.parse(
+            await fs.readFile(middlewareFile, 'utf8')
+          )
+          if (
+            typeof descriptor.executable !== 'string' ||
+            path.isAbsolute(descriptor.executable) ||
+            !['proxy.go', 'src/proxy.go'].includes(descriptor.source)
+          ) {
+            throw new InvariantError('Invalid native Go proxy descriptor')
+          }
+          const serverDir = path.join(distDir, 'server')
+          filePath = path.resolve(serverDir, descriptor.executable)
+          const relativePath = path.relative(serverDir, filePath)
+          if (
+            !relativePath ||
+            relativePath === '..' ||
+            relativePath.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relativePath)
+          ) {
+            throw new InvariantError(
+              'Native proxy executable is outside server output'
+            )
+          }
+          for (const destination in assets) {
+            if (assets[destination] === filePath) delete assets[destination]
+          }
+          sourcePage = '/' + descriptor.source.slice(0, -3)
+        }
 
         outputs.middleware = {
           pathname: '/_middleware',
           id: '/_middleware',
-          sourcePage: 'middleware',
+          sourcePage,
           assets,
           assetsHashes,
           type: AdapterOutputType.MIDDLEWARE,
-          runtime: 'nodejs',
-          filePath: middlewareFile,
+          runtime: isGoProxy ? 'go' : 'nodejs',
+          filePath,
           config: {
             matchers:
-              functionConfig.matchers?.map((item) => {
+              middlewareConfig.matchers?.map((item) => {
                 return {
                   source: item.originalSource,
                   sourceRegex: item.regexp,
@@ -974,7 +1323,7 @@ export async function handleBuildComplete({
                     {
                       type: 'header',
                       key: 'x-prerender-revalidate',
-                      value: prerenderManifest.preview.previewModeId,
+                      value: previewProps.previewModeId,
                     },
                   ],
                 }
@@ -987,32 +1336,178 @@ export async function handleBuildComplete({
         AdapterOutput['APP_PAGE'] | AdapterOutput['APP_ROUTE']
       > = {}
       const appDistDir = path.join(distDir, 'server', 'app')
+      const serverDistDir = path.join(distDir, 'server')
+      const appPathsManifest: Record<string, string> =
+        config.experimental.goRoutes && appPageKeys?.length
+          ? JSON.parse(
+              await fs.readFile(
+                path.join(serverDistDir, APP_PATHS_MANIFEST),
+                'utf8'
+              )
+            )
+          : {}
+
+      // Decide which metadata prerenders can become static files once, so
+      // omitting their runtime routes agrees with emitting their responses.
+      const staticMetadataPrerenders = new Set(
+        Object.keys(prerenderManifest.routes).filter(
+          (pathname) =>
+            isStaticMetadataFile(pathname) &&
+            !hasRevalidation(prerenderManifest.routes[pathname])
+        )
+      )
 
       if (appPageKeys) {
-        for (const page of appPageKeys) {
+        // Adapter builds compile every Go route into one executable that the
+        // adapter invokes with the selected output id on each request, never by
+        // path. Every Go APP_ROUTE output shares its filePath,
+        // and its traced assets are merged so each output lists the same ones.
+        const goRouteOutputs: AdapterOutput['APP_ROUTE'][] = []
+        let goRouteExecutable:
+          | {
+              filePath: string
+              assets: Record<string, string>
+              assetsHashes: Record<string, string>
+            }
+          | undefined
+        for (const page of orderAppPageKeysByEntry(appPageKeys)) {
           if (middlewareManifest.functions.hasOwnProperty(page)) {
             continue
           }
           const normalizedPage = normalizeAppPath(page)
 
-          // Skip static metadata routes only when they are prerendered.
-          // Dynamic metadata routes (e.g. robots/sitemap using connection())
-          // should remain app routes in adapter outputs.
-          const isStaticMetadataRoute = isStaticMetadataFile(normalizedPage)
+          // Metadata that remains a prerender needs its backing runtime route.
           const staticMetadataPrerenderPathname =
             getStaticMetadataPrerenderPathname(normalizedPage) ?? normalizedPage
-          const isPrerenderedMetadataRoute =
-            prerenderManifest.routes[staticMetadataPrerenderPathname] ||
+          const isEmittedAsStaticFile =
+            staticMetadataPrerenders.has(staticMetadataPrerenderPathname) ||
             config.i18n?.locales?.some((locale) => {
               const localePathname = path.posix.join(
                 '/',
                 locale,
                 staticMetadataPrerenderPathname.slice(1)
               )
-              return prerenderManifest.routes[localePathname]
+              return staticMetadataPrerenders.has(localePathname)
             })
 
-          if (isStaticMetadataRoute && isPrerenderedMetadataRoute) {
+          if (isEmittedAsStaticFile) {
+            continue
+          }
+          const nativeEntry = appPathsManifest[page]
+          if (nativeEntry?.endsWith('.native.json')) {
+            if (!page.endsWith('/route') || appOutputMap[normalizedPage]) {
+              throw new InvariantError(
+                `Unexpected native App Router entry for ${page}`
+              )
+            }
+            const descriptorPath = path.resolve(serverDistDir, nativeEntry)
+            const descriptorRelativePath = path.relative(
+              serverDistDir,
+              descriptorPath
+            )
+            if (
+              path.isAbsolute(descriptorRelativePath) ||
+              descriptorRelativePath === '..' ||
+              descriptorRelativePath.startsWith(`..${path.sep}`)
+            ) {
+              throw new InvariantError(
+                'Native route descriptor is outside server output'
+              )
+            }
+            const descriptor = JSON.parse(
+              await fs.readFile(descriptorPath, 'utf8')
+            ) as { executable: string; route: string }
+            if (
+              typeof descriptor?.executable !== 'string' ||
+              path.isAbsolute(descriptor.executable)
+            ) {
+              throw new InvariantError(
+                `Invalid native route descriptor for ${page}`
+              )
+            }
+            // The shared executable selects a handler by the route ID that
+            // the compiler wrote into the descriptor. It must be the output ID
+            // that adapters send, or the route could never be selected.
+            if (descriptor.route !== normalizedPage) {
+              throw new InvariantError(
+                `Native route ${page} has route ID ${JSON.stringify(descriptor.route)}, expected ${JSON.stringify(normalizedPage)}`
+              )
+            }
+            const executablePath = path.resolve(
+              serverDistDir,
+              descriptor.executable
+            )
+            const executableRelativePath = path.relative(
+              serverDistDir,
+              executablePath
+            )
+            if (
+              !executableRelativePath ||
+              path.isAbsolute(executableRelativePath) ||
+              executableRelativePath === '..' ||
+              executableRelativePath.startsWith(`..${path.sep}`)
+            ) {
+              throw new InvariantError(
+                'Native route executable is outside server output'
+              )
+            }
+            const salt = config.outputHashSalt || ''
+            if (!goRouteExecutable) {
+              goRouteExecutable = {
+                filePath: executablePath,
+                assets: {},
+                assetsHashes: {
+                  // Like a Node trace's entryHash, expose the entrypoint content
+                  // hash without copying that same executable into assets.
+                  [normalizePathSep(path.relative(repoRoot, executablePath))]:
+                    await hashFile(salt, executablePath),
+                },
+              }
+            } else if (goRouteExecutable.filePath !== executablePath) {
+              throw new InvariantError(
+                `Go routes must share one executable, but ${page} uses ${executableRelativePath}`
+              )
+            }
+            const tracedAssets: Record<string, string> = {}
+            const tracedHashes: Record<string, string> = {}
+            await loadNFT(
+              tracedAssets,
+              tracedHashes,
+              repoRoot,
+              `${descriptorPath}.nft.json`,
+              syntheticSymlinks,
+              salt
+            )
+            const { assets, assetsHashes } = goRouteExecutable
+            for (const [destination, source] of Object.entries(tracedAssets)) {
+              // The binary is the entrypoint, not an additional dependency.
+              // Adapters package filePath separately from assets.
+              if (source === executablePath) continue
+              const outputPath = normalizePathSep(destination)
+              if (assets[outputPath] !== undefined) continue
+              assets[outputPath] = source
+              assetsHashes[outputPath] =
+                tracedHashes[destination] ?? (await hashFile(salt, source))
+            }
+            const functionConfig =
+              functionsConfigManifest.functions[normalizedPage] || {}
+            const output: AdapterOutput['APP_ROUTE'] = {
+              type: AdapterOutputType.APP_ROUTE,
+              runtime: 'go',
+              pathname: normalizedPage,
+              id: normalizedPage,
+              sourcePage: page,
+              filePath: executablePath,
+              assets,
+              assetsHashes,
+              config: {
+                maxDuration: functionConfig.maxDuration,
+                preferredRegion: functionConfig.regions,
+              },
+            }
+            appOutputMap[normalizedPage] = output
+            outputs.appRoutes.push(output)
+            goRouteOutputs.push(output)
             continue
           }
           const pageFile = path.join(appDistDir, `${page}.js`)
@@ -1035,7 +1530,8 @@ export async function handleBuildComplete({
               existingOutput.assetsHashes,
               path.relative(repoRoot, pageFile),
               pageFile,
-              bundler
+              bundler,
+              config.outputHashSalt || ''
             )
             continue
           }
@@ -1078,6 +1574,14 @@ export async function handleBuildComplete({
             })
           }
         }
+        // Give each output its own copy of the complete shared asset list.
+        const sharedGoRoute = goRouteExecutable
+        if (sharedGoRoute) {
+          for (const output of goRouteOutputs) {
+            output.assets = { ...sharedGoRoute.assets }
+            output.assetsHashes = { ...sharedGoRoute.assetsHashes }
+          }
+        }
       }
 
       const getParentOutput = (
@@ -1104,6 +1608,15 @@ export async function handleBuildComplete({
         return parentOutput
       }
 
+      const sourcesWithOpenFallbacks = new Set<string>()
+      for (const [pathname, route] of Object.entries(
+        prerenderManifest.dynamicRoutes
+      )) {
+        if (route.fallback !== false) {
+          sourcesWithOpenFallbacks.add(route.fallbackSourceRoute ?? pathname)
+        }
+      }
+
       const {
         prefetchSegmentDirSuffix,
         prefetchSegmentSuffix,
@@ -1111,6 +1624,56 @@ export async function handleBuildComplete({
         didPostponeHeader,
         contentTypeHeader: rscContentTypeHeader,
       } = routesManifest.rsc
+
+      // Normalize every app page key once, rather than once per prerendered
+      // route, so matching routes to their entries stays linear.
+      const selectAppSourcePage = createAppPageEntryLookup(appPageKeys ?? [])
+      const getPrerenderFilePath = (
+        route: string,
+        isAppPage: boolean,
+        extension: string
+      ) => {
+        if (config.output !== 'export') {
+          route = path.posix.join('/', route)
+          const pathname = isAppPage
+            ? route
+            : normalizeLocalePath(route, config.i18n?.locales).pathname
+          const prerender = prerenderManifest.routes[route]
+          const dynamicPrerender = prerenderManifest.dynamicRoutes[pathname]
+
+          // Auto-static Pages and generated error documents are not response
+          // cache entries and retain their public filenames.
+          if (!isAppPage && !prerender && !dynamicPrerender) {
+            return path.join(
+              pagesDistDir,
+              `${normalizePagePath(route)}${extension}`
+            )
+          }
+
+          const source =
+            prerender?.srcRoute ??
+            dynamicPrerender?.fallbackSourceRoute ??
+            pathname
+          let page = source
+          let kind = RouteKind.PAGES
+          if (isAppPage) {
+            page = selectAppSourcePage(source)
+            kind = page.endsWith('/route')
+              ? RouteKind.APP_ROUTE
+              : RouteKind.APP_PAGE
+          }
+          return path.join(
+            distDir,
+            'server',
+            `${getRouteCacheKey(route, { kind, sourceRoute: page })}${extension}`
+          )
+        }
+
+        return path.join(
+          isAppPage ? appDistDir : pagesDistDir,
+          `${normalizePagePath(route)}${extension}`
+        )
+      }
 
       const handleAppMeta = async (
         route: string,
@@ -1127,9 +1690,10 @@ export async function handleBuildComplete({
 
         if (meta?.segmentPaths) {
           const normalizedRoute = normalizePagePath(route)
-          const segmentsDir = path.join(
-            appDistDir,
-            `${normalizedRoute}${prefetchSegmentDirSuffix}`
+          const segmentsDir = getPrerenderFilePath(
+            route,
+            true,
+            prefetchSegmentDirSuffix
           )
 
           // If client param parsing is enabled, we follow the same logic as
@@ -1173,6 +1737,8 @@ export async function handleBuildComplete({
               parentOutputId: initialOutput.parentOutputId,
               groupId: initialOutput.groupId,
 
+              route: initialOutput.route,
+
               config: {
                 ...initialOutput.config,
                 bypassFor: undefined,
@@ -1186,8 +1752,8 @@ export async function handleBuildComplete({
                 initialRevalidate: initialOutput.fallback?.initialRevalidate,
 
                 initialHeaders: {
-                  ...meta.headers,
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(meta.headers),
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   vary: varyHeader,
                   'content-type': rscContentTypeHeader,
                   [didPostponeHeader]: '2',
@@ -1211,11 +1777,10 @@ export async function handleBuildComplete({
         route: string,
         isAppPage: boolean
       ): Promise<AppRouteMeta> => {
-        const basename = route.endsWith('/') ? `${route}index` : route
         const meta: AppRouteMeta = isAppPage
           ? JSON.parse(
               await fs
-                .readFile(path.join(appDistDir, `${basename}.meta`), 'utf8')
+                .readFile(getPrerenderFilePath(route, true, '.meta'), 'utf8')
                 .catch(() => '{}')
             )
           : {}
@@ -1264,8 +1829,11 @@ export async function handleBuildComplete({
           initialHeaders,
           initialStatus,
           dataRoute,
-          prefetchDataRoute,
           renderingMode,
+          routeType,
+          response,
+          compute,
+          htmlSize,
           allowHeader,
           experimentalBypassFor,
         } = prerenderManifest.routes[route]
@@ -1275,12 +1843,6 @@ export async function handleBuildComplete({
 
         const isAppPage =
           Boolean(appOutputMap[srcRoute]) || srcRoute === '/_not-found'
-
-        // if we already have 404.html favor that instead of
-        // _not-found prerender
-        if (srcRoute === '/_not-found' && hasStatic404) {
-          continue
-        }
 
         const isNotFoundTrue = prerenderManifest.notFoundRoutes.includes(route)
 
@@ -1302,18 +1864,18 @@ export async function handleBuildComplete({
           allowQuery = Object.values(routeKeys)
         }
 
-        let filePath = path.join(
-          isAppPage ? appDistDir : pagesDistDir,
-          `${normalizePagePath(route)}.${isAppPage && !dataRoute ? 'body' : 'html'}`
+        let filePath = getPrerenderFilePath(
+          route,
+          isAppPage,
+          isAppPage && !dataRoute ? '.body' : '.html'
         )
 
-        // Check if this is a static metadata route (e.g., /favicon.ico, /icon.png, /opengraph-image.png)
-        // These should be output as static files, not prerenders.
-        if (isStaticMetadataFile(route)) {
+        if (staticMetadataPrerenders.has(route)) {
           // For static metadata from app router, check if the .body file exists
-          const staticMetadataFilePath = path.join(
-            appDistDir,
-            `${normalizePagePath(route)}.body`
+          const staticMetadataFilePath = getPrerenderFilePath(
+            route,
+            true,
+            '.body'
           )
           if (await cachedFilePathCheck(staticMetadataFilePath)) {
             outputs.staticFiles.push({
@@ -1335,8 +1897,12 @@ export async function handleBuildComplete({
             normalizeLocalePath(route, config.i18n?.locales).detectedLocale
 
           for (const currentFilePath of [
-            path.join(pagesDistDir, locale || '', '404.html'),
-            path.join(pagesDistDir, '404.html'),
+            getPrerenderFilePath(
+              path.posix.join('/', locale || '', '404'),
+              false,
+              '.html'
+            ),
+            getPrerenderFilePath('/404', false, '.html'),
           ]) {
             if (await cachedFilePathCheck(currentFilePath)) {
               filePath = currentFilePath
@@ -1346,6 +1912,13 @@ export async function handleBuildComplete({
         }
 
         const meta = await getAppRouteMeta(route, isAppPage)
+
+        // If we already have a complete 404.html, favor that instead of the
+        // _not-found prerender. A route with postponed state only produced a
+        // shell, so preserve its prerender output in order to resume it.
+        if (srcRoute === '/_not-found' && hasStatic404 && !meta.postponed) {
+          continue
+        }
 
         let htmlAllowQuery = allowQuery
         let dataAllowQuery = allowQuery
@@ -1383,6 +1956,22 @@ export async function handleBuildComplete({
             'private, no-store, no-cache, max-age=0, must-revalidate'
         }
 
+        const classification = getPrerenderClassification(
+          route,
+          routeType,
+          response,
+          compute,
+          htmlSize
+        )
+
+        let bypassFor: PrerenderBypassCondition[] | undefined
+        if (isAppPage && srcRoute !== '/_not-found') {
+          bypassFor = experimentalBypassFor
+          if (appOutputMap[srcRoute]?.type === AdapterOutputType.APP_PAGE) {
+            bypassFor = getPrerenderBypassFor(experimentalBypassFor)
+          }
+        }
+
         const initialOutput: AdapterOutput['PRERENDER'] = {
           id: route,
           type: AdapterOutputType.PRERENDER,
@@ -1393,6 +1982,8 @@ export async function handleBuildComplete({
               : getParentOutput(srcRoute, route).id,
           groupId: prerenderGroupId,
 
+          route: srcRoute,
+
           pprChain:
             isAppPage && renderingMode === RenderingMode.PARTIALLY_STATIC
               ? {
@@ -1402,7 +1993,14 @@ export async function handleBuildComplete({
                 }
               : undefined,
 
-          parentFallbackMode: srcRouteInfo?.fallback,
+          // This describes the whole source page, not just its least-specific
+          // matcher. A closed prefix with an open suffix must remain callable
+          // for paths that weren't rendered at build time.
+          parentFallbackMode:
+            srcRouteInfo?.fallback === false &&
+            sourcesWithOpenFallbacks.has(srcRoute)
+              ? undefined
+              : srcRouteInfo?.fallback,
 
           fallback:
             !isNotFoundTrue || (isNotFoundTrue && hasStatic404)
@@ -1430,14 +2028,15 @@ export async function handleBuildComplete({
             allowQuery,
             allowHeader,
             renderingMode,
-            bypassFor:
-              isAppPage && srcRoute !== '/_not-found'
-                ? experimentalBypassFor
-                : undefined,
-            bypassToken: prerenderManifest.preview.previewModeId,
+            bypassFor,
+            bypassToken: previewProps.previewModeId,
           },
         }
-        outputs.prerenders.push(initialOutput)
+        // The primary output uses the HTML or Route Handler classification.
+        // Full-route RSC outputs derive their own classification below. The
+        // shallow spread shares `fallback` by reference, so handleAppMeta's
+        // postponedState mutation still reaches this output.
+        outputs.prerenders.push({ ...initialOutput, ...classification })
 
         if (!isAppPage && appPageKeys && appPageKeys.length > 0) {
           const rscPage = `${route === '/' ? '/index' : route}.rsc`
@@ -1451,29 +2050,15 @@ export async function handleBuildComplete({
         }
 
         if (dataRoute) {
-          let dataFilePath: string | undefined = path.join(
-            pagesDistDir,
-            `${normalizePagePath(route)}.json`
+          const rscClassification = isAppPage
+            ? getRscPrerenderClassification(prerenderManifest.routes[route])
+            : undefined
+          const dataFilePath = getPrerenderFilePath(
+            route,
+            isAppPage,
+            isAppPage ? '.rsc' : '.json'
           )
           let postponed = meta.postponed
-
-          const dataRouteToUse =
-            renderingMode === RenderingMode.PARTIALLY_STATIC &&
-            prefetchDataRoute
-              ? prefetchDataRoute
-              : dataRoute
-
-          if (isAppPage) {
-            // When experimental PPR is enabled, we expect that the data
-            // that should be served as a part of the prerender should
-            // be from the prefetch data route. If this isn't enabled
-            // for ppr, the only way to get the data is from the data
-            // route.
-            dataFilePath = path.join(
-              appDistDir,
-              (dataRouteToUse ?? dataRoute)?.replace(/^\//, '')
-            )
-          }
 
           if (
             renderingMode === RenderingMode.PARTIALLY_STATIC &&
@@ -1481,6 +2066,7 @@ export async function handleBuildComplete({
           ) {
             outputs.prerenders.push({
               ...initialOutput,
+              ...rscClassification,
               id: dataRoute,
               pathname: dataRoute,
               fallback: {
@@ -1488,7 +2074,7 @@ export async function handleBuildComplete({
                 postponedState: postponed,
                 initialStatus: undefined,
                 initialHeaders: {
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   ...dataInitialHeaders,
                   'content-type': isAppPage
                     ? rscContentTypeHeader
@@ -1500,6 +2086,7 @@ export async function handleBuildComplete({
           } else {
             outputs.prerenders.push({
               ...initialOutput,
+              ...rscClassification,
               id: dataRoute,
               pathname: dataRoute,
               fallback: isNotFoundTrue
@@ -1508,7 +2095,7 @@ export async function handleBuildComplete({
                     ...initialOutput.fallback,
                     initialStatus: undefined,
                     initialHeaders: {
-                      ...initialOutput.fallback?.initialHeaders,
+                      ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                       ...dataInitialHeaders,
                       'content-type': isAppPage
                         ? rscContentTypeHeader
@@ -1547,6 +2134,10 @@ export async function handleBuildComplete({
           allowHeader,
           dataRoute,
           renderingMode,
+          routeType,
+          response,
+          compute,
+          htmlSize,
           experimentalBypassFor,
         } = prerenderManifest.dynamicRoutes[dynamicRoute]
 
@@ -1561,6 +2152,9 @@ export async function handleBuildComplete({
           )?.routeKeys || {}
         const allowQuery = Object.values(routeKeys)
         const partialFallback =
+          // Partial fallback shells are only emitted when Partial Prefetching
+          // is enabled in the app's Next.js config.
+          Boolean(config.partialPrefetching) &&
           isAppPage &&
           remainingPrerenderableParams !== undefined &&
           remainingPrerenderableParams.length > 0 &&
@@ -1571,12 +2165,15 @@ export async function handleBuildComplete({
         const canEmitPartialFallback =
           partialFallback && fallbackRootParams?.length === 0
         let htmlAllowQuery = allowQuery
+        let didFilterBlockingAllowQuery = false
 
         // We only want to vary on the shell contents if there is a fallback
         // present and able to be served.
         if (typeof fallback === 'string') {
           if (fallbackRootParams && fallbackRootParams.length > 0) {
-            htmlAllowQuery = fallbackRootParams as string[]
+            htmlAllowQuery = fallbackRootParams.map(
+              (paramName) => `${NEXT_QUERY_PARAM_PREFIX}${paramName}`
+            )
           }
 
           // We additionally vary based on if there's a postponed prerender
@@ -1601,6 +2198,69 @@ export async function handleBuildComplete({
                   )
                 : []
           }
+        } else if (
+          fallback === null &&
+          isAppPage &&
+          renderingMode === RenderingMode.PARTIALLY_STATIC &&
+          routesManifest.rsc.clientParamParsing &&
+          remainingPrerenderableParams !== undefined
+        ) {
+          // BLOCKING entries (no servable fallback) still cache their
+          // on-demand renders, so the same cache-key contract applies as for
+          // partial fallbacks: only params that `generateStaticParams` can
+          // still provide may partition the cache — root params (which are
+          // always provided) and the remaining prerenderable params.
+          // Including a never-prerenderable param would create a cache entry
+          // per param value and resolve the param into the cached content,
+          // so it must be stripped from the request instead, which defers it
+          // to a per-request resume.
+          const prerenderableQueryKeys = new Set<string>()
+          for (const paramName of fallbackRootParams ?? []) {
+            prerenderableQueryKeys.add(`${NEXT_QUERY_PARAM_PREFIX}${paramName}`)
+          }
+          for (const param of remainingPrerenderableParams) {
+            prerenderableQueryKeys.add(
+              `${NEXT_QUERY_PARAM_PREFIX}${param.paramName}`
+            )
+          }
+          htmlAllowQuery = allowQuery.filter((routeKey) =>
+            prerenderableQueryKeys.has(routeKey)
+          )
+          didFilterBlockingAllowQuery = true
+        }
+
+        // app router dynamic route fallbacks don't have the extension so
+        // ensure it's added here
+        const fallbackHtmlFile =
+          typeof fallback === 'string'
+            ? fallback.endsWith('.html')
+              ? fallback
+              : `${fallback}.html`
+            : undefined
+
+        const fallbackHtmlPath =
+          fallbackHtmlFile !== undefined
+            ? getPrerenderFilePath(
+                fallbackHtmlFile.replace(/\.html$/, ''),
+                isAppPage,
+                '.html'
+              )
+            : undefined
+
+        const classification = getPrerenderClassification(
+          dynamicRoute,
+          routeType,
+          response,
+          compute,
+          htmlSize
+        )
+
+        let bypassFor: PrerenderBypassCondition[] | undefined
+        if (isAppPage) {
+          bypassFor = experimentalBypassFor
+          if (appOutputMap[srcRoute]?.type === AdapterOutputType.APP_PAGE) {
+            bypassFor = getPrerenderBypassFor(experimentalBypassFor)
+          }
         }
 
         const initialOutput: AdapterOutput['PRERENDER'] = {
@@ -1609,6 +2269,8 @@ export async function handleBuildComplete({
           pathname: dynamicRoute,
           parentOutputId: parentOutput.id,
           groupId: prerenderGroupId,
+
+          route: srcRoute,
 
           pprChain:
             isAppPage && renderingMode === RenderingMode.PARTIALLY_STATIC
@@ -1620,14 +2282,9 @@ export async function handleBuildComplete({
               : undefined,
 
           fallback:
-            typeof fallback === 'string'
+            fallbackHtmlPath !== undefined
               ? {
-                  filePath: path.join(
-                    isAppPage ? appDistDir : pagesDistDir,
-                    // app router dynamic route fallbacks don't have the
-                    // extension so ensure it's added here
-                    fallback.endsWith('.html') ? fallback : `${fallback}.html`
-                  ),
+                  filePath: fallbackHtmlPath,
                   postponedState: undefined,
                   initialStatus: fallbackStatus ?? meta.status,
                   initialHeaders: {
@@ -1645,13 +2302,17 @@ export async function handleBuildComplete({
             allowHeader,
             renderingMode,
             partialFallback: canEmitPartialFallback || undefined,
-            bypassFor: isAppPage ? experimentalBypassFor : undefined,
-            bypassToken: prerenderManifest.preview.previewModeId,
+            bypassFor,
+            bypassToken: previewProps.previewModeId,
           },
         }
 
         if (!config.i18n || isAppPage) {
-          outputs.prerenders.push(initialOutput)
+          // The primary output uses the HTML classification. Full-route RSC
+          // outputs derive their own classification below. The shallow spread
+          // shares `fallback` by reference, so handleAppMeta's postponedState
+          // mutation still reaches this output.
+          outputs.prerenders.push({ ...initialOutput, ...classification })
 
           if (
             !isAppPage &&
@@ -1685,6 +2346,12 @@ export async function handleBuildComplete({
             if (routesManifest.rsc.clientParamParsing) {
               dataAllowQuery = htmlAllowQuery
             }
+          } else if (didFilterBlockingAllowQuery) {
+            // Blocking entries have no fallback shell whose presence could
+            // make the data route vary differently from the HTML route: the
+            // on-demand data render is cached under the same
+            // prerenderable-params-only contract.
+            dataAllowQuery = htmlAllowQuery
           }
 
           if (renderingMode === RenderingMode.PARTIALLY_STATIC) {
@@ -1704,6 +2371,9 @@ export async function handleBuildComplete({
           if (renderingMode === RenderingMode.PARTIALLY_STATIC) {
             outputs.prerenders.push({
               ...initialOutput,
+              ...getRscPrerenderClassification(
+                prerenderManifest.dynamicRoutes[dynamicRoute]
+              ),
               id: `${dynamicRoute}.rsc`,
               pathname: `${dynamicRoute}.rsc`,
               fallback: {
@@ -1712,7 +2382,7 @@ export async function handleBuildComplete({
                 postponedState: meta.postponed,
                 initialStatus: undefined,
                 initialHeaders: {
-                  ...initialOutput.fallback?.initialHeaders,
+                  ...getRscHeaders(initialOutput.fallback?.initialHeaders),
                   ...dataInitialHeaders,
                   'content-type': isAppPage
                     ? rscContentTypeHeader
@@ -1729,6 +2399,11 @@ export async function handleBuildComplete({
           } else if (dataRoute) {
             outputs.prerenders.push({
               ...initialOutput,
+              ...getRscPrerenderClassification(
+                isAppPage
+                  ? prerenderManifest.dynamicRoutes[dynamicRoute]
+                  : undefined
+              ),
               id: dataRoute,
               pathname: dataRoute,
               fallback: undefined,
@@ -1746,19 +2421,19 @@ export async function handleBuildComplete({
               pathname: path.posix.join(`/${locale}`, initialOutput.pathname),
               id: path.posix.join(`/${locale}`, initialOutput.id),
               fallback:
-                typeof fallback === 'string'
+                fallbackHtmlFile !== undefined
                   ? {
                       ...initialOutput.fallback,
                       initialStatus: undefined,
                       postponedState: undefined,
-                      filePath: path.join(
-                        pagesDistDir,
-                        locale,
-                        // app router dynamic route fallbacks don't have the
-                        // extension so ensure it's added here
-                        fallback.endsWith('.html')
-                          ? fallback
-                          : `${fallback}.html`
+                      filePath: getPrerenderFilePath(
+                        path.posix.join(
+                          '/',
+                          locale,
+                          fallbackHtmlFile.replace(/\.html$/, '')
+                        ),
+                        false,
+                        '.html'
                       ),
                     }
                   : undefined,
@@ -1823,10 +2498,16 @@ export async function handleBuildComplete({
         if (!prerenderManifest.routes[errorDocPath]) {
           for (const currentDocPath of [
             errorDocPath,
-            ...(config.i18n?.locales?.map((locale) =>
-              path.posix.join('/', locale, errorDoc)
-            ) || []),
+            ...(config.i18n?.locales
+              ?.filter((locale) => locale !== config.i18n?.defaultLocale)
+              .map((locale) => path.posix.join('/', locale, errorDoc)) || []),
           ]) {
+            // skip if this static file was already emitted for an
+            // auto-static-optimized page above to avoid duplicate entries
+            if (emittedStaticFilePathnames.has(currentDocPath)) {
+              continue
+            }
+
             const currentFilePath = path.join(
               pagesDistDir,
               `${currentDocPath}.html`
@@ -1858,20 +2539,39 @@ export async function handleBuildComplete({
       return '?' + items.map(([key, value]) => `${value}=$${key}`).join('&')
     }
 
+    // The valid bypass token admits both Draft Mode and legacy Preview Mode.
+    // Pages Router validates legacy preview data after routing.
     const fallbackFalseHasCondition: RouteHas[] = [
       {
         type: 'cookie',
         key: '__prerender_bypass',
-        value: prerenderManifest.preview.previewModeId,
-      },
-      {
-        type: 'cookie',
-        key: '__next_preview_data',
+        value: previewProps.previewModeId,
       },
     ]
 
+    // Without this collapse the loop below emits one entry per shell.
+    const fallbackShellRuns = config.experimental.collapseAdapterRoutes
+      ? collectFallbackShellRuns(
+          routesManifest.dynamicRoutes,
+          (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
+        )
+      : undefined
+    const escapedBasePath =
+      config.basePath && config.basePath !== '/'
+        ? escapeStringRegexp(path.posix.join('/', config.basePath))
+        : ''
+
     for (const route of routesManifest.dynamicRoutes) {
-      const shouldLocalize = config.i18n
+      // An earlier entry in this loop serves this shell.
+      if (fallbackShellRuns?.replacedPages.has(route.page)) {
+        continue
+      }
+
+      const fallbackShellRun = fallbackShellRuns?.byRepresentativePage.get(
+        route.page
+      )
+
+      const shouldLocalize = Boolean(config.i18n)
 
       const routeRegex = getNamedRouteRegex(route.page, {
         prefixRouteKeys: true,
@@ -1880,59 +2580,157 @@ export async function handleBuildComplete({
       const isFallbackFalse =
         prerenderManifest.dynamicRoutes[route.page]?.fallback === false
 
-      const sourceRegex = routeRegex.namedRegex.replace(
+      // An entry for a whole run of shells matches every prefix in that run.
+      // The destination copies the prefix that matched.
+      //
+      // The prefix and RSC suffix use unnamed captures. Adapters can forward
+      // named captures to the application query when they bypass prerendered
+      // output.
+      //
+      // This replacement runs on the pattern for the page, and `sourceRegex`
+      // below prefixes the result with the base path and the locale group. That
+      // order is deliberate. The search text anchors at `^`, and here that
+      // anchor is the start of the page path. On `sourceRegex` the same anchor
+      // is the start of the base path. A replacement there would match a base
+      // path such as `/de/x`, and it would rewrite that base path instead of
+      // the page path.
+      const pagePattern = fallbackShellRun
+        ? routeRegex.namedRegex.replace(
+            `^/${escapeStringRegexp(fallbackShellRun.prefixes[0])}/`,
+            () =>
+              `^/(${fallbackShellRun.prefixes
+                .map((prefix) => escapeStringRegexp(prefix))
+                .join('|')})/`
+          )
+        : routeRegex.namedRegex
+      const pagePath = fallbackShellRun
+        ? path.posix.join(
+            '/',
+            shouldLocalize ? '$2' : '$1',
+            fallbackShellRun.tail
+          )
+        : route.page
+
+      const sourceRegex = pagePattern.replace(
         '^',
-        `^${config.basePath && config.basePath !== '/' ? path.posix.join('/', config.basePath || '') : ''}[/]?${shouldLocalize ? '(?<nextLocale>[^/]{1,})' : ''}`
+        () =>
+          `^${escapedBasePath}[/]?${shouldLocalize ? '(?<nextLocale>[^/]{1,})' : ''}`
       )
       const destination =
         path.posix.join(
           '/',
           config.basePath,
           shouldLocalize ? '/$nextLocale' : '',
-          route.page
+          pagePath
         ) + getDestinationQuery(route.routeKeys)
+      // Count capture names, not parameter names. An interception route can
+      // capture the same parameter with both nxtP and nxtI names.
+      const suffixCaptureIndex =
+        Object.keys(routeRegex.routeKeys).length +
+        (shouldLocalize ? 1 : 0) +
+        (fallbackShellRun ? 1 : 0) +
+        1
 
-      if (appPageKeys && appPageKeys.length > 0) {
+      const hasAppPages = Boolean(appPageKeys && appPageKeys.length > 0)
+
+      const suffixedHas =
+        isFallbackFalse && !pageKeys.includes(route.page)
+          ? fallbackFalseHasCondition
+          : undefined
+      const plainHas = isFallbackFalse ? fallbackFalseHasCondition : undefined
+
+      // A single entry can serve both forms of the request only when both carry
+      // the same conditions. A pages router route with `fallback: false` is the
+      // one case where they differ: it requires the bypass cookie on the
+      // plain form, and not on the suffixed form. An entry holds one set of
+      // conditions, so that case keeps a separate entry per form.
+      const canMergeSuffixedAndPlain =
+        config.experimental.collapseAdapterRoutes &&
+        hasAppPages &&
+        suffixedHas === plainHas
+
+      if (canMergeSuffixedAndPlain) {
+        // One entry serves every form of a request for this page:
+        //
+        // - The document at the page path.
+        // - The `.rsc` payload.
+        // - A per-segment prefetch.
+        //
+        // The suffix group ends with an empty alternative. The group therefore
+        // always matches, and it captures an empty string for a request that
+        // carries no suffix. The destination copies what the group captured.
+        //
+        // An optional group is unsafe here. An adapter, or the router that
+        // consumes its output, can resolve the placeholders in a destination
+        // from the match result rather than from the pattern. A group that does
+        // not match is then absent from that result, and the destination
+        // placeholder stays unresolved.
         dynamicRoutes.push({
-          source: route.page + '.rsc',
+          source: pagePath,
           sourceRegex: sourceRegex.replace(
             new RegExp(escapeStringRegexp('(?:/)?$')),
-            '(?<rscSuffix>\\.rsc|\\.segments/.+\\.segment\\.rsc)(?:/)?$'
+            '(\\.rsc|\\.segments/.+\\.segment\\.rsc|)(?:/)?$'
           ),
-          destination: destination?.replace(/($|\?)/, '$rscSuffix$1'),
-          has:
-            isFallbackFalse && !pageKeys.includes(route.page)
-              ? fallbackFalseHasCondition
-              : undefined,
+          destination: destination.replace(
+            /($|\?)/,
+            (separator) => `$${suffixCaptureIndex}${separator}`
+          ),
+          has: plainHas,
+          missing: undefined,
+        })
+      } else {
+        // This route serves two kinds of request for the page: a request for
+        // the `.rsc` payload, and a per-segment prefetch request. The suffix
+        // group accepts both forms, and the destination copies the matched
+        // suffix, so each request resolves to the artifact that it asks for.
+        if (hasAppPages) {
+          dynamicRoutes.push({
+            source: pagePath + '.rsc',
+            sourceRegex: sourceRegex.replace(
+              new RegExp(escapeStringRegexp('(?:/)?$')),
+              '(\\.rsc|\\.segments/.+\\.segment\\.rsc)(?:/)?$'
+            ),
+            destination: destination.replace(
+              /($|\?)/,
+              (separator) => `$${suffixCaptureIndex}${separator}`
+            ),
+            has: suffixedHas,
+            missing: undefined,
+          })
+        }
+
+        // needs basePath and locale handling if pages router
+        dynamicRoutes.push({
+          source: pagePath,
+          sourceRegex,
+          destination,
+          has: plainHas,
           missing: undefined,
         })
       }
 
-      // needs basePath and locale handling if pages router
-      dynamicRoutes.push({
-        source: route.page,
-        sourceRegex,
-        destination,
-        has: isFallbackFalse ? fallbackFalseHasCondition : undefined,
-        missing: undefined,
-      })
-
-      for (const segmentRoute of route.prefetchSegmentDataRoutes || []) {
-        dynamicSegmentRoutes.push({
-          source: route.page,
-          sourceRegex: segmentRoute.source.replace(
-            '^',
-            `^${config.basePath && config.basePath !== '/' ? path.posix.join('/', config.basePath || '') : ''}[/]?`
-          ),
-          destination: path.posix.join(
-            '/',
-            config.basePath,
-            segmentRoute.destination +
-              getDestinationQuery(segmentRoute.routeKeys)
-          ),
-          has: undefined,
-          missing: undefined,
-        })
+      // The entry above resolves a per-segment request on its own, because its
+      // suffix group accepts a segment path. A build that turns the collapse
+      // off emits a dedicated route for each segment, and the table lists those
+      // before that entry.
+      if (!config.experimental.collapseAdapterRoutes) {
+        for (const segmentRoute of route.prefetchSegmentDataRoutes || []) {
+          dynamicSegmentRoutes.push({
+            source: route.page,
+            sourceRegex: segmentRoute.source.replace(
+              '^',
+              () => `^${escapedBasePath}[/]?`
+            ),
+            destination: path.posix.join(
+              '/',
+              config.basePath,
+              segmentRoute.destination +
+                getDestinationQuery(segmentRoute.routeKeys)
+            ),
+            has: undefined,
+            missing: undefined,
+          })
+        }
       }
     }
 
@@ -2109,6 +2907,7 @@ export async function handleBuildComplete({
             onMatchHeaders: [],
             rewrites,
             restrictedRedirectPaths: [],
+            isAppPPREnabled: config.cacheComponents,
           }).routesManifest.rsc,
         },
         outputs,
@@ -2136,6 +2935,7 @@ async function getSharedNodeAssets({
   requiredServerFiles,
   hasInstrumentationHook,
   config,
+  syntheticSymlinks,
 }: {
   dir: string
   bundler: Bundler
@@ -2145,6 +2945,7 @@ async function getSharedNodeAssets({
   requiredServerFiles: string[]
   hasInstrumentationHook: boolean
   config: NextConfigComplete
+  syntheticSymlinks: SyntheticSymlinkManager
 }) {
   const sharedNodeAssets: Record<string, string> = {}
   const sharedNodeAssetsHashes: Record<string, string> = {}
@@ -2152,6 +2953,11 @@ async function getSharedNodeAssets({
   const pagesSharedNodeAssetsHashes: Record<string, string> = {}
   const appPagesSharedNodeAssets: Record<string, string> = {}
   const appPagesSharedNodeAssetsHashes: Record<string, string> = {}
+  // The required server files are only needed by route handlers, not by the
+  // proxy.
+  const routeSharedNodeAssets: Record<string, string> = {}
+  const routeSharedNodeAssetsHashes: Record<string, string> = {}
+  const salt = config.outputHashSalt || ''
 
   const moduleTypes = ['app-page', 'pages'] as const
 
@@ -2183,7 +2989,8 @@ async function getSharedNodeAssets({
           pagesSharedNodeAssetsHashes,
           rootRelativeFilePath,
           path.join(repoRoot, rootRelativeFilePath),
-          bundler
+          bundler,
+          salt
         )
       } else {
         await pushAsset(
@@ -2191,7 +2998,8 @@ async function getSharedNodeAssets({
           appPagesSharedNodeAssetsHashes,
           rootRelativeFilePath,
           path.join(repoRoot, rootRelativeFilePath),
-          bundler
+          bundler,
+          salt
         )
       }
     }
@@ -2208,10 +3016,11 @@ async function getSharedNodeAssets({
     sharedNodeAssetsHashes,
     path.relative(repoRoot, setupNodeStubPath),
     require.resolve('next/dist/build/adapter/setup-node-env.external'),
-    bundler
+    bundler,
+    salt
   )
 
-  // Turbopack handles this automatically and these files are listed in the nft.json files.
+  // Turbopack traces these itself, they are listed in the nft.json files.
   if (bundler !== Bundler.Turbopack) {
     const { nodeFileTrace } =
       require('next/dist/compiled/@vercel/nft') as typeof import('next/dist/compiled/@vercel/nft')
@@ -2239,11 +3048,44 @@ async function getSharedNodeAssets({
       sharedTraceIgnores
     )
 
+    // The require hook redirects shared-runtime imports from external packages
+    // to the Pages vendored contexts. Those contexts load module.compiled, whose
+    // runtime dependency is selected dynamically. Turbopack includes this via
+    // `Project::pages_traced_modules`; trace the Webpack runtime here.
+    const pagesRuntimePath = require.resolve(
+      'next/dist/compiled/next-server/pages.runtime.prod.js'
+    )
+    const pagesRuntimeTrace = await nodeFileTrace([pagesRuntimePath], {
+      base: outputFileTracingRoot,
+      ignore: sharedIgnoreFn,
+      moduleSyncCatchall: true,
+    })
+    pagesRuntimeTrace.esmFileList.forEach((item) =>
+      pagesRuntimeTrace.fileList.add(item)
+    )
+
+    for (const tracingRootRelativeFilePath of pagesRuntimeTrace.fileList) {
+      const absoluteFilePath = path.join(
+        outputFileTracingRoot,
+        tracingRootRelativeFilePath
+      )
+      await pushAsset(
+        pagesSharedNodeAssets,
+        pagesSharedNodeAssetsHashes,
+        path.relative(repoRoot, absoluteFilePath),
+        absoluteFilePath,
+        bundler,
+        salt
+      )
+    }
+
     // These are modules that are necessary for bootstrapping node env
     const necessaryNodeDependencies = [
       require.resolve('next/dist/server/node-environment'),
       require.resolve('next/dist/server/require-hook'),
       require.resolve('next/dist/server/node-polyfill-crypto'),
+      // Nothing references these, the require hook resolves them at runtime.
+      // Turbopack traces them via `Project::pages_traced_modules`.
       ...Object.values(defaultOverrides).filter((item) => path.extname(item)),
     ]
 
@@ -2297,7 +3139,8 @@ async function getSharedNodeAssets({
         sharedNodeAssetsHashes,
         path.relative(repoRoot, absoluteFilePath),
         absoluteFilePath,
-        bundler
+        bundler,
+        salt
       )
     }
   }
@@ -2307,7 +3150,9 @@ async function getSharedNodeAssets({
       sharedNodeAssets,
       sharedNodeAssetsHashes,
       repoRoot,
-      path.join(distDir, 'server', 'instrumentation.js.nft.json')
+      path.join(distDir, 'server', 'instrumentation.js.nft.json'),
+      syntheticSymlinks,
+      salt
     )
 
     const fileOutputPath = path.relative(
@@ -2320,21 +3165,36 @@ async function getSharedNodeAssets({
       fileOutputPath,
       path.join(distDir, 'server', 'instrumentation.js'),
       bundler,
+      salt,
       instrumentationEntryHash
     )
   }
 
+  // The distDir `package.json` marks `.next/server/**` as CommonJS, so every
+  // Node.js output needs it, including the proxy.
+  const distDirPackageJsonPath = path.join(distDir, 'package.json')
+  await pushAsset(
+    sharedNodeAssets,
+    sharedNodeAssetsHashes,
+    path.relative(repoRoot, distDirPackageJsonPath),
+    distDirPackageJsonPath,
+    bundler,
+    salt
+  )
+
   // Run after hasInstrumentationHook, which inserts the NFT-provided file hash for .next/server/instrumentation.js
   for (const file of requiredServerFiles) {
-    // add to shared node assets
     const filePath = path.join(dir, file)
     const fileOutputPath = path.relative(repoRoot, filePath)
+    // Already a shared asset (e.g. instrumentation, distDir package.json).
+    if (fileOutputPath in sharedNodeAssets) continue
     await pushAsset(
-      sharedNodeAssets,
-      sharedNodeAssetsHashes,
+      routeSharedNodeAssets,
+      routeSharedNodeAssetsHashes,
       fileOutputPath,
       filePath,
-      bundler
+      bundler,
+      salt
     )
   }
 
@@ -2345,6 +3205,8 @@ async function getSharedNodeAssets({
     pagesSharedNodeAssetsHashes,
     appPagesSharedNodeAssets,
     appPagesSharedNodeAssetsHashes,
+    routeSharedNodeAssets,
+    routeSharedNodeAssetsHashes,
   }
 }
 
@@ -2354,13 +3216,14 @@ async function pushAsset(
   targetFilePath: string,
   sourceFilePath: string,
   bundler: Bundler,
+  salt: string,
   hashOverride?: string
 ) {
   if (!(targetFilePath in assets)) {
     assets[targetFilePath] = sourceFilePath
     if (bundler === Bundler.Turbopack) {
       assetsHashes[targetFilePath] =
-        hashOverride ?? (await hashFile(sourceFilePath))
+        hashOverride ?? (await hashFile(salt, sourceFilePath))
     }
   }
 }
@@ -2369,46 +3232,61 @@ async function loadNFT(
   assets: Record<string, string>,
   assetsHashes: Record<string, string>,
   repoRoot: string,
-  traceFilePath: string
+  traceFilePath: string,
+  syntheticSymlinks: SyntheticSymlinkManager,
+  salt: string
 ): Promise<{ entryHash?: string }> {
-  const { files, fileHashes, entryHash } = (await JSON.parse(
-    await fs.readFile(traceFilePath, 'utf8')
-  )) as {
-    files: string[]
-    fileHashes?: string[]
-    entryHash?: string
-  }
+  const nft = JSON.parse(await fs.readFile(traceFilePath, 'utf8')) as NftJson
 
-  const traceFileDir = path.dirname(traceFilePath)
-  for (let i = 0; i < files.length; i++) {
-    const relativeFile = files[i]
-    const contentHash = fileHashes?.[i]
-    const tracedFilePath = path.join(traceFileDir, relativeFile)
-    const fileOutputPath = path.relative(repoRoot, tracedFilePath)
-    assets[fileOutputPath] = tracedFilePath
-    if (contentHash) {
-      assetsHashes[fileOutputPath] = contentHash
+  for (const entry of mapNftFileEntries(nft, traceFilePath, repoRoot)) {
+    let source = entry.source
+    let hash = entry.hash
+
+    if (entry.symlinkCrossesRoot) {
+      if (entry.symlinkTarget === undefined) {
+        throw new InvariantError(
+          `Expected cross-root symlink ${JSON.stringify(entry.destination)} to have a target`
+        )
+      }
+      const linkTarget =
+        path.relative(path.dirname(entry.destination), entry.symlinkTarget) ||
+        '.'
+      hash = hashLinkTarget(salt, linkTarget)
+      source = syntheticSymlinks.createLink(entry.source, linkTarget, hash)
+    }
+
+    assets[entry.destination] = source
+    if (hash) {
+      assetsHashes[entry.destination] = hash
     }
   }
-  return { entryHash }
+  return { entryHash: nft.entryHash }
 }
 
-async function hashFile(filePath: string): Promise<string> {
-  const hash = crypto.createHash('sha256')
+async function hashFile(salt: string, filePath: string): Promise<string> {
   try {
     // Try symlink first, since readFile just transparently resolves those (or fails if it's a
     // directory symlink).
     const linkTarget = await fs.readlink(filePath)
-    hash.update('link')
-    hash.update(linkTarget)
+    return hashLinkTarget(salt, linkTarget)
   } catch (e: any) {
     if (e.code === 'EINVAL') {
       // Not a symlink
+      const hash = crypto.createHash('sha256')
+      hash.update(salt)
       hash.update('file:')
       hash.update(await fs.readFile(filePath))
+      return hash.digest('hex')
     } else {
       throw e
     }
   }
+}
+
+function hashLinkTarget(salt: string, linkTarget: string): string {
+  const hash = crypto.createHash('sha256')
+  hash.update(salt)
+  hash.update('link')
+  hash.update(linkTarget)
   return hash.digest('hex')
 }

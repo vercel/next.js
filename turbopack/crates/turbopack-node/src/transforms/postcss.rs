@@ -3,12 +3,10 @@ use bincode::{Decode, Encode};
 use indoc::formatdoc;
 use serde::Deserialize;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{
-    Completion, Completions, ResolvedVc, TryFlatJoinIterExt, Vc, fxindexmap, trace::TraceRawVcs,
-    turbofmt,
-};
+use turbo_tasks::{Completion, Completions, ResolvedVc, TryFlatJoinIterExt, Vc, turbofmt};
 use turbo_tasks_fs::{
-    File, FileContent, FileSystemEntryType, FileSystemPath, json::parse_json_with_source_context,
+    DiskFileSystem, File, FileContent, FileSystemEntryType, FileSystemPath,
+    json::parse_json_with_source_context, rope::Rope,
 };
 use turbopack_core::{
     asset::{Asset, AssetContent},
@@ -16,11 +14,11 @@ use turbopack_core::{
     context::{AssetContext, ProcessResult},
     file_source::FileSource,
     ident::AssetIdent,
-    module_graph::{ModuleGraph, SingleModuleGraph},
+    module_graph::{ModuleGraph, ModuleGraphOptions, SingleModuleGraph},
     reference_type::{EntryReferenceSubType, InnerAssets, ReferenceType},
     resolve::{FindContextFileResult, find_context_file_or_package_key, options::ImportMapping},
     source::Source,
-    source_map::GenerateSourceMap,
+    source_map::{GenerateSourceMap, SourceMapType, utils::resolve_source_map_sources},
     source_transform::SourceTransform,
     virtual_source::VirtualSource,
 };
@@ -28,7 +26,7 @@ use turbopack_ecmascript::runtime_functions::TURBOPACK_EXTERNAL_IMPORT;
 
 use crate::{
     embed_js::embed_file_path,
-    evaluate::get_evaluate_entries,
+    evaluate::{EvaluateArg, SourceContentEncoding, get_evaluate_entries},
     execution_context::ExecutionContext,
     transforms::{
         util::{EmittedAsset, emitted_assets_to_virtual_sources},
@@ -46,7 +44,7 @@ struct PostCssProcessingResult {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Default, Copy, Clone, PartialEq, Eq, Hash, Debug, TraceRawVcs, Encode, Decode)]
+#[derive(Default, Copy, Clone, PartialEq, Eq, Hash, Debug, Encode, Decode)]
 pub enum PostCssConfigLocation {
     /// Searches for postcss config only starting from the project root directory.
     /// Used for foreign code (node_modules) where per-directory configs should be ignored.
@@ -192,6 +190,7 @@ impl Asset for PostCssTransformedAsset {
 #[turbo_tasks::value]
 struct ProcessPostCssResult {
     content: ResolvedVc<AssetContent>,
+    source_map: ResolvedVc<FileContent>,
     assets: Vec<ResolvedVc<VirtualSource>>,
 }
 
@@ -233,7 +232,7 @@ async fn extra_configs_changed(
 
     let configs = config_paths
         .into_iter()
-        .map(|path| async move {
+        .map(async |path| {
             Ok(
                 if matches!(&*path.get_type().await?, FileSystemEntryType::File) {
                     match *asset_context
@@ -263,20 +262,16 @@ async fn extra_configs_changed(
 }
 
 #[turbo_tasks::value]
-pub struct JsonSource {
-    pub path: FileSystemPath,
-    pub key: ResolvedVc<Option<RcStr>>,
-    pub allow_json5: bool,
+struct JsonSource {
+    path: FileSystemPath,
+    key: ResolvedVc<Option<RcStr>>,
+    allow_json5: bool,
 }
 
 #[turbo_tasks::value_impl]
 impl JsonSource {
     #[turbo_tasks::function]
-    pub fn new(
-        path: FileSystemPath,
-        key: ResolvedVc<Option<RcStr>>,
-        allow_json5: bool,
-    ) -> Vc<Self> {
+    fn new(path: FileSystemPath, key: ResolvedVc<Option<RcStr>>, allow_json5: bool) -> Vc<Self> {
         JsonSource {
             path,
             key,
@@ -339,7 +334,7 @@ impl Asset for JsonSource {
 }
 
 #[turbo_tasks::function]
-pub(crate) async fn config_loader_source(
+async fn config_loader_source(
     project_path: FileSystemPath,
     postcss_config_path: FileSystemPath,
 ) -> Result<Vc<Box<dyn Source>>> {
@@ -404,7 +399,7 @@ async fn postcss_executor(
     let config_asset = asset_context
         .process(
             config_loader_source(project_path, postcss_config_path.clone()),
-            ReferenceType::Entry(EntryReferenceSubType::Undefined),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
         )
         .module()
         .to_resolved()
@@ -417,9 +412,7 @@ async fn postcss_executor(
                 .await?,
             turbofmt!("?config={postcss_config_path}").await?,
         )),
-        ReferenceType::Internal(ResolvedVc::cell(fxindexmap! {
-            rcstr!("CONFIG") => config_asset
-        })),
+        ReferenceType::Internal(ResolvedVc::cell([(rcstr!("CONFIG"), config_asset)].into())),
     ))
 }
 
@@ -458,12 +451,8 @@ async fn find_config_in_location(
 #[turbo_tasks::value_impl]
 impl GenerateSourceMap for PostCssTransformedAsset {
     #[turbo_tasks::function]
-    async fn generate_source_map(&self) -> Result<Vc<FileContent>> {
-        let source = ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(self.source);
-        match source {
-            Some(source) => Ok(source.generate_source_map()),
-            None => Ok(FileContent::NotFound.cell()),
-        }
+    async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<FileContent>> {
+        Ok(*self.process().await?.source_map)
     }
 }
 
@@ -471,6 +460,16 @@ impl GenerateSourceMap for PostCssTransformedAsset {
 impl PostCssTransformedAsset {
     #[turbo_tasks::function]
     async fn process(&self) -> Result<Vc<ProcessPostCssResult>> {
+        let source_map = if let Some(generator) =
+            ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(self.source)
+        {
+            generator
+                .generate_source_map(SourceMapType::Full)
+                .to_resolved()
+                .await?
+        } else {
+            FileContent::NotFound.resolved_cell()
+        };
         let ExecutionContext {
             project_path,
             chunking_context,
@@ -495,23 +494,16 @@ impl PostCssTransformedAsset {
         else {
             return Ok(ProcessPostCssResult {
                 content: self.source.content().to_resolved().await?,
+                source_map,
                 assets: Vec::new(),
             }
             .cell());
         };
 
-        let source_content = self.source.content();
-        let AssetContent::File(file) = *source_content.await? else {
-            bail!("PostCSS transform only support transforming files");
+        let input_source_map = match &*source_map.await? {
+            FileContent::Content(file) => serde_json::from_str(&file.content().to_str()?)?,
+            FileContent::NotFound => serde_json::Value::Null,
         };
-        let FileContent::Content(content) = &*file.await? else {
-            return Ok(ProcessPostCssResult {
-                content: AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell(),
-                assets: Vec::new(),
-            }
-            .cell());
-        };
-        let content = content.content().to_str()?;
         let evaluate_context = self.evaluate_context;
         let source_map = self.source_map;
 
@@ -531,8 +523,7 @@ impl PostCssTransformedAsset {
         let module_graph = ModuleGraph::from_graphs(
             vec![SingleModuleGraph::new_with_entries(
                 entries.graph_entries().to_resolved().await?,
-                false,
-                false,
+                ModuleGraphOptions::default(),
             )],
             None,
         )
@@ -542,15 +533,13 @@ impl PostCssTransformedAsset {
 
         let source_ident = self.source.ident().await?;
 
-        // We need to get a path relative to the project because the postcss loader
-        // runs with the project as the current working directory.
-        let css_path = if let Some(css_path) = project_path.get_relative_path_to(&source_ident.path)
-        {
-            css_path.into_owned()
-        } else {
-            // This shouldn't be an error since it can happen on virtual assets
-            "".into()
-        };
+        let css_path =
+            if ResolvedVc::try_downcast_type::<DiskFileSystem>(source_ident.path.fs).is_some() {
+                EvaluateArg::Path(source_ident.path.clone())
+            } else {
+                // This shouldn't be an error since it can happen on virtual assets
+                EvaluateArg::Vc(ResolvedVc::cell(serde_json::Value::from("")))
+            };
 
         let config_value = evaluate_webpack_loader(WebpackLoaderContext {
             entries,
@@ -564,9 +553,13 @@ impl PostCssTransformedAsset {
             resolve_options_context: None,
             asset_context: self.asset_context,
             args: vec![
-                ResolvedVc::cell(content.into()),
-                ResolvedVc::cell(css_path.into()),
-                ResolvedVc::cell(source_map.into()),
+                EvaluateArg::SourceContent {
+                    source: self.source,
+                    encoding: SourceContentEncoding::Text,
+                },
+                css_path,
+                EvaluateArg::Vc(ResolvedVc::cell(source_map.into())),
+                EvaluateArg::Vc(ResolvedVc::cell(input_source_map)),
             ],
             additional_invalidation: config_changed,
             loader_names: vec![turbo_rcstr::rcstr!("postcss")],
@@ -577,6 +570,7 @@ impl PostCssTransformedAsset {
             // An error happened, which has already been converted into an issue.
             return Ok(ProcessPostCssResult {
                 content: AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell(),
+                source_map: FileContent::NotFound.resolved_cell(),
                 assets: Vec::new(),
             }
             .cell());
@@ -584,11 +578,22 @@ impl PostCssTransformedAsset {
         let processed_css: PostCssProcessingResult = parse_json_with_source_context(val)
             .context("Unable to deserializate response from PostCSS transform operation")?;
 
-        // TODO handle SourceMap
+        let source_map = processed_css.map.map(Rope::from);
+        let source_map =
+            resolve_source_map_sources(source_map.as_ref(), &source_ident.path).await?;
+        let source_map = match source_map {
+            Some(map) => FileContent::Content(File::from(map)).resolved_cell(),
+            None => FileContent::NotFound.resolved_cell(),
+        };
         let file = File::from(processed_css.css);
         let assets = emitted_assets_to_virtual_sources(processed_css.assets).await?;
         let content =
             AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
-        Ok(ProcessPostCssResult { content, assets }.cell())
+        Ok(ProcessPostCssResult {
+            content,
+            source_map,
+            assets,
+        }
+        .cell())
     }
 }

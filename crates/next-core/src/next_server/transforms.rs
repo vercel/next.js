@@ -3,20 +3,19 @@ use next_custom_transforms::transforms::strip_page_exports::ExportFilter;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbopack::module_options::{ModuleRule, ModuleRuleEffect, RuleCondition};
-use turbopack_core::reference_type::{
-    CssReferenceSubType, EntryReferenceSubType, ReferenceTypeCondition,
-};
+use turbopack_core::reference_type::{CssReferenceSubType, ReferenceTypeCondition};
 
 use crate::{
     mode::NextMode,
     next_config::NextConfig,
+    next_pages::PAGE_DATA_ENTRY_TAG,
     next_server::context::ServerContextType,
     next_shared::transforms::{
         get_next_debug_instant_stack_rule, get_next_dynamic_transform_rule,
-        get_next_font_transform_rule, get_next_image_rule, get_next_lint_transform_rule,
-        get_next_modularize_imports_rule, get_next_pages_transforms_rule,
-        get_next_track_dynamic_imports_transform_rule, get_server_actions_transform_rule,
-        next_cjs_optimizer::get_next_cjs_optimizer_rule,
+        get_next_empty_gsp_rule, get_next_font_transform_rule, get_next_image_rule,
+        get_next_lint_transform_rule, get_next_modularize_imports_rule,
+        get_next_pages_transforms_rule, get_next_track_dynamic_imports_transform_rule,
+        get_server_actions_transform_rule, next_cjs_optimizer::get_next_cjs_optimizer_rule,
         next_disallow_re_export_all_in_page::get_next_disallow_export_all_in_page_rule,
         next_edge_node_api_assert::next_edge_node_api_assert,
         next_middleware_dynamic_assert::get_middleware_dynamic_assert_rule,
@@ -48,6 +47,12 @@ pub async fn get_next_server_transforms_rules(
         rules.push(get_next_modularize_imports_rule(modularize_imports_config, mdx_rs).await?);
     }
     rules.push(get_next_font_transform_rule(mdx_rs).await?);
+
+    // Static image imports produce `StaticImageData` regardless of whether the
+    // image lives in the project or in `node_modules` (matching webpack).
+    if !next_config.image_config().await?.disable_static_images {
+        rules.push(get_next_image_rule().await?);
+    }
 
     if !matches!(context_ty, ServerContextType::AppRSC { .. }) {
         rules.extend([
@@ -84,7 +89,7 @@ pub async fn get_next_server_transforms_rules(
                         ExportFilter::StripDefaultExport,
                         mdx_rs,
                         vec![RuleCondition::ReferenceType(ReferenceTypeCondition::Entry(
-                            Some(EntryReferenceSubType::PageData),
+                            Some(PAGE_DATA_ENTRY_TAG.clone()),
                         ))],
                         &next_config.page_extensions().await?,
                     )
@@ -161,6 +166,7 @@ pub async fn get_next_server_transforms_rules(
         *next_config.enable_cache_components().await?
     {
         rules.push(get_next_track_dynamic_imports_transform_rule(mdx_rs).await?);
+        rules.push(get_next_empty_gsp_rule(mdx_rs, next_config.page_extensions()).await?);
     }
 
     if !foreign_code {
@@ -176,8 +182,6 @@ pub async fn get_next_server_transforms_rules(
         // https://github.com/vercel/next.js/blob/a1d0259ea06592c5ca6df882e9b1d0d0121c5083/packages/next/src/build/swc/options.ts#L409
         // rules.push(get_next_optimize_server_react_rule(enable_mdx_rs,
         // optimize_use_state))
-
-        rules.push(get_next_image_rule().await?);
     }
 
     if let NextRuntime::Edge = next_runtime {

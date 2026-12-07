@@ -92,7 +92,8 @@ const openSpans = new Map()
 const spans = []
 
 for (const event of timingEvents) {
-  const key = `${event.id2?.local}|${event.name}`
+  if (event.id2?.local == null) continue
+  const key = `${event.pid}|${event.id2.local}|${event.name}`
 
   // A "begin" opens a span; the matching "end" closes it.
   if (event.ph === 'b') {
@@ -104,7 +105,18 @@ for (const event of timingEvents) {
   if (!begin) continue
   openSpans.delete(key)
 
-  const { trackGroup } = JSON.parse(begin.args.detail).devtools
+  // Other User Timing entries may lack React's track metadata.
+  const detail = begin.args?.detail
+  if (typeof detail !== 'string') continue
+
+  let trackGroup
+  try {
+    trackGroup = JSON.parse(detail)?.devtools?.trackGroup
+  } catch {
+    continue
+  }
+  if (typeof trackGroup !== 'string') continue
+
   spans.push({
     name: begin.name,
     trackGroup,
@@ -112,6 +124,8 @@ for (const event of timingEvents) {
     dur: (event.ts - begin.ts) / 1000, // duration in ms
   })
 }
+
+console.table(spans)
 ```
 
 With the spans as data, a script can flag the waterfall (two reads back to back on the same track) or hand the timings to an agent. Compare the start time of dependent work, not the raw span count: a read that resolves before a slower sibling in the same `Promise.all` never gets a span.

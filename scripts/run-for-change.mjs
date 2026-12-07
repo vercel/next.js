@@ -22,6 +22,11 @@ const CHANGE_ITEM_GROUPS = {
     '.github/ISSUE_TEMPLATE',
     '.github/actions/pr-auto-label/src/config.json',
     '.github/pull_request_template.md',
+    // Agent evals and skills do not affect the framework runtime. Keep them on
+    // the same lightweight CI path as documentation changes.
+    'evals',
+    'skills',
+    'run-evals.js',
     'packages/next-plugin-storybook/readme.md',
     'packages/next/license.md',
     'packages/next/README.md',
@@ -40,6 +45,18 @@ const CHANGE_ITEM_GROUPS = {
     'packages/next-env/README.md',
     'packages/next/src/client/components/react-dev-overlay/README.md',
   ],
+  'bundled-docs': [
+    'docs/',
+    'errors/',
+    'packages/next/taskfile',
+    'packages/next/package.json',
+    'packages/next/turbo.json',
+    'test/unit/bundled-docs-',
+    'package.json',
+    'pnpm-lock.yaml',
+    '.github/workflows/build_and_test.yml',
+    'scripts/run-for-change.mjs',
+  ],
   cna: [
     'packages/create-next-app',
     'test/production/create-next-app',
@@ -55,10 +72,33 @@ const CHANGE_ITEM_GROUPS = {
     'test/production/create-next-app',
     'scripts/send-trace-to-jaeger',
   ],
+  // Switchyard, the experimental next start server: its code, its launcher and the
+  // start path it hooks into, and its tests. PRs run test-switchyard-prod
+  // only when one of these changes; canary pushes always run it.
+  switchyard: [
+    'packages/next/src/server/switchyard',
+    // Matches by prefix: switchyard.ts and every switchyard-*.ts module.
+    'packages/next/src/server/lib/switchyard',
+    'packages/next/src/server/lib/native-route.external.ts',
+    'packages/next/src/server/lib/start-server.ts',
+    'packages/next/src/cli/next-start.ts',
+    // Also matches by prefix: switchyard-go, the route.go suite.
+    'test/production/app-dir/switchyard',
+    'test/e2e/app-dir/native-route-go',
+  ],
+  // Changes confined to these paths cannot affect a webpack build.
+  turbopack: [
+    'turbopack/crates',
+    '!turbopack/crates/turbo-bincode',
+    '!turbopack/crates/turbo-rcstr', // also covers turbo-rcstr-macros
+    '!turbopack/crates/turbo-tasks-hash',
+    '!turbopack/crates/turbo-tasks-macros',
+    '!turbopack/crates/turbo-unix-path',
+  ],
 }
 
 async function main() {
-  const { branchName, remoteUrl, isCanary } = await getGitInfo()
+  const { branchName, remoteUrl } = await getGitInfo()
   const diffRevision = await getDiffRevision()
 
   const changesResult = await exec(
@@ -68,7 +108,7 @@ async function main() {
     return { stdout: '' }
   })
 
-  console.error({ branchName, remoteUrl, isCanary, changesResult })
+  console.error({ branchName, remoteUrl, changesResult })
   const changedFilesOutput = changesResult.stdout
 
   const typeIndex = process.argv.indexOf('--type')
@@ -106,6 +146,12 @@ async function main() {
       ).join(', ')}`
     )
   }
+  // an item prefixed with "!" excludes paths another item matched
+  const excludedItems = changeItems
+    .filter((item) => item.startsWith('!'))
+    .map((item) => item.slice(1))
+  const includedItems = changeItems.filter((item) => !item.startsWith('!'))
+
   let changedFilesCount = 0
   let changedDirectories = new Set()
 
@@ -124,13 +170,15 @@ async function main() {
       // if --not flag is provided we execute for any file changed
       // not included in the change items otherwise we only execute
       // if a change item is changed
-      const matchesItem = changeItems.some((item) => {
-        const found = file.startsWith(item)
-        if (found) {
-          changedDirectories.add(item)
-        }
-        return found
-      })
+      const matchesItem =
+        !excludedItems.some((item) => file.startsWith(item)) &&
+        includedItems.some((item) => {
+          const found = file.startsWith(item)
+          if (found) {
+            changedDirectories.add(item)
+          }
+          return found
+        })
 
       if (!matchesItem && isNegated) {
         hasMatchingChange = true

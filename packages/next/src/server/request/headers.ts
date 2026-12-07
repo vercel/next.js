@@ -11,7 +11,6 @@ import {
   workUnitAsyncStorage,
   type PrerenderStoreModern,
   type RequestStore,
-  isInEarlyRenderStage,
 } from '../app-render/work-unit-async-storage.external'
 import {
   throwToInterruptStaticGeneration,
@@ -20,14 +19,17 @@ import {
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
 import {
   makeDevtoolsIOAwarePromise,
-  makeHangingPromise,
-  getSessionDataStage,
+  makeSessionDataHangingPromise,
+  RENDER_STAGES_BY_DATA_KIND,
 } from '../dynamic-rendering-utils'
 import { createDedupedByCallsiteServerErrorLoggerDev } from '../create-deduped-by-callsite-server-error-logger'
 import { isRequestApiAllowedInCurrentPhase } from './utils'
 import { applyOwnerStack } from '../dynamic-rendering-utils'
 import { InvariantError } from '../../shared/lib/invariant-error'
-import { RenderStage } from '../app-render/staged-rendering'
+import {
+  createHeadersInUseCacheError,
+  createHeadersInUnstableCacheError,
+} from '../use-cache/use-cache-messages'
 
 /**
  * This function allows you to read the HTTP incoming request headers in
@@ -60,21 +62,17 @@ export function headers(): Promise<ReadonlyHeaders> {
     if (workUnitStore) {
       switch (workUnitStore.type) {
         case 'cache': {
-          const error = new Error(
-            `Route ${workStore.route} used \`headers()\` inside "use cache". Accessing Dynamic data sources inside a cache scope is not supported. If you need this data inside a cached function use \`headers()\` outside of the cached function and pass the required dynamic data in as an argument. See more info here: https://nextjs.org/docs/messages/next-request-in-use-cache`
-          )
+          const error = createHeadersInUseCacheError(workStore.route)
           Error.captureStackTrace(error, headers)
           applyOwnerStack(error)
           workStore.invalidDynamicUsageError ??= error
           throw error
         }
         case 'unstable-cache':
+          throw createHeadersInUnstableCacheError(workStore.route)
+        case 'build-time-generator':
           throw new Error(
-            `Route ${workStore.route} used \`headers()\` inside a function cached with \`unstable_cache()\`. Accessing Dynamic data sources inside a cache scope is not supported. If you need this data inside a cached function use \`headers()\` outside of the cached function and pass the required dynamic data in as an argument. See more info here: https://nextjs.org/docs/app/api-reference/functions/unstable_cache`
-          )
-        case 'generate-static-params':
-          throw new Error(
-            `Route ${workStore.route} used \`headers()\` inside \`generateStaticParams\`. This is not supported because \`generateStaticParams\` runs at build time without an HTTP request. Read more: https://nextjs.org/docs/messages/next-dynamic-api-wrong-context`
+            `Route ${workStore.route} used \`headers()\` inside \`${workUnitStore.functionName}\`. This is not supported because \`${workUnitStore.functionName}\` runs at build time without an HTTP request. Read more: https://nextjs.org/docs/messages/next-dynamic-api-wrong-context`
           )
         case 'prerender':
         case 'prerender-client':
@@ -119,7 +117,7 @@ export function headers(): Promise<ReadonlyHeaders> {
           const { stagedRendering } = workUnitStore
           if (stagedRendering) {
             return stagedRendering.delayUntilStage(
-              getSessionDataStage(stagedRendering),
+              RENDER_STAGES_BY_DATA_KIND.sessionData,
               'headers',
               workUnitStore.headers
             )
@@ -144,9 +142,7 @@ export function headers(): Promise<ReadonlyHeaders> {
               workUnitStore
             )
           } else if (workUnitStore.asyncApiPromises) {
-            return isInEarlyRenderStage(workUnitStore)
-              ? workUnitStore.asyncApiPromises.earlyHeaders
-              : workUnitStore.asyncApiPromises.headers
+            return workUnitStore.asyncApiPromises.headers
           } else {
             return makeUntrackedHeaders(workUnitStore.headers)
           }
@@ -173,10 +169,11 @@ function makeHangingHeaders(
     return cachedHeaders
   }
 
-  const promise = makeHangingPromise<ReadonlyHeaders>(
+  const promise = makeSessionDataHangingPromise<ReadonlyHeaders>(
     prerenderStore.renderSignal,
     workStore.route,
-    '`headers()`'
+    '`headers()`',
+    prerenderStore
   )
   CachedHeaders.set(prerenderStore, promise)
 
@@ -203,10 +200,10 @@ function makeUntrackedHeadersWithDevWarnings(
   requestStore: RequestStore
 ): Promise<ReadonlyHeaders> {
   if (requestStore.asyncApiPromises) {
-    const promise = isInEarlyRenderStage(requestStore)
-      ? requestStore.asyncApiPromises.earlyHeaders
-      : requestStore.asyncApiPromises.headers
-    return instrumentHeadersPromiseWithDevWarnings(promise, route)
+    return instrumentHeadersPromiseWithDevWarnings(
+      requestStore.asyncApiPromises.headers,
+      route
+    )
   }
 
   const cachedHeaders = CachedHeaders.get(underlyingHeaders)
@@ -217,7 +214,7 @@ function makeUntrackedHeadersWithDevWarnings(
   const promise = makeDevtoolsIOAwarePromise(
     underlyingHeaders,
     requestStore,
-    RenderStage.Runtime
+    RENDER_STAGES_BY_DATA_KIND.sessionData
   )
 
   const proxiedPromise = instrumentHeadersPromiseWithDevWarnings(promise, route)
