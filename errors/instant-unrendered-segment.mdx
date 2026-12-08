@@ -164,8 +164,6 @@ export default function ModalPage() {
 }
 ```
 
-Learn more: [Route segment `instant` config](/docs/app/api-reference/file-conventions/route-segment-config/instant).
-
 The `instant` export requires a Server Component module. If the dropped page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
 
 #### Keep child-page validation under an opted-out layout
@@ -181,6 +179,8 @@ export const instant = true
 ```
 
 A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
+
+For more on how layouts and pages opt in and out, see the [`instant` API reference](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant).
 
 ### Trade-off
 
