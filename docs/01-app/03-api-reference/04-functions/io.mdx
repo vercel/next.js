@@ -93,7 +93,12 @@ Call `await io()` before the synchronous read, or before calling a helper that p
 
 ## How `io()` differs from `connection()`
 
-Unlike [`connection()`](/docs/app/api-reference/functions/connection), `io()` also works inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, where it resolves immediately, so a function that calls it can run in cached and uncached code alike. Calling `connection()` inside a cache scope throws an error. Outside a cache scope, the two behave the same: the code after either one is excluded from every prerender, whether the prerender runs at build time or for a [prefetch](/docs/app/guides/prefetching). Prefer `io()` over `connection()`, and reach for `connection()` only when you need to wait for a real user request.
+Outside a cache scope, the two behave the same: the code after either one is excluded from every prerender, whether the prerender runs at build time or for a [prefetch](/docs/app/guides/prefetching). They differ in what they guarantee:
+
+- `io()` is conditional. It marks that IO follows and suspends the prerender unless something above it is caching. Inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope it resolves immediately and the value is cached with the result, so a function that calls it can run in cached and uncached code alike. Without Cache Components, it also resolves immediately.
+- [`connection()`](/docs/app/api-reference/functions/connection) is an assertion that the code after it only runs for an incoming request. Calling it inside `"use cache"` or `"use cache: private"` throws an error, and it opts the route into dynamic rendering even without Cache Components.
+
+Use `io()` for values like the current time or a random ID that should be fresh per request unless a caller caches them. Use `connection()` when the code must never be cached, or when the route doesn't use Cache Components.
 
 ## Reference
 

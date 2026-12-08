@@ -122,11 +122,11 @@ Put the directive on a function called below it, as `getComments` does here. Awa
 
 ## How `navigation()` differs from `connection()`
 
-The [`connection()`](/docs/app/api-reference/functions/connection) function waits for a real request. The code that follows is excluded from prerendering and from every prefetch, so it never appears in static output.
+The [`connection()`](/docs/app/api-reference/functions/connection) function asserts that the code after it only runs for an incoming request. The code that follows is excluded from prerendering and from every prefetch, so it never appears in static output.
 
 Awaiting `navigation()` changes only when the code that follows loads. Static prerenders still include it, and a [`prefetch="navigation"`](#prefetching-deferred-content-for-a-likely-navigation) link can load it before the click.
 
-Use `connection()` when the work must run for a real request. Use `navigation()` when the work is reusable but should wait until the user navigates.
+Use `connection()` when the work must run for each request and never be cached. Use `navigation()` when the work is reusable but should wait until the user navigates.
 
 ## When to use it
 
