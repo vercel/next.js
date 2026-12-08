@@ -11,11 +11,6 @@ module.exports = () => ({
         type: 'asset',
         file: 'static/media/postcss-binary.bin',
         content: Buffer.from([0, 255, 128, 10]),
-      },
-      {
-        type: 'asset',
-        file: 'static/immutable/postcss-unhashed.txt',
-        content: 'postcss-unhashed-content',
       }
     )
   },
