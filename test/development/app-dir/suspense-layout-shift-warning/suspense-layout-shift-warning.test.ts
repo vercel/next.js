@@ -381,4 +381,17 @@ describe('suspense-layout-shift-warning', () => {
       expect(line).not.toContain('Browser shift score')
     }
   })
+
+  it('does not warn about a shift the app allows with data-nextjs-allow-layout-shift', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/allowed')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    // Three boundaries change height. One is allowed on its fallback and one
+    // on the section around it.
+    const found = warnings(next.cliOutput.slice(outputIndex))
+    expect(found).toHaveLength(1)
+    expect(found[0]).toContain('Fallback <div#not-allowed> in <main>')
+  })
 })

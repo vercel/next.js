@@ -37,6 +37,59 @@ When React knows where the boundary is written, the warning starts with the comp
 
 When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height. Each warning starts with `Suspense layout shift`, so you can filter the browser console on that text. Use the [Streaming guide's debugging steps](/docs/app/guides/streaming#debug-layout-shifts) to inspect movement and locate candidate boundaries.
 
+## Allowing a shift
+
+Some shifts are a decision, such as a widget that most accounts do not have and that collapses when there is nothing to show. To stop the warning for one, add `data-nextjs-allow-layout-shift` to the fallback's element. The value is optional and is a place for the reason:
+
+```tsx filename="app/dashboard/sidebar.tsx" switcher highlight={8}
+import { Suspense } from 'react'
+import { UsageWidget } from './usage-widget'
+
+export function Sidebar() {
+  return (
+    <Suspense
+      fallback={
+        <div data-nextjs-allow-layout-shift="Most plans have no widget" />
+      }
+    >
+      <UsageWidget />
+    </Suspense>
+  )
+}
+```
+
+```jsx filename="app/dashboard/sidebar.js" switcher highlight={8}
+import { Suspense } from 'react'
+import { UsageWidget } from './usage-widget'
+
+export function Sidebar() {
+  return (
+    <Suspense
+      fallback={
+        <div data-nextjs-allow-layout-shift="Most plans have no widget" />
+      }
+    >
+      <UsageWidget />
+    </Suspense>
+  )
+}
+```
+
+The attribute also works on any element around the boundary, where it allows every boundary inside that element. Use that when the fallback is text or `null`, or when the decision covers a whole region.
+
+The attribute does nothing in a production build, but it is part of the HTML you ship. To leave it out, remove it at build time with [`compiler.reactRemoveProperties`](/docs/architecture/nextjs-compiler#remove-react-properties):
+
+```js filename="next.config.js"
+module.exports = {
+  compiler: {
+    reactRemoveProperties:
+      process.env.NODE_ENV === 'production'
+        ? { properties: ['^data-nextjs-allow-layout-shift$'] }
+        : false,
+  },
+}
+```
+
 > **Good to know**:
 >
 > - The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
