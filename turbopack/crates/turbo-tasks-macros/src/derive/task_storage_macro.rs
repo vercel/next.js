@@ -99,7 +99,7 @@ struct FieldInfo {
     /// `track_modification` decision (used by `cell_data`). `auto_map` only.
     custom_mutators: bool,
     /// Optional module that encodes and decodes the field instead of its bincode traits
-    /// (`codec = "path::to::module"`). The module provides:
+    /// (`bincode_codec = "path::to::module"`). The module provides:
     /// - `encode(entries, encoder) -> usize`, called with the collection's `iter()` (transient
     ///   entries already filtered out for `filter_transient` fields). Writing to a
     ///   `TurboBincodeEncoder` can't fail, so it returns how many entries it wrote rather than a
@@ -569,8 +569,9 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 }
                             }
                         }
-                        "codec" => {
-                            if let Some(lit_str) = expect_string_literal(&nv.value, "codec") {
+                        "bincode_codec" => {
+                            if let Some(lit_str) = expect_string_literal(&nv.value, "bincode_codec")
+                            {
                                 match syn::parse_str::<syn::Path>(&lit_str.value()) {
                                     Ok(path) => codec = Some(path),
                                     Err(err) => {
@@ -578,7 +579,8 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                             .span()
                                             .unwrap()
                                             .error(format!(
-                                                "`codec` must parse as a module path: {err}"
+                                                "`bincode_codec` must parse as a module path: \
+                                                 {err}"
                                             ))
                                             .emit();
                                     }
@@ -590,7 +592,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 .unwrap()
                                 .error(format!(
                                     "unknown attribute `{other}`, expected `storage`, `category`, \
-                                     `as_type`, or `codec`"
+                                     `as_type`, or `bincode_codec`"
                                 ))
                                 .emit();
                         }
@@ -799,7 +801,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                 .span()
                 .unwrap()
                 .error(format!(
-                    "`codec` on field `{field_name}` requires a collection storage type \
+                    "`bincode_codec` on field `{field_name}` requires a collection storage type \
                      (`auto_set`, `auto_map`, or `counter_map`)"
                 ))
                 .emit();
@@ -809,8 +811,8 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                 .span()
                 .unwrap()
                 .error(format!(
-                    "`codec` on transient field `{field_name}` has no effect: transient fields \
-                     are not persisted"
+                    "`bincode_codec` on transient field `{field_name}` has no effect: transient \
+                     fields are not persisted"
                 ))
                 .emit();
         }
@@ -3719,7 +3721,7 @@ fn gen_encode_body(grouped_fields: &GroupedFields, category: Category) -> TokenS
     }
 }
 
-/// Generate the expression decoding one field's value, through its `codec` if it has one.
+/// Generate the expression decoding one field's value, through its `bincode_codec` if it has one.
 fn generate_decode_value(field: &FieldInfo) -> TokenStream {
     match &field.codec {
         Some(codec) => quote! { #codec::decode(decoder)? },
@@ -3978,8 +3980,8 @@ fn generate_encode_value(field: &FieldInfo, value_ref: TokenStream) -> TokenStre
     }
 }
 
-/// The entries a field's `codec` encodes: the collection's `iter()`, without transient entries for
-/// a `filter_transient` field.
+/// The entries a field's `bincode_codec` encodes: the collection's `iter()`, without transient
+/// entries for a `filter_transient` field.
 fn codec_entries(field: &FieldInfo, value_ref: TokenStream) -> TokenStream {
     match generate_filter_predicate(field) {
         Some((predicate, _)) => quote! { (#value_ref).iter().filter(#predicate) },

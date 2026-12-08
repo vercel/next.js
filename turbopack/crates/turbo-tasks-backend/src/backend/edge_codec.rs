@@ -1,5 +1,5 @@
-//! Compact encodings for a task's edge fields, selected per field with the `codec` attribute of
-//! the `task_storage` schema.
+//! Compact encodings for a task's edge fields, selected per field with the `bincode_codec`
+//! attribute of the `task_storage` schema.
 //!
 //! The default bincode encoding of a set writes its length and then every element at full width,
 //! in whatever order the set holds them (insertion or hash order). Task ids are allocated

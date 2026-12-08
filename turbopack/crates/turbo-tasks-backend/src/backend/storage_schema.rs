@@ -86,7 +86,7 @@ struct TaskStorageSchema {
         inline,
         filter_transient,
         drop_on_completion_if_immutable,
-        codec = "crate::backend::edge_codec::task_id_set"
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     output_dependent: EdgeSet<TaskId, 4>,
 
@@ -101,7 +101,7 @@ struct TaskStorageSchema {
         category = "meta",
         inline,
         filter_transient,
-        codec = "crate::backend::edge_codec::task_id_counter_map"
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
     )]
     upper: CounterMap<TaskId, u32, 3>,
 
@@ -151,7 +151,7 @@ struct TaskStorageSchema {
         storage = "counter_map",
         category = "meta",
         filter_transient,
-        codec = "crate::backend::edge_codec::task_id_counter_map"
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
     )]
     aggregated_dirty_containers: CounterMap<TaskId, i32, 3>,
 
@@ -276,7 +276,7 @@ struct TaskStorageSchema {
         category = "meta",
         filter_transient,
         shrink_on_completion,
-        codec = "crate::backend::edge_codec::task_id_set"
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     children: EdgeSet<TaskId, 6>,
 
@@ -289,7 +289,7 @@ struct TaskStorageSchema {
         storage = "counter_map",
         category = "meta",
         filter_transient,
-        codec = "crate::backend::edge_codec::task_id_counter_map"
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
     )]
     followers: CounterMap<TaskId, i32, 3>,
 
@@ -302,7 +302,7 @@ struct TaskStorageSchema {
         filter_transient,
         shrink_on_completion,
         drop_on_completion_if_immutable,
-        codec = "crate::backend::edge_codec::task_id_set"
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     output_dependencies: EdgeSet<TaskId, 6>,
 
