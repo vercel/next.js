@@ -28,6 +28,12 @@ const SUMMARY_WAIT_MS = 1000
 // How many boundaries with the same fallback and parent are reported in full
 // before the rest are counted. Two places can share a fallback; a list has more.
 const FULL_REPORTS = 2
+// How many boundaries on a page are reported in full before every further one
+// is counted. Rows that each have their own `id` share no fallback and parent,
+// so without this a long list is a warning and a source lookup per row.
+const MAX_FULL_REPORTS = 10
+// The `fallback` of a summary that counts boundaries with different fallbacks.
+const ANY_FALLBACK = 'any fallback'
 
 type Watched = {
   height?: number
@@ -464,12 +470,14 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   ]
   if (shift.others !== undefined) {
     const named =
-      shift.fallback === NO_ELEMENT
-        ? 'an empty fallback'
-        : `fallback ${shift.fallback}`
+      shift.fallback === ANY_FALLBACK
+        ? ''
+        : shift.fallback === NO_ELEMENT
+          ? ' with an empty fallback'
+          : ` with fallback ${shift.fallback}`
     const where = shift.parent ? ` in ${shift.parent}` : ''
     message.push(
-      `${shift.others} other ${shift.others === 1 ? 'boundary' : 'boundaries'} with ${named}${where} also changed height, ${range(shift.fallbackHeight, shift.fallbackHeightMax)} → ${range(shift.contentHeight, shift.contentHeightMax)}.`
+      `${shift.others} other ${shift.others === 1 ? 'boundary' : 'boundaries'}${named}${where} also changed height, ${range(shift.fallbackHeight, shift.fallbackHeightMax)} → ${range(shift.contentHeight, shift.contentHeightMax)}.`
     )
     return message.join(' ')
   }
@@ -548,14 +556,24 @@ export function watchSuspenseLayoutShifts(
     shift: SuspenseLayoutShift | Promise<SuspenseLayoutShift>,
     nodes: { was?: Element; content?: Element; moved?: Element } = {}
   ) => {
-    printed = printed.then(async () => {
-      const { was, content, moved } = nodes
-      report(await shift, [
-        ...(was ? ['\nFallback (no longer on the page):', was] : []),
-        ...(content && staysOnThePage(content) ? ['\nContent:', content] : []),
-        ...(moved && staysOnThePage(moved) ? ['\nMoved:', moved] : []),
-      ])
-    })
+    printed = printed
+      .then(async () => {
+        const { was, content, moved } = nodes
+        report(await shift, [
+          ...(was ? ['\nFallback (no longer on the page):', was] : []),
+          ...(content && staysOnThePage(content)
+            ? ['\nContent:', content]
+            : []),
+          ...(moved && staysOnThePage(moved) ? ['\nMoved:', moved] : []),
+        ])
+      })
+      // A reporter that throws must not stop the warnings after it. Its error
+      // is thrown again outside the chain, so it is still seen.
+      .catch((error) => {
+        setTimeout(() => {
+          throw error
+        })
+      })
   }
   // An element is passed to the console so that it can be found in the page.
   // One that is gone cannot be, and neither can the fallback of a boundary
@@ -604,30 +622,26 @@ export function watchSuspenseLayoutShifts(
       timer?: ReturnType<typeof setTimeout>
     }
   >()
+  let fullReports = 0
   const count = (
     { fallbackHeight, contentHeight }: SuspenseLayoutShift,
-    {
-      fallback,
-      parent,
-      allowed,
-    }: { fallback: string; parent?: string; allowed?: true }
+    kind: { fallback: string; parent?: string; allowed?: true }
   ) => {
     // The same fallback somewhere else on the page is another place to fix.
-    const key = `${fallback} ${parent ?? ''}${allowed ? ' allowed' : ''}`
-    let group = counted.get(key)
-    if (!group) {
-      group = {
-        full: 0,
-        others: 0,
-        fallbackHeight: [Infinity, -Infinity],
-        contentHeight: [Infinity, -Infinity],
-      }
-      counted.set(key, group)
-    }
-    if (group.full < FULL_REPORTS) {
-      group.full++
+    const suffix = kind.allowed ? ' allowed' : ''
+    const own = groupOf(`${kind.fallback} ${kind.parent ?? ''}${suffix}`)
+    if (own.full < FULL_REPORTS && fullReports < MAX_FULL_REPORTS) {
+      own.full++
+      fullReports++
       return false
     }
+    // Past the page's limit, a boundary that would have been reported in full
+    // is counted with every other such boundary, whatever its fallback.
+    const shared = own.full >= FULL_REPORTS
+    const group = shared ? own : groupOf(`*${suffix}`)
+    const { fallback, parent, allowed } = shared
+      ? kind
+      : { ...kind, fallback: ANY_FALLBACK, parent: undefined }
     group.others++
     group.fallbackHeight = [
       Math.min(group.fallbackHeight[0], fallbackHeight),
@@ -655,6 +669,19 @@ export function watchSuspenseLayoutShifts(
       group.timer = undefined
     }, SUMMARY_WAIT_MS)
     return true
+  }
+  const groupOf = (key: string) => {
+    let group = counted.get(key)
+    if (!group) {
+      group = {
+        full: 0,
+        others: 0,
+        fallbackHeight: [Infinity, -Infinity],
+        contentHeight: [Infinity, -Infinity],
+      }
+      counted.set(key, group)
+    }
+    return group
   }
 
   // The browser reports a shift after the frame that shows it, so a warning

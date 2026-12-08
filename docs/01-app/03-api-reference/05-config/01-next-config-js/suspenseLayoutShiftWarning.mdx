@@ -48,7 +48,7 @@ An element is named by its tag with its `id` and first class, such as `<ul#rows.
 
 In the browser console, the message is followed by the fallback, the content and the element that moved. The fallback is no longer on the page, so you can read its markup but not select it in the page.
 
-When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height.
+When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height. A page gets at most ten warnings in full. Any boundary after that is counted in one line, whatever its fallback.
 
 Each warning starts with `Suspense layout shift`, so you can filter the browser console on that text. To find and fix the boundary, see [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts). For the page-wide metric, see [Cumulative Layout Shift (CLS)](/docs/app/guides/streaming#cls-cumulative-layout-shift).
 
