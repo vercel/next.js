@@ -1,5 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
 // Traversing the require in lazy.js first reaches group.js and its imports in
 // the opposite order. Eager evaluation must reach first.js before group.js.
@@ -17,10 +16,6 @@ it('should use eager import order without giving up scope hoisting through lazy 
 
   // Runtime behavior alone also passes if the merge traversal drops the edge
   // and emits the two modules separately. Check that it actually merged them.
-  const output = join(process.cwd(), 'output')
-  const chunks = readdirSync(output, { recursive: true })
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => readFileSync(join(output, name), 'utf8'))
-  const mergedChild = /^\/\/ MERGED MODULE: .*\/input\/lazy-only-child\.js /m
-  expect(chunks.some((chunk) => mergedChild.test(chunk))).toBe(true)
+  expect(hasModuleFactory('lazy-only.js')).toBe(true)
+  expect(hasModuleFactory('lazy-only-child.js')).toBe(false)
 })
