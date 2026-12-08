@@ -681,14 +681,24 @@ export async function ncc_hapi_accept(task, opts) {
 
 // eslint-disable-next-line camelcase
 externals['amphtml-validator'] = 'next/dist/compiled/amphtml-validator'
-// This bundles the amphtml-validator package. validator_wasm.js next to it is
-// committed and is not downloaded here, so that the copy this release line
-// ships only changes when someone updates it on purpose.
+// validator_wasm.js is committed and is not downloaded or generated, so that
+// the copy this release line ships only changes when someone updates it on
+// purpose. `ncc` clears src/compiled before the tasks run, so it reads the
+// file first and this task writes it back next to the bundled package.
+const ampValidatorPath = join(
+  __dirname,
+  'src/compiled/amphtml-validator/validator_wasm.js'
+)
+let committedAmpValidator
 export async function ncc_amphtml_validator(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('amphtml-validator')))
     .ncc({ packageName: 'amphtml-validator', externals })
     .target('src/compiled/amphtml-validator')
+
+  if (committedAmpValidator) {
+    await fs.writeFile(ampValidatorPath, committedAmpValidator)
+  }
 }
 
 // eslint-disable-next-line camelcase
@@ -2315,6 +2325,7 @@ export async function copy_ncced(task) {
 }
 
 export async function ncc(task, opts) {
+  committedAmpValidator = await fs.readFile(ampValidatorPath)
   await task
     .clear('src/compiled')
     .parallel(
