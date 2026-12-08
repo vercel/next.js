@@ -40,6 +40,8 @@ Configuring CSS-in-JS is a three-step opt-in process that involves:
 2. The [`useServerInsertedHTML`](/docs/app/api-reference/functions/use-server-inserted-html) hook to inject rules before any content that might use them.
 3. A Client Component that wraps your app with the style registry during initial server-side rendering.
 
+With the registry in place, the CSS rules are part of the server-rendered HTML, which prevents a [flash of unstyled content (FOUC)](/docs/app/guides/preventing-flash-before-hydration#css-in-js) on page load.
+
 ### `styled-jsx`
 
 Using `styled-jsx` in Client Components requires using `v5.1.0`. First, create a new registry:

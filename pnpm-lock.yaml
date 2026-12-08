@@ -247,6 +247,9 @@ importers:
       '@babel/preset-react':
         specifier: 7.26.3
         version: 7.26.3(@babel/core@7.26.10(supports-color@8.1.1))(supports-color@8.1.1)
+      '@cnc-tools/storm-sdk':
+        specifier: 0.1.0
+        version: 0.1.0(@playwright/test@1.61.0)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))
       '@edge-runtime/jest-environment':
         specifier: 4.0.0
         version: 4.0.0
@@ -345,7 +348,7 @@ importers:
         version: 1.1.0
       '@testing-library/jest-dom':
         specifier: 6.1.2
-        version: 6.1.2(@jest/globals@29.7.0(supports-color@8.1.1))(@types/jest@29.5.5)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2))
+        version: 6.1.2(@jest/globals@29.7.0(supports-color@8.1.1))(@types/jest@29.5.5)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))
       '@testing-library/react':
         specifier: ^15.0.5
         version: 15.0.7(@types/react@19.2.18)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)
@@ -807,7 +810,7 @@ importers:
         version: 5.0.0
       vitest:
         specifier: 3.2.7
-        version: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)
+        version: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
       wait-port:
         specifier: 0.2.2
         version: 0.2.2(supports-color@8.1.1)
@@ -3205,6 +3208,21 @@ packages:
 
   '@capsizecss/metrics@3.4.0':
     resolution: {integrity: sha512-hIn8MAHxLvwyUh6ZvLQHDt2GPShBz6+gxBs1JTD9GleBkht1AZvtCFo0adr7bQvYYuQzUJeKi69zqlAwgKMHNA==}
+
+  '@cnc-tools/storm-sdk@0.1.0':
+    resolution: {integrity: sha512-dMl8oXPONCajCIt0cHbFKLpvcafal52nY9ZxgPo9dwn78UUY9WeXee5CfhZmHhxNy35OH7cI3KzMBYf6Bm3DbQ==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      '@playwright/test': ^1.56.0
+      jest: ^29.0.0 || ^30.0.0
+      vitest: ^4.1.10 || ^5.0.0
+    peerDependenciesMeta:
+      '@playwright/test':
+        optional: true
+      jest:
+        optional: true
+      vitest:
+        optional: true
 
   '@csstools/postcss-color-function@1.1.0':
     resolution: {integrity: sha512-5D5ND/mZWcQoSfYnSPsXtuiFxhzmhxt6pcjrFLJyldj+p0ZN2vvRpYNX+lahFTtMhAYOa2WmkdGINr0yP0CvGA==}
@@ -19103,6 +19121,11 @@ packages:
     resolution: {integrity: sha512-8aAvwVUSHpfEqTQ4w/KMlf3HcRdt50E5ODIQJBw1fQ5RL34xabzxtUlzTXVqc4rkZsPbvrXKWnABCD7kWSmocA==}
     engines: {node: '>= 14'}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
   yargs-parser@15.0.0:
     resolution: {integrity: sha512-xLTUnCMc4JhxrPEPUYD5IBR1mWCK/aT6+RJ/K29JY2y1vD+FhtgKK0AXRWvI262q3QSffAQuTouFIKUuHX89wQ==}
 
@@ -20436,6 +20459,12 @@ snapshots:
       statuses: 2.0.1
 
   '@capsizecss/metrics@3.4.0': {}
+
+  '@cnc-tools/storm-sdk@0.1.0(@playwright/test@1.61.0)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))':
+    optionalDependencies:
+      '@playwright/test': 1.61.0
+      jest: 29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1)
+      vitest: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
 
   '@csstools/postcss-color-function@1.1.0(postcss@8.5.23)':
     dependencies:
@@ -24801,7 +24830,7 @@ snapshots:
       lz-string: 1.5.0
       pretty-format: 27.5.1
 
-  '@testing-library/jest-dom@6.1.2(@jest/globals@29.7.0(supports-color@8.1.1))(@types/jest@29.5.5)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2))':
+  '@testing-library/jest-dom@6.1.2(@jest/globals@29.7.0(supports-color@8.1.1))(@types/jest@29.5.5)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))':
     dependencies:
       '@adobe/css-tools': 4.4.1
       '@babel/runtime': 7.27.0
@@ -24815,7 +24844,7 @@ snapshots:
       '@jest/globals': 29.7.0(supports-color@8.1.1)
       '@types/jest': 29.5.5
       jest: 29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1)
-      vitest: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)
+      vitest: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
 
   '@testing-library/jest-dom@6.5.0':
     dependencies:
@@ -25769,13 +25798,13 @@ snapshots:
       chai: 5.3.3
       tinyrainbow: 2.0.0
 
-  '@vitest/mocker@3.2.7(vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2))':
+  '@vitest/mocker@3.2.7(vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))':
     dependencies:
       '@vitest/spy': 3.2.7
       estree-walker: 3.0.3
       magic-string: 0.30.19
     optionalDependencies:
-      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)
+      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
 
   '@vitest/pretty-format@2.0.5':
     dependencies:
@@ -39304,13 +39333,13 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.2
 
-  vite-node@3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2):
+  vite-node@3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
     dependencies:
       cac: 6.7.14
       debug: 4.4.3(supports-color@8.1.1)
       es-module-lexer: 1.7.0
       pathe: 2.0.3
-      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)
+      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
     transitivePeerDependencies:
       - '@types/node'
       - jiti
@@ -39325,7 +39354,7 @@ snapshots:
       - tsx
       - yaml
 
-  vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2):
+  vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.3)
@@ -39341,12 +39370,13 @@ snapshots:
       sass: 1.54.0
       terser: 5.39.0
       tsx: 4.19.2
+      yaml: 2.9.1
 
-  vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2):
+  vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.7
-      '@vitest/mocker': 3.2.7(vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2))
+      '@vitest/mocker': 3.2.7(vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))
       '@vitest/pretty-format': 3.2.7
       '@vitest/runner': 3.2.7
       '@vitest/snapshot': 3.2.7
@@ -39364,8 +39394,8 @@ snapshots:
       tinyglobby: 0.2.15
       tinypool: 1.1.1
       tinyrainbow: 2.0.0
-      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)
-      vite-node: 3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)
+      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
+      vite-node: 3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@edge-runtime/vm': 5.0.0
@@ -39845,6 +39875,9 @@ snapshots:
   yaml@1.10.2: {}
 
   yaml@2.3.4: {}
+
+  yaml@2.9.1:
+    optional: true
 
   yargs-parser@15.0.0:
     dependencies:

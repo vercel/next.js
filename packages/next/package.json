@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.6.0-canary.1",
+  "version": "16.6.0-canary.9",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",

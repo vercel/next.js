@@ -690,8 +690,8 @@ describe('agentic upgrade prompts', () => {
 
   it('delegates to the age-eligible canary instead of the latest tag', async () => {
     delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
-    const selected = '16.6.0-canary.9'
-    const tag = '16.6.0-canary.13'
+    const selected = '99.0.0-canary.9'
+    const tag = '99.0.0-canary.13'
     jest.mocked(readReleaseAgePolicy).mockResolvedValue({
       packageManagerVersion: '12.9.1',
       publishedBefore: Date.parse('2026-10-14T00:00:00Z'),

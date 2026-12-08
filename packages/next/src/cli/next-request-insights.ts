@@ -14,12 +14,9 @@ import {
   summarizeRequestInsight,
   type RequestInsightSummary,
 } from '../shared/lib/request-insights-summary'
-import loadConfig from '../server/config'
+import { loadDistDirForDevServer } from '../server/config'
 import { printAndExit } from '../server/lib/utils'
-import {
-  PHASE_DEVELOPMENT_SERVER,
-  REQUEST_INSIGHTS_DEV_ENDPOINT,
-} from '../shared/lib/constants'
+import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 
 const DEFAULT_FETCH_LIMIT = 5
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
@@ -354,8 +351,9 @@ function resolveRequestId(requestIds: string[], id: string): string {
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {
   const projectDir = getProjectDir(directory)
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
-  const lockfilePath = path.join(projectDir, config.distDir, 'lock')
+  // This command doesn't know which bundler the dev server uses.
+  const { distDir } = await loadDistDirForDevServer(projectDir)
+  const lockfilePath = path.join(projectDir, distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {

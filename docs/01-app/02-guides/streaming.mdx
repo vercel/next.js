@@ -128,6 +128,10 @@ Use `fallback={null}` when showing nothing is intentional. This can fit nonvisua
 
 For a boundary around the document body, an empty fallback means accepting a blank initial loading state. Use this only when the whole document must wait for request-time data, such as a [dynamic viewport](/docs/app/api-reference/functions/generate-viewport#with-cache-components), and that delay is acceptable. For content that can load independently, keep the surrounding shell visible and give the loading region its own fallback.
 
+### Debug layout shifts
+
+Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
+
 ### Parallel streaming with sibling boundaries
 
 When multiple components perform async work (fetching data, reading from a database), wrap each one in its own `<Suspense>` boundary. Each boundary streams independently as its async work completes, in whatever order that happens, without blocking each other:

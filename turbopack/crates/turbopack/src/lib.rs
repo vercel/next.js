@@ -676,12 +676,8 @@ async fn process_default_internal(
             .full;
 
         let import_map = webpack_loader_import_map(
-            webpack_loaders_options
-                .loader_runner_package
-                .map(|mapping| *mapping),
-            webpack_loaders_options
-                .schema_utils_package
-                .map(|mapping| *mapping),
+            webpack_loaders_options.loader_runner_package,
+            webpack_loaders_options.schema_utils_package,
             Some(execution_context_value.project_path.clone()),
         );
 

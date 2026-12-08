@@ -58,6 +58,7 @@ import { interopDefault } from '../lib/interop-default'
 import { djb2Hash } from '../shared/lib/hash'
 import type { NextAdapter } from '../build/adapter/build-complete'
 import { HardDeprecatedConfigError } from '../shared/lib/errors/hard-deprecated-config-error'
+import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
 import { NextInstanceErrorState } from './mcp/tools/next-instance-error-state'
 import { Bundler } from '../lib/bundler'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
@@ -368,7 +369,8 @@ function assignDefaultsAndValidate(
   dir: string,
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
-  phase: PHASE_TYPE
+  phase: PHASE_TYPE,
+  skipBundlerValidation = false
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -534,6 +536,11 @@ function assignDefaultsAndValidate(
     result.experimental.trustHostHeader = true
   }
 
+  // Seed new git worktrees' Turbopack cache by default on canary to get
+  // dogfooding before it is enabled for stable releases. An explicit value
+  // always wins.
+  result.experimental.turbopackSeedCacheFromWorktree ??= !isStableBuild()
+
   // Normalize the user-facing `turbopackMemoryEviction` (`false | 'full' |
   // 'auto' | undefined`) into the `turbopackMemoryEvictionMode` enum expected by
   // napi (`'off' | 'full' | 'auto'`).
@@ -607,6 +614,7 @@ function assignDefaultsAndValidate(
 
   // Validate sassOptions.functions is not used with Turbopack
   if (
+    !skipBundlerValidation &&
     process.env.TURBOPACK &&
     result.sassOptions &&
     'functions' in result.sassOptions
@@ -620,53 +628,56 @@ function assignDefaultsAndValidate(
 
   // Build and development phases validate bundler-specific options. Server,
   // info, and test phases do not select a bundler. They must accept
-  // configuration from either bundler.
+  // configuration from either bundler. `loadDistDirForDevServer` skips these
+  // checks too, because it doesn't know which bundler the dev server uses.
   if (
     phase !== PHASE_PRODUCTION_SERVER &&
     phase !== PHASE_INFO &&
     phase !== PHASE_TEST
   ) {
-    if (
-      result.experimental.useCacheStaticRootParamTracking &&
-      !process.env.TURBOPACK
-    ) {
-      throw new Error(
-        `\`experimental.useCacheStaticRootParamTracking: true\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
+    if (!skipBundlerValidation) {
+      if (
+        result.experimental.useCacheStaticRootParamTracking &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.useCacheStaticRootParamTracking: true\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
 
-    const cssChunkingValue = result.experimental.cssChunking
-    const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
-    if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
-    if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
-    // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
-    // `'off'` but that's the implicit default and must not error on Turbopack.
-    if (cssChunkingValue === false && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: false\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
+      const cssChunkingValue = result.experimental.cssChunking
+      const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
+      if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
+      if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
+      // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
+      // `'off'` but that's the implicit default and must not error on Turbopack.
+      if (cssChunkingValue === false && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: false\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
 
-    if (
-      result.experimental.turbopackRustReactCompiler &&
-      !process.env.TURBOPACK
-    ) {
-      throw new Error(
-        `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
+      if (
+        result.experimental.turbopackRustReactCompiler &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
     }
 
     if (
@@ -678,12 +689,6 @@ function assignDefaultsAndValidate(
           `Please add \`reactCompiler: true\` in ${configFileName}.`
       )
     }
-  }
-
-  if (result.experimental.cachedNavigations && !result.cacheComponents) {
-    throw new Error(
-      `\`experimental.cachedNavigations\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
-    )
   }
 
   if (
@@ -2013,6 +2018,7 @@ function getCacheKey(
   customConfig?: object | null,
   reactProductionProfiling?: boolean,
   debugPrerender?: boolean,
+  skipBundlerValidation?: boolean,
   pid?: number
 ): string {
   // The next.config.js is unique per project, so we can use the dir as the major key
@@ -2023,6 +2029,7 @@ function getCacheKey(
     hasCustomConfig: Boolean(customConfig),
     reactProductionProfiling: Boolean(reactProductionProfiling),
     debugPrerender: Boolean(debugPrerender),
+    skipBundlerValidation: Boolean(skipBundlerValidation),
     pid: pid || 0,
   })
 
@@ -2039,6 +2046,13 @@ type LoadConfigOptions = {
   reactProductionProfiling?: boolean
   debugPrerender?: boolean
   bundler?: Bundler
+}
+
+// Kept out of `LoadConfigOptions` so that only `loadDistDirForDevServer` can
+// skip bundler validation. A config loaded this way may not be valid for the
+// bundler that will use it, so it must never be returned as a whole.
+type LoadConfigImplOptions = LoadConfigOptions & {
+  skipBundlerValidation?: boolean
 }
 
 export default async function loadConfig(
@@ -2078,6 +2092,21 @@ export default async function loadConfig(
   return config
 }
 
+/**
+ * Resolves the `distDir` a running `next dev` uses, without knowing which
+ * bundler it was started with. This is for tools that inspect a running dev
+ * server (e.g. to find its lockfile) and never bundle. It accepts options
+ * that only one bundler supports and returns only `distDir`.
+ */
+export async function loadDistDirForDevServer(
+  dir: string
+): Promise<{ distDir: string }> {
+  const [config] = await loadConfigImpl(PHASE_DEVELOPMENT_SERVER, dir, {
+    skipBundlerValidation: true,
+  })
+  return { distDir: config.distDir }
+}
+
 // The resolved config plus metadata the timing wrapper in `loadConfig` needs:
 // `configFileName` names the actual file (e.g. `next.config.ts`) in the log
 // line, and `cacheHit` flags the fast path so its ~0ms timing is ignored.
@@ -2094,7 +2123,8 @@ async function loadConfigImpl(
     reactProductionProfiling,
     debugPrerender,
     bundler,
-  }: LoadConfigOptions
+    skipBundlerValidation,
+  }: LoadConfigImplOptions
 ): Promise<[NextConfigComplete, LoadConfigMeta]> {
   const meta: LoadConfigMeta = {}
   // Generate cache key based on parameters that affect config output
@@ -2105,6 +2135,7 @@ async function loadConfigImpl(
     customConfig,
     reactProductionProfiling,
     debugPrerender,
+    skipBundlerValidation,
     process.pid
   )
 
@@ -2192,7 +2223,8 @@ async function loadConfigImpl(
             ...cloneObject(customConfig),
           },
           silent,
-          phase
+          phase,
+          skipBundlerValidation
         ),
         phase,
         silent,
@@ -2426,7 +2458,8 @@ async function loadConfigImpl(
         ...userConfig,
       },
       silent,
-      phase
+      phase,
+      skipBundlerValidation
     )
 
     const finalConfig = finalizeConfig(
@@ -2499,7 +2532,8 @@ async function loadConfigImpl(
     dir,
     { ...clonedDefaultConfig, configFileName },
     silent,
-    phase
+    phase,
+    skipBundlerValidation
   )
 
   setHttpClientAndAgentOptions(completeConfig)
@@ -2616,25 +2650,6 @@ function enforceExperimentalFeatures(
     }
   }
 
-  // TODO: Remove this once cachedNavigations is the default.
-  if (
-    process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS === 'true' &&
-    // We do respect an explicit value in the user config.
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
-  ) {
-    config.experimental.cachedNavigations = true
-
-    if (configuredExperimentalFeatures) {
-      addConfiguredExperimentalFeature(
-        configuredExperimentalFeatures,
-        'cachedNavigations',
-        true,
-        'enabled by `__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS`'
-      )
-    }
-  }
-
   // TODO: Remove this once serverComponentsHmrCancellation is the default.
   if (
     process.env.__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION ===
@@ -2653,23 +2668,6 @@ function enforceExperimentalFeatures(
         'enabled by `__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION`'
       )
     }
-  }
-
-  // Enable cachedNavigations by default when cacheComponents is enabled.
-  // cachedNavigations relies on Cache Components rendering to do anything
-  // useful, so the two features are tied together: we only flip the default
-  // for projects that are already using Cache Components. Done silently —
-  // we don't report this through `configuredExperimentalFeatures` because
-  // (a) the existing `cacheComponents` env-var auto-enable above is also
-  // silent, and (b) reporting it would force every snapshot test that has
-  // `cacheComponents: true` to take on a new line.
-  // TODO: Remove this once cachedNavigations is unconditionally the default.
-  if (
-    config.cacheComponents &&
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
-  ) {
-    config.experimental.cachedNavigations = true
   }
 
   // TODO: Remove this once strictRouteTypes is the default.

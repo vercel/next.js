@@ -289,6 +289,8 @@ pub fn module_value_to_well_known_object<'a>(module_value: &ModuleValue) -> Opti
 pub struct AstSyntaxContext(#[bincode(with_serde)] SyntaxContext);
 
 impl TaskInput for AstSyntaxContext {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         false
     }
