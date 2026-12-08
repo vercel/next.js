@@ -620,7 +620,7 @@ To identify the fallback, use the **Suspense** tab in React DevTools to toggle a
 
 From the terminal, open the route with React inspection enabled and run `agent-browser react suspense --json` to list candidate boundaries. [List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries)
 
-Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
+Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). If the shift is intended, [allow it](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift) so the warning stays useful for the others. Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
 
 ### INP (Interaction to Next Paint)
 
