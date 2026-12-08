@@ -1,0 +1,186 @@
+import type { Page, Route } from 'playwright'
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+
+describe('hmr-data-change-during-navigation', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+  })
+
+  it("refreshes a page's data when it changes while navigating to it", async () => {
+    // Compile /p first so its server-side data is watched for changes.
+    expect(await next.render('/p')).toContain('p one')
+
+    let page!: Page
+    let announced = false
+    let held: (() => Promise<void>) | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/p')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    await page.route(/\/_next\/data\/.*\/p\.json/, async (route: Route) => {
+      if (held) return route.continue()
+      // Fetch the pre-edit response now, then hold delivery until after the edit.
+      const response = await route.fetch()
+      held = () => route.fulfill({ response })
+    })
+
+    const original = await next.readFile('lib/p-data.ts')
+    try {
+      await browser.elementByCss('#to-p').click()
+      await retry(async () => {
+        expect(held).toBeDefined()
+      })
+
+      await next.patchFile('lib/p-data.ts', `export const data = 'p two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      await held!()
+      await retry(async () => {
+        expect(await browser.elementByCss('#p-data').text()).toBe('p two')
+      })
+    } finally {
+      await next.patchFile('lib/p-data.ts', original)
+      await browser.close()
+    }
+  })
+
+  it("refreshes the current page's data when a change arrives during a canceled navigation", async () => {
+    expect(await next.render('/b')).toContain('b')
+
+    let page!: Page
+    let announced = false
+    let held: (() => Promise<void>) | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    expect(await browser.elementByCss('#a-data').text()).toBe('a one')
+    await browser.eval('window.__noReload = true')
+
+    await page.route(/\/_next\/data\/.*\/b\.json/, async (route: Route) => {
+      const response = await route.fetch()
+      held = () => route.fulfill({ response })
+    })
+
+    const original = await next.readFile('lib/a-data.ts')
+    try {
+      await browser.elementByCss('#to-b').click()
+      await retry(async () => {
+        expect(held).toBeDefined()
+      })
+
+      await next.patchFile('lib/a-data.ts', `export const data = 'a two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      // Cancel the in-flight navigation to /b with a replacement navigation
+      // that aborts in routeChangeStart, leaving / displayed.
+      await browser.elementByCss('#cancel-via-abort').click()
+
+      await retry(async () => {
+        expect(await browser.elementByCss('#a-data').text()).toBe('a two')
+      })
+      expect(await browser.eval('window.__noReload')).toBe(true)
+    } finally {
+      await held?.().catch(() => {})
+      await next.patchFile('lib/a-data.ts', original)
+      await browser.close()
+    }
+  })
+
+  it("refreshes the current page's data after a shallow navigation cancels a pending navigation", async () => {
+    await retry(async () => {
+      expect(await next.render('/')).toContain('a one')
+    })
+    expect(await next.render('/b')).toContain('b')
+
+    let page!: Page
+    let announced = false
+    let held: (() => Promise<void>) | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    expect(await browser.elementByCss('#a-data').text()).toBe('a one')
+    await browser.eval('window.__noReload = true')
+
+    await page.route(/\/_next\/data\/.*\/b\.json/, async (route: Route) => {
+      const response = await route.fetch()
+      held = () => route.fulfill({ response })
+    })
+
+    const original = await next.readFile('lib/a-data.ts')
+    try {
+      await browser.elementByCss('#to-b').click()
+      await retry(async () => {
+        expect(held).toBeDefined()
+      })
+
+      await next.patchFile('lib/a-data.ts', `export const data = 'a two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      // A shallow navigation cancels /b and completes on / without fetching data.
+      await browser.elementByCss('#shallow').click()
+
+      await retry(async () => {
+        expect(await browser.elementByCss('#a-data').text()).toBe('a two')
+      })
+      expect(await browser.eval('window.__noReload')).toBe(true)
+    } finally {
+      await held?.().catch(() => {})
+      await next.patchFile('lib/a-data.ts', original)
+      await browser.close()
+    }
+  })
+})
