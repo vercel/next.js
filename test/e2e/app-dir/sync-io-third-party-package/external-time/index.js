@@ -10,3 +10,8 @@ export function BlockingWidget() {
 export function runCallback(callback) {
   return callback()
 }
+
+export async function runAsyncCallback(callback) {
+  await Promise.resolve()
+  return callback()
+}

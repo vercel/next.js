@@ -15,6 +15,18 @@ const thirdPartyCases = [
     packageName: 'external-random',
     isBundled: false,
   },
+  // The callback calls a different package from the one that invoked it.
+  {
+    pathname: '/callback-random',
+    packageName: 'external-random',
+    isBundled: false,
+  },
+  // The library resumes asynchronously before invoking the app callback.
+  {
+    pathname: '/async-callback-random',
+    packageName: 'external-random',
+    isBundled: false,
+  },
   // Dependency rendered from a Client Component.
   { pathname: '/client-time', packageName: 'external-time', isBundled: true },
 ]
@@ -47,12 +59,11 @@ function explanationFor(pathname: string) {
 }
 
 function docsUrlFor(pathname: string) {
-  const slug =
-    pathname === '/server-random'
-      ? 'blocking-prerender-crypto'
-      : pathname === '/client-time'
-        ? 'blocking-prerender-current-time-client'
-        : 'blocking-prerender-current-time'
+  const slug = pathname.endsWith('-random')
+    ? 'blocking-prerender-crypto'
+    : pathname === '/client-time'
+      ? 'blocking-prerender-current-time-client'
+      : 'blocking-prerender-current-time'
   return `https://nextjs.org/docs/messages/${slug}`
 }
 
@@ -177,7 +188,8 @@ describe('sync-io-third-party-package', () => {
               `${explanationFor(pathname)} ${messageSentence(packageName)}`
             )
             expect(output).toContain(
-              '#when-the-read-comes-from-an-external-library'
+              docsUrlFor(pathname) +
+                '#when-the-read-comes-from-an-external-library'
             )
           }
         }
