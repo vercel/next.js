@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useRef } from 'react'
 import type { FlightRouterState } from '../../shared/lib/app-router-types'
 
 const ANNOUNCER_TYPE = 'next-route-announcer'
@@ -28,11 +27,10 @@ function getAnnouncerNode() {
 }
 
 export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
-  const [portalNode, setPortalNode] = useState<HTMLElement | null>(null)
+  const announcerRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    const announcer = getAnnouncerNode()
-    setPortalNode(announcer)
+    announcerRef.current = getAnnouncerNode()
     return () => {
       const container = document.getElementsByTagName(ANNOUNCER_TYPE)[0]
       if (container?.isConnected) {
@@ -41,7 +39,6 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
     }
   }, [])
 
-  const [routeAnnouncement, setRouteAnnouncement] = useState('')
   const previousTitle = useRef<string | undefined>(undefined)
 
   useEffect(() => {
@@ -61,10 +58,17 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
       previousTitle.current !== undefined &&
       previousTitle.current !== currentTitle
     ) {
-      setRouteAnnouncement(currentTitle)
+      // Write the text directly rather than rendering it with React. Browser
+      // translation (e.g. Chrome) swaps the text node for its own <font>
+      // elements, which detaches a React-owned text node; React would then
+      // throw on its next removeChild. Setting textContent replaces whatever
+      // the announcer holds, and keeps it as bare text.
+      if (announcerRef.current) {
+        announcerRef.current.textContent = currentTitle
+      }
     }
     previousTitle.current = currentTitle
   }, [tree])
 
-  return portalNode ? createPortal(routeAnnouncement, portalNode) : null
+  return null
 }
