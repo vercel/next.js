@@ -124,8 +124,8 @@ const enum NavigationTaskStatus {
  */
 const enum NavigationTaskExitStatus {
   /**
-   * The request was superseded by a newer navigation and aborted. No retry is
-   * needed; the newer request owns the tree from here.
+   * The request was superseded by a newer navigation or the document started
+   * unloading. No retry is needed.
    */
   Canceled = -1,
   /**
