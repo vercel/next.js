@@ -211,6 +211,7 @@ async function verifyTypeScript(opts: SetupOpts) {
     tsconfigPath: opts.nextConfig.typescript.tsconfigPath,
     typedRoutes: Boolean(opts.nextConfig.typedRoutes),
     disableStaticImages: opts.nextConfig.images.disableStaticImages,
+    goImports: Boolean(opts.nextConfig.experimental.goImports),
     hasAppDir: !!opts.appDir,
     hasPagesDir: !!opts.pagesDir,
     appDir: opts.appDir,
@@ -1772,6 +1773,13 @@ export async function setupDevBundler(opts: SetupOpts) {
       payload: {
         featureName: 'experimental/goRoutes',
         invocationCount: opts.nextConfig.experimental.goRoutes ? 1 : 0,
+      },
+    },
+    {
+      eventName: EVENT_BUILD_FEATURE_USAGE,
+      payload: {
+        featureName: 'experimental/goImports',
+        invocationCount: opts.nextConfig.experimental.goImports ? 1 : 0,
       },
     },
   ])

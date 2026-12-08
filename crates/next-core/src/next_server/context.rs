@@ -50,7 +50,10 @@ use crate::{
     next_config::{
         NextConfig, SERVER_CHUNKING_CONFIG_OPTION_NAMES, warn_on_adjusted_chunking_config,
     },
-    next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_server_import_map},
+    next_import_map::{
+        get_next_edge_and_server_fallback_import_map, get_next_server_import_map,
+        get_next_server_resolved_map,
+    },
     next_server::{
         resolve::{ExternalCjsModulesResolvePlugin, ExternalPredicate},
         transforms::{get_next_server_internal_transforms_rules, get_next_server_transforms_rules},
@@ -259,6 +262,12 @@ pub async fn get_server_resolve_options_context(
         custom_conditions,
         import_map: Some(next_server_import_map),
         fallback_import_map: Some(next_server_fallback_import_map),
+        resolved_map: get_next_server_resolved_map(
+            ty.clone(),
+            NextRuntime::NodeJs,
+            *next_config.go_imports().await?,
+        )
+        .await?,
         // A request starting with `/` is resolved from the project directory, which is not
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),

@@ -3339,6 +3339,10 @@ export default async function build(
           invocationCount: config.experimental.goRoutes ? 1 : 0,
         },
         {
+          featureName: 'experimental/goImports',
+          invocationCount: config.experimental.goImports ? 1 : 0,
+        },
+        {
           featureName: 'experimental/optimizeCss',
           invocationCount: config.experimental.optimizeCss ? 1 : 0,
         },

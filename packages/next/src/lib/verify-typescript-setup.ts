@@ -60,6 +60,7 @@ export async function verifyAndRunTypeScript({
   shouldRunTypeCheck,
   typedRoutes,
   disableStaticImages,
+  goImports = false,
   hasAppDir,
   hasPagesDir,
   appDir,
@@ -76,6 +77,7 @@ export async function verifyAndRunTypeScript({
   shouldRunTypeCheck: boolean
   typedRoutes: boolean
   disableStaticImages: boolean
+  goImports?: boolean
   hasAppDir: boolean
   hasPagesDir: boolean
   appDir?: string
@@ -153,6 +155,7 @@ export async function verifyAndRunTypeScript({
           baseDir: dir,
           distDir,
           imageImportsEnabled: !disableStaticImages,
+          goImportsEnabled: goImports,
           hasPagesDir,
           hasAppDir,
           strictRouteTypes,
@@ -244,6 +247,7 @@ export async function verifyAndRunTypeScript({
       baseDir: dir,
       distDir,
       imageImportsEnabled: !disableStaticImages,
+      goImportsEnabled: goImports,
       hasPagesDir,
       hasAppDir,
       strictRouteTypes,

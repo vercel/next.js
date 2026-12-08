@@ -583,6 +583,7 @@ pub async fn get_next_client_resolved_map(
     _mode: NextMode,
     expose_testing_api: bool,
     concurrent_router_queue: bool,
+    go_imports: bool,
 ) -> Result<Vc<ResolvedMap>> {
     // In the browser bundle, swap every module that has a `.browser` sibling (see
     // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
@@ -667,10 +668,74 @@ pub async fn get_next_client_resolved_map(
         ));
     }
 
+    if go_imports {
+        glob_mappings.push(go_import_mapping().await?);
+    }
+
     Ok(ResolvedMap {
         by_glob: glob_mappings,
     }
     .cell())
+}
+
+/// The resolved map of a server or edge context, if it has one: only with `experimental.goImports`
+/// enabled, and outside the layers that can import Go (Node.js App Router RSC and Route Handlers).
+/// Those layers' module rule handles `.go` files instead.
+pub async fn get_next_server_resolved_map(
+    ty: ServerContextType,
+    runtime: NextRuntime,
+    go_imports: bool,
+) -> Result<Option<ResolvedVc<ResolvedMap>>> {
+    if !go_imports
+        || (runtime == NextRuntime::NodeJs
+            && matches!(
+                ty,
+                ServerContextType::AppRSC { .. } | ServerContextType::AppRoute { .. }
+            ))
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        ResolvedMap {
+            by_glob: vec![go_import_mapping().await?],
+        }
+        .resolved_cell(),
+    ))
+}
+
+/// Maps every `.go` file an import resolves to, to an error. Any `.go` file of a Go package
+/// imports the whole package. It's matched by the resolved path because the request is usually
+/// relative (`./greet/greet.go`), and an import map only matches relative requests by prefix.
+async fn go_import_mapping() -> Result<(
+    Option<FileSystemPath>,
+    ResolvedVc<Glob>,
+    ResolvedVc<ImportMapping>,
+)> {
+    Ok((
+        None,
+        Glob::new(rcstr!("**/*.go"), GlobOptions::default())
+            .to_resolved()
+            .await?,
+        ImportMapping::Error(ResolvedVc::upcast(
+            InvalidImportIssue {
+                title: StyledString::Text(rcstr!(
+                    "Go can only be imported by Server Components, Server Actions, and route \
+                     handlers"
+                ))
+                .resolved_cell(),
+                description: Some(
+                    StyledString::Text(rcstr!(
+                        "A `.go` file can be imported by App Router server code on the Node.js \
+                         runtime, but not by client components, the Pages Router, proxy, \
+                         instrumentation, or the Edge runtime."
+                    ))
+                    .resolved_cell(),
+                ),
+            }
+            .resolved_cell(),
+        ))
+        .resolved_cell(),
+    ))
 }
 
 static NEXT_ALIASES: LazyLock<[(RcStr, RcStr); 23]> = LazyLock::new(|| {

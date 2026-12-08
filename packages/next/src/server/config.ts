@@ -669,6 +669,13 @@ function assignDefaultsAndValidate(
         )
       }
 
+      if (result.experimental.goImports && !process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.goImports\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
+
       if (
         result.experimental.turbopackRustReactCompiler &&
         !process.env.TURBOPACK
