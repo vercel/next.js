@@ -1,5 +1,5 @@
 ---
-title: Debug with React Performance Tracks
+title: Debugging Next.js with React Performance Tracks
 nav_title: React Performance Tracks
 description: Use React Performance Tracks and React Developer Tools to find server data waterfalls, inspect Suspense reveals, and diagnose blocking interactions in a Next.js app.
 related:
@@ -27,15 +27,13 @@ React DevTools also adds a **Suspense** view that marks when a `<Suspense>` boun
 
 > **Good to know:** You need Chrome with the Performance panel open and the React Developer Tools extension installed. The React tracks appear in development or a profiling build (the **Server Components** track is development-only) and need no extra configuration or instrumentation.
 
-## Profile the demo
+## Profile your app
 
-The demo has two routes. Use `/dashboard` for the data waterfall and Suspense examples, and `/explorer` for the blocking keystroke. The reads use fixed delays and the issue list uses a fixed set of 5,000 items.
-
-Run the app with `next dev`. Open each route once before recording to keep the first compilation out of the trace. Use the same browser settings when recording again after a change.
+Start your app with `next dev` and open the route you want to investigate. Visit the route once before recording to keep the first compilation out of the trace. Use the same browser settings when recording again after a change.
 
 ### Step 1: Find a server-data waterfall
 
-In the demo, the dashboard page is a Server Component that reads three things before it renders the header:
+The dashboard’s Server Component waits for three reads before it renders the header.
 
 ```tsx filename="app/dashboard/page.tsx"
 export default async function DashboardPage() {
@@ -141,7 +139,7 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
 
 </details>
 
-In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
+All three reads are in one function here. A waterfall can also span a layout, a page, and a nested component.
 
 ```txt
 app/layout.tsx              await getUser()
@@ -165,7 +163,7 @@ See [Parallel data fetching](/docs/app/getting-started/fetching-data#parallel-da
 
 > **Good to know:** `Promise.all` rejects as a unit: one failed read fails the whole page, the same all-or-nothing risk as the sequential version. Use [`Promise.allSettled`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled) when each read should resolve or fail on its own. A rejected `Promise.all` also does not cancel the other reads, which keep running, so abort them with an [`AbortController`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) if a failure leaves the page unusable.
 
-After applying the change, record another reload of `/dashboard`. The shell waits for `getUser` and then for the slower of the two overlapping reads. In the demo, the await track shows `getUser` followed by `getTeams`, which takes about 300 ms.
+After applying the change, record another reload of `/dashboard`. The shell waits for `getUser` and then for the slower of the two overlapping reads. In the new recording, look for `getUser` followed by `getTeams`, which takes about 300 ms here.
 
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
@@ -181,7 +179,7 @@ The track shows which promise held up rendering. The shorter `getNotifications` 
 
 Often the better structure is to move each read into the component that uses it, so the read starts when that component renders instead of blocking the page up front.
 
-The demo does this for its content sections: `ActivityFeed` awaits its own data, so it can sit behind its own boundary and stream independently.
+For example, move the activity read into `ActivityFeed` so the section can stream independently behind its own boundary.
 
 ```tsx filename="app/dashboard/components/activity-feed.tsx"
 export async function ActivityFeed({ teamIds }: { teamIds: string[] }) {
@@ -197,7 +195,7 @@ You can also start a read in the page without awaiting it and pass the unawaited
 
 ### Step 2: Find content gated by one boundary
 
-In the demo, a single `<Suspense>` boundary wraps the whole content area of the dashboard, with three sections that load at different speeds inside it:
+A single `<Suspense>` boundary wraps three dashboard sections that load at different speeds.
 
 ```tsx filename="app/dashboard/page.tsx"
 return (
@@ -213,7 +211,7 @@ return (
 )
 ```
 
-Open the **Suspense** view in React Developer Tools and reload `/dashboard`. Use the playback controls to step through the boundary states. One boundary covers the content area, and its fallback stays until the slowest child, `WhoIsOnline`, resolves. That read takes about 1.2 seconds in the demo. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
+Open the **Suspense** view in React Developer Tools and reload `/dashboard`. Use the playback controls to step through the boundary states. One boundary covers the content area, and its fallback stays until the slowest child, `WhoIsOnline`, resolves. In this recording, that read takes about 1.2 seconds. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
 
 For elapsed times, record a page load in the Performance panel. Compare the screenshot filmstrip with the Server Components track to see when each section appeared and which reads were still pending.
 
@@ -336,7 +334,7 @@ The more of the page that is already there on load, the less has to stream behin
 
 ### Step 3: Catch a blocking keystroke
 
-In the demo, the `/explorer` page has a search box that filters a large list synchronously as you type. The query lives in one client component and the filtering happens in a child:
+The `/explorer` page filters a large list synchronously as you type. One Client Component owns the input, and its child filters and renders the results.
 
 ```tsx filename="app/explorer/explorer.tsx"
 'use client'
@@ -378,7 +376,7 @@ Open `/explorer`. In the Performance panel, record as you type `r` into the empt
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
 <Image
-  alt="Chrome’s Interaction and Main tracks show the input event inside a long task."
+  alt="Chrome’s Interactions and Main tracks show the input event inside a long task."
   srcLight="/docs/light/react-performance-tracks-keystroke-before.png"
   srcDark="/docs/dark/react-performance-tracks-keystroke-before.png"
   width="1108"
@@ -441,7 +439,7 @@ Record the same keystroke after applying the changes. The input event finishes q
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
 <Image
-  alt="Chrome’s Interaction and Main tracks show a short input event followed by a separate task."
+  alt="Chrome’s Interactions and Main tracks show a short input event followed by a separate task."
   srcLight="/docs/light/react-performance-tracks-keystroke-after.png"
   srcDark="/docs/dark/react-performance-tracks-keystroke-after.png"
   width="1108"
