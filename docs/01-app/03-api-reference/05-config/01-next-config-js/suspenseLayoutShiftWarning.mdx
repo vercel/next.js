@@ -33,13 +33,28 @@ module.exports = nextConfig
 
 Load the affected page directly in a browser. The warning appears in the browser console, and Next.js [forwards it to the terminal by default](/docs/app/api-reference/config/next-config-js/logging#browser-console-logs).
 
-When React knows where the boundary is written, the warning starts with the component that renders it, the boundary's `name` if it has one, and the file and line, such as `in <Dashboard> (app/dashboard/page.tsx:12)` or `in <Dashboard> "Reviews" (app/dashboard/page.tsx:20)`. It also names the fallback, the element that holds the boundary, and the content that replaced the fallback, with the fallback and content heights. An element is named by its tag with its `id` and first class, such as `<ul#rows.list>`, or by its `data-testid` when it has no `id`, such as `<div[data-testid="sidebar"]>`. When Next.js can attribute movement to one boundary, the warning identifies an affected element and shows how far it moved in CSS pixels. If the browser reports a matching layout shift without recent user input, the warning can also include that shift's score. In the browser console, the message is followed by the fallback as it was, the content and the element that moved. The fallback is no longer on the page, so it can be read but not selected in the page. See [Cumulative Layout Shift (CLS)](/docs/app/guides/streaming#cls-cumulative-layout-shift) for the page-wide metric.
+```txt filename="Terminal"
+Suspense layout shift in <Dashboard> "Reviews" (app/dashboard/page.tsx:20). Fallback <div.skeleton> in <main> 600px → 200px, replaced by <ul#reviews>. <footer#footer> moved 400px up. Browser shift score 0.069. Match fallback and content heights or reserve space.
+```
 
-When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height. Each warning starts with `Suspense layout shift`, so you can filter the browser console on that text. Use the [Streaming guide's debugging steps](/docs/app/guides/streaming#debug-layout-shifts) to inspect movement and locate candidate boundaries.
+| Part                 | Example                                                                     | Shown                                                                                  |
+| -------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Boundary             | `in <Dashboard> "Reviews" (app/dashboard/page.tsx:20)`                      | When React knows where the boundary is written. The `name` is shown if set.            |
+| Fallback and content | `Fallback <div.skeleton> in <main> 600px → 200px, replaced by <ul#reviews>` | Always. `<main>` is the element that holds the boundary.                               |
+| Movement             | `<footer#footer> moved 400px up`                                            | When Next.js can attribute the movement to this boundary. Distances are in CSS pixels. |
+| Score                | `Browser shift score 0.069`                                                 | When the browser recorded a matching layout shift without recent user input.           |
+
+An element is named by its tag with its `id` and first class, such as `<ul#rows.list>`. An element without an `id` is named by its `data-testid`, such as `<div[data-testid="sidebar"]>`.
+
+In the browser console, the message is followed by the fallback, the content and the element that moved. The fallback is no longer on the page, so you can read its markup but not select it in the page.
+
+When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height.
+
+Each warning starts with `Suspense layout shift`, so you can filter the browser console on that text. To find and fix the boundary, see [Debug layout shifts](/docs/app/guides/streaming#debug-layout-shifts). For the page-wide metric, see [Cumulative Layout Shift (CLS)](/docs/app/guides/streaming#cls-cumulative-layout-shift).
 
 ## Allowing a shift
 
-Some shifts are a decision, such as a widget that most accounts do not have and that collapses when there is nothing to show. To stop the warning for one, add `data-nextjs-allow-layout-shift` to the fallback's element. The value is optional and is a place for the reason:
+A shift can be intended, for example a widget that collapses when there is nothing to show. To stop the warning for a boundary, add `data-nextjs-allow-layout-shift` to its fallback's element. The value is optional. Use it to record the reason.
 
 ```tsx filename="app/dashboard/sidebar.tsx" switcher highlight={8}
 import { Suspense } from 'react'
@@ -75,12 +90,16 @@ export function Sidebar() {
 }
 ```
 
-The attribute also works on any element around the boundary, where it allows every boundary inside that element. Use that when the fallback is text or `null`, or when the decision covers a whole region.
+On an element around the boundary, the attribute applies to every boundary inside that element. Place it there when the fallback is text or `null`, or to cover a whole region.
 
-The attribute does nothing in a production build, but it is part of the HTML you ship. To leave it out, remove it at build time with [`compiler.reactRemoveProperties`](/docs/architecture/nextjs-compiler#remove-react-properties):
+### Removing the attribute from production
 
-```js filename="next.config.js"
-module.exports = {
+The attribute has no effect in a production build, but it is part of the rendered HTML. To remove it at build time, use [`compiler.reactRemoveProperties`](/docs/architecture/nextjs-compiler#remove-react-properties):
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
   compiler: {
     reactRemoveProperties:
       process.env.NODE_ENV === 'production'
@@ -88,6 +107,22 @@ module.exports = {
         : false,
   },
 }
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  compiler: {
+    reactRemoveProperties:
+      process.env.NODE_ENV === 'production'
+        ? { properties: ['^data-nextjs-allow-layout-shift$'] }
+        : false,
+  },
+}
+
+module.exports = nextConfig
 ```
 
 > **Good to know**:
