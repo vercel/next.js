@@ -49,6 +49,32 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('measures a fallback and content wrapped in display: contents', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/display-contents')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'Fallback <div.slot> in <main> 600px → 200px, replaced by <div>. <footer#footer> moved 400px up.'
+    )
+  })
+
+  it('names the nearest element that moved, not one further down the page', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/nearest')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<p#note> moved 400px up.'
+    )
+  })
+
   it('only scores browser records that match the measured reveal', async () => {
     const outputIndex = next.cliOutput.length
     await next.browser('/shift', {
