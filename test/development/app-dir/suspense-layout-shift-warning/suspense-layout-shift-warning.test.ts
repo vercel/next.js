@@ -122,6 +122,29 @@ describe('suspense-layout-shift-warning', () => {
     expect(warning).toContain('agent-browser react suspense --json')
   })
 
+  it('does not measure boundaries that are still loading', async () => {
+    const browser = await next.browser('/many', {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
+          let reads = 0
+          const read = Element.prototype.getBoundingClientRect
+          Element.prototype.getBoundingClientRect = function () {
+            reads++
+            return read.call(this)
+          }
+          Object.defineProperty(window, '__rectReads', { get: () => reads })
+        })
+      },
+    })
+    await browser.waitForElementByCss('#row-99')
+
+    // Measuring every pending fallback on every change to the document reads
+    // several hundred thousand rectangles for these 100 rows.
+    const reads = await browser.eval('window.__rectReads')
+    expect(reads).toBeGreaterThan(0)
+    expect(reads).toBeLessThan(100 * 1000)
+  })
+
   it('does not count the follower margin when the fallback took no space', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/empty')

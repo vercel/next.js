@@ -354,6 +354,13 @@ export function watchSuspenseLayoutShifts(
         watched.delete(start)
         continue
       }
+      if (start.data === '$?') {
+        // Still loading. React marks a boundary `$~` when its content arrives
+        // and reveals it in a later task, so its fallback is measured from
+        // then on. Once the document has loaded, nothing can complete it.
+        if (document.readyState !== 'loading') watched.delete(start)
+        continue
+      }
       const pending = PENDING.has(start.data)
       const end = closingComment(start)
       if (!end) {
