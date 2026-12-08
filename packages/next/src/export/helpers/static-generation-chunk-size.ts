@@ -6,10 +6,8 @@
  */
 export function getStaticGenerationChunkSize(
   pageCount: number,
-  numWorkers: number,
-  configured: number | undefined
+  numWorkers: number
 ): number {
-  if (configured && configured > 0) return Math.floor(configured)
   const target = Math.ceil(pageCount / (Math.max(1, numWorkers) * 8))
   return Math.max(5, Math.min(25, target))
 }

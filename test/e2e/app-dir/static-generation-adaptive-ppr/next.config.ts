@@ -7,7 +7,6 @@ const nextConfig: NextConfig = {
   experimental: {
     staticGenerationAdaptive: true,
     cpus: 1,
-    staticGenerationChunkSize: 1,
     staticGenerationMaxConcurrency: 1,
   },
 }

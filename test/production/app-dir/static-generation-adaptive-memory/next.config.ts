@@ -7,7 +7,6 @@ const nextConfig: NextConfig = {
     staticGenerationAdaptive: true,
     staticGenerationMinPagesPerWorker: 10,
     staticGenerationMaxConcurrency: 2,
-    staticGenerationChunkSize: 2,
   },
 }
 

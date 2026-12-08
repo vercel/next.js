@@ -35,9 +35,9 @@ describe('static-generation-adaptive-ppr', () => {
   })
 
   it('shares the cache across chunks and profiles the initial and final phases', async () => {
-    // Each concrete page is submitted in its own chunk. A per-call cache would
-    // refill for later pages; a missing RDC seed would refill in the final
-    // phase, whose incremental cache is intentionally new.
+    // The six concrete pages exceed this fixture's default chunk size. A
+    // per-call cache would refill for later pages; a missing RDC seed would
+    // refill in the final phase, whose incremental cache is intentionally new.
     expect(buildOutput).toIncludeRepeated('adaptive-ppr fetch cache fill', 1)
 
     // Deployment build logs are available above, but diagnostic files are not
@@ -57,9 +57,10 @@ describe('static-generation-adaptive-ppr', () => {
       const routePages = pages.filter(
         (record) => record.page === '/adaptive/[id]/page'
       )
-      expect(
-        routePages.filter((record) => record.phase === 'initial')
-      ).toHaveLength(6)
+      const initialPages = routePages.filter(
+        (record) => record.phase === 'initial'
+      )
+      expect(initialPages).toHaveLength(6)
       expect(
         routePages.filter((record) => record.phase === 'final')
       ).toHaveLength(1)
@@ -67,11 +68,15 @@ describe('static-generation-adaptive-ppr', () => {
       expect(routePages.every((record) => record.ok)).toBe(true)
 
       const calls = records.filter((record) => record.type === 'call')
-      expect(
-        calls.filter((record) => record.phase === 'initial').length
-      ).toBeGreaterThanOrEqual(6)
+      const initialCalls = calls.filter(
+        (record) => record.phase === 'initial' && record.pages > 0
+      )
+      expect(initialCalls.length).toBeGreaterThan(1)
+      // No single call could have submitted all six pages of the route.
+      expect(Math.max(...initialCalls.map((call) => call.pages))).toBeLessThan(
+        initialPages.length
+      )
       expect(calls.some((record) => record.phase === 'final')).toBe(true)
-      expect(calls.every((record) => record.pages <= 1)).toBe(true)
 
       const summary: StaticGenerationSummary = JSON.parse(
         await next.readFile('.next/diagnostics/static-generation-summary.json')

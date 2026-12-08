@@ -846,11 +846,7 @@ async function exportAppImpl(
         // Fetch deduplication is process-local, so more workers than the
         // page-count limit allows would duplicate requests.
         numSlots: numWorkers,
-        chunkSize: getStaticGenerationChunkSize(
-          exportPaths.length,
-          numWorkers,
-          nextConfig.experimental.staticGenerationChunkSize
-        ),
+        chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
         maxConcurrency: getAdaptiveStaticGenerationMaxConcurrency(nextConfig),
         // A container limit can be larger than the machine's memory.
         machineMemoryLimit: Math.min(
