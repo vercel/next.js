@@ -399,9 +399,10 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
         }
 
         // A list of all different execution traces (orderings) of all modules, initially a union of
-        // the partition of each chunk's modules (one for each ESM subtree in each chunks), but
-        // further split up later on.
-        // This is a list (one per chunk group, initially) of lists (one per ESM subtree) of modules
+        // the partition of each chunk's modules (one for each ESM or require subtree in each
+        // chunks), but further split up later on.
+        // This is a list (one per chunk group, initially) of lists (one per ESM or require subtree)
+        // of modules
         let mut lists;
         let mut lists_reverse_indices: FxIndexMap<
             ResolvedVc<Box<dyn MergeableModule>>,
@@ -465,36 +466,30 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     for (chunk_group_idx, chunk_group) in chunk {
                         let mut lists = vec![];
 
-                        // A partition of all modules in the chunk into several execution traces
-                        // (orderings), stored in the top-level lists and referenced here by
-                        // index.
-                        // Keyed by bitmap id.
-                        let mut chunk_lists: FxHashMap<u32, usize> =
-                            FxHashMap::with_capacity_and_hasher(
-                                module_merged_groups.len() / all_chunk_groups.len(),
-                                Default::default(),
-                            );
-
-                        // This is necessary to have the correct order with cycles: a `a -> b -> a`
-                        // graph would otherwise be visited as `b->a`, `a->b`,
-                        // leading to the list `a, b` which is not execution order.
-                        let mut visited = FxHashSet::default();
-
-                        // For the execution trace, we only want to follow hoisted parallel edges,
-                        // otherwise you might get invalid execution order if two module were
-                        // merged, but it's reachable first via a lazy require() reference, and then
-                        // later via an ESM import. Then a naive implementation would use the
-                        // require() and end up with the wrong order.
-                        let mut non_hoisted_queue = Vec::new();
+                        // For the execution trace, we only want to follow hoisted parallel edges.
+                        // Otherwise, a module first reached through a lazy require() and later
+                        // through an ESM import would be ordered by the require(), rather than by
+                        // the eager import. Save the non-hoisted targets for separate traces.
+                        let mut non_hoisted_entries = FxIndexSet::default();
 
                         let mut collect_trace = |entries,
-                                                 non_hoisted_queue: &mut Vec<
+                                                 non_hoisted_entries: &mut FxIndexSet<
                             ResolvedVc<Box<dyn Module>>,
                         >| {
+                            // A partition of all modules in the chunk into several execution traces
+                            // (orderings), stored in the top-level lists and referenced here by
+                            // index.
+                            // Keyed by bitmap id.
+                            let mut trace_lists = FxHashMap::default();
+
+                            // This is necessary to have the correct order with cycles: a `a -> b ->
+                            // a` graph would otherwise be visited as `b->a`, `a->b`,
+                            // leading to the list `a, b` which is not execution order.
+                            let mut visited = FxHashSet::default();
                             module_graph.traverse_edges_dfs(
                                 entries,
-                                non_hoisted_queue,
-                                |parent_info, node, non_hoisted_queue| {
+                                non_hoisted_entries,
+                                |parent_info, node, non_hoisted_entries| {
                                     match parent_info.as_ref().map(|(_, r)| &r.chunking_type) {
                                         Some(ChunkingType::Parallel { hoisted: true, .. })
                                         | None => {
@@ -507,8 +502,8 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                             }
                                         }
                                         Some(ChunkingType::Parallel { hoisted: false, .. }) => {
-                                            // Some lazy `require()`/...
-                                            non_hoisted_queue.push(node);
+                                            // Trace lazy require() targets separately.
+                                            non_hoisted_entries.insert(node);
                                             Ok(GraphTraversalAction::Exclude)
                                         }
                                         Some(_) => {
@@ -531,7 +526,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                                         .context(
                                             "found mergeable module which is not a MergeableModule",
                                         )?;
-                                        match chunk_lists.entry(bitmap) {
+                                        match trace_lists.entry(bitmap) {
                                             Entry::Vacant(e) => {
                                                 // New list, insert the module
                                                 let idx = lists.len();
@@ -579,15 +574,18 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                             )
                         };
 
-                        collect_trace(Either::Left(chunk_group.entries()), &mut non_hoisted_queue)?;
-                        while let entries = std::mem::take(&mut non_hoisted_queue)
-                            && !entries.is_empty()
-                        {
-                            // Loop, there might be more non-hoisted references discovered during
-                            // collection.
+                        collect_trace(
+                            Either::Left(chunk_group.entries()),
+                            &mut non_hoisted_entries,
+                        )?;
+                        // Visit the entries separately, they might each have different module
+                        // execution orderings.
+                        let mut next_entry = 0;
+                        while let Some(&entry) = non_hoisted_entries.get_index(next_entry) {
+                            next_entry += 1;
                             collect_trace(
-                                Either::Right(entries.into_iter()),
-                                &mut non_hoisted_queue,
+                                Either::Right(std::iter::once(entry)),
+                                &mut non_hoisted_entries,
                             )?;
                         }
 
