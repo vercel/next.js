@@ -1,3 +1,4 @@
+import { join } from 'path'
 import { FileRef, nextTestSetup, isNextDeploy } from 'e2e-utils'
 
 describe('navigation between pages and app dir', () => {
@@ -41,7 +42,7 @@ describe('navigation between pages and app dir', () => {
     await browser.eval('window.beforeNav = 1')
 
     await browser
-      .elementById('link-to-app-root')
+      .elementById('link-to-root')
       .click()
       .waitForElementByCss('#app-root', { timeout: 30000 })
 
@@ -106,4 +107,49 @@ describe('navigation between pages and app dir', () => {
       expect(await browser.elementById('pages-page').text()).toBe('Pages Page')
     })
   }
+})
+
+describe('navigation to auto-static / and prerendered /index', () => {
+  const { next } = nextTestSetup({
+    files: {
+      'app/layout.tsx': new FileRef(join(__dirname, 'app/layout.tsx')),
+      'app/app/page.tsx': new FileRef(join(__dirname, 'app/app/page.tsx')),
+      'pages/pages.tsx': new FileRef(join(__dirname, 'pages/pages.tsx')),
+      'pages/index.tsx': new FileRef(
+        join(__dirname, 'fixtures/static-pages-index/pages/index.tsx')
+      ),
+      'pages/index/index.tsx': new FileRef(
+        join(__dirname, 'fixtures/static-pages-index/pages/index/index.tsx')
+      ),
+    },
+  })
+
+  it.each([
+    {
+      pathname: '/',
+      link: 'link-to-root',
+      selector: '#pages-root',
+      text: 'Auto-static Pages Root',
+    },
+    {
+      pathname: '/index',
+      link: 'link-to-pages-index',
+      selector: '#pages-index',
+      text: 'Prerendered Pages Index',
+    },
+  ])('hard-navigates from App to Pages $pathname', async (testCase) => {
+    const browser = await next.browser('/app')
+    await browser.eval('window.beforeNav = 1')
+
+    await browser.elementById(testCase.link).click()
+
+    // Check the document's HTML independently of client styling or hydration.
+    expect(
+      await browser
+        .elementByCss(testCase.selector, { state: 'attached', timeout: 30000 })
+        .text()
+    ).toBe(testCase.text)
+    expect(await browser.eval('location.pathname')).toBe(testCase.pathname)
+    expect(await browser.eval('window.beforeNav')).toBeUndefined()
+  })
 })

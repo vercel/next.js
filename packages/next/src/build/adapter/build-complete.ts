@@ -1132,7 +1132,7 @@ export async function handleBuildComplete({
           } else {
             const staticOutput = {
               id: page,
-              pathname: route,
+              pathname: page,
               type: AdapterOutputType.STATIC_FILE,
               filePath: pageFile.replace(/\.js$/, '.html'),
               immutableHash: undefined,
