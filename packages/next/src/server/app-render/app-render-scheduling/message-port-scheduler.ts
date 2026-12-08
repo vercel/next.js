@@ -10,6 +10,8 @@ function warnAboutRuntime() {
   )
 }
 
+export const usesNativeTasks = true
+
 /**
  * Allows scheduling multiple tasks that are guaranteed to run in the same iteration of the event loop.
  *
