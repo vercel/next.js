@@ -1,6 +1,9 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
 import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
-import type { PartialTransportData } from '../../shared/lib/rsc-transport'
+import type {
+  PartialTransportData,
+  FullTransportNode,
+} from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
   ActionResult,
@@ -285,7 +288,10 @@ import {
 
 import { HTML_CONTENT_TYPE_HEADER, INFINITE_CACHE } from '../../lib/constants'
 import { createComponentStylesAndScripts } from './create-component-styles-and-scripts'
-import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
+import {
+  getChildrenParallelRoute,
+  parseLoaderTree,
+} from '../../shared/lib/router/utils/parse-loader-tree'
 import {
   createPrerenderResumeDataCache,
   createRenderResumeDataCache,
@@ -511,31 +517,95 @@ async function getDynamicStaleTime(tree: LoaderTree): Promise<number | null> {
 }
 
 function createNotFoundLoaderTree(loaderTree: LoaderTree): LoaderTree {
-  const components = loaderTree[2]
-  const hasGlobalNotFound = !!components['global-not-found']
-  const notFoundTreeComponents: LoaderTree[2] = hasGlobalNotFound
-    ? {
-        layout: components['global-not-found']!,
-        page: [() => null, 'next/dist/client/components/builtin/empty-stub'],
-      }
-    : {
-        page: components['not-found'],
-      }
+  const chain: LoaderTree[] = []
+  let curr: LoaderTree | undefined = loaderTree
+  while (curr) {
+    chain.push(curr)
+    curr = getChildrenParallelRoute(curr[1])
+  }
 
-  return [
-    '',
-    [['children', [PAGE_SEGMENT_KEY, [], notFoundTreeComponents, null]]],
-    // Always include global-error so that getGlobalErrorStyles can access it.
-    // When global-not-found is present, use full components. Otherwise, keep
-    // the root layout to render a complete HTML document.
-    hasGlobalNotFound
-      ? components
-      : {
-          layout: components.layout,
-          'global-error': components['global-error'],
-        },
-    null, // staticSiblings
+  let targetDepth = -1
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (chain[i][2]?.['not-found']) {
+      targetDepth = i
+      break
+    }
+  }
+
+  const rootComponents = chain[0][2]
+  if (targetDepth === -1 && rootComponents?.['global-not-found']) {
+    return [
+      '',
+      [
+        [
+          'children',
+          [
+            PAGE_SEGMENT_KEY,
+            [],
+            {
+              layout: rootComponents['global-not-found'],
+              page: [
+                () => null,
+                'next/dist/client/components/builtin/empty-stub',
+              ],
+            },
+            null,
+          ],
+        ],
+      ],
+      {
+        'global-not-found': rootComponents['global-not-found'],
+        'global-error': rootComponents['global-error'],
+      },
+      null,
+    ]
+  }
+
+  if (targetDepth === -1) {
+    targetDepth = 0
+  }
+
+  const targetNode = chain[targetDepth]
+  const notFoundModule = targetNode[2]?.['not-found'] ?? [
+    () =>
+      require('../../client/components/builtin/not-found') as typeof import('../../client/components/builtin/not-found'),
+    'next/dist/client/components/builtin/not-found',
   ]
+
+  const { page: _page, ...targetComponentsWithoutPage } = targetNode[2] ?? {}
+  const replaceChildrenParallelRoute = (
+    parallelRoutes: LoaderTree[1],
+    nextChildren: LoaderTree
+  ): LoaderTree[1] => {
+    const rest = parallelRoutes.filter(([key]) => key !== 'children')
+    return [['children', nextChildren], ...rest]
+  }
+
+  let currentSubtree: LoaderTree = [
+    targetNode[0],
+    replaceChildrenParallelRoute(targetNode[1], [
+      PAGE_SEGMENT_KEY,
+      [],
+      {
+        page: notFoundModule,
+      },
+      null,
+    ]),
+    targetComponentsWithoutPage,
+    targetNode[3],
+  ]
+
+  for (let i = targetDepth - 1; i >= 0; i--) {
+    const node = chain[i]
+    currentSubtree = [
+      node[0],
+      replaceChildrenParallelRoute(node[1], currentSubtree),
+      node[2],
+      node[3],
+    ]
+  }
+
+  return currentSubtree
 }
 
 /**
@@ -2298,18 +2368,55 @@ async function getErrorRSCPayload(
     Boolean(ctx.renderOpts.partialPrefetching) ||
     (await anySegmentHasPartialPrefetchingEnabled(tree))
 
-  const initialTree = await createFullTransportTreeFromLoaderTree(
-    tree,
-    errorHints,
-    errorPrefetchInliningEnabled,
-    ctx.missingPrefetchHintPolicy,
-    partialPrefetching,
-    getDynamicParamFromSegment,
-    ctx.renderOpts.notFoundParams
-  )
-  // Attach the error shell as the root's render output. Vary params are not
-  // tracked for error pages.
-  initialTree.d = { r: errorShell, p: false, v: null }
+  let initialTree: FullTransportNode
+
+  if (errorType === 'not-found') {
+    try {
+      const notFoundLoaderTree = createNotFoundLoaderTree(tree)
+      initialTree = await createFullComponentTree({
+        ctx,
+        loaderTree: notFoundLoaderTree,
+        parentParams: {},
+        parentOptionalCatchAllParamName: null,
+        parentRuntimePrefetchable: false,
+        injectedCSS: new Set(),
+        injectedJS: new Set(),
+        injectedFontPreloadTags: new Set(),
+        rootLayoutIncluded: false,
+        missingSlots: new Set(),
+        preloadCallbacks: [],
+        authInterrupts: ctx.renderOpts.experimental.authInterrupts,
+        // Metadata and Viewport are already rendered in initialHead above;
+        // omit MetadataOutlet here so a layout's generateMetadata/generateViewport
+        // throwing notFound() does not re-throw during recovery tree creation.
+        MetadataOutlet: () => null,
+        isPrerendering: false,
+        hintTree: errorHints,
+      })
+    } catch {
+      initialTree = await createFullTransportTreeFromLoaderTree(
+        tree,
+        errorHints,
+        errorPrefetchInliningEnabled,
+        ctx.missingPrefetchHintPolicy,
+        partialPrefetching,
+        getDynamicParamFromSegment,
+        ctx.renderOpts.notFoundParams
+      )
+      initialTree.d = { r: errorShell, p: false, v: null }
+    }
+  } else {
+    initialTree = await createFullTransportTreeFromLoaderTree(
+      tree,
+      errorHints,
+      errorPrefetchInliningEnabled,
+      ctx.missingPrefetchHintPolicy,
+      partialPrefetching,
+      getDynamicParamFromSegment,
+      ctx.renderOpts.notFoundParams
+    )
+    initialTree.d = { r: errorShell, p: false, v: null }
+  }
 
   const { GlobalError, styles: globalErrorStyles } = await getGlobalErrorStyles(
     tree,
