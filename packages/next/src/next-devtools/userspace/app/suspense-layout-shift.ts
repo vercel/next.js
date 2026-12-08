@@ -40,7 +40,7 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
-  /** The fallback and its parent without what names one element. */
+  /** The fallback and its parent as boundaries are counted together. */
   kind?: { fallback: string; parent?: string }
   /** The fallback itself. React takes it off the page at the reveal. */
   fallbackElement?: Element
@@ -200,18 +200,18 @@ function followers(end: Comment): Element[] {
 /**
  * An element as the warning names it. Utility classes can make unrelated
  * elements read the same, so one without an id is named by its `data-testid`
- * when it has one. `kind` leaves out what tells one element from the next: the
- * rows of a list are the same kind of fallback whatever each is called.
+ * when it has one. `kind` leaves the test id out: boundaries are counted
+ * together by tag, id and class, and the rows of a list are the same kind of
+ * fallback whatever test id each has.
  */
 function describe(element: Element, kind = false): string {
   const tag = element.tagName.toLowerCase()
+  const id = element.id ? `#${element.id}` : ''
   const className = element.classList[0] ? `.${element.classList[0]}` : ''
-  if (kind) return `<${tag}${className}>`
-  if (element.id) return `<${tag}#${element.id}${className}>`
-  const testId = element.getAttribute('data-testid')
+  const testId = kind || id ? null : element.getAttribute('data-testid')
   return testId
     ? `<${tag}[data-testid="${testId.slice(0, 60)}"]>`
-    : `<${tag}${className}>`
+    : `<${tag}${id}${className}>`
 }
 
 const SUSPENSE_COMPONENT = 13
