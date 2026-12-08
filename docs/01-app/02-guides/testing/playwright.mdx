@@ -398,16 +398,17 @@ A production build needs no configuration for this helper. Only pages that strea
 function suspenseLayoutShifts(
   page: Page,
   callback: () => Promise<unknown>,
-  options?: { timeout?: number; distDir?: string }
+  options?: { timeout?: number; includeAllowed?: boolean; distDir?: string }
 ): Promise<SuspenseLayoutShift[]>
 ```
 
-| Parameter         | Description                                                                                                                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `page`            | The Playwright page to load and inspect.                                                                                                                                            |
-| `callback`        | An async function that loads the page with `page.goto()` or `page.reload()`.                                                                                                        |
-| `options.timeout` | How long to wait for the page to finish streaming after the callback returns, in milliseconds. Defaults to `30000`.                                                                 |
-| `options.distDir` | The application's build output directory, which `next dev` needs to find the line of a boundary in a Client Component. Defaults to `.next/dev` or `.next` in the working directory. |
+| Parameter                | Description                                                                                                                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `page`                   | The Playwright page to load and inspect.                                                                                                                                                                                     |
+| `callback`               | An async function that loads the page with `page.goto()` or `page.reload()`.                                                                                                                                                 |
+| `options.timeout`        | How long to wait for the page to finish streaming after the callback returns, in milliseconds. Defaults to `30000`.                                                                                                          |
+| `options.includeAllowed` | Also return shifts the app [allows](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift), each with `allowed: true` and the attribute's value in `allowedReason`. Defaults to `false`. |
+| `options.distDir`        | The application's build output directory, which `next dev` needs to find the line of a boundary in a Client Component. Defaults to `.next/dev` or `.next` in the working directory.                                          |
 
 The returned promise resolves about 1.5 seconds after the page has finished streaming, so that every shift has been measured.
 
@@ -417,6 +418,7 @@ The returned promise resolves about 1.5 seconds after the page has finished stre
 - Run the helper from the project that has `next` installed. It reads the detector from that package, and throws on a Next.js version that does not include `experimental.suspenseLayoutShiftWarning`.
 - A boundary is reported when its height changes and something after it moves. Horizontal movement, and movement caused by images or fonts, is not. Use the [Performance panel](/docs/app/guides/streaming#debug-layout-shifts) for those.
 - Results depend on the viewport, since content can wrap. Check narrow and wide viewports separately.
+- A shift allowed with [`data-nextjs-allow-layout-shift`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift) is left out unless you pass `includeAllowed`. If you remove that attribute from production builds, the helper reports those shifts there.
 - Calls on the same page cannot be nested. Once a page has been used with the helper, the detector keeps running on its later page loads, so use a fresh page for timing measurements.
 - If the app also enables `experimental.suspenseLayoutShiftWarning`, the warning is still logged in `next dev`.
 

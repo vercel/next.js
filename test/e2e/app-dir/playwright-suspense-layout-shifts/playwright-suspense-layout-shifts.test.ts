@@ -60,6 +60,32 @@ describe('playwright-suspense-layout-shifts', () => {
     expect(shifts).toEqual([])
   })
 
+  it('leaves out a shift the app allows unless asked for it', async () => {
+    const page = await openPage()
+
+    const shifts = await suspenseLayoutShifts(page, async () => {
+      await page.goto(next.url + '/allowed')
+    })
+    const all = await suspenseLayoutShifts(
+      page,
+      async () => {
+        await page.reload()
+      },
+      { includeAllowed: true }
+    )
+
+    expect(shifts).toEqual([])
+    expect(all).toHaveLength(1)
+    expect(all[0]).toMatchObject({
+      fallback: '<div#allowed-fallback>',
+      allowed: true,
+      allowedReason: 'empty for most accounts',
+    })
+    expect(all[0].message).toContain(
+      'Allowed by data-nextjs-allow-layout-shift: empty for most accounts.'
+    )
+  })
+
   it('collects each scope on a page separately', async () => {
     const page = await openPage()
 

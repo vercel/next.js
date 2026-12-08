@@ -53,6 +53,12 @@ export type SuspenseLayoutShift = {
   others?: number
   fallbackHeightMax?: number
   contentHeightMax?: number
+  /**
+   * Set with `includeAllowed`, on a shift the app allows with
+   * `data-nextjs-allow-layout-shift`. `allowedReason` is the attribute's value.
+   */
+  allowed?: true
+  allowedReason?: string
 }
 
 export type SuspenseLayoutShiftsOptions = {
@@ -61,6 +67,12 @@ export type SuspenseLayoutShiftsOptions = {
    * the callback returns. Defaults to 30000.
    */
   timeout?: number
+  /**
+   * Also return the shifts the app allows with
+   * `data-nextjs-allow-layout-shift`, each marked `allowed`. Defaults to
+   * false: an allowed shift is a decision, not a finding.
+   */
+  includeAllowed?: boolean
   /**
    * The application's build output directory. `next dev` uses it to find the
    * file and line of a boundary in a Client Component. Defaults to `.next/dev`
@@ -146,7 +158,9 @@ export async function suspenseLayoutShifts(
     await step('Wait for streamed content', () =>
       settled(page, options?.timeout ?? 30_000)
     )
-    return shifts
+    return options?.includeAllowed
+      ? shifts
+      : shifts.filter((shift) => !shift.allowed)
   } finally {
     state.collect = null
   }
@@ -240,6 +254,6 @@ function initScript(options: SuspenseLayoutShiftsOptions | undefined): string {
         ? { fallbackHTML: was.outerHTML.slice(0, ${FALLBACK_HTML_LIMIT}) }
         : null),
     })
-  })
+  }, true)
 })()`
 }
