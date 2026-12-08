@@ -49,6 +49,8 @@ export type SuspenseLayoutShift = {
    * Set on a summary: how many more boundaries with the same fallback and
    * parent changed height, such as the other rows of a list. The heights are
    * then the smallest, with the largest in the `Max` fields.
+   * After ten shifts in full, further boundaries on the page are counted in
+   * one summary whose `fallback` is `any fallback`.
    */
   others?: number
   fallbackHeightMax?: number
