@@ -22,3 +22,7 @@ export function runAsyncCallback(callback) {
     })
   })
 }
+
+export function readCurrentTimeInMicrotask() {
+  return runAsyncCallback(readCurrentTime)
+}

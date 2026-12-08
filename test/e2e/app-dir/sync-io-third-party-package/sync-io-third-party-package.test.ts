@@ -27,6 +27,12 @@ const thirdPartyCases = [
     packageName: 'external-random',
     isBundled: false,
   },
+  // The library schedules and performs the read, so no app frame is required.
+  {
+    pathname: '/package-microtask-time',
+    packageName: 'external-time',
+    isBundled: true,
+  },
   // Dependency rendered from a Client Component.
   { pathname: '/client-time', packageName: 'external-time', isBundled: true },
 ]
