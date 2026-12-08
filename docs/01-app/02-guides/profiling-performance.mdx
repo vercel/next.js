@@ -13,6 +13,8 @@ related:
 
 Use React Performance Tracks in the [Chrome Performance panel](https://developer.chrome.com/docs/devtools/performance/reference) and the [React Developer Tools](https://react.dev/learn/react-developer-tools) extension to see when your Next.js app fetches data, reveals content, and renders after an interaction. You can also [capture a trace from the terminal](#capture-a-trace-from-the-terminal).
 
+The companion [React Performance Tracks demo](https://github.com/nextjs/react-performance-tracks-demo) matches the examples in this guide. The [`before` branch](https://github.com/nextjs/react-performance-tracks-demo/tree/before) contains the starting examples, and [`main`](https://github.com/nextjs/react-performance-tracks-demo/tree/main) contains the completed fixes.
+
 ## Set up DevTools
 
 The Performance panel records a timeline of what the browser did during a session: tasks, renders, and network requests, with their start times and durations. You [record a session](https://developer.chrome.com/docs/devtools/performance/reference#record) by starting the recording, reloading the page or interacting with it, then stopping.
@@ -29,9 +31,7 @@ React DevTools also adds a **Suspense** view that marks when a `<Suspense>` boun
 
 The demo has two routes. Use `/dashboard` for the data waterfall and Suspense examples, and `/explorer` for the blocking keystroke. The reads use fixed delays and the issue list uses a fixed set of 5,000 items.
 
-Compare the `before` branch with `main`, which contains the fixes. Use `next dev` for both. Open each route once before recording so the first compilation stays out of the trace. Use the same browser settings for both recordings.
-
-{/* Add the demo repository link when it is available to readers. */}
+Run the app with `next dev`. Open each route once before recording to keep the first compilation out of the trace. Use the same browser settings when recording again after a change.
 
 ### Step 1: Find a server-data waterfall
 
@@ -47,7 +47,7 @@ export default async function DashboardPage() {
 }
 ```
 
-On the `before` branch, record a reload of `/dashboard` in the Performance panel and expand **Server Components → Primary**. Follow the three await spans. `getTeams` starts only when `getUser` resolves, and `getNotifications` only when `getTeams` does. The awaits run one after another, so the page cannot render until the last one resolves. This is a **data waterfall**.
+Record a reload of `/dashboard` in the Performance panel and expand **Server Components → Primary**. Follow the three await spans. `getTeams` starts only when `getUser` resolves, and `getNotifications` only when `getTeams` does. The awaits run one after another, so the page cannot render until the last one resolves. This is a **data waterfall**.
 
 Start independent reads together so that part of the page waits only for the slower read.
 
@@ -165,7 +165,7 @@ See [Parallel data fetching](/docs/app/getting-started/fetching-data#parallel-da
 
 > **Good to know:** `Promise.all` rejects as a unit: one failed read fails the whole page, the same all-or-nothing risk as the sequential version. Use [`Promise.allSettled`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled) when each read should resolve or fail on its own. A rejected `Promise.all` also does not cancel the other reads, which keep running, so abort them with an [`AbortController`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) if a failure leaves the page unusable.
 
-Record the same route on `main`. The shell waits for `getUser` and then for the slower of the two overlapping reads. In the demo, the await track shows `getUser` followed by `getTeams`, which takes about 300 ms.
+After applying the change, record another reload of `/dashboard`. The shell waits for `getUser` and then for the slower of the two overlapping reads. In the demo, the await track shows `getUser` followed by `getTeams`, which takes about 300 ms.
 
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
@@ -213,7 +213,7 @@ return (
 )
 ```
 
-Open the **Suspense** view in React Developer Tools and reload `/dashboard` on the `before` branch. Use the playback controls to step through the boundary states. One boundary covers the content area, and its fallback stays until the slowest child, `WhoIsOnline`, resolves. That read takes about 1.2 seconds in the demo. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
+Open the **Suspense** view in React Developer Tools and reload `/dashboard`. Use the playback controls to step through the boundary states. One boundary covers the content area, and its fallback stays until the slowest child, `WhoIsOnline`, resolves. That read takes about 1.2 seconds in the demo. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
 
 For elapsed times, record a page load in the Performance panel. Compare the screenshot filmstrip with the Server Components track to see when each section appeared and which reads were still pending.
 
@@ -269,7 +269,7 @@ return (
 
 See [Parallel streaming with sibling boundaries](/docs/app/guides/streaming#parallel-streaming-with-sibling-boundaries).
 
-The sections can now reveal as each read finishes. The demo on `main` also moves the activity boundary inside its section so that the heading is present from the start.
+The sections can now reveal as each read finishes.
 
 Each skeleton still stands in for a whole section, its frame and its data. Push the boundary lower to show the frame right away and suspend only the data. `ActivityFeed` can render its heading and wrap just the list:
 
@@ -291,7 +291,7 @@ async function ActivityList({ teamIds }: { teamIds: string[] }) {
 }
 ```
 
-Reload `/dashboard` on `main`. The **Recent activity** heading appears with the shell, and its list, the stats, and the online region reveal separately. The two rectangles labelled `DashboardPage` come from the boundaries around `Stats` and `WhoIsOnline`. `ActivityFeed` owns the third boundary for its rows.
+Reload `/dashboard` after moving the activity boundary. The **Recent activity** heading appears with the shell, and its list, the stats, and the online region reveal separately. The two rectangles labelled `DashboardPage` come from the boundaries around `Stats` and `WhoIsOnline`. `ActivityFeed` owns the third boundary for its rows.
 
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
@@ -373,7 +373,7 @@ export function Results({ issues, query }: { issues: Issue[]; query: string }) {
 }
 ```
 
-Open `/explorer` on the `before` branch. In the Performance panel, record as you type `r` into the empty **Filter issues** field. On the **Main** track, expand the long task around the input event. The browser has to finish that task before it can paint the character. The **Interactions** track shows the input-to-paint delay that contributes to [Interaction to Next Paint (INP)](https://web.dev/articles/inp).
+Open `/explorer`. In the Performance panel, record as you type `r` into the empty **Filter issues** field. On the **Main** track, expand the long task around the input event. The browser has to finish that task before it can paint the character. The **Interactions** track shows the input-to-paint delay that contributes to [Interaction to Next Paint (INP)](https://web.dev/articles/inp).
 
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
@@ -436,7 +436,7 @@ On its own, `useDeferredValue` is not enough here. Typing updates `query`, which
 
 > **Good to know:** [React Compiler](https://react.dev/learn/react-compiler) adds this memoization for you. With it enabled you can drop the manual `memo` and `useMemo` and keep only `useDeferredValue`, which the compiler does not insert.
 
-Repeat the same keystroke on `main`. The input event finishes quickly and the filter runs in a later task. The deferred work can still take time. The short keyboard interaction appears first on the **Interactions** track. The long task below it is the deferred work.
+Record the same keystroke after applying the changes. The input event finishes quickly and the filter runs in a later task. The deferred work can still take time. The short keyboard interaction appears first on the **Interactions** track. The long task below it is the deferred work.
 
 {/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
