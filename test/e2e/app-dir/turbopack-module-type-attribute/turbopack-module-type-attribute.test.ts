@@ -70,4 +70,11 @@ describe('turbopack-module-type-attribute', () => {
     )
     expect($('#loader-and-type-original').text()).toBe('Value is: PLACEHOLDER')
   })
+
+  it('should keep the turbopackLoader output separate from a plain import and from other loader options', async () => {
+    const $ = await next.render$('/loader-options')
+    expect($('#loader-first').text()).toBe('Value is: first')
+    expect($('#loader-second').text()).toBe('Value is: second')
+    expect($('#loader-original').text()).toBe('Value is: PLACEHOLDER')
+  })
 })
