@@ -5,12 +5,13 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     chunk::{ChunkItem, ChunkType, ChunkableModule, ChunkingContext},
     context::AssetContext,
-    emitted_output::source_output_assets,
     environment::Environment,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects, StyleModule, StyleType},
     module_graph::ModuleGraph,
-    output::{OutputAssetsReference, OutputAssetsWithReferenced},
+    output::{
+        OutputAssets, OutputAssetsReference, OutputAssetsReferences, OutputAssetsWithReferenced,
+    },
     reference::{ModuleReference, ModuleReferences},
     reference_type::ImportContext,
     resolve::origin::ResolveOrigin,
@@ -249,10 +250,18 @@ impl OutputAssetsReference for CssModuleChunkItem {
                 }
             }
         }
-        Ok(
-            OutputAssetsWithReferenced::from_assets(Vc::cell(references))
-                .concatenate(source_output_assets(*self.module.await?.source)),
-        )
+        let source_references = match ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(
+            self.module.await?.source,
+        ) {
+            Some(reference) => ResolvedVc::cell(vec![reference]),
+            None => OutputAssetsReferences::empty_resolved(),
+        };
+        Ok(OutputAssetsWithReferenced {
+            assets: ResolvedVc::cell(references),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: source_references,
+        }
+        .cell())
     }
 }
 

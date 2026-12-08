@@ -5,7 +5,6 @@ use turbo_tasks_fs::{FileSystem, FileSystemPath};
 use turbopack_core::{
     chunk::{AsyncModuleInfo, ChunkableModule, ChunkingContext},
     context::AssetContext,
-    emitted_output::source_output_assets,
     environment::ChunkLoading,
     file_source::FileSource,
     ident::AssetIdent,
@@ -272,10 +271,9 @@ impl EcmascriptChunkPlaceable for WebAssemblyModuleAsset {
         _module_graph: Vc<ModuleGraph>,
     ) -> Result<Vc<OutputAssetsWithReferenced>> {
         let wasm_asset = self.wasm_asset(chunking_context).to_resolved().await?;
-        Ok(
-            OutputAssetsWithReferenced::from_assets(Vc::cell(vec![ResolvedVc::upcast(wasm_asset)]))
-                .concatenate(source_output_assets(Vc::upcast(*self.await?.source))),
-        )
+        Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(vec![
+            ResolvedVc::upcast(wasm_asset),
+        ])))
     }
 }
 

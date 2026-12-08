@@ -590,7 +590,7 @@ impl PostCssTransformedAsset {
         })
         .await?;
 
-        let Some(val) = &*config_value else {
+        let Some(val) = &config_value.result else {
             // An error happened, which has already been converted into an issue.
             return Ok(ProcessPostCssResult {
                 content: AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell(),

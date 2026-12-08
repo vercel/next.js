@@ -543,14 +543,6 @@ const transform = (
                 request: actualRequest,
               })) as ImportModuleResult
 
-              // Like webpack, which adds the assets of the imported modules to the compilation.
-              for (const { file, binary } of result.emittedFiles) {
-                emittedAssets.set(file, {
-                  file,
-                  content: Buffer.from(binary, 'base64'),
-                })
-              }
-
               return evaluateBundle(result)
             }
 
