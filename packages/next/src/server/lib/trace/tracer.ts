@@ -14,6 +14,7 @@ import type {
   TextMapGetter,
 } from 'next/dist/compiled/@opentelemetry/api'
 import { isThenable } from '../../../shared/lib/is-thenable'
+import { isHangingPromiseRejectionError } from '../../hanging-promise-rejection-error'
 
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
 
@@ -78,7 +79,10 @@ export function isBubbledError(error: unknown): error is BubbledError {
  * throws it does, without ending the span.
  */
 export const recordSpanError = (span: Span, error?: Error) => {
-  if (isBubbledError(error) && error.bubble) {
+  if (isHangingPromiseRejectionError(error)) {
+    // Prerender completion cancels pending request data as part of rendering.
+    span.setAttribute('next.prerender.cancelled', true)
+  } else if (isBubbledError(error) && error.bubble) {
     span.setAttribute('next.bubble', true)
   } else {
     if (error) {

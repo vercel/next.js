@@ -11,6 +11,7 @@ import type {
 } from '@opentelemetry/api'
 import type { WorkStore } from '../../app-render/work-async-storage.external'
 import type { WorkUnitStore } from '../../app-render/work-unit-async-storage.external'
+import { makeUntrackedHangingPromise } from '../../dynamic-rendering-utils'
 import {
   ROOT_CONTEXT,
   context,
@@ -37,6 +38,7 @@ import {
   LoadComponentsSpan,
   NextNodeServerSpan,
   NodeSpan,
+  ResolveMetadataSpan,
   RouteModuleSpan,
 } from './constants'
 import {
@@ -1043,6 +1045,37 @@ describe('local span recording', () => {
         },
       }),
     ])
+  })
+
+  it('records a cancelled prerender span without reporting an error', async () => {
+    const controller = new AbortController()
+    const params = makeUntrackedHangingPromise(
+      controller.signal,
+      '/products/[id]',
+      '`params`'
+    )
+    const metadata = getTracer().trace(
+      ResolveMetadataSpan.generateMetadata,
+      async () => {
+        await params
+        return { title: 'Product' }
+      }
+    )
+
+    controller.abort()
+    await expect(metadata).rejects.toMatchObject({
+      digest: 'HANGING_PROMISE_REJECTION',
+    })
+
+    const spans = getSpanRecords({ name: ResolveMetadataSpan.generateMetadata })
+    expect(spans).toHaveLength(1)
+    expect(spans[0]).toMatchObject({
+      status: 'ok',
+      attributes: { 'next.prerender.cancelled': true },
+    })
+    expect(spans[0].error).toBeUndefined()
+    expect(spans[0].events).toBeUndefined()
+    expect(spans[0].attributes?.['error.type']).toBeUndefined()
   })
 
   it('groups local spans by existing async storage without adding extra attributes', () => {
