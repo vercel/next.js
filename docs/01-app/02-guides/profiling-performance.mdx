@@ -423,17 +423,17 @@ Record while typing and look at the **main thread** in the Performance panel. Ea
   height="834"
 />
 
-Unlike the server and boundary problems, this one is not as easily visible on the React tracks. A controlled input's `onChange` renders synchronously inside the event, so React finishes inside that one main-thread task instead of scheduling separate work you could watch on the Scheduler track. To confirm the paint is waiting on it, line the long task up with the keystroke on the **Interactions** track: the next paint lands only after the task ends.
+On the React **Scheduler** track, a synchronous state update can appear as an `Update` on the **Blocking** subtrack. Here the input's `onChange` updates `query`, and React renders the results list before the input handler returns. Line up that task on the **Main** track with the keystroke on the **Interactions** track to see how long the next paint waited.
 
 <details>
-  <summary>Why the blocking render is quiet on the React tracks</summary>
+  <summary>Find which components re-rendered on the keystroke</summary>
 
 Record the renders across a single keystroke and read the per-component table. From the terminal, [record the same interaction with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#see-what-rendered-after-an-interaction). Two things stand out:
 
 - `Explorer` renders **once**, its change reason the `query` state you typed into. That part is correct.
 - The `Row`s re-render in the **thousands**, with change reason `parent` (not their own props). They re-render only because `Results` above them did.
 
-Meanwhile the Scheduler track shows a single `Update` and **no** `Cascading Update`. So this is not a cascade. It is one correct render at the top dragging a synchronous re-render of unmemoized children below it, which is why the keystroke lands as one long `EventDispatch` on the main thread.
+Those rows all re-render in response to the same state update in `Explorer`. Their work adds to the duration of the `EventDispatch` task on the main thread.
 
 </details>
 
