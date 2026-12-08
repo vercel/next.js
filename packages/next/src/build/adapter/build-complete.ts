@@ -1209,7 +1209,7 @@ export async function handleBuildComplete({
             })
 
             if (appPageKeys && appPageKeys.length > 0) {
-              const rscPage = `${page === '/' ? '/index' : page}.rsc`
+              const rscPage = `${route}.rsc`
               outputs.staticFiles.push({
                 id: rscPage,
                 pathname: rscPage,
@@ -2039,7 +2039,7 @@ export async function handleBuildComplete({
         outputs.prerenders.push({ ...initialOutput, ...classification })
 
         if (!isAppPage && appPageKeys && appPageKeys.length > 0) {
-          const rscPage = `${route === '/' ? '/index' : route}.rsc`
+          const rscPage = `${normalizePagePath(route)}.rsc`
           outputs.staticFiles.push({
             id: rscPage,
             pathname: rscPage,
@@ -2320,7 +2320,7 @@ export async function handleBuildComplete({
             appPageKeys &&
             appPageKeys.length > 0
           ) {
-            const rscPage = `${srcRoute === '/' ? '/index' : srcRoute}.rsc`
+            const rscPage = `${normalizePagePath(srcRoute)}.rsc`
             outputs.staticFiles.push({
               id: rscPage,
               pathname: rscPage,
