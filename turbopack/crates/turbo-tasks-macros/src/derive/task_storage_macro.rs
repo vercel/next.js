@@ -100,11 +100,16 @@ struct FieldInfo {
     custom_mutators: bool,
     /// Optional module that encodes and decodes the field instead of its bincode traits
     /// (`codec = "path::to::module"`). The module provides:
-    /// - `encode(entries, encoder) -> Result<usize, EncodeError>`, called with the collection's
-    ///   `iter()` (transient entries already filtered out for `filter_transient` fields). It
-    ///   returns how many entries it wrote; a lazy `filter_transient` field that wrote none is
-    ///   omitted, as without a codec.
+    /// - `encode(entries, encoder) -> usize`, called with the collection's `iter()` (transient
+    ///   entries already filtered out for `filter_transient` fields). Writing to a
+    ///   `TurboBincodeEncoder` can't fail, so it returns how many entries it wrote rather than a
+    ///   `Result`; a lazy `filter_transient` field that wrote none is omitted, as without a codec.
     /// - `decode(decoder) -> Result<FieldType, DecodeError>`.
+    ///
+    /// The filtering stays in the macro rather than the codec because `filter_transient` also
+    /// decides modification tracking (a transient entry doesn't dirty the persisted category) and
+    /// eviction (transient entries are kept as residue and merged on restore), which must agree
+    /// with what is encoded.
     ///
     /// Collection storage (`auto_set`, `auto_map`, `counter_map`) only.
     codec: Option<syn::Path>,
@@ -3917,7 +3922,7 @@ fn generate_encode_value(field: &FieldInfo, value_ref: TokenStream) -> TokenStre
     if let Some(codec) = &field.codec {
         let entries = codec_entries(field, value_ref);
         return quote! {
-            #codec::encode(#entries, encoder)?;
+            #codec::encode(#entries, encoder);
         };
     }
     let Some((predicate, pred_type)) = generate_filter_predicate(field) else {
@@ -4000,7 +4005,7 @@ fn generate_encode_lazy_field_with_index(field: &FieldInfo, index: u8) -> TokenS
         if !field.filter_transient {
             return quote! {
                 bincode::Encode::encode(&#index, encoder)?;
-                #codec::encode(#entries, encoder)?;
+                #codec::encode(#entries, encoder);
             };
         }
         // Roll back the index too if every entry was filtered out
@@ -4008,7 +4013,7 @@ fn generate_encode_lazy_field_with_index(field: &FieldInfo, index: u8) -> TokenS
             {
                 let start = bincode::enc::Encoder::writer(encoder).buffer.len();
                 bincode::Encode::encode(&#index, encoder)?;
-                let count = #codec::encode(#entries, encoder)?;
+                let count = #codec::encode(#entries, encoder);
                 if count == 0 {
                     bincode::enc::Encoder::writer(encoder).buffer.truncate(start);
                 }

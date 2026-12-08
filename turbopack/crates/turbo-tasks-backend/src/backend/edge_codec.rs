@@ -8,26 +8,37 @@
 //! LEB128 varints, which about halves the edge fields of a large build.
 //!
 //! A codec is a module with two functions, which the macro calls instead of the bincode traits:
-//! - `encode(entries, encoder) -> Result<usize, EncodeError>` writes the entries the macro passes
-//!   (with transient ones already dropped for a `filter_transient` field) and returns how many it
-//!   wrote, so the macro can omit a lazy field that ended up empty.
+//! - `encode(entries, encoder) -> usize` writes the entries the macro passes (with transient ones
+//!   already dropped for a `filter_transient` field) and returns how many it wrote, so the macro
+//!   can omit a lazy field that ended up empty. Writing to a [`TurboBincodeEncoder`] can't fail, so
+//!   neither can a codec.
 //! - `decode(decoder) -> Result<Field, DecodeError>` reads them back into the field's type.
 
-use bincode::{
-    de::Decoder,
-    error::{DecodeError, EncodeError},
-};
+use bincode::{de::Decoder, error::DecodeError};
 use smallvec::SmallVec;
 use turbo_bincode::{TurboBincodeEncoder, leb128};
 use turbo_tasks::TaskId;
+
+use crate::backend::counter_map::CounterValue;
+
+/// Entries sorted on the stack before they are written; larger sets spill to the heap. In a cold
+/// build of a large app (vercel-site), 97-99% of the sets of each task id edge field have at most
+/// 16 entries, which is 64 bytes of ids or 128 bytes of (id, count) pairs.
+const SORT_INLINE: usize = 16;
+
+/// The most entries a decoded set allocates for up front. A set's length is written before its
+/// entries, so a corrupt length would otherwise allocate for entries that aren't there before the
+/// end of the input stops the decoding. Larger sets grow as they are read, and are shrunk to fit
+/// at the end.
+const MAX_PREALLOCATED: usize = 1 << 16;
 
 /// Writes `len` sorted, distinct ids: the length, the first id, then each gap to the previous id
 /// minus one (ids are distinct, so a gap is at least one).
 fn encode_sorted_ids(
     ids: impl ExactSizeIterator<Item = u32>,
     encoder: &mut TurboBincodeEncoder<'_>,
-) -> Result<(), EncodeError> {
-    leb128::encode(encoder, ids.len() as u64)?;
+) {
+    leb128::encode_usize(encoder, ids.len());
     let mut prev: Option<u32> = None;
     for id in ids {
         let value = match prev {
@@ -37,10 +48,9 @@ fn encode_sorted_ids(
                 id - prev - 1
             }
         };
-        leb128::encode(encoder, value as u64)?;
+        leb128::encode_u32(encoder, value);
         prev = Some(id);
     }
-    Ok(())
 }
 
 /// Reads the length written by [`encode_sorted_ids`]. Rejects lengths a set can't hold.
@@ -49,9 +59,6 @@ fn decode_len<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
     if len >= u32::MAX as usize {
         return Err(DecodeError::Other("edge set too large"));
     }
-    // Every element takes at least a byte, so this guards the allocation below the same way the
-    // default bincode decoding of a collection does.
-    decoder.claim_container_read::<u8>(len)?;
     Ok(len)
 }
 
@@ -61,18 +68,19 @@ fn decode_sorted_ids<D: Decoder>(
     len: usize,
     mut push: impl FnMut(TaskId),
 ) -> Result<(), DecodeError> {
-    let mut prev: Option<u32> = None;
-    for _ in 0..len {
-        let value = leb128::decode_u32(decoder)?;
-        let id = match prev {
-            None => value,
-            Some(prev) => prev
-                .checked_add(value)
-                .and_then(|id| id.checked_add(1))
-                .ok_or(DecodeError::Other("task id gap overflows a u32"))?,
-        };
-        push(TaskId::new(id).ok_or(DecodeError::Other("zero task id"))?);
-        prev = Some(id);
+    if len == 0 {
+        return Ok(());
+    }
+    let mut prev = leb128::decode_u32(decoder)?;
+    push(TaskId::new(prev).ok_or(DecodeError::Other("zero task id"))?);
+    for _ in 1..len {
+        let id = prev
+            .checked_add(leb128::decode_u32(decoder)?)
+            .and_then(|id| id.checked_add(1))
+            .ok_or(DecodeError::Other("task id gap overflows a u32"))?;
+        // SAFETY: `id` is larger than the previous id, so it isn't zero.
+        push(unsafe { TaskId::new_unchecked(id) });
+        prev = id;
     }
     Ok(())
 }
@@ -88,29 +96,36 @@ pub mod task_id_set {
     pub fn encode<'a>(
         ids: impl Iterator<Item = &'a TaskId>,
         encoder: &mut TurboBincodeEncoder<'_>,
-    ) -> Result<usize, EncodeError> {
-        let mut sorted: SmallVec<[u32; 16]> = ids.map(|id| **id).collect();
+    ) -> usize {
+        let mut sorted: SmallVec<[u32; SORT_INLINE]> = ids.map(|id| **id).collect();
         sorted.sort_unstable();
-        encode_sorted_ids(sorted.iter().copied(), encoder)?;
-        Ok(sorted.len())
+        let len = sorted.len();
+        encode_sorted_ids(sorted.into_iter(), encoder);
+        len
     }
 
     pub fn decode<const INLINE: usize, D: Decoder>(
         decoder: &mut D,
     ) -> Result<EdgeSet<TaskId, INLINE>, DecodeError> {
         let len = decode_len(decoder)?;
-        // The ids are distinct, so they are pushed without a lookup into an exact allocation.
-        let mut set = EdgeSet::with_capacity(len);
+        // The ids are distinct, so they are pushed without a lookup.
+        let mut set = EdgeSet::with_capacity(len.min(MAX_PREALLOCATED));
         decode_sorted_ids(decoder, len, |id| set.push(id))?;
+        if len > MAX_PREALLOCATED {
+            set.shrink_to_fit();
+        }
         Ok(set)
     }
 }
 
 /// A counter value of a [`task_id_counter_map`].
-pub trait EncodedCount: Copy + PartialEq {
+pub trait EncodedCount: CounterValue {
     /// The count most entries have, which the encoding leaves out.
     const ONE: Self;
+    /// The count as an unsigned varint value, zero only for a zero count.
     fn to_encoded(self) -> u64;
+    /// The inverse of [`EncodedCount::to_encoded`]. Rejects zero: a counter map has no entries
+    /// with a zero count, so none are written.
     fn from_encoded(value: u64) -> Result<Self, DecodeError>;
 }
 
@@ -120,7 +135,11 @@ impl EncodedCount for u32 {
         self as u64
     }
     fn from_encoded(value: u64) -> Result<Self, DecodeError> {
-        u32::try_from(value).map_err(|_| DecodeError::Other("count overflows a u32"))
+        match u32::try_from(value) {
+            Ok(0) => Err(DecodeError::Other("zero count")),
+            Ok(count) => Ok(count),
+            Err(_) => Err(DecodeError::Other("count overflows a u32")),
+        }
     }
 }
 
@@ -130,8 +149,11 @@ impl EncodedCount for i32 {
         leb128::zigzag(self as i64)
     }
     fn from_encoded(value: u64) -> Result<Self, DecodeError> {
-        i32::try_from(leb128::unzigzag(value))
-            .map_err(|_| DecodeError::Other("count overflows an i32"))
+        match i32::try_from(leb128::unzigzag(value)) {
+            Ok(0) => Err(DecodeError::Other("zero count")),
+            Ok(count) => Ok(count),
+            Err(_) => Err(DecodeError::Other("count overflows an i32")),
+        }
     }
 }
 
@@ -149,28 +171,34 @@ pub mod task_id_counter_map {
     pub fn encode<'a, V: EncodedCount + 'a>(
         entries: impl Iterator<Item = (&'a TaskId, &'a V)>,
         encoder: &mut TurboBincodeEncoder<'_>,
-    ) -> Result<usize, EncodeError> {
-        let mut sorted: SmallVec<[(u32, V); 8]> = entries.map(|(id, &v)| (**id, v)).collect();
+    ) -> usize {
+        // A zero count means the entry is absent. Counter maps remove such entries, but skipping
+        // them here as well keeps a zero count, which the decoder rejects, off the disk.
+        let mut sorted: SmallVec<[(u32, V); SORT_INLINE]> = entries
+            .filter(|&(_, &v)| v.to_encoded() != 0)
+            .map(|(id, &v)| (**id, v))
+            .collect();
         sorted.sort_unstable_by_key(|&(id, _)| id);
-        encode_sorted_ids(sorted.iter().map(|&(id, _)| id), encoder)?;
+        encode_sorted_ids(sorted.iter().map(|&(id, _)| id), encoder);
         let exceptions = sorted.iter().filter(|&&(_, v)| v != V::ONE).count();
-        leb128::encode(encoder, exceptions as u64)?;
+        leb128::encode_usize(encoder, exceptions);
         let mut next = 0;
         for (index, &(_, value)) in sorted.iter().enumerate() {
             if value != V::ONE {
-                leb128::encode(encoder, (index - next) as u64)?;
-                leb128::encode(encoder, value.to_encoded())?;
+                leb128::encode_usize(encoder, index - next);
+                leb128::encode_u64(encoder, value.to_encoded());
                 next = index + 1;
             }
         }
-        Ok(sorted.len())
+        sorted.len()
     }
 
     pub fn decode<V: EncodedCount, const INLINE: usize, D: Decoder>(
         decoder: &mut D,
     ) -> Result<CounterMap<TaskId, V, INLINE>, DecodeError> {
         let len = decode_len(decoder)?;
-        let mut entries: SmallVec<[(TaskId, V); 8]> = SmallVec::with_capacity(len);
+        let mut entries: SmallVec<[(TaskId, V); SORT_INLINE]> =
+            SmallVec::with_capacity(len.min(MAX_PREALLOCATED));
         decode_sorted_ids(decoder, len, |id| entries.push((id, V::ONE)))?;
         let exceptions = leb128::decode_usize(decoder)?;
         let mut next = 0usize;
@@ -179,7 +207,7 @@ pub mod task_id_counter_map {
                 .checked_add(leb128::decode_usize(decoder)?)
                 .filter(|&index| index < len)
                 .ok_or(DecodeError::Other("counter exception index out of range"))?;
-            entries[index].1 = V::from_encoded(leb128::decode(decoder)?)?;
+            entries[index].1 = V::from_encoded(leb128::decode_u64(decoder)?)?;
             next = index + 1;
         }
         Ok(entries.into_iter().collect())
@@ -198,11 +226,9 @@ mod tests {
         TaskId::new(id).unwrap()
     }
 
-    fn encode_with(
-        f: impl FnOnce(&mut TurboBincodeEncoder<'_>) -> Result<usize, EncodeError>,
-    ) -> (Vec<u8>, usize) {
+    fn encode_with(f: impl FnOnce(&mut TurboBincodeEncoder<'_>) -> usize) -> (Vec<u8>, usize) {
         let mut buf = Vec::new();
-        let count = f(&mut new_turbo_bincode_encoder(&mut buf)).unwrap();
+        let count = f(&mut new_turbo_bincode_encoder(&mut buf));
         (buf, count)
     }
 
@@ -227,6 +253,8 @@ mod tests {
         // The largest persistent id: below the transient bit.
         roundtrip_set(&[1, 0x3fff_ffff]);
         roundtrip_set(&(1..=1000).rev().map(|i| i * 7919).collect::<Vec<_>>());
+        // More entries than are preallocated.
+        roundtrip_set(&(1..=MAX_PREALLOCATED as u32 + 10).collect::<Vec<_>>());
     }
 
     #[test]
@@ -251,6 +279,8 @@ mod tests {
         assert!(decode(&[2, 0xff, 0xff, 0xff, 0xff, 0x0f, 0]).is_err());
         // Fewer ids than the length.
         assert!(decode(&[3, 1, 1]).is_err());
+        // A huge length with nothing after it fails at the end of the input.
+        assert!(decode(&[0xff, 0xff, 0xff, 0xff, 0x0e]).is_err());
     }
 
     fn roundtrip_counters<V: EncodedCount + std::fmt::Debug + Eq>(entries: &[(u32, V)]) -> Vec<u8> {
@@ -274,10 +304,22 @@ mod tests {
             roundtrip_counters::<u32>(&[(7, 5), (3, 1)]),
             [2, 3, 3, 1, 1, 5]
         );
-        roundtrip_counters::<u32>(&[(1, u32::MAX), (2, 1), (3, 0), (100_000, 2)]);
+        roundtrip_counters::<u32>(&[(1, u32::MAX), (2, 1), (100_000, 2)]);
         // Signed counts are zigzag encoded: -1 -> 1.
         assert_eq!(roundtrip_counters::<i32>(&[(4, -1)]), [1, 4, 1, 0, 1]);
         roundtrip_counters::<i32>(&[(1, i32::MIN), (2, i32::MAX), (9, 1), (10, -3)]);
+    }
+
+    #[test]
+    fn task_id_counter_map_skips_zero_counts() {
+        let entries = [(id(3), 0u32), (id(4), 2)];
+        let (buf, count) = encode_with(|e| {
+            task_id_counter_map::encode(entries.iter().map(|(id, count)| (id, count)), e)
+        });
+        assert_eq!(count, 1);
+        let decoded: CounterMap<TaskId, u32, 3> =
+            task_id_counter_map::decode(&mut new_turbo_bincode_decoder(&buf)).unwrap();
+        assert_eq!(decoded, [(id(4), 2)].into_iter().collect());
     }
 
     #[test]
@@ -286,8 +328,11 @@ mod tests {
             task_id_counter_map::decode::<u32, 3, _>(&mut new_turbo_bincode_decoder(bytes))
                 .map(|_| ())
         };
+        assert!(decode(&[1, 5, 1, 0, 2]).is_ok());
         // An exception index past the entries.
         assert!(decode(&[1, 5, 1, 1, 2]).is_err());
+        // A zero count.
+        assert!(decode(&[1, 5, 1, 0, 0]).is_err());
         // A count past u32::MAX.
         assert!(decode(&[1, 5, 1, 0, 0x80, 0x80, 0x80, 0x80, 0x10]).is_err());
     }

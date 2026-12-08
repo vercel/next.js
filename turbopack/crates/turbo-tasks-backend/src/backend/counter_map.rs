@@ -152,10 +152,15 @@ impl<K, V, const I: usize> CounterMap<K, V, I> {
     }
 }
 
-impl<K: Eq + Hash, V, const I: usize> FromIterator<(K, V)> for CounterMap<K, V, I> {
-    /// Collects the entries as they are: unlike the counter updates, a zero count is kept.
+impl<K: Eq + Hash, V: CounterValue, const I: usize> FromIterator<(K, V)> for CounterMap<K, V, I> {
+    /// Collects the entries as they are. Like every entry of a counter map, their counts must not
+    /// be zero.
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        Self(
+            iter.into_iter()
+                .inspect(|(_, count)| debug_assert!(!count.is_zero(), "zero count"))
+                .collect(),
+        )
     }
 }
 
