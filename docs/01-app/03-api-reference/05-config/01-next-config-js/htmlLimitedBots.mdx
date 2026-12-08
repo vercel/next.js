@@ -3,17 +3,52 @@ title: htmlLimitedBots
 description: Specify user agents that require metadata in the initial HTML response.
 ---
 
-The `htmlLimitedBots` config lets you specify which user agents should receive blocking metadata instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata). Blocking metadata waits for `generateMetadata` to resolve before the response starts, so the metadata is available in the initial HTML `<head>`.
+The `htmlLimitedBots` config lets you override which user agents must receive **blocking metadata** instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata).
 
-> **Good to know**: Don't include every known bot or crawler. Only add bots that are known to require metadata in the initial HTML `<head>`.
->
-> For example, don't add `Googlebot`. It can execute JavaScript and inspect the full DOM, so it can process streamed metadata and doesn't need to block the response.
+When metadata from [`generateMetadata`](/docs/app/api-reference/functions/generate-metadata)
+isn't ready with the initial HTML, Next.js streams it to the client after the
+initial UI. Some simple bots require metadata to be present in the initial
+HTML `<head>` and never read the tags streamed afterward. For requests from
+these **HTML-limited bots**, Next.js waits for metadata to resolve before
+sending the response, so the tags are guaranteed in the initial `<head>`.
+
+Next.js identifies these bots by matching the request's `User-Agent` header
+against a regex. The [default list](#default-list) covers common
+HTML-limited bots, so most applications should NOT set this option.
+
+## When to override
+
+Only set `htmlLimitedBots` if a bot you need to
+support is missing from the [default regex](#default-list) **and** is known to require metadata
+in the initial HTML `<head>`.
+
+If the bot provides a preview tool, use it to trigger a fresh scrape.
+Missing metadata may indicate an HTML-limited bot, but confirm that it
+requires metadata in the initial HTML `<head>` before adding it.
+
+Do not try to list every known bot,
+and do not add a bot just because it is a crawler. `Googlebot`, for example,
+does not belong in the list: Next.js has
+[verified](/docs/app/api-reference/functions/generate-metadata#streaming-metadata)
+that Googlebot reads streamed metadata, so matching it only forces a slower,
+blocking response with no benefit.
+
+> **Good to know**: Matching a user agent has a cost. Matched requests wait for
+> `generateMetadata` to resolve before the response starts streaming, so a
+> broader pattern means slower responses for every request it matches. Also, large
+> regex patterns with many groups can slow down every request, even if it doesn't match.
+
+## Usage
+
+Configuring `htmlLimitedBots` **replaces** the [default regex](#default-list) — it is not merged.
+The config below means _only_ `MyMetadataBot` or `MySimpleCrawler` will receive blocking metadata:
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
-  htmlLimitedBots: /MySpecialBot|MyAnotherSpecialBot|SimpleCrawler/,
+  // Replaces the default list entirely: only MyMetadataBot or MySimpleCrawler are matched
+  htmlLimitedBots: /MyMetadataBot|MySimpleCrawler/,
 }
 
 export default config
@@ -21,15 +56,14 @@ export default config
 
 ```js filename="next.config.js" switcher
 module.exports = {
-  htmlLimitedBots: /MySpecialBot|MyAnotherSpecialBot|SimpleCrawler/,
+  // Replaces the default list entirely: only MyMetadataBot or MySimpleCrawler are matched
+  htmlLimitedBots: /MyMetadataBot|MySimpleCrawler/,
 }
 ```
 
 ## Default list
 
-Next.js includes a [default list of HTML-limited bots](https://github.com/vercel/next.js/blob/canary/packages/next/src/shared/lib/router/utils/html-bots.ts) with user agents such as Bingbot, Twitterbot, Slackbot, etc.
-
-Setting `htmlLimitedBots` replaces the default list rather than extending it.
+Next.js includes a [default regex of HTML-limited bots](https://github.com/vercel/next.js/blob/canary/packages/next/src/shared/lib/router/utils/html-bots.ts) with user agents such as Bingbot, Twitterbot, Slackbot, etc.
 
 ## Disabling
 
@@ -39,6 +73,7 @@ To fully disable streaming metadata:
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
+  // Replaces the default list entirely so that every user agent matches
   htmlLimitedBots: /.*/,
 }
 
@@ -47,6 +82,7 @@ export default config
 
 ```js filename="next.config.js" switcher
 module.exports = {
+  // Replaces the default list entirely so that every user agent matches
   htmlLimitedBots: /.*/,
 }
 ```
