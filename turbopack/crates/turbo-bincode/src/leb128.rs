@@ -27,7 +27,7 @@ macro_rules! leb128_width {
         $name:literal
     ) => {
         /// The longest encoding of the type: one byte per 7 bits, rounded up.
-        pub const $max_len: usize = (<$ty>::BITS as usize).div_ceil(7);
+        const $max_len: usize = (<$ty>::BITS as usize).div_ceil(7);
 
         /// The largest value the last byte of a longest encoding can hold: the bits left over
         /// after the 7 per preceding byte.
