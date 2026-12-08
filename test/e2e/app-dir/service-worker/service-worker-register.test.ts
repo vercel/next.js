@@ -1,5 +1,7 @@
-import { nextTestSetup, type NextInstance } from 'e2e-utils'
+import { isNextStart, nextTestSetup, type NextInstance } from 'e2e-utils'
+import { readdirSync } from 'fs'
 import { retry } from 'next-test-utils'
+import { join } from 'path'
 
 // Compiling `navigator.serviceWorker.register(new URL(...))` is a Turbopack-only feature.
 const describeTurbopack = process.env.IS_TURBOPACK_TEST
@@ -100,6 +102,16 @@ function runTests(next: NextInstance, basePath: string) {
       )
     })
   })
+
+  if (isNextStart) {
+    it('does not emit raw service worker source files to static output', () => {
+      const staticFiles = readdirSync(
+        join(next.testDir, next.distDir, 'static'),
+        { recursive: true, encoding: 'utf8' }
+      )
+      expect(staticFiles.filter((file) => file.endsWith('.ts'))).toEqual([])
+    })
+  }
 }
 
 describeTurbopack('app dir - service worker register', () => {

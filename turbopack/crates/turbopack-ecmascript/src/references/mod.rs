@@ -539,6 +539,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
 enum Action<'a> {
     Effect(Effect<'a>),
     LeaveScope(u32),
+    EnterSkipUrlAssetReferences,
+    LeaveSkipUrlAssetReferences,
 }
 
 /// Pushes `effects` onto the processing stack. They are appended in reverse order so that popping
@@ -600,6 +602,10 @@ struct AnalysisState<'a> {
     imports: &'a ImportMap,
     // Resolve overrides for imports
     inner_assets: Option<ReadRef<InnerAssets>>,
+    // Nesting depth of non-client browser worker URL arguments whose `new URL(...,
+    // import.meta.url)` calls should not emit static `UrlAssetReference`s (while nested effects
+    // like `import.meta` are still processed).
+    skip_url_asset_references: usize,
 }
 
 impl<'a> AnalysisState<'a> {
@@ -959,6 +965,7 @@ async fn analyze_ecmascript_module_internal(
             import_references,
             imports: &eval_context.imports,
             inner_assets,
+            skip_url_asset_references: 0,
         };
 
         static UNREACHABLE_COMMENT: RcStr = rcstr!("TURBOPACK unreachable");
@@ -974,6 +981,14 @@ async fn analyze_ecmascript_module_internal(
             let effect = match action {
                 Action::LeaveScope(func_ident) => {
                     analysis_state.fun_args_values.get_mut().remove(&func_ident);
+                    continue;
+                }
+                Action::EnterSkipUrlAssetReferences => {
+                    analysis_state.skip_url_asset_references += 1;
+                    continue;
+                }
+                Action::LeaveSkipUrlAssetReferences => {
+                    analysis_state.skip_url_asset_references -= 1;
                     continue;
                 }
                 Action::Effect(effect) => effect,
@@ -1765,29 +1780,52 @@ async fn compile_time_info_for_module_options(
     .cell())
 }
 
+struct ArgumentEffects<'a> {
+    effects: BumpBox<'a, [Effect<'a>]>,
+    skip_url_asset_references: bool,
+}
+
 // Keep argument effects separate until call handling has determined which arguments survive
 // codegen.
 fn process_effect_args<'a>(
     args: BumpVec<'a, EffectArg<'a>>,
-) -> (Vec<JsValue<'a>>, Vec<BumpBox<'a, [Effect<'a>]>>) {
+) -> (Vec<JsValue<'a>>, Vec<ArgumentEffects<'a>>) {
     args.into_iter()
-        .map(|effect_arg| match effect_arg {
-            EffectArg::Value(value, effects) => (value, effects),
-            EffectArg::Closure(value, block) => (value, BumpBox::into_inner(block).effects),
-            EffectArg::Spread(effects) => (
-                JsValue::unknown_empty(true, rcstr!("spread is not supported yet")),
-                effects,
-            ),
+        .map(|effect_arg| {
+            let (value, effects) = match effect_arg {
+                EffectArg::Value(value, effects) => (value, effects),
+                EffectArg::Closure(value, block) => (value, BumpBox::into_inner(block).effects),
+                EffectArg::Spread(effects) => (
+                    JsValue::unknown_empty(true, rcstr!("spread is not supported yet")),
+                    effects,
+                ),
+            };
+            (
+                value,
+                ArgumentEffects {
+                    effects,
+                    skip_url_asset_references: false,
+                },
+            )
         })
         .unzip()
 }
 
 fn add_argument_effects<'a>(
     queue_stack: &mut Vec<Action<'a>>,
-    argument_effects: Vec<BumpBox<'a, [Effect<'a>]>>,
+    argument_effects: Vec<ArgumentEffects<'a>>,
 ) {
-    for effects in argument_effects.into_iter().rev() {
-        add_effects(queue_stack, BumpVec::from(effects));
+    for arg in argument_effects.into_iter().rev() {
+        if arg.effects.is_empty() {
+            continue;
+        }
+        if arg.skip_url_asset_references {
+            queue_stack.push(Action::LeaveSkipUrlAssetReferences);
+            add_effects(queue_stack, BumpVec::from(arg.effects));
+            queue_stack.push(Action::EnterSkipUrlAssetReferences);
+        } else {
+            add_effects(queue_stack, BumpVec::from(arg.effects));
+        }
     }
 }
 
@@ -1826,7 +1864,7 @@ async fn handle_call<'a>(
     func: JsValue<'a>,
     this: Option<&JsValue<'a>>,
     unlinked_args: Vec<JsValue<'a>>,
-    argument_effects: &mut [BumpBox<'a, [Effect<'a>]>],
+    argument_effects: &mut [ArgumentEffects<'a>],
     state: &AnalysisState<'a>,
     analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
     in_try: bool,
@@ -2100,7 +2138,7 @@ async fn handle_well_known_function_call<'a, 'l, F, Fut>(
     link_context: ValueLinkContext,
     this: Option<&JsValue<'a>>,
     linked_args: &F,
-    argument_effects: &mut [BumpBox<'a, [Effect<'a>]>],
+    argument_effects: &mut [ArgumentEffects<'a>],
     handler: &Handler,
     span: Span,
     ignore_dynamic_requests: bool,
@@ -2253,6 +2291,9 @@ where
     if new {
         match func {
             WellKnownFunctionKind::URLConstructor => {
+                if state.skip_url_asset_references > 0 {
+                    return Ok(());
+                }
                 let args = linked_args().await?;
                 if let [url, JsValue::Member(_, member_obj, member_prop)] = &args[..]
                     && let JsValue::WellKnownObject(WellKnownObjectKind::ImportMeta) = &**member_obj
@@ -2331,7 +2372,7 @@ where
                             && !tracing_only
                             && request.await?.request().is_some()
                         {
-                            take(&mut argument_effects[0]);
+                            take(&mut argument_effects[0].effects);
                         }
                         let error_mode = if in_try {
                             ResolveErrorMode::Warn
@@ -2350,6 +2391,12 @@ where
                             analysis.intern_path(ast_path),
                             link_context,
                         );
+                    } else if link_context == ValueLinkContext::Default {
+                        // On non-client targets (e.g. SSR), the `new Worker(...)` expression stays
+                        // in the output, so nested effects like `import.meta` must still be
+                        // processed; skip only creating a static `UrlAssetReference` for the worker
+                        // entry point.
+                        argument_effects[0].skip_url_asset_references = true;
                     }
 
                     return Ok(());
@@ -3586,10 +3633,17 @@ where
                         // No options argument: register at the default scope.
                         _ => rcstr!("/"),
                     };
+                    let request = Request::parse(pat).to_resolved().await?;
+                    if link_context == ValueLinkContext::Default
+                        && !tracing_only
+                        && request.await?.request().is_some()
+                    {
+                        take(&mut argument_effects[0].effects);
+                    }
                     analysis.add_reference_code_gen(
                         ServiceWorkerAssetReference::new(
                             origin,
-                            Request::parse(pat).to_resolved().await?,
+                            request,
                             scope,
                             issue_source(source, span),
                             error_mode,
@@ -3597,6 +3651,11 @@ where
                         analysis.intern_path(ast_path),
                         link_context,
                     );
+                } else if link_context == ValueLinkContext::Default {
+                    // On non-client targets (e.g. SSR), keep rewriting nested effects like
+                    // `import.meta`, but don't emit the raw service worker source as a static URL
+                    // asset.
+                    argument_effects[0].skip_url_asset_references = true;
                 }
             }
             return Ok(());
