@@ -5,8 +5,17 @@ import path from 'path'
 function getFormattedLinkDiagnosticMessageText(
   diagnostic: import('typescript').Diagnostic
 ) {
-  const message = diagnostic.messageText
-  if (typeof message === 'string' && diagnostic.code === 2322) {
+  let { code, messageText: message } = diagnostic
+  if (code === 2769 && typeof message !== 'string') {
+    // The last overload checks the inferred href against the full route type.
+    const reason = message.next?.at(-1)?.next?.[0]
+    if (reason) {
+      code = reason.code
+      message = reason.messageText
+    }
+  }
+
+  if (typeof message === 'string' && code === 2322) {
     const match =
       message.match(
         /Type '"(.+)"' is not assignable to type 'RouteImpl<.+> \| UrlObject'\./
@@ -33,7 +42,7 @@ function getFormattedLinkDiagnosticMessageText(
         return `Invalid \`href\` property of \`Link\`: the route does not exist. If it is intentional, please type it explicitly with \`as Route\`.`
       }
     }
-  } else if (typeof message === 'string' && diagnostic.code === 2820) {
+  } else if (typeof message === 'string' && code === 2820) {
     const match =
       message.match(
         /Type '"(.+)"' is not assignable to type 'RouteImpl<.+> \| UrlObject'\. Did you mean '"(.+)"'?/
