@@ -4,7 +4,6 @@ import path from 'node:path'
 import {
   exchangeVercelOidcToken,
   parseBrokerOrigin,
-  resolveOidcExchangePlan,
 } from '../../scripts/storm/exchange-oidc.mjs'
 import {
   computeStarterInputsHash,
@@ -306,52 +305,44 @@ describe('storm OIDC broker exchange', () => {
     expect(
       parseBrokerOrigin('https://nextjs-storm.playground-vercel.tools/api')
     ).toBeNull()
+    expect(
+      parseBrokerOrigin('https://nextjs-storm.playground-vercel.tools:8443')
+    ).toBeNull()
     expect(parseBrokerOrigin('https://github.com')).toBeNull()
+    expect(parseBrokerOrigin('https://github.com.')).toBeNull()
+    expect(parseBrokerOrigin('https://sub.github.com.')).toBeNull()
     expect(parseBrokerOrigin('https://127.0.0.1')).toBeNull()
     expect(parseBrokerOrigin('https://localhost')).toBeNull()
+    expect(parseBrokerOrigin('https://localhost.')).toBeNull()
+    expect(parseBrokerOrigin('https://intranet.')).toBeNull()
   })
 
-  it('rejects pull_request_target and skips fork pull requests', () => {
-    expect(
-      resolveOidcExchangePlan({
-        broker: 'https://nextjs-storm.playground-vercel.tools',
-        exportEnv: 'false',
-        required: 'true',
-        eventName: 'pull_request_target',
-        repository: 'vercel/next.js',
-        prHeadRepoFullName: 'attacker/next.js',
+  it('fails closed on pull_request and pull_request_target events', async () => {
+    for (const eventName of ['pull_request', 'pull_request_target']) {
+      expect(
+        await exchangeVercelOidcToken({
+          env: {
+            STORM_OIDC_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+            GITHUB_EVENT_NAME: eventName,
+          },
+        })
+      ).toEqual({
+        ok: false,
+        message: expect.stringMatching(new RegExp(eventName)),
       })
-    ).toEqual({
-      ok: false,
-      message: expect.stringMatching(/pull_request_target/),
-    })
-
-    expect(
-      resolveOidcExchangePlan({
-        broker: 'https://nextjs-storm.playground-vercel.tools',
-        exportEnv: 'false',
-        required: 'true',
-        eventName: 'pull_request',
-        repository: 'vercel/next.js',
-        prHeadRepoFullName: 'contributor/next.js',
-      })
-    ).toEqual({
-      ok: true,
-      mode: 'skip-fork-pr',
-      origin: 'https://nextjs-storm.playground-vercel.tools',
-      exportEnv: false,
-      required: true,
-      isForkPr: true,
-    })
+    }
   })
 
-  it('exchanges GitHub OIDC for a masked Vercel OIDC token and retries transient broker errors', async () => {
+  it('exchanges GitHub OIDC for a masked Vercel OIDC token with timeouts and retries transient broker errors', async () => {
     const masked: string[] = []
     const outputs: string[] = []
-    const envLines: string[] = []
     const sleeps: number[] = []
-    const requests: Array<{ url: string; method: string; redirect?: string }> =
-      []
+    const requests: Array<{
+      url: string
+      method: string
+      redirect?: string
+      hasSignal: boolean
+    }> = []
     let brokerAttempts = 0
 
     const fetchImpl: typeof globalThis.fetch = async (input, init) => {
@@ -360,6 +351,7 @@ describe('storm OIDC broker exchange', () => {
         url,
         method: init?.method ?? 'GET',
         redirect: init?.redirect,
+        hasSignal: init?.signal instanceof AbortSignal,
       })
 
       if (url.startsWith('https://token.actions.githubusercontent.com/')) {
@@ -385,21 +377,16 @@ describe('storm OIDC broker exchange', () => {
 
     const result = await exchangeVercelOidcToken({
       env: {
-        INPUT_BROKER: 'https://nextjs-storm.playground-vercel.tools',
-        INPUT_EXPORT_ENV: 'false',
-        INPUT_REQUIRED: 'true',
-        INPUT_EVENT_NAME: 'push',
-        INPUT_REPOSITORY: 'vercel/next.js',
+        STORM_OIDC_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+        GITHUB_EVENT_NAME: 'push',
         ACTIONS_ID_TOKEN_REQUEST_URL:
           'https://token.actions.githubusercontent.com/id?run=1',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'actions-req-token',
         GITHUB_OUTPUT: '/tmp/gh-output',
-        GITHUB_ENV: '/tmp/gh-env',
       },
       fetchImpl,
       maskSecret: (value) => masked.push(value),
       writeOutput: (_path, line) => outputs.push(line),
-      writeEnv: (_path, line) => envLines.push(line),
       sleep: async (ms) => {
         sleeps.push(ms)
       },
@@ -407,33 +394,29 @@ describe('storm OIDC broker exchange', () => {
 
     expect(result).toEqual({
       ok: true,
-      authenticated: true,
-      isForkPr: false,
       token: 'vercel-oidc-jwt',
     })
     expect(masked).toEqual(['gh-oidc-jwt', 'vercel-oidc-jwt'])
-    expect(outputs).toEqual([
-      'token=vercel-oidc-jwt\n',
-      'authenticated=true\n',
-      'is-fork-pr=false\n',
-    ])
-    expect(envLines).toEqual([])
+    expect(outputs).toEqual(['token=vercel-oidc-jwt\n'])
     expect(sleeps).toEqual([1000])
     expect(requests).toEqual([
       {
         url: 'https://token.actions.githubusercontent.com/id?run=1&audience=https%3A%2F%2Fnextjs-storm.playground-vercel.tools',
         method: 'GET',
         redirect: 'manual',
+        hasSignal: true,
       },
       {
         url: 'https://nextjs-storm.playground-vercel.tools/api/oidc-token',
         method: 'POST',
         redirect: 'manual',
+        hasSignal: true,
       },
       {
         url: 'https://nextjs-storm.playground-vercel.tools/api/oidc-token',
         method: 'POST',
         redirect: 'manual',
+        hasSignal: true,
       },
     ])
   })
@@ -441,11 +424,8 @@ describe('storm OIDC broker exchange', () => {
   it('fails closed when ACTIONS_ID_TOKEN_REQUEST_URL is missing', async () => {
     const result = await exchangeVercelOidcToken({
       env: {
-        INPUT_BROKER: 'https://nextjs-storm.playground-vercel.tools',
-        INPUT_EXPORT_ENV: 'false',
-        INPUT_REQUIRED: 'true',
-        INPUT_EVENT_NAME: 'push',
-        INPUT_REPOSITORY: 'vercel/next.js',
+        STORM_OIDC_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+        GITHUB_EVENT_NAME: 'push',
       },
     })
 
@@ -453,5 +433,43 @@ describe('storm OIDC broker exchange', () => {
       ok: false,
       message: expect.stringMatching(/id-token: write/),
     })
+  })
+
+  it('sanitizes CR/LF characters from broker error codes', async () => {
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.startsWith('https://token.actions.githubusercontent.com/')) {
+        return new Response(JSON.stringify({ value: 'gh-oidc-jwt' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(
+        JSON.stringify({ error: 'invalid_claim\r\n::warning::injected' }),
+        {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }
+      )
+    }
+
+    const result = await exchangeVercelOidcToken({
+      env: {
+        STORM_OIDC_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+        GITHUB_EVENT_NAME: 'push',
+        ACTIONS_ID_TOKEN_REQUEST_URL:
+          'https://token.actions.githubusercontent.com/id?run=1',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'actions-req-token',
+      },
+      fetchImpl,
+      maskSecret: () => {},
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      message:
+        'Vercel OIDC broker exchange failed (HTTP 403, error=invalid_claim ::warning::injected).',
+    })
+    expect(result.ok ? '' : result.message).not.toMatch(/[\r\n]/)
   })
 })

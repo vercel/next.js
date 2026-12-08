@@ -1,21 +1,26 @@
+#!/usr/bin/env node
 // Zero-dependency GitHub Actions OIDC -> Vercel OIDC broker exchange script
-// used by `.github/workflows/storm-snapshots.yml`.
+// used by `.github/actions/setup-storm/action.yml`.
 //
 // Security invariants:
-// - Strictly validates `broker` as an exact `https://<host>` origin (no path,
-//   query, fragment, credentials, localhost, IP literal, or github.com).
-// - Hard-rejects `pull_request_target` so fork PRs cannot mint privileged tokens.
-// - Skips exchange cleanly on cross-repo fork `pull_request` events.
-// - Uses `redirect: 'manual'` on both HTTP calls and masks both JWTs via `::add-mask::`.
-// - Never prints raw JWTs to stdout or stderr.
-import { appendFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
+// - Strictly validates `STORM_OIDC_BROKER` as an exact `https://<host>` origin
+//   (no port, path, query, fragment, credentials, trailing dot, localhost,
+//   IP literal, single-label host, or github.com).
+// - Fails closed on `pull_request` and `pull_request_target` events so fork PRs
+//   cannot mint privileged tokens.
+// - Uses `redirect: 'manual'` and `AbortSignal.timeout(...)` on both HTTP calls.
+// - Masks both JWTs via `::add-mask::`, writes only `token=<jwt>` to
+//   `GITHUB_OUTPUT`, and never prints raw JWTs to stdout or stderr.
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 const LINE_BREAK_RE = /[\r\n]/
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/
+const DISALLOWED_EVENTS = new Set(['pull_request', 'pull_request_target'])
 const MAX_BROKER_ATTEMPTS = 4
 const MAX_RETRY_DELAY_MS = 15_000
 const BASE_RETRY_DELAY_MS = 500
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
 /**
  * @param {string} rawOrigin
@@ -31,11 +36,7 @@ export function parseBrokerOrigin(rawOrigin) {
   }
   if (
     parsed.protocol !== 'https:' ||
-    parsed.username !== '' ||
-    parsed.password !== '' ||
-    parsed.pathname !== '/' ||
-    parsed.search !== '' ||
-    parsed.hash !== '' ||
+    parsed.port !== '' ||
     trimmed !== parsed.origin
   ) {
     return null
@@ -46,6 +47,7 @@ export function parseBrokerOrigin(rawOrigin) {
     host.endsWith('.github.com') ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
+    host.endsWith('.') ||
     IPV4_RE.test(host) ||
     host.includes(':') ||
     !host.includes('.')
@@ -53,76 +55,6 @@ export function parseBrokerOrigin(rawOrigin) {
     return null
   }
   return parsed.origin
-}
-
-/**
- * @param {string} name
- * @param {string} raw
- * @param {boolean} fallback
- */
-function parseBooleanInput(name, raw, fallback) {
-  const trimmed = raw.trim()
-  if (trimmed === '') return { ok: true, value: fallback }
-  if (trimmed === 'true') return { ok: true, value: true }
-  if (trimmed === 'false') return { ok: true, value: false }
-  return {
-    ok: false,
-    message: `Invalid ${name} input ${JSON.stringify(raw)}; expected "true" or "false".`,
-  }
-}
-
-/**
- * Pure security and routing planner for the GitHub Actions OIDC exchange.
- *
- * @param {{
- *   broker: string
- *   exportEnv: string
- *   required: string
- *   eventName: string
- *   repository: string
- *   prHeadRepoFullName: string
- * }} input
- */
-export function resolveOidcExchangePlan(input) {
-  const origin = parseBrokerOrigin(input.broker)
-  if (origin === null) {
-    return {
-      ok: false,
-      message:
-        'broker input must be an exact https://<host> origin (no path, query, fragment, trailing slash, localhost, IP literal, or github.com).',
-    }
-  }
-
-  const exportEnv = parseBooleanInput('export-env', input.exportEnv, true)
-  if (!exportEnv.ok) return exportEnv
-
-  const required = parseBooleanInput('required', input.required, true)
-  if (!required.ok) return required
-
-  const eventName = input.eventName.trim()
-  if (eventName === 'pull_request_target') {
-    return {
-      ok: false,
-      message:
-        'Refusing to exchange OIDC credentials on pull_request_target events because fork pull requests can mint privileged tokens.',
-    }
-  }
-
-  const repository = input.repository.trim()
-  const prHeadRepo = input.prHeadRepoFullName.trim()
-  const isForkPr =
-    eventName === 'pull_request' &&
-    prHeadRepo !== '' &&
-    prHeadRepo !== repository
-
-  return {
-    ok: true,
-    mode: isForkPr ? 'skip-fork-pr' : 'exchange',
-    origin,
-    exportEnv: exportEnv.value,
-    required: required.value,
-    isForkPr,
-  }
 }
 
 /**
@@ -182,18 +114,6 @@ function defaultSleep(ms) {
 }
 
 /**
- * @param {string | undefined} outputPath
- * @param {(path: string, line: string) => void} writeOutput
- * @param {{ token: string, authenticated: boolean, isForkPr: boolean }} values
- */
-function writeActionOutputs(outputPath, writeOutput, values) {
-  if (!outputPath) return
-  writeOutput(outputPath, `token=${values.token}\n`)
-  writeOutput(outputPath, `authenticated=${String(values.authenticated)}\n`)
-  writeOutput(outputPath, `is-fork-pr=${String(values.isForkPr)}\n`)
-}
-
-/**
  * Performs the hardened GitHub Actions OIDC -> Vercel OIDC broker exchange.
  *
  * @param {{
@@ -201,8 +121,8 @@ function writeActionOutputs(outputPath, writeOutput, values) {
  *   fetchImpl?: typeof globalThis.fetch
  *   maskSecret?: (value: string) => void
  *   writeOutput?: (path: string, line: string) => void
- *   writeEnv?: (path: string, line: string) => void
  *   sleep?: (ms: number) => Promise<void>
+ *   requestTimeoutMs?: number
  * }} [options]
  */
 export async function exchangeVercelOidcToken(options = {}) {
@@ -211,72 +131,56 @@ export async function exchangeVercelOidcToken(options = {}) {
   const maskSecret =
     options.maskSecret ?? ((value) => console.log(`::add-mask::${value}`))
   const writeOutput =
-    options.writeOutput ?? ((path, line) => appendFileSync(path, line, 'utf8'))
-  const writeEnv =
-    options.writeEnv ?? ((path, line) => appendFileSync(path, line, 'utf8'))
+    options.writeOutput ??
+    ((path, line) => fs.appendFileSync(path, line, 'utf8'))
   const sleep = options.sleep ?? defaultSleep
+  const requestTimeoutMs =
+    options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
 
-  const ghOutput = env.GITHUB_OUTPUT
-  const ghEnv = env.GITHUB_ENV
-
-  const plan = resolveOidcExchangePlan({
-    broker: env.INPUT_BROKER ?? env.STORM_OIDC_BROKER ?? '',
-    exportEnv: env.INPUT_EXPORT_ENV ?? 'true',
-    required: env.INPUT_REQUIRED ?? 'true',
-    eventName: env.INPUT_EVENT_NAME ?? env.GITHUB_EVENT_NAME ?? '',
-    repository: env.INPUT_REPOSITORY ?? env.GITHUB_REPOSITORY ?? '',
-    prHeadRepoFullName: env.INPUT_PR_HEAD_REPO_FULL_NAME ?? '',
-  })
-
-  if (!plan.ok) {
-    return { ok: false, message: plan.message }
-  }
-
-  if (plan.mode === 'skip-fork-pr') {
-    writeActionOutputs(ghOutput, writeOutput, {
-      token: '',
-      authenticated: false,
-      isForkPr: true,
-    })
-    return { ok: true, authenticated: false, isForkPr: true, token: '' }
-  }
-
-  /**
-   * @param {string} message
-   */
-  function failOrUnauthenticated(message) {
-    if (!plan.required) {
-      writeActionOutputs(ghOutput, writeOutput, {
-        token: '',
-        authenticated: false,
-        isForkPr: false,
-      })
-      return { ok: true, authenticated: false, isForkPr: false, token: '' }
+  const origin = parseBrokerOrigin(env.STORM_OIDC_BROKER ?? '')
+  if (origin === null) {
+    return {
+      ok: false,
+      message:
+        'STORM_OIDC_BROKER must be an exact https://<host> origin (no port, path, query, fragment, trailing slash/dot, localhost, IP literal, or github.com).',
     }
-    return { ok: false, message }
+  }
+
+  const eventName = env.GITHUB_EVENT_NAME?.trim() ?? ''
+  if (DISALLOWED_EVENTS.has(eventName)) {
+    return {
+      ok: false,
+      message: `Refusing to exchange OIDC credentials on ${eventName} events; this script is restricted to trusted non-PR workflows.`,
+    }
   }
 
   const reqUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim() ?? ''
   const reqToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim() ?? ''
   if (!reqUrl || !reqToken) {
-    return failOrUnauthenticated(
-      'GitHub Actions OIDC environment is unavailable (missing ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN). Add `permissions: id-token: write` to the workflow or job.'
-    )
+    return {
+      ok: false,
+      message:
+        'GitHub Actions OIDC environment is unavailable (missing ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN). Add `permissions: id-token: write` to the workflow or job.',
+    }
   }
 
   let oidcUrl
   try {
     oidcUrl = new URL(reqUrl)
   } catch {
-    return failOrUnauthenticated(
-      'ACTIONS_ID_TOKEN_REQUEST_URL is not a valid URL.'
-    )
+    return {
+      ok: false,
+      message: 'ACTIONS_ID_TOKEN_REQUEST_URL is not a valid URL.',
+    }
   }
   if (oidcUrl.protocol !== 'https:') {
-    return failOrUnauthenticated('ACTIONS_ID_TOKEN_REQUEST_URL must use https.')
+    return {
+      ok: false,
+      message: 'ACTIONS_ID_TOKEN_REQUEST_URL must use https.',
+    }
   }
 
-  oidcUrl.searchParams.set('audience', plan.origin)
+  oidcUrl.searchParams.set('audience', origin)
   let ghRes
   try {
     ghRes = await fetchImpl(oidcUrl, {
@@ -285,23 +189,27 @@ export async function exchangeVercelOidcToken(options = {}) {
         accept: 'application/json',
       },
       redirect: 'manual',
+      signal: AbortSignal.timeout(requestTimeoutMs),
     })
   } catch {
-    return failOrUnauthenticated(
-      'GitHub OIDC token request failed due to a network error.'
-    )
+    return {
+      ok: false,
+      message: 'GitHub OIDC token request failed due to a network error.',
+    }
   }
   if (!ghRes.ok) {
-    return failOrUnauthenticated(
-      `GitHub OIDC token request failed (HTTP ${ghRes.status}).`
-    )
+    return {
+      ok: false,
+      message: `GitHub OIDC token request failed (HTTP ${ghRes.status}).`,
+    }
   }
   const ghJson = await readJsonObject(ghRes)
   const ghJwt = typeof ghJson?.value === 'string' ? ghJson.value : ''
   if (!ghJwt || LINE_BREAK_RE.test(ghJwt)) {
-    return failOrUnauthenticated(
-      'GitHub OIDC response contained no valid token.'
-    )
+    return {
+      ok: false,
+      message: 'GitHub OIDC response contained no valid token.',
+    }
   }
   maskSecret(ghJwt)
 
@@ -309,7 +217,7 @@ export async function exchangeVercelOidcToken(options = {}) {
   let lastErrorMessage = 'Vercel OIDC broker exchange failed.'
   for (let attempt = 1; attempt <= MAX_BROKER_ATTEMPTS; attempt += 1) {
     try {
-      brokerRes = await fetchImpl(`${plan.origin}/api/oidc-token`, {
+      brokerRes = await fetchImpl(`${origin}/api/oidc-token`, {
         method: 'POST',
         headers: {
           'x-vercel-trusted-oidc-idp-token': ghJwt,
@@ -317,6 +225,7 @@ export async function exchangeVercelOidcToken(options = {}) {
           accept: 'application/json',
         },
         redirect: 'manual',
+        signal: AbortSignal.timeout(requestTimeoutMs),
       })
     } catch {
       brokerRes = null
@@ -333,8 +242,11 @@ export async function exchangeVercelOidcToken(options = {}) {
     }
 
     const brokerErrJson = await readJsonObject(brokerRes)
-    const errCode =
-      typeof brokerErrJson?.error === 'string' ? brokerErrJson.error : 'unknown'
+    const rawErrCode =
+      typeof brokerErrJson?.error === 'string'
+        ? brokerErrJson.error.replace(/[\r\n]+/g, ' ').trim()
+        : ''
+    const errCode = rawErrCode || 'unknown'
     lastErrorMessage = `Vercel OIDC broker exchange failed (HTTP ${brokerRes.status}, error=${errCode}).`
     if (isRetryableStatus(brokerRes.status) && attempt < MAX_BROKER_ATTEMPTS) {
       await sleep(retryDelayMs(brokerRes, attempt))
@@ -344,29 +256,25 @@ export async function exchangeVercelOidcToken(options = {}) {
   }
 
   if (brokerRes === null || !brokerRes.ok) {
-    return failOrUnauthenticated(lastErrorMessage)
+    return { ok: false, message: lastErrorMessage }
   }
 
   const brokerJson = await readJsonObject(brokerRes)
   const vercelToken =
     typeof brokerJson?.token === 'string' ? brokerJson.token : ''
   if (!vercelToken || LINE_BREAK_RE.test(vercelToken)) {
-    return failOrUnauthenticated(
-      'Vercel OIDC broker response contained no valid token.'
-    )
+    return {
+      ok: false,
+      message: 'Vercel OIDC broker response contained no valid token.',
+    }
   }
   maskSecret(vercelToken)
 
-  writeActionOutputs(ghOutput, writeOutput, {
-    token: vercelToken,
-    authenticated: true,
-    isForkPr: false,
-  })
-  if (plan.exportEnv && ghEnv) {
-    writeEnv(ghEnv, `VERCEL_OIDC_TOKEN=${vercelToken}\n`)
+  if (env.GITHUB_OUTPUT) {
+    writeOutput(env.GITHUB_OUTPUT, `token=${vercelToken}\n`)
   }
 
-  return { ok: true, authenticated: true, isForkPr: false, token: vercelToken }
+  return { ok: true, token: vercelToken }
 }
 
 async function main() {
@@ -377,10 +285,19 @@ async function main() {
   }
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-if (isEntrypoint) {
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return (
+      fs.realpathSync(process.argv[1]) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    )
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule()) {
   main().catch((error) => {
     console.error(
       `::error::${error instanceof Error ? error.message : String(error)}`
