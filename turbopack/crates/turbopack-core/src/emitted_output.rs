@@ -38,14 +38,19 @@ pub struct EmittedFilesLocation {
     pub rebase: Option<(FileSystemPath, FileSystemPath)>,
 }
 
-/// The output assets a source references, if it implements [`OutputAssetsReference`]. Sources do
-/// so for files emitted while creating them, and modules created from a source reference these.
+/// References `source` as an [`OutputAssetsReference`] if it implements the trait, letting
+/// `expand_output_assets` expand its emitted files lazily without eagerly evaluating them here.
 #[turbo_tasks::function]
 pub fn source_output_assets(source: ResolvedVc<Box<dyn Source>>) -> Vc<OutputAssetsWithReferenced> {
-    match ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(source) {
-        Some(source) => source.references(),
-        None => OutputAssetsWithReferenced::from_assets(OutputAssets::empty()),
+    let Some(reference) = ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(source) else {
+        return OutputAssetsWithReferenced::empty();
+    };
+    OutputAssetsWithReferenced {
+        assets: OutputAssets::empty_resolved(),
+        referenced_assets: OutputAssets::empty_resolved(),
+        references: ResolvedVc::cell(vec![reference]),
     }
+    .cell()
 }
 
 /// The output assets for files emitted by a transform of `inner`, together with the ones `inner`
@@ -123,7 +128,7 @@ pub async fn emitted_files_output_assets(
         .try_join()
         .await?;
     let mut by_path = FxIndexMap::default();
-    for asset in inner.await?.assets.await?.iter() {
+    for asset in inner.all_assets().await?.iter() {
         by_path.insert(asset.path().owned().await?, *asset);
     }
     by_path.extend(own);
@@ -132,8 +137,10 @@ pub async fn emitted_files_output_assets(
     )))
 }
 
-/// Carries the output assets of a transform's input when the transform creates an unrelated
-/// source, such as a JSON module created from a loader's output.
+/// Preserves the [`OutputAssetsReference`] of a transform's input when a downstream
+/// `SourceTransform` (such as `JsonSourceTransform`, `TextSourceTransform`, `BytesSourceTransform`,
+/// `ContentTypeSourceTransform`, or `MdxTransform`) replaces the source with a new `VirtualSource`
+/// or wrapper that does not implement [`OutputAssetsReference`].
 #[turbo_tasks::value]
 pub struct EmittedFilesForwardingSource {
     pub source: ResolvedVc<Box<dyn Source>>,
