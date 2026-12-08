@@ -432,6 +432,11 @@ pub use turbo_tasks_macros::value_impl;
 ///   fields that are frequently accessed.
 /// - `default` - Use `Default::default()` semantics instead of `Option` for inline direct fields.
 /// - `filter_transient` - Filter out transient values during serialization.
+/// - `codec = "path::to::module"` - Encode and decode a collection field with the module's
+///   `encode(entries, encoder) -> Result<usize, EncodeError>` and
+///   `decode(decoder) -> Result<Field, DecodeError>` instead of its bincode traits. `encode`
+///   receives the collection's `iter()` (without transient entries for `filter_transient` fields)
+///   and returns how many entries it wrote.
 /// - Serialization methods
 #[rustfmt::skip]
 pub use turbo_tasks_macros::task_storage;

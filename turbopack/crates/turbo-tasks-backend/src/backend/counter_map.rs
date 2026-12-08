@@ -152,6 +152,13 @@ impl<K, V, const I: usize> CounterMap<K, V, I> {
     }
 }
 
+impl<K: Eq + Hash, V, const I: usize> FromIterator<(K, V)> for CounterMap<K, V, I> {
+    /// Collects the entries as they are: unlike the counter updates, a zero count is kept.
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
 impl<K, V, const I: usize> IntoIterator for CounterMap<K, V, I> {
     type Item = (K, V);
     type IntoIter = <InnerMap<K, V, I> as IntoIterator>::IntoIter;
