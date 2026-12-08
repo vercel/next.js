@@ -10430,7 +10430,13 @@ async function prerenderToStream(
         stream: await continueFizzStream(htmlStream, {
           inlinedDataStream: withTurbopackBootstrap(
             createInlinedDataStream(
-              reactServerResult.consumeAsStream(),
+              // This prerender is already buffered. Batch small chunks before
+              // the Node renderer wraps each read in an inline Flight script.
+              reactServerResult.consumeAsStream(
+                process.env.__NEXT_USE_NODE_STREAMS && !externalBrowserRuntime
+                  ? 64 * 1024
+                  : undefined
+              ),
               nonce,
               formState,
               externalBrowserRuntime

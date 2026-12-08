@@ -327,9 +327,9 @@ export class ReactServerPrerenderResult {
     return createClosingStream(chunks)
   }
 
-  consumeAsStream(): ReadableStream<Uint8Array> {
+  consumeAsStream(batchBytes?: number): ReadableStream<Uint8Array> {
     const chunks = this.consumeChunks('consumeAsStream()')
-    return createClosingStream(chunks)
+    return createClosingStream(chunks, batchBytes)
   }
 }
 
@@ -350,16 +350,39 @@ function createUnclosingStream(
 }
 
 function createClosingStream(
-  chunks: Array<Uint8Array>
+  chunks: Array<Uint8Array>,
+  batchBytes = 0
 ): ReadableStream<Uint8Array> {
   let i = 0
   return new ReadableStream({
     async pull(controller) {
-      if (i < chunks.length) {
-        controller.enqueue(chunks[i++])
-      } else {
+      if (i === chunks.length) {
         controller.close()
+        return
       }
+
+      const first = i++
+      let byteLength = chunks[first].byteLength
+      while (
+        batchBytes > 0 &&
+        i < chunks.length &&
+        byteLength + chunks[i].byteLength <= batchBytes
+      ) {
+        byteLength += chunks[i++].byteLength
+      }
+      if (i === first + 1) {
+        controller.enqueue(chunks[first])
+        return
+      }
+
+      const batch = new Uint8Array(byteLength)
+      let offset = 0
+      for (let j = first; j < i; j++) {
+        const chunk = chunks[j]
+        batch.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      controller.enqueue(batch)
     },
   })
 }
