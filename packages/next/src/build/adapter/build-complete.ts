@@ -2529,30 +2529,21 @@ export async function handleBuildComplete({
     normalizePathnames(config, outputs)
 
     if (process.env.__NEXT_TEST_MODE) {
-      const staticFilesByPathname = new Map<
+      // Static files and prerenders share a URL namespace. Executable routes
+      // can intentionally share a pathname with their prerender.
+      const outputsByPathname = new Map<
         string,
-        AdapterOutput['STATIC_FILE']
+        AdapterOutput['STATIC_FILE'] | AdapterOutput['PRERENDER']
       >()
-      for (const output of outputs.staticFiles) {
-        const existingOutput = staticFilesByPathname.get(output.pathname)
-        if (existingOutput) {
-          throw new InvariantError(
-            `Multiple static file outputs target ${JSON.stringify(output.pathname)} (ids ${JSON.stringify(existingOutput.id)} and ${JSON.stringify(output.id)}, sources ${JSON.stringify(existingOutput.filePath)} and ${JSON.stringify(output.filePath)})`
-          )
-        }
-        staticFilesByPathname.set(output.pathname, output)
-      }
-
-      const prerendersByPathname = new Map<string, AdapterOutput['PRERENDER']>()
-      for (const output of outputs.prerenders) {
+      for (const output of [...outputs.staticFiles, ...outputs.prerenders]) {
         const { pathname } = output
-        const existingOutput = prerendersByPathname.get(pathname)
+        const existingOutput = outputsByPathname.get(pathname)
         if (existingOutput) {
           throw new InvariantError(
-            `Multiple prerender outputs target ${JSON.stringify(pathname)} (ids ${JSON.stringify(existingOutput.id)} and ${JSON.stringify(output.id)})`
+            `Multiple adapter outputs target ${JSON.stringify(pathname)} (${existingOutput.type} ${JSON.stringify(existingOutput.id)} and ${output.type} ${JSON.stringify(output.id)})`
           )
         }
-        prerendersByPathname.set(pathname, output)
+        outputsByPathname.set(pathname, output)
       }
     }
 
