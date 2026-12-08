@@ -35,11 +35,12 @@ use turbopack_core::{
     asset::AssetContent,
     chunk::ChunkingConfig,
     compile_time_defines,
-    compile_time_info::CompileTimeInfo,
+    compile_time_info::{CompileTimeDefineValue, CompileTimeInfo},
     condition::ContextCondition,
     context::AssetContext,
     environment::{Environment, ExecutionEnvironment, NodeJsEnvironment},
     file_source::FileSource,
+    free_var_references,
     ident::Layer,
     issue::{CollectibleIssuesExt, IssueFilter},
     module_graph::{
@@ -453,15 +454,38 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     .to_resolved()
     .await?;
 
+    // User-provided defines that are both evaluated by the analyzer and inlined in the generated
+    // code, like defines passed to Turbopack by a framework.
+    let user_defines = compile_time_defines!(
+        TEST_DEFINE_FALSE = false,
+        TEST_DEFINE_TRUE = true,
+        TEST_DEFINE_STRING = "string",
+        TEST_DEFINE_NUMBER = serde_json::json!(42),
+        TEST_DEFINE_NULL = CompileTimeDefineValue::Null,
+        TEST_DEFINE_UNDEFINED = CompileTimeDefineValue::Undefined,
+        TEST_DEFINE_OBJECT = serde_json::json!({ "a": 1 }),
+        TEST_DEFINE_ARRAY = serde_json::json!([1, "a"]),
+        TEST_DEFINE_BIGINT = CompileTimeDefineValue::BigInt(Box::new(42.into())),
+        TEST_DEFINE_REGEX = CompileTimeDefineValue::Regex(rcstr!("a"), rcstr!("g")),
+        TEST_DEFINE_OBJECT_EVALUATE = CompileTimeDefineValue::Object(vec![(
+            rcstr!("a"),
+            CompileTimeDefineValue::Evaluate(rcstr!("globalThis.typeofDefineSideEffects++")),
+        )]),
+        TEST_DEFINE_NESTED.FLAG = false,
+        TEST_DEFINE_TYPEOF_OVERRIDE = false,
+        typeof TEST_DEFINE_TYPEOF_OVERRIDE = "custom",
+    );
     let compile_time_info = CompileTimeInfo::builder(env)
         .defines(
             compile_time_defines!(
                 process.turbopack = true,
                 process.env.TURBOPACK = "1",
                 process.env.NODE_ENV = "production",
+                ..user_defines.clone()
             )
             .resolved_cell(),
         )
+        .free_var_references(free_var_references!(..user_defines).resolved_cell())
         .cell()
         .await?;
 

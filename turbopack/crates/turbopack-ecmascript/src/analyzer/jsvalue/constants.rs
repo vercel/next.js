@@ -181,6 +181,18 @@ pub enum ConstantValue {
 unsafe impl NonLocalValue for ConstantValue {}
 
 impl ConstantValue {
+    /// The result of `typeof` applied to this value.
+    pub fn type_of(&self) -> &'static str {
+        match self {
+            Self::Undefined => "undefined",
+            Self::Str(_) => "string",
+            Self::Num(_) => "number",
+            Self::True | Self::False => "boolean",
+            Self::Null | Self::Regex(_) => "object",
+            Self::BigInt(_) => "bigint",
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),

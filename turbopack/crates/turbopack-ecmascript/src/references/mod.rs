@@ -613,7 +613,14 @@ impl<'a> AnalysisState<'a> {
             self.arena,
             &self.var_graph,
             value,
-            &|value| early_value_visitor(self.arena, value),
+            &|value| {
+                early_value_visitor(
+                    self.arena,
+                    value,
+                    &self.compile_time_info_ref,
+                    &self.var_graph,
+                )
+            },
             &|value| {
                 value_visitor(
                     self.arena,
@@ -1579,10 +1586,20 @@ async fn analyze_ecmascript_module_internal(
                         analyze_mode.is_codegen,
                         "unexpected Effect::TypeOf in tracing mode"
                     );
-                    let arg = analysis_state
-                        .link_value(take(&mut *arg), ImportAttributes::empty_ref())
-                        .await?;
-                    if !handle_typeof(&ast_path, arg, span, &analysis_state, &mut analysis).await? {
+                    // Match `typeof x` before linking `x`: linking would replace a define `x` with
+                    // its value, so the `typeof x` replacement could no longer be found.
+                    let mut handled =
+                        handle_typeof(&ast_path, &arg, span, &analysis_state, &mut analysis)
+                            .await?;
+                    if !handled {
+                        let arg = analysis_state
+                            .link_value(take(&mut *arg), ImportAttributes::empty_ref())
+                            .await?;
+                        handled =
+                            handle_typeof(&ast_path, &arg, span, &analysis_state, &mut analysis)
+                                .await?;
+                    }
+                    if !handled {
                         add_effects(&mut queue_stack, BumpVec::from(effects));
                     }
                 }
@@ -1755,6 +1772,28 @@ async fn compile_time_info_for_module_options(
             .or_insert(value.into());
     }
 
+    // Like webpack's DefinePlugin, `typeof X` evaluates to the type of a define `X` when it is
+    // statically known. Explicit `typeof X` entries take precedence.
+    let typeof_defines = defines
+        .iter()
+        .filter_map(|(name, value)| Some((typeof_definable_name(name)?, value.type_of()?)))
+        .collect::<Vec<_>>();
+    for (name, type_of) in typeof_defines {
+        defines.entry(name).or_insert(type_of.into());
+    }
+    let typeof_free_var_references = free_var_references
+        .iter()
+        .filter_map(|(name, value)| match value {
+            FreeVarReference::Value(value) => {
+                Some((typeof_definable_name(name)?, value.type_of()?))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (name, type_of) in typeof_free_var_references {
+        free_var_references.entry(name).or_insert(type_of.into());
+    }
+
     Ok(CompileTimeInfo {
         environment: compile_time_info.environment,
         defines: CompileTimeDefines(defines).resolved_cell(),
@@ -1763,6 +1802,24 @@ async fn compile_time_info_for_module_options(
         import_meta_env_base_url: compile_time_info.import_meta_env_base_url.clone(),
     }
     .cell())
+}
+
+/// The name `typeof a.b.c` for a define name `a.b.c`, or `None` if the name is not a plain member
+/// chain.
+fn typeof_definable_name(name: &[DefinableNameSegment]) -> Option<Vec<DefinableNameSegment>> {
+    if name.is_empty()
+        || !name
+            .iter()
+            .all(|segment| matches!(segment, DefinableNameSegment::Name(_)))
+    {
+        return None;
+    }
+    Some(
+        name.iter()
+            .cloned()
+            .chain(std::iter::once(DefinableNameSegment::TypeOf))
+            .collect(),
+    )
 }
 
 // Keep argument effects separate until call handling has determined which arguments survive
@@ -3968,7 +4025,7 @@ async fn set_runtime_all_if_process_escapes<'a>(
 
 async fn handle_typeof<'a>(
     ast_path: &[AstParentKind],
-    arg: JsValue<'a>,
+    arg: &JsValue<'a>,
     span: Span,
     state: &AnalysisState<'a>,
     analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
@@ -4389,9 +4446,23 @@ fn require_resolve(path: FileSystemPath) -> String {
 }
 
 async fn early_value_visitor<'a>(
-    _arena: &'a ThreadLocal<Bump>,
+    arena: &'a ThreadLocal<Bump>,
     mut v: JsValue<'a>,
+    compile_time_info_ref: &CompileTimeInfo,
+    var_graph: &VarGraph<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
+    // Replace `typeof a.b` before its operand is linked: once a define `a.b` replaced the operand,
+    // the `typeof a.b` define could no longer be matched.
+    if let JsValue::TypeOf(..) = &v
+        && let [Some((name, false))] = &*v.get_definable_name(Some(var_graph))
+        && let Some(value) = compile_time_info_ref.defines.get(name).await?
+    {
+        return Ok((
+            JsValue::from_compile_time_define_value_in(arena.get_or_default(), &value)?,
+            Modified::Yes,
+        ));
+    }
+
     let modified = early_replace_builtin(&mut v);
     Ok((v, modified))
 }
