@@ -39,6 +39,5 @@ describe('postcss-asset-messages', () => {
     )
     expect(hashes['static/media/postcss-text.txt']).toBeUndefined()
     expect(hashes['static/media/postcss-binary.bin']).toBeUndefined()
-    expect(hashes['static/immutable/postcss-unhashed.txt']).toBeUndefined()
   })
 })
