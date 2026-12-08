@@ -2678,7 +2678,7 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
-    suspenseLayoutShiftWarning: false,
+    suspenseLayoutShiftWarning: true,
     turbopackLazyDynamicImports: true,
     turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
