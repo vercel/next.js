@@ -13,6 +13,8 @@ related:
 
 Use React Performance Tracks in the [Chrome Performance panel](https://developer.chrome.com/docs/devtools/performance/reference) and the [React Developer Tools](https://react.dev/learn/react-developer-tools) extension to see when your Next.js app fetches data, reveals content, and renders after an interaction. You can also [capture a trace from the terminal](#capture-a-trace-from-the-terminal).
 
+The companion [React Performance Tracks demo](https://github.com/nextjs/react-performance-tracks-demo) matches the examples in this guide. The [`before` branch](https://github.com/nextjs/react-performance-tracks-demo/tree/before) contains the starting examples, and [`main`](https://github.com/nextjs/react-performance-tracks-demo/tree/main) contains the completed fixes.
+
 ## The DevTools
 
 The Performance panel records a timeline of what the browser did during a session: tasks, renders, and network requests, with their start times and durations. You [record a session](https://developer.chrome.com/docs/devtools/performance/reference#record) by starting the recording, reloading the page or interacting with it, then stopping.
@@ -130,7 +132,13 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
 
 </details>
 
-{/* TODO: screenshot, Server Components track showing the waterfall (before) */}
+<Image
+  alt="The Server Components track shows getUser, getTeams, and getNotifications waiting in sequence."
+  srcLight="/docs/light/react-performance-tracks-waterfall-before.png"
+  srcDark="/docs/dark/react-performance-tracks-waterfall-before.png"
+  width="1108"
+  height="804"
+/>
 
 In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
 
@@ -158,9 +166,15 @@ See [Parallel data fetching](/docs/app/getting-started/fetching-data#parallel-da
 
 Record again. The waterfall is gone: the reads now start together instead of one after another, so the group finishes in the time of its slowest member. The shell now finishes at `getUser` plus the slower of the two overlapping reads, not the sum of all three.
 
-{/* TODO: screenshot, Server Components track after parallelizing (after) */}
+<Image
+  alt="The Server Components track shows getUser followed by the longer getTeams wait. The separate getNotifications wait is gone."
+  srcLight="/docs/light/react-performance-tracks-waterfall-after.png"
+  srcDark="/docs/dark/react-performance-tracks-waterfall-after.png"
+  width="1108"
+  height="804"
+/>
 
-In the new recording, check that the two independent reads no longer show up as consecutive waits. If you need to verify that both requests ran and overlapped, use the Network track for browser requests or check the timings at the server data source.
+In this recording, only the longer of the two concurrent reads, `getTeams`, has its own await span. If you need to verify that both requests ran and overlapped, use the Network track for browser requests or check the timings at the server data source.
 
 Often the better structure is to move each read into the component that uses it, so the read starts when that component renders instead of blocking the page up front.
 
@@ -196,13 +210,19 @@ return (
 )
 ```
 
-Open the **Suspense** view in React Developer Tools and reload this page. The panel draws each `<Suspense>` boundary and marks the point where it swaps its fallback for content. Here one boundary covers the whole area, and its reveal is a single event late on the timeline: the fallback stays until the slowest child, `WhoIsOnline` (about 1.2s), resolves. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
+Open the **Suspense** view in React Developer Tools and reload this page. Use the playback controls to see when each `<Suspense>` boundary swaps its fallback for content. Here one boundary covers the whole area, so its fallback stays until the slowest child, `WhoIsOnline` (about 1.2s), resolves. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
 
-The same reveal also appears on the **Scheduler** track in the Performance panel. Record both at once to line the reveal up against the rest of the timeline (network requests, hydration, other renders) and see what the fallback was waiting on.
+To see how long the fallback stayed on screen, record the page load with **Screenshots** enabled in the Performance panel. Compare the filmstrip with the **Server Components** track to see which reads were still pending when the content appeared.
 
 To find a boundary from the terminal, [list Suspense boundaries with `agent-browser react suspense --json`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries). Use the trace to check when the fallback was replaced.
 
-{/* TODO: screenshot, Suspense view: one late reveal (before) */}
+<Image
+  alt="React Developer Tools shows one dashboard content boundary and its reveal sequence."
+  srcLight="/docs/light/react-performance-tracks-suspense-before-detail.png"
+  srcDark="/docs/dark/react-performance-tracks-suspense-before-detail.png"
+  width="1742"
+  height="1084"
+/>
 
 Here the boundary and its children sit in one file. In production it might look more like this: a layout wraps a region in one `<Suspense>`, and the slow read lives in a component nested deep inside it.
 
@@ -297,7 +317,13 @@ Both `RandomRoll` reads start together. On the **Server Components** track they 
 
 </details>
 
-{/* TODO: screenshot, Suspense view: three staggered reveals (after) */}
+<Image
+  alt="The Suspense view shows two boundaries labeled DashboardPage and one labeled ActivityFeed, with playback controls below."
+  srcLight="/docs/light/react-performance-tracks-suspense-after-detail.png"
+  srcDark="/docs/dark/react-performance-tracks-suspense-after-detail.png"
+  width="1742"
+  height="1084"
+/>
 
 The more of the page that is already there on load, the less has to stream behind a fallback at all.
 
@@ -389,7 +415,13 @@ export function Results({ issues, query }: { issues: Issue[]; query: string }) {
 
 Record while typing and look at the **main thread** in the Performance panel. Each keystroke produces a long task: a wide block, flagged with the red long-task corner, that runs from the input event until the next paint. The character you typed appears only after the block finishes. This is what a poor [Interaction to Next Paint (INP)](https://web.dev/articles/inp) score measures.
 
-{/* TODO: screenshot, main thread: long task per keystroke (before) */}
+<Image
+  alt="Chrome’s Interactions and Main tracks show the input event inside a long task."
+  srcLight="/docs/light/react-performance-tracks-keystroke-before.png"
+  srcDark="/docs/dark/react-performance-tracks-keystroke-before.png"
+  width="1108"
+  height="834"
+/>
 
 Unlike the server and boundary problems, this one is not as easily visible on the React tracks. A controlled input's `onChange` renders synchronously inside the event, so React finishes inside that one main-thread task instead of scheduling separate work you could watch on the Scheduler track. To confirm the paint is waiting on it, line the long task up with the keystroke on the **Interactions** track: the next paint lands only after the task ends.
 
@@ -442,9 +474,15 @@ On its own, `useDeferredValue` is not enough here. Typing updates `query`, which
 
 > **Good to know:** [React Compiler](https://react.dev/learn/react-compiler) adds this memoization for you. With it enabled you can drop the manual `memo` and `useMemo` and keep only `useDeferredValue`, which the compiler does not insert.
 
-Record again. The keystroke task is short (the input and its paint fit in one frame), and the filtering runs afterward as a separate, lower-priority task on the main thread.
+Record the same keystroke again. The keystroke task is shorter, and the filtering runs afterward as a separate, lower-priority task on the main thread.
 
-{/* TODO: screenshot, main thread: short keystroke, deferred filter (after) */}
+<Image
+  alt="Chrome’s Interactions and Main tracks show a short input event followed by a separate task."
+  srcLight="/docs/light/react-performance-tracks-keystroke-after.png"
+  srcDark="/docs/dark/react-performance-tracks-keystroke-after.png"
+  width="1108"
+  height="834"
+/>
 
 [Building interactive apps](/docs/app/guides/interactive-apps) goes deeper on keeping interactions responsive with transitions and optimistic updates.
 
