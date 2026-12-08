@@ -11,6 +11,7 @@ describe('nested-dynamic-components', () => {
     expect($('.dynamic-component').length).toBe(2)
   })
 
+  // @force-gate turbopack
   it('should list nested next/dynamic imports in dynamicIds', async () => {
     const $ = await next.render$('/')
     expect(JSON.parse($('#__NEXT_DATA__').text()).dynamicIds).toHaveLength(5)
