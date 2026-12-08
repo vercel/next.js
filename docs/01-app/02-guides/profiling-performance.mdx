@@ -29,13 +29,15 @@ React DevTools also adds a **Suspense** view that marks when a `<Suspense>` boun
 
 ## Profiling
 
-Each example follows the same loop: record the app, read one track, recognize the pattern, apply the fix, then record again to confirm the fix worked.
+The examples profile a small demo dashboard, one problem per step, following the same loop: record the app, read one track, recognize the pattern, apply the fix, then record again to confirm the fix worked.
+
+The demo is structured so the patterns are easy to see. Real apps bury the same patterns in more code, but the workflow is the same.
 
 To follow the recording steps in your own app, start the development server and open the route you want to profile. The dashboard snippets show what to look for in the recording and what to change in the code.
 
 ### Step 1: Find a server-data waterfall
 
-The dashboard page is a Server Component that reads three things before it renders the header:
+In the demo, the dashboard page is a Server Component that reads three things before it renders the header:
 
 ```tsx filename="app/dashboard/page.tsx"
 export default async function DashboardPage() {
@@ -138,7 +140,7 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
   height="804"
 />
 
-Here, all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
+In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
 
 ```txt
 app/layout.tsx              await getUser()
@@ -176,7 +178,7 @@ In this recording, only the longer of the two concurrent reads, `getTeams`, has 
 
 Often the better structure is to move each read into the component that uses it, so the read starts when that component renders instead of blocking the page up front.
 
-For example, `ActivityFeed` awaits its own data, so it can sit behind its own boundary and stream independently.
+The demo does this for its content sections: `ActivityFeed` awaits its own data, so it can sit behind its own boundary and stream independently.
 
 ```tsx filename="app/dashboard/components/activity-feed.tsx"
 export async function ActivityFeed({ teamIds }: { teamIds: string[] }) {
@@ -192,7 +194,7 @@ You can also start a read in the page without awaiting it and pass the unawaited
 
 ### Step 2: Find content gated by one boundary
 
-A single `<Suspense>` boundary wraps the whole content area of the dashboard, with three sections that load at different speeds inside it:
+In the demo, a single `<Suspense>` boundary wraps the whole content area of the dashboard, with three sections that load at different speeds inside it:
 
 ```tsx filename="app/dashboard/page.tsx"
 return (
@@ -327,7 +329,7 @@ The more of the page that is already there on load, the less has to stream behin
 
 ### Cache Components helps with both
 
-[Cache Components](/docs/app/getting-started/caching) lets one page mix static and dynamic content. If the teams a user belongs to rarely change, `getTeams` does not need to run on every request. Caching it for days is reasonable, as it almost never changes within that window, while a `cacheTag` allows an on-demand refresh when necessary:
+[Cache Components](/docs/app/getting-started/caching) lets one page mix static and dynamic content. In the demo the teams a user belongs to rarely change, so `getTeams` does not need to run on every request. Caching it for days is reasonable, as it almost never changes within that window, while a `cacheTag` allows an on-demand refresh when necessary:
 
 ```tsx filename="lib/api.ts"
 import { cacheLife, cacheTag } from 'next/cache'
@@ -374,7 +376,7 @@ When `getStats` is available during prerendering, `Stats` can be part of the sta
 
 ### Step 3: Catch a blocking keystroke
 
-The `/explorer` page has a search box that filters a large list synchronously as you type. The query lives in one client component and the filtering happens in a child:
+In the demo, the `/explorer` page has a search box that filters a large list synchronously as you type. The query lives in one client component and the filtering happens in a child:
 
 ```tsx filename="app/explorer/explorer.tsx"
 'use client'
