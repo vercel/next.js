@@ -541,9 +541,10 @@ export function watchSuspenseLayoutShifts(
           alone && browser && !browser.entry.hadRecentInput
             ? browser.entry.value
             : 0
-        // Content with no element, or that has not hydrated, is not known to
-        // React; the boundary's own marker is, once the boundary has hydrated.
-        const origin = boundaryOf(content, marker)
+        // React knows the boundary by its own marker once it has hydrated.
+        // The content is asked second: its nearest boundary can be a nested
+        // one that never showed a fallback.
+        const origin = boundaryOf(marker, content)
         const elements = [content, movement?.element].filter(
           (element): element is Element => element?.isConnected === true
         )
