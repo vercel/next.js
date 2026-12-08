@@ -10,6 +10,17 @@ export async function NoRows() {
   return null
 }
 
+/** Reveals its children after a wait, so a boundary inside starts later. */
+export async function Later({ children }: { children: React.ReactNode }) {
+  await waitForRows()
+  return children
+}
+
+export async function HiddenField() {
+  await waitForRows()
+  return <input type="hidden" id="tracking" name="tracking" value="1" />
+}
+
 export async function Rows({ count }: { count: number }) {
   await waitForRows()
   return (

@@ -188,4 +188,54 @@ describe('suspense-layout-shift-warning', () => {
 
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
+  // An empty fallback is not what the warning is about: it warns when
+  // something after the boundary moves, and stays quiet when nothing does.
+  it.each([
+    ['its space is reserved', '/null-reserved', '#rows'],
+    ['its content takes no space', '/null-hidden', '#tracking'],
+    ['its content is positioned out of the flow', '/null-overlay', '#rows'],
+  ])(
+    'does not warn for an empty fallback when %s',
+    async (_name, path, revealed) => {
+      const outputIndex = next.cliOutput.length
+      const browser = await next.browser(path)
+      await retry(async () => {
+        expect(
+          await browser.eval(`document.querySelector('${revealed}') !== null`)
+        ).toBe(true)
+      })
+      // Give a warning the time it would need to reach the terminal.
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+
+      expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
+    }
+  )
+  // A fallback replaced by a nested fallback, then by the content. Each step
+  // is compared on its own; the sequence itself is not reported.
+  it('does not warn for consecutive fallbacks of the same height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/nested')
+    await browser.waitForElementByCss('#rows')
+    // Give a warning the time it would need to reach the terminal.
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+
+    expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
+  })
+
+  it('warns for each step of consecutive fallbacks that changes height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/nested-shift')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(2)
+    })
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines[0]).toContain(
+      'Fallback <ul.fallback> 100px → 300px. <footer#footer> moved 200px down.'
+    )
+    expect(lines[1]).toContain(
+      'Fallback <ul.fallback> 300px → 200px. <footer#footer> moved 100px up.'
+    )
+  })
 })
