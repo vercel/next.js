@@ -1,5 +1,5 @@
 ---
-title: Debugging Next.js with React Performance Tracks
+title: Debug with React Performance Tracks
 nav_title: React Performance Tracks
 description: Use React Performance Tracks and React Developer Tools to find server data waterfalls, inspect Suspense reveals, and diagnose blocking interactions in a Next.js app.
 related:
@@ -13,7 +13,7 @@ related:
 
 Use React Performance Tracks in the [Chrome Performance panel](https://developer.chrome.com/docs/devtools/performance/reference) and the [React Developer Tools](https://react.dev/learn/react-developer-tools) extension to see when your Next.js app fetches data, reveals content, and renders after an interaction. You can also [capture a trace from the terminal](#capture-a-trace-from-the-terminal).
 
-## The DevTools
+## Set up DevTools
 
 The Performance panel records a timeline of what the browser did during a session: tasks, renders, and network requests, with their start times and durations. You [record a session](https://developer.chrome.com/docs/devtools/performance/reference#record) by starting the recording, reloading the page or interacting with it, then stopping.
 
@@ -25,13 +25,13 @@ React DevTools also adds a **Suspense** view that marks when a `<Suspense>` boun
 
 > **Good to know:** You need Chrome with the Performance panel open and the React Developer Tools extension installed. The React tracks appear in development or a profiling build (the **Server Components** track is development-only) and need no extra configuration or instrumentation.
 
-## Profiling
+## Profile the demo
 
-The examples profile a small demo dashboard, one problem per step, following the same loop: record the app, read one track, recognize the pattern, apply the fix, then record again to confirm the fix worked.
+The demo has two routes. Use `/dashboard` for the data waterfall and Suspense examples, and `/explorer` for the blocking keystroke. The reads use fixed delays and the issue list uses a fixed set of 5,000 items.
 
-The demo is structured so the patterns are easy to see. Real apps bury the same patterns in more code, but the workflow is the same.
+Compare the `before` branch with `main`, which contains the fixes. Use `next dev` for both. Open each route once before recording so the first compilation stays out of the trace. Use the same browser settings for both recordings.
 
-To follow the recording steps in your own app, start the development server and open the route you want to profile. The dashboard snippets show what to look for in the recording and what to change in the code.
+{/* Add the demo repository link when it is available to readers. */}
 
 ### Step 1: Find a server-data waterfall
 
@@ -47,11 +47,22 @@ export default async function DashboardPage() {
 }
 ```
 
-Record a page load in the Performance panel and open the **Server Components** track. Observe the three spans: `getTeams` starts only when `getUser` resolves, and `getNotifications` only when `getTeams` does. The awaits run one after another, so the page cannot render until the last one resolves. This is a **data waterfall**.
+On the `before` branch, record a reload of `/dashboard` in the Performance panel and expand **Server Components → Primary**. Follow the three await spans. `getTeams` starts only when `getUser` resolves, and `getNotifications` only when `getTeams` does. The awaits run one after another, so the page cannot render until the last one resolves. This is a **data waterfall**.
 
-Reads that do not depend on one another could be started at the same time instead, which would cut the total down to just the slowest read.
+Start independent reads together so that part of the page waits only for the slower read.
 
 > **Good to know:** Running independent reads at the same time is concurrency, not parallelism. These reads are I/O-bound, so each `await` mostly waits on a network or database response, and a single thread can keep several requests in flight at once. They overlap their waiting instead of taking turns.
+
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
+
+<Image
+  alt="The Server Components track shows getUser, getTeams, and getNotifications waiting in sequence."
+  srcLight="/docs/light/react-performance-tracks-waterfall-before.png"
+  srcDark="/docs/dark/react-performance-tracks-waterfall-before.png"
+  loading="eager"
+  width="1108"
+  height="804"
+/>
 
 The Performance panel can save the recording as JSON, where the spans carry their own start and duration, so the tracks can be read programmatically, not only on screen.
 
@@ -130,8 +141,6 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
 
 </details>
 
-{/* TODO: screenshot, Server Components track showing the waterfall (before) */}
-
 In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
 
 ```txt
@@ -156,11 +165,19 @@ See [Parallel data fetching](/docs/app/getting-started/fetching-data#parallel-da
 
 > **Good to know:** `Promise.all` rejects as a unit: one failed read fails the whole page, the same all-or-nothing risk as the sequential version. Use [`Promise.allSettled`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled) when each read should resolve or fail on its own. A rejected `Promise.all` also does not cancel the other reads, which keep running, so abort them with an [`AbortController`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) if a failure leaves the page unusable.
 
-Record again. The waterfall is gone: the reads now start together instead of one after another, so the group finishes in the time of its slowest member. The shell now finishes at `getUser` plus the slower of the two overlapping reads, not the sum of all three.
+Record the same route on `main`. The shell waits for `getUser` and then for the slower of the two overlapping reads. In the demo, the await track shows `getUser` followed by `getTeams`, which takes about 300 ms.
 
-{/* TODO: screenshot, Server Components track after parallelizing (after) */}
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
-In the new recording, check that the two independent reads no longer show up as consecutive waits. If you need to verify that both requests ran and overlapped, use the Network track for browser requests or check the timings at the server data source.
+<Image
+  alt="The Server Components track shows getUser followed by the longer getTeams wait. The separate getNotifications wait is gone."
+  srcLight="/docs/light/react-performance-tracks-waterfall-after.png"
+  srcDark="/docs/dark/react-performance-tracks-waterfall-after.png"
+  width="1108"
+  height="804"
+/>
+
+The track shows which promise held up rendering. The shorter `getNotifications` read may have no separate await span even though the code starts both reads together. To verify that server-side reads ran and overlapped, check the timings at the data source.
 
 Often the better structure is to move each read into the component that uses it, so the read starts when that component renders instead of blocking the page up front.
 
@@ -196,13 +213,21 @@ return (
 )
 ```
 
-Open the **Suspense** view in React Developer Tools and reload this page. The panel draws each `<Suspense>` boundary and marks the point where it swaps its fallback for content. Here one boundary covers the whole area, and its reveal is a single event late on the timeline: the fallback stays until the slowest child, `WhoIsOnline` (about 1.2s), resolves. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
+Open the **Suspense** view in React Developer Tools and reload `/dashboard` on the `before` branch. Use the playback controls to step through the boundary states. One boundary covers the content area, and its fallback stays until the slowest child, `WhoIsOnline`, resolves. That read takes about 1.2 seconds in the demo. The `Stats` and `ActivityFeed` sections finish earlier, but their content does not appear, because a boundary reveals only when every child inside it is ready.
 
-The same reveal also appears on the **Scheduler** track in the Performance panel. Record both at once to line the reveal up against the rest of the timeline (network requests, hydration, other renders) and see what the fallback was waiting on.
+For elapsed times, record a page load in the Performance panel. Compare the screenshot filmstrip with the Server Components track to see when each section appeared and which reads were still pending.
 
 To find a boundary from the terminal, [list Suspense boundaries with `agent-browser react suspense --json`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries). Use the trace to check when the fallback was replaced.
 
-{/* TODO: screenshot, Suspense view: one late reveal (before) */}
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
+
+<Image
+  alt="React Developer Tools shows one dashboard content boundary and its reveal sequence."
+  srcLight="/docs/light/react-performance-tracks-suspense-before-detail.png"
+  srcDark="/docs/dark/react-performance-tracks-suspense-before-detail.png"
+  width="1742"
+  height="1084"
+/>
 
 Here the boundary and its children sit in one file. In production it might look more like this: a layout wraps a region in one `<Suspense>`, and the slow read lives in a component nested deep inside it.
 
@@ -244,7 +269,7 @@ return (
 
 See [Parallel streaming with sibling boundaries](/docs/app/guides/streaming#parallel-streaming-with-sibling-boundaries).
 
-Reload again. The Suspense view now shows three reveal events at different times. The `Stats` and `ActivityFeed` sections paint as soon as their own data is ready, and only the `WhoIsOnline` region keeps its fallback until it resolves.
+The sections can now reveal as each read finishes. The demo on `main` also moves the activity boundary inside its section so that the heading is present from the start.
 
 Each skeleton still stands in for a whole section, its frame and its data. Push the boundary lower to show the frame right away and suspend only the data. `ActivityFeed` can render its heading and wrap just the list:
 
@@ -262,11 +287,21 @@ export function ActivityFeed({ teamIds }: { teamIds: string[] }) {
 
 async function ActivityList({ teamIds }: { teamIds: string[] }) {
   const activities = await getActivity(teamIds)
-  // ...renders the rows
+  return <ActivityRows activities={activities} />
 }
 ```
 
-Now the heading is on screen with the rest of the shell, and only the list streams. The page stops wrapping `ActivityFeed` in a boundary, because the boundary lives inside it.
+Reload `/dashboard` on `main`. The **Recent activity** heading appears with the shell, and its list, the stats, and the online region reveal separately. The two rectangles labelled `DashboardPage` come from the boundaries around `Stats` and `WhoIsOnline`. `ActivityFeed` owns the third boundary for its rows.
+
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
+
+<Image
+  alt="React Developer Tools shows the dashboard’s independent Suspense boundaries and their reveal sequence."
+  srcLight="/docs/light/react-performance-tracks-suspense-after-detail.png"
+  srcDark="/docs/dark/react-performance-tracks-suspense-after-detail.png"
+  width="1742"
+  height="1084"
+/>
 
 Splitting is only worth it when you can show more up front, the chrome and frames, and scope the skeleton to just the data that is still loading. Start with one boundary and push it down only as far as what you reveal still makes sense on its own. The heading reads fine without the list, but do not surface UI that means nothing until its data lands. Size each fallback to minimize layout shift.
 
@@ -297,56 +332,7 @@ Both `RandomRoll` reads start together. On the **Server Components** track they 
 
 </details>
 
-{/* TODO: screenshot, Suspense view: three staggered reveals (after) */}
-
 The more of the page that is already there on load, the less has to stream behind a fallback at all.
-
-### Cache Components helps with both
-
-[Cache Components](/docs/app/getting-started/caching) lets one page mix static and dynamic content. In the demo the teams a user belongs to rarely change, so `getTeams` does not need to run on every request. Caching it for days is reasonable, as it almost never changes within that window, while a `cacheTag` allows an on-demand refresh when necessary:
-
-```tsx filename="lib/api.ts"
-import { cacheLife, cacheTag } from 'next/cache'
-
-async function getTeams(teamIds: string[]) {
-  'use cache'
-  cacheLife('days')
-  cacheTag('teams')
-  // Read the teams from your data source.
-}
-```
-
-Cache reads that change rarely and keep live data dynamic. Caching `getStats` does not put `Stats` in the static shell if the page still waits for request-specific user data before returning it. If `Stats` does not need that user data, render it outside the boundary that reads it. Move the `getUser()` call into the personalized section:
-
-```tsx filename="app/dashboard/page.tsx"
-export default function DashboardPage() {
-  return (
-    <>
-      <Stats />
-      <Suspense fallback={<TeamSectionSkeleton />}>
-        <TeamSection />
-      </Suspense>
-    </>
-  )
-}
-
-async function TeamSection() {
-  const user = await getUser()
-
-  return (
-    <>
-      <h2>Your team</h2>
-      <Suspense fallback={<WhoIsOnlineSkeleton />}>
-        <WhoIsOnline teamIds={user.teamIds} />
-      </Suspense>
-    </>
-  )
-}
-```
-
-When `getStats` is available during prerendering, `Stats` can be part of the static shell. The team section still streams after `getUser()` resolves, and the nested boundary lets the online list reveal separately.
-
-> **Good to know:** In development the cache starts cold, so a `use cache` read still runs on the first render and the tracks show the waterfall.
 
 ### Step 3: Catch a blocking keystroke
 
@@ -387,9 +373,17 @@ export function Results({ issues, query }: { issues: Issue[]; query: string }) {
 }
 ```
 
-Record while typing and look at the **main thread** in the Performance panel. Each keystroke produces a long task: a wide block, flagged with the red long-task corner, that runs from the input event until the next paint. The character you typed appears only after the block finishes. This is what a poor [Interaction to Next Paint (INP)](https://web.dev/articles/inp) score measures.
+Open `/explorer` on the `before` branch. In the Performance panel, record as you type `r` into the empty **Filter issues** field. On the **Main** track, expand the long task around the input event. The browser has to finish that task before it can paint the character. The **Interactions** track shows the input-to-paint delay that contributes to [Interaction to Next Paint (INP)](https://web.dev/articles/inp).
 
-{/* TODO: screenshot, main thread: long task per keystroke (before) */}
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
+
+<Image
+  alt="Chrome’s Interaction and Main tracks show the input event inside a long task."
+  srcLight="/docs/light/react-performance-tracks-keystroke-before.png"
+  srcDark="/docs/dark/react-performance-tracks-keystroke-before.png"
+  width="1108"
+  height="834"
+/>
 
 Unlike the server and boundary problems, this one is not as easily visible on the React tracks. A controlled input's `onChange` renders synchronously inside the event, so React finishes inside that one main-thread task instead of scheduling separate work you could watch on the Scheduler track. To confirm the paint is waiting on it, line the long task up with the keystroke on the **Interactions** track: the next paint lands only after the task ends.
 
@@ -442,15 +436,70 @@ On its own, `useDeferredValue` is not enough here. Typing updates `query`, which
 
 > **Good to know:** [React Compiler](https://react.dev/learn/react-compiler) adds this memoization for you. With it enabled you can drop the manual `memo` and `useMemo` and keep only `useDeferredValue`, which the compiler does not insert.
 
-Record again. The keystroke task is short (the input and its paint fit in one frame), and the filtering runs afterward as a separate, lower-priority task on the main thread.
+Repeat the same keystroke on `main`. The input event finishes quickly and the filter runs in a later task. The deferred work can still take time. The short keyboard interaction appears first on the **Interactions** track. The long task below it is the deferred work.
 
-{/* TODO: screenshot, main thread: short keystroke, deferred filter (after) */}
+{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
+
+<Image
+  alt="Chrome’s Interaction and Main tracks show a short input event followed by a separate task."
+  srcLight="/docs/light/react-performance-tracks-keystroke-after.png"
+  srcDark="/docs/dark/react-performance-tracks-keystroke-after.png"
+  width="1108"
+  height="834"
+/>
 
 [Building interactive apps](/docs/app/guides/interactive-apps) goes deeper on keeping interactions responsive with transitions and optimistic updates.
 
 ## Capture a trace from the terminal
 
 Use [the `agent-browser` profiler](https://agent-browser.dev/profiler) to record the same page load or interaction from the terminal. Open the saved trace in Chrome’s Performance panel or read the trace events as shown in [the waterfall example](#step-1-find-a-server-data-waterfall). Use [React introspection](/docs/app/guides/ai-agents/react-introspection) for component state, Suspense boundaries, and render counts.
+
+## Apply the findings with Cache Components
+
+[Cache Components](/docs/app/getting-started/caching) lets one page mix static and dynamic content. If the teams a user belongs to rarely change, `getTeams` does not need to run on every request. Caching it for days is reasonable, as it almost never changes within that window, while a `cacheTag` allows an on-demand refresh when necessary:
+
+```tsx filename="lib/api.ts"
+import { cacheLife, cacheTag } from 'next/cache'
+
+async function getTeams(teamIds: string[]) {
+  'use cache'
+  cacheLife('days')
+  cacheTag('teams')
+  // Read the teams from your data source.
+}
+```
+
+Cache reads that change rarely and keep live data dynamic. Caching `getStats` does not put `Stats` in the static shell if the page still waits for request-specific user data before returning it. If `Stats` does not need that user data, render it outside the boundary that reads it. Move the `getUser()` call into the personalized section:
+
+```tsx filename="app/dashboard/page.tsx"
+export default function DashboardPage() {
+  return (
+    <>
+      <Stats />
+      <Suspense fallback={<TeamSectionSkeleton />}>
+        <TeamSection />
+      </Suspense>
+    </>
+  )
+}
+
+async function TeamSection() {
+  const user = await getUser()
+
+  return (
+    <>
+      <h2>Your team</h2>
+      <Suspense fallback={<WhoIsOnlineSkeleton />}>
+        <WhoIsOnline teamIds={user.teamIds} />
+      </Suspense>
+    </>
+  )
+}
+```
+
+When `getStats` is available during prerendering, `Stats` can be part of the static shell. The team section still streams after `getUser()` resolves, and the nested boundary lets the online list reveal separately.
+
+> **Good to know:** In development the cache starts cold, so a `use cache` read still runs on the first render and the tracks show the waterfall.
 
 ## Next steps
 
