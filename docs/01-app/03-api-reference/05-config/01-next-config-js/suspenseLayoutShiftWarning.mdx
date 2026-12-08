@@ -37,4 +37,7 @@ When React knows where the boundary is written, the warning starts with the comp
 
 When many boundaries share a fallback and a parent, such as the rows of a list, Next.js reports the first two in full and then one line with how many others also changed height. Each warning starts with `Suspense layout shift`, so you can filter the browser console on that text. Use the [Streaming guide's debugging steps](/docs/app/guides/streaming#debug-layout-shifts) to inspect movement and locate candidate boundaries.
 
-> **Good to know**: The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
+> **Good to know**:
+>
+> - The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
+> - To get the same reports in a Playwright test or script, use [`suspenseLayoutShifts()` from `@next/playwright`](/docs/app/guides/testing/playwright#finding-suspense-layout-shifts). It does not need this option and also works against a production build.

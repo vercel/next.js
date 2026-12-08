@@ -864,8 +864,10 @@ export function watchSuspenseLayoutShifts(
 
   document.addEventListener('DOMContentLoaded', measure, { once: true })
   // Discover boundaries from the shell once. Later batches only search the
-  // nodes they added or the comments they changed.
-  discover(document.documentElement)
+  // nodes they added or the comments they changed. A watcher that starts
+  // before the document has a root, as one injected by a test does, finds
+  // everything in later batches.
+  if (document.documentElement) discover(document.documentElement)
   measure()
 
   return () => {

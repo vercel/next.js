@@ -1,5 +1,11 @@
 import { step } from './step'
 
+export {
+  suspenseLayoutShifts,
+  type SuspenseLayoutShift,
+  type SuspenseLayoutShiftsOptions,
+} from './suspense-layout-shifts'
+
 /**
  * Minimal interfaces for Playwright's Page and BrowserContext. We use
  * structural types rather than importing from a specific Playwright package

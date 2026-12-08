@@ -618,6 +618,8 @@ To see what moved, record a page reload in Chrome DevTools' **Performance** pane
 
 To identify the fallback, use the **Suspense** tab in React DevTools to toggle a boundary between its fallback and resolved content. [Visualize loading states](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools)
 
+To check a page from a test or a script, call `suspenseLayoutShifts()` from `@next/playwright`. It returns the same reports as the warning as data, with the fallback's markup, and works without the option and against a production build. [Finding Suspense layout shifts](/docs/app/guides/testing/playwright#finding-suspense-layout-shifts)
+
 From the terminal, open the route with React inspection enabled and run `agent-browser react suspense --json` to list candidate boundaries. [List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries)
 
 Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
