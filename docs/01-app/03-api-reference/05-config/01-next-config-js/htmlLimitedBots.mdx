@@ -1,9 +1,13 @@
 ---
 title: htmlLimitedBots
-description: Specify a list of user agents that should receive blocking metadata.
+description: Specify user agents that require metadata in the initial HTML response.
 ---
 
-The `htmlLimitedBots` config allows you to specify a list of user agents that should receive blocking metadata instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata).
+The `htmlLimitedBots` config lets you specify which user agents should receive blocking metadata instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata). Blocking metadata waits for `generateMetadata` to resolve before the response starts, so the metadata is available in the initial HTML `<head>`.
+
+> **Good to know**: Don't include every known bot or crawler. Only add bots that are known to require metadata in the initial HTML `<head>`.
+>
+> For example, don't add `Googlebot`. It can execute JavaScript and inspect the full DOM, so it can process streamed metadata and doesn't need to block the response.
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -23,30 +27,9 @@ module.exports = {
 
 ## Default list
 
-Next.js includes a default list of HTML limited bots, including:
+Next.js includes a [default list of HTML-limited bots](https://github.com/vercel/next.js/blob/canary/packages/next/src/shared/lib/router/utils/html-bots.ts) with user agents such as Bingbot, Twitterbot, Slackbot, etc.
 
-- Google crawlers (e.g. Mediapartners-Google, AdsBot-Google, Google-PageRenderer)
-- Bingbot
-- Twitterbot
-- Slackbot
-
-See the full list [here](https://github.com/vercel/next.js/blob/canary/packages/next/src/shared/lib/router/utils/html-bots.ts).
-
-Specifying a `htmlLimitedBots` config will override the Next.js' default list. However, this is advanced behavior, and the default should be sufficient for most cases.
-
-```ts filename="next.config.ts" switcher
-const config: NextConfig = {
-  htmlLimitedBots: /MySpecialBot|MyAnotherSpecialBot|SimpleCrawler/,
-}
-
-export default config
-```
-
-```js filename="next.config.js" switcher
-module.exports = {
-  htmlLimitedBots: /MySpecialBot|MyAnotherSpecialBot|SimpleCrawler/,
-}
-```
+Setting `htmlLimitedBots` replaces the default list rather than extending it.
 
 ## Disabling
 
