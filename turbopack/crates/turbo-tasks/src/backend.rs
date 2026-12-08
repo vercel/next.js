@@ -586,7 +586,7 @@ pub trait Backend: Sized + Sync + Send {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<Self>,

@@ -801,7 +801,7 @@ mod tests {
     }
 
     fn keyed(task: u32, ty: u16, index: u32, key: u32) -> (CellRef, CellKey) {
-        (cell_ref(task, ty, index), CellKey::hash(key as u64))
+        (cell_ref(task, ty, index), CellKey::hash(key))
     }
 
     /// Round trips `entries` and returns the encoding.

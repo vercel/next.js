@@ -1,14 +1,14 @@
 use std::{
     fmt::{self, Debug},
-    hash::{BuildHasher, Hash},
+    hash::Hash,
 };
 
 use parking_lot::Mutex;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{
     CellId, CellKey, ReadRef, TaskId,
-    keyed::{KeyedAccess, KeyedEq},
+    keyed::{KeyedAccess, KeyedEq, key_hash},
     manager::{ProvisionalReadDependency, with_turbo_tasks},
     vc::{VcReadTarget, VcValueType},
 };
@@ -75,7 +75,7 @@ where
             // Same hash as `Vc::get` uses.
             self.accessed_keys
                 .lock()
-                .insert(CellKey::hash(FxBuildHasher.hash_one(key)));
+                .insert(CellKey::hash(key_hash(key)));
         }
     }
 

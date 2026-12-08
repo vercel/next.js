@@ -4,7 +4,7 @@ use std::{
     cmp::Reverse,
     fmt::{Debug, Display},
     future::Future,
-    hash::{BuildHasher, BuildHasherDefault, Hash},
+    hash::{BuildHasherDefault, Hash},
     mem::take,
     ops::Deref,
     panic::AssertUnwindSafe,
@@ -23,7 +23,7 @@ use auto_hash_map::AutoMap;
 use bincode::{Decode, Encode};
 use either::Either;
 use futures::{FutureExt, TryFutureExt};
-use rustc_hash::{FxBuildHasher, FxHashSet, FxHasher};
+use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use tokio::{select, sync::mpsc::Receiver, task_local};
@@ -42,7 +42,7 @@ use crate::{
     dyn_task_inputs::DynTaskInputsStorage,
     event::{Event, EventDescriptor, EventListener},
     id::{ExecutionId, LocalTaskId, TraitTypeId},
-    keyed::KeyedEq,
+    keyed::{KeyedEq, key_hash},
     local_task_tracker::LocalTaskTracker,
     macro_helpers::NativeFunction,
     message_queue::{CompilationEvent, CompilationEventQueue},
@@ -219,7 +219,7 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
     );
@@ -399,10 +399,10 @@ impl CellKey {
     /// The largest id [`CellKey::provisional`] accepts.
     pub const MAX_PROVISIONAL_ID: u32 = !Self::PROVISIONAL;
 
-    /// A dependency on the sub-value whose key hashes to `hash`, see [`CellKeyKind::Hash`]. The
-    /// halves of `hash` are xor-ed together, so both contribute, and the top bit is dropped.
-    pub const fn hash(hash: u64) -> Self {
-        Self(((hash ^ (hash >> 32)) as u32) & !Self::PROVISIONAL)
+    /// A dependency on the sub-value whose key hashes to `hash` (see `keyed::key_hash`), see
+    /// [`CellKeyKind::Hash`]. The top bit of `hash` is dropped.
+    pub const fn hash(hash: u32) -> Self {
+        Self(hash & !Self::PROVISIONAL)
     }
 
     /// The provisional dependency with the given id, see [`CellKeyKind::Provisional`]. `id` must
@@ -446,14 +446,8 @@ mod cell_key_tests {
     }
 
     #[test]
-    fn hashes_are_folded_to_31_bits() {
+    fn hashes_keep_their_low_31_bits() {
         assert_eq!(CellKey::hash(0x1234).kind(), CellKeyKind::Hash(0x1234));
-        // Both halves of the hash contribute.
-        assert_eq!(CellKey::hash(0x5 << 32).kind(), CellKeyKind::Hash(0x5));
-        assert_eq!(
-            CellKey::hash((0x5 << 32) | 0x5).kind(),
-            CellKeyKind::Hash(0)
-        );
         // A hash with the top bit set is still a hash, without that bit.
         let key = CellKey::hash(0x8000_1234);
         assert!(!key.is_provisional());
@@ -479,7 +473,7 @@ mod cell_key_tests {
             let key = CellKey::provisional(id);
             assert!(key.is_provisional());
             assert_eq!(key.kind(), CellKeyKind::Provisional(id));
-            assert_ne!(key, CellKey::hash(id as u64));
+            assert_ne!(key, CellKey::hash(id));
         }
     }
 }
@@ -2421,7 +2415,7 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
     ) {
@@ -2964,7 +2958,7 @@ type VcReadTarget<T> = <<T as VcValueType>::Read as VcRead<T>>::Target;
 /// optional hash of the value.
 type CellUpdate = (
     SharedReference,
-    Option<SmallVec<[u64; 2]>>,
+    Option<SmallVec<[u32; 2]>>,
     Option<CellHash>,
 );
 
@@ -2976,7 +2970,7 @@ impl CurrentCellRef {
     /// Updates the cell if the given `functor` returns a value.
     fn conditional_update<T>(
         &self,
-        functor: impl FnOnce(Option<&T>) -> Option<(T, Option<SmallVec<[u64; 2]>>, Option<CellHash>)>,
+        functor: impl FnOnce(Option<&T>) -> Option<(T, Option<SmallVec<[u32; 2]>>, Option<CellHash>)>,
     ) where
         T: VcValueType,
     {
@@ -3161,10 +3155,7 @@ impl CurrentCellRef {
             // whole value (see `KeyedEq::different_keys`).
             let updated_keys = old_value.different_keys(new_value_ref)?;
             // Duplicates are very unlikely, but ok since the backend is deduplicating them
-            let updated_key_hashes = updated_keys
-                .into_iter()
-                .map(|key| FxBuildHasher.hash_one(key))
-                .collect();
+            let updated_key_hashes = updated_keys.into_iter().map(key_hash).collect();
             Some((new_value, Some(updated_key_hashes), None))
         });
     }
@@ -3194,10 +3185,7 @@ impl CurrentCellRef {
             // whole value (see `KeyedEq::different_keys`).
             let updated_keys = old_value.different_keys(new_value)?;
             // Duplicates are very unlikely, but ok since the backend is deduplicating them
-            let updated_key_hashes = updated_keys
-                .into_iter()
-                .map(|key| FxBuildHasher.hash_one(key))
-                .collect();
+            let updated_key_hashes = updated_keys.into_iter().map(key_hash).collect();
             Some((new_shared_reference, Some(updated_key_hashes), None))
         });
     }
