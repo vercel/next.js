@@ -21,7 +21,7 @@ const thirdPartyCases = [
     packageName: 'external-random',
     isBundled: false,
   },
-  // The library resumes asynchronously before invoking the app callback.
+  // The library invokes the app callback in a queued microtask.
   {
     pathname: '/async-callback-random',
     packageName: 'external-random',

@@ -11,7 +11,14 @@ export function runCallback(callback) {
   return callback()
 }
 
-export async function runAsyncCallback(callback) {
-  await Promise.resolve()
-  return callback()
+export function runAsyncCallback(callback) {
+  return new Promise((resolve, reject) => {
+    queueMicrotask(() => {
+      try {
+        resolve(callback())
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
 }
