@@ -128,6 +128,37 @@ pub struct GoValueElement {
     pub value: GoValue,
 }
 
+/// A host tool built from one embedded Go source. It reads its input as JSON on stdin and writes
+/// its result as JSON on stdout.
+#[turbo_tasks::task_input]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Encode, Decode)]
+enum GoHostTool {
+    /// `declarations.go`, for [`go_declarations`].
+    Declarations,
+}
+
+impl GoHostTool {
+    fn source(self) -> &'static str {
+        match self {
+            Self::Declarations => include_str!("declarations.go"),
+        }
+    }
+
+    /// The name of its executable, its temporary directory and its cache entry.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Declarations => "parser",
+        }
+    }
+
+    /// The tool's name in its errors.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Declarations => "Go parser",
+        }
+    }
+}
+
 #[turbo_tasks::function]
 pub async fn go_declarations(
     sources: ResolvedVc<GoSourceSet>,
@@ -136,13 +167,6 @@ pub async fn go_declarations(
     files: Vec<RcStr>,
     host_session: ResolvedVc<GoBuildSession>,
 ) -> Result<Vc<GoDeclarations>> {
-    let session_failure = Completion::session_dependent().to_resolved().await?;
-    let executable = create_parser_operation(host_session)
-        .read_strongly_consistent()
-        .await?;
-    let path = to_sys_path((*executable).clone())
-        .await?
-        .context("Go parser requires a disk filesystem")?;
     let go_context = &host_session.await?.go_context;
     let source_set = sources.await?;
     let selected = files
@@ -162,8 +186,28 @@ pub async fn go_declarations(
         format!("-tags={}", go_context.tags),
     ];
     let arguments: Vec<&Path> = arguments.iter().map(Path::new).collect();
+    let stdout = run_host_tool(host_session, GoHostTool::Declarations, &arguments, &input).await?;
+    Ok(serde_json::from_slice::<GoDeclarations>(&stdout)?.cell())
+}
+
+/// Run `tool` with `arguments` and `input` on stdin, and return its output. Call it from the task
+/// that caches the parsed result.
+async fn run_host_tool(
+    host_session: ResolvedVc<GoBuildSession>,
+    tool: GoHostTool,
+    arguments: &[&Path],
+    input: &[u8],
+) -> Result<Vec<u8>> {
+    let session_failure = Completion::session_dependent().to_resolved().await?;
+    let executable = create_host_tool_operation(host_session, tool)
+        .read_strongly_consistent()
+        .await?;
+    let path = to_sys_path((*executable).clone())
+        .await?
+        .with_context(|| format!("{} requires a disk filesystem", tool.label()))?;
+    let go_context = &host_session.await?.go_context;
     let report = match go_context
-        .run_executable_with_input(&path, &arguments, Some(&input))
+        .run_executable_with_input(&path, arguments, Some(input))
         .await
     {
         Ok(report) => report,
@@ -176,16 +220,17 @@ pub async fn go_declarations(
         session_failure.await?;
         anyhow::bail!("{}", String::from_utf8_lossy(&report.stderr));
     }
-    Ok(serde_json::from_slice::<GoDeclarations>(&report.stdout)?.cell())
+    Ok(report.stdout)
 }
 
 // Write the cached executable through filesystem effects, then apply them before a query
-// runs it. Content addressing lets every source set reuse the same host parser on disk.
+// runs it. Content addressing lets every source set reuse the same host tool on disk.
 #[turbo_tasks::function(operation, root)]
-async fn emit_parser_operation(
+async fn emit_host_tool_operation(
     host_session: ResolvedVc<GoBuildSession>,
+    tool: GoHostTool,
 ) -> Result<Vc<FileSystemPath>> {
-    let executable = parser(*host_session).await?;
+    let executable = host_tool(*host_session, tool).await?;
     let go_context = &host_session.await?.go_context;
     let mut bytes = Vec::new();
     executable.read().read_to_end(&mut bytes)?;
@@ -195,7 +240,8 @@ async fn emit_parser_operation(
         Vc::cell(go_context.cache.clone()),
     );
     let path = fs.root().owned().await?.join(&format!(
-        "turbopack-go/parser-{digest:x}{}",
+        "turbopack-go/{}-{digest:x}{}",
+        tool.name(),
         go_context.exe_suffix
     ))?;
     path.write(FileContent::Content((*executable).clone()).cell())
@@ -205,20 +251,23 @@ async fn emit_parser_operation(
 }
 
 #[turbo_tasks::function(operation, root, session_dependent)]
-async fn create_parser_operation(
+async fn create_host_tool_operation(
     host_session: ResolvedVc<GoBuildSession>,
+    tool: GoHostTool,
 ) -> Result<Vc<FileSystemPath>> {
-    let path =
-        resolve_strongly_consistent_and_take_and_apply_effects(emit_parser_operation(host_session))
-            .await?;
+    let path = resolve_strongly_consistent_and_take_and_apply_effects(emit_host_tool_operation(
+        host_session,
+        tool,
+    ))
+    .await?;
     Ok(*path)
 }
 
-// Only immutable SDK files and this crate's generated source are compiler inputs. This tool
+// Only immutable SDK files and this crate's embedded source are compiler inputs. This tool
 // does not import application packages or execute application code. One tool serves every
 // source set for this host session, independently of its project/module configuration.
 #[turbo_tasks::function]
-async fn parser(host_session: ResolvedVc<GoBuildSession>) -> Result<Vc<File>> {
+async fn host_tool(host_session: ResolvedVc<GoBuildSession>, tool: GoHostTool) -> Result<Vc<File>> {
     let session_failure = Completion::session_dependent().to_resolved().await?;
     let go_context = &host_session.await?.go_context;
     let _permit = tokio::select! {
@@ -229,11 +278,13 @@ async fn parser(host_session: ResolvedVc<GoBuildSession>) -> Result<Vc<File>> {
         },
     };
     let temp = tempfile::Builder::new()
-        .prefix("turbopack-go-parser-")
+        .prefix(&format!("turbopack-go-{}-", tool.name()))
         .tempdir()?;
     let source = temp.path().join("main.go");
-    let executable = temp.path().join(format!("parser{}", go_context.exe_suffix));
-    std::fs::write(&source, include_str!("declarations.go"))?;
+    let executable = temp
+        .path()
+        .join(format!("{}{}", tool.name(), go_context.exe_suffix));
+    std::fs::write(&source, tool.source())?;
     let mut command = go_context.command(temp.path());
     command
         .env("GO111MODULE", "off")
@@ -260,7 +311,7 @@ async fn parser(host_session: ResolvedVc<GoBuildSession>) -> Result<Vc<File>> {
         String::from_utf8_lossy(&report.stderr)
     );
     Ok(
-        File::from(std::fs::read(executable).context("reading Go analysis tool")?)
+        File::from(std::fs::read(executable).with_context(|| format!("reading {}", tool.label()))?)
             .with_permissions(Permissions::Executable)
             .cell(),
     )

@@ -8,7 +8,7 @@ use turbo_tasks::{ReadRef, ResolvedVc, Vc};
 use turbo_tasks_fs::{DirectoryContent, DirectoryEntry, FileContent, FileSystemPath, to_sys_path};
 
 use crate::{
-    GoBuildOutcome, GoBuildSession, GoBundleResult, bundle,
+    GoBuildKind, GoBuildOutcome, GoBuildSession, GoBundleResult, bundle,
     inputs::{Inputs, Tracker},
 };
 
@@ -233,7 +233,12 @@ pub async fn go_bundle_from_sources(
     session: ResolvedVc<GoBuildSession>,
     generated: BTreeMap<RcStr, RcStr>,
 ) -> Result<Vc<GoBundleResult>> {
-    bundle_sources(Selection::Files(sources), session, generated).await
+    bundle_sources(
+        Selection::Files(sources),
+        session,
+        GoBuildKind::Executable { generated },
+    )
+    .await
 }
 
 /// Compile generated entry files that import the selected sources as an ordinary package.
@@ -256,7 +261,7 @@ pub async fn go_package_bundle_from_sources(
     bundle_sources(
         Selection::Packages(BTreeMap::from([(alias, sources)]), None),
         session,
-        generated,
+        GoBuildKind::Executable { generated },
     )
     .await
 }
@@ -289,7 +294,7 @@ pub async fn go_packages_bundle_from_sources(
     bundle_sources(
         Selection::Packages(packages, Some(entrypoint)),
         session,
-        generated,
+        GoBuildKind::Executable { generated },
     )
     .await
 }
@@ -457,10 +462,11 @@ pub async fn go_source_failure(
     .cell())
 }
 
+/// Build `selection` as `kind`, combining the selection's observations with the build's.
 async fn bundle_sources(
     selection: Selection,
     session: ResolvedVc<GoBuildSession>,
-    generated: BTreeMap<RcStr, RcStr>,
+    kind: GoBuildKind,
 ) -> Result<Vc<GoBundleResult>> {
     let mut sets = vec![];
     match &selection {
@@ -506,7 +512,7 @@ async fn bundle_sources(
             boundary.clone(),
             files,
             *session,
-            generated,
+            kind,
             aliases,
             entrypoint,
         )
