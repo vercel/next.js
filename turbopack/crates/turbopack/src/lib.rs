@@ -686,6 +686,8 @@ async fn apply_inline_loader(
         *webpack_loaders_options.target,
         webpack_loaders_options.mode.clone(),
         rename_as,
+        // The same file can also be imported without this loader, or with other loader options.
+        true,
         *resolve_options_context,
         generate_full_source_map,
         config_tracing_module_context(*execution_context),

@@ -95,7 +95,8 @@ struct WebpackLoadersProcessingResult {
     assets: Option<Vec<EmittedAsset>>,
 }
 
-use turbopack_core::loader::WebpackLoaderItems;
+use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
+use turbopack_core::loader::{WebpackLoaderItem, WebpackLoaderItems};
 
 #[turbo_tasks::value]
 pub struct WebpackLoaders {
@@ -105,6 +106,10 @@ pub struct WebpackLoaders {
     target: ResolvedVc<RcStr>,
     mode: RcStr,
     rename_as: Option<RcStr>,
+    /// When true, the ident of the processed source gets a modifier with a hash of the loaders and
+    /// their options, so it doesn't collide with the original source or with the same source
+    /// processed by other loaders.
+    unique_ident: bool,
     resolve_options_context: ResolvedVc<ResolveOptionsContext>,
     source_maps: bool,
     config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -112,6 +117,9 @@ pub struct WebpackLoaders {
 
 #[turbo_tasks::value_impl]
 impl WebpackLoaders {
+    /// `unique_ident` should be true when the same source can also be processed without these
+    /// loaders or with other loader options (e.g. loaders requested per import): the processed
+    /// source's ident then gets a modifier with a hash of the loaders and their options.
     #[turbo_tasks::function]
     pub fn new(
         evaluate_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -120,6 +128,7 @@ impl WebpackLoaders {
         target: ResolvedVc<RcStr>,
         mode: RcStr,
         rename_as: Option<RcStr>,
+        unique_ident: bool,
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
         source_maps: bool,
         config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -131,6 +140,7 @@ impl WebpackLoaders {
             target,
             mode,
             rename_as,
+            unique_ident,
             resolve_options_context,
             source_maps,
             config_tracing_context,
@@ -158,6 +168,12 @@ impl SourceTransform for WebpackLoaders {
     }
 }
 
+/// An ident modifier with a hash of the loaders, including their options.
+fn loaders_ident_modifier(loaders: &[WebpackLoaderItem]) -> Result<RcStr> {
+    let json = serde_json::to_string(loaders)?;
+    Ok(format!("loaders {}", encode_hex(hash_xxh3_hash64(json.as_bytes()))).into())
+}
+
 #[turbo_tasks::value]
 struct WebpackLoadersProcessedAsset {
     transform: ResolvedVc<WebpackLoaders>,
@@ -170,14 +186,25 @@ impl Source for WebpackLoadersProcessedAsset {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
         let ident_vc = self.source.ident();
-        let Some(rename_as) = self.transform.await?.rename_as.clone() else {
-            return Ok(ident_vc);
-        };
-        let ident = ident_vc.await?;
-        if is_redundant_rename(&rename_as, &ident.path.path) {
+        let transform = self.transform.await?;
+        let rename_as = transform.rename_as.as_ref();
+        if !transform.unique_ident && rename_as.is_none() {
             return Ok(ident_vc);
         }
-        Ok(ReadRef::into_owned(ident).rename_as(&rename_as).into_vc())
+        let ident = ident_vc.await?;
+        let rename_as =
+            rename_as.filter(|rename_as| !is_redundant_rename(rename_as, &ident.path.path));
+        if !transform.unique_ident && rename_as.is_none() {
+            return Ok(ident_vc);
+        }
+        let mut ident = ReadRef::into_owned(ident);
+        if let Some(rename_as) = rename_as {
+            ident = ident.rename_as(rename_as);
+        }
+        if transform.unique_ident {
+            ident = ident.with_modifier(loaders_ident_modifier(&transform.loaders.await?)?);
+        }
+        Ok(ident.into_vc())
     }
 
     #[turbo_tasks::function]
