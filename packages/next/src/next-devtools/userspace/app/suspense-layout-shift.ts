@@ -491,7 +491,28 @@ export function watchSuspenseLayoutShifts(
     shift: SuspenseLayoutShift | Promise<SuspenseLayoutShift>,
     elements?: Element[]
   ) => {
-    printed = printed.then(async () => report(await shift, elements))
+    printed = printed.then(async () =>
+      report(await shift, elements?.filter(staysOnThePage))
+    )
+  }
+  // An element is passed to the console so that it can be found in the page.
+  // One that is gone cannot be, and neither can the fallback of a boundary
+  // that is still loading: what moved is often the next boundary's fallback,
+  // which its content replaces a moment later.
+  const staysOnThePage = (element: Element) => {
+    if (!element.isConnected) return false
+    for (const start of watched.keys()) {
+      const end = closingComment(start)
+      if (
+        end &&
+        start.compareDocumentPosition(element) &
+          Node.DOCUMENT_POSITION_FOLLOWING &&
+        end.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING
+      ) {
+        return false
+      }
+    }
+    return true
   }
   let shiftObserver: PerformanceObserver | undefined
   // Not every browser reports layout shifts, and one that does not logs a warning of its own
@@ -608,7 +629,7 @@ export function watchSuspenseLayoutShifts(
         // one that never showed a fallback.
         const origin = boundaryOf(marker, content)
         const elements = [content, movement?.element].filter(
-          (element): element is Element => element?.isConnected === true
+          (element): element is Element => element !== undefined
         )
         const full: SuspenseLayoutShift = {
           ...(origin ? { boundary: origin.boundary } : null),
