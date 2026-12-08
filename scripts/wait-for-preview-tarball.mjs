@@ -251,7 +251,7 @@ export async function assertPreviewTarballPublished({
 }
 
 /**
- * Polls until the `next` preview tarball for `commitSha` is downloadable.
+ * Polls until the requested preview package for `commitSha` is downloadable.
  * Rejects when `timeoutMs` elapses before that happens. Every response other
  * than a success is treated as "not ready", so a transient blob or edge error
  * does not end the wait early.
@@ -262,6 +262,7 @@ export async function assertPreviewTarballPublished({
  * @param {number} options.timeoutMs
  * @param {() => Promise<string | null>} [options.getReadToken]
  * @param {number} [options.pollIntervalMs]
+ * @param {string} [options.packageName]
  * @returns {Promise<void>}
  */
 export async function waitForPreviewTarball({
@@ -270,8 +271,9 @@ export async function waitForPreviewTarball({
   timeoutMs,
   getReadToken = async () => null,
   pollIntervalMs = POLL_INTERVAL_MS,
+  packageName = 'next',
 }) {
-  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha, 'next')
+  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha, packageName)
   const startedAt = Date.now()
   const deadline = startedAt + timeoutMs
   let lastProgressLogAt = startedAt
@@ -328,7 +330,6 @@ async function main() {
   const { values } = parseArgs({
     options: {
       'commit-sha': { type: 'string' },
-      'preview-builds-base-url': { type: 'string' },
       'timeout-minutes': { type: 'string' },
     },
   })
@@ -353,7 +354,7 @@ async function main() {
 
   await waitForPreviewTarball({
     commitSha,
-    previewBuildsBaseUrl: values['preview-builds-base-url'],
+    previewBuildsBaseUrl: process.env.NEXT_TEST_PREVIEW_BUILDS_BASE_URL,
     timeoutMs: timeoutMinutes * 60_000,
     getReadToken: createPreviewBuildsReadTokenGetter(),
   })

@@ -11,7 +11,6 @@ const nextConfig: NextConfig = {
     prefetchInlining: true,
     varyParams: true,
     optimisticRouting: true,
-    cachedNavigations: true,
   },
 }
 

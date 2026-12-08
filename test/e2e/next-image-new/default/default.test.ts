@@ -12,16 +12,16 @@ import { isReact18, nextTestSetup, isNextDev } from 'e2e-utils'
 import { existsSync } from 'fs'
 import { join } from 'path'
 
+// Deploy mode exclusion: This suite reads local build artifacts that deployments do not expose.
+// Image URL assertions assume local-relative `/_next/image?url=...`
+// paths and access to `.next/static` on disk; deploy mode rewrites URLs
+// through the Vercel hostname and has no on-disk `.next/`.
+// @force-gate !deploy
 describe('Image Component Default Tests', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
     disableAutoSkewProtection: true,
-    // Image URL assertions assume local-relative `/_next/image?url=...`
-    // paths and access to `.next/static` on disk; deploy mode rewrites URLs
-    // through the Vercel hostname and has no on-disk `.next/`.
-    skipDeployment: true,
   })
-  if (skipped) return
 
   let dpl: string
   let assetDpl: string
@@ -29,6 +29,24 @@ describe('Image Component Default Tests', () => {
     dpl = getDeploymentId(next.testDir, isNextDev).getDeploymentIdQuery(true)
     assetDpl = getDeploymentId(next.testDir, isNextDev).getAssetQuery(true)
   })
+
+  // Reads the `next/head` image preload links from the server-rendered HTML.
+  // next/head removes them from the DOM once the image has loaded.
+  async function getImagePreloads(path: string) {
+    const $ = cheerio.load(await next.render(path))
+    return $('head link[rel=preload][as=image]')
+      .toArray()
+      .map((link) => {
+        const attr = (name: string) => $(link).attr(name) ?? ''
+        return {
+          fetchpriority: attr('fetchpriority'),
+          imagesrcset: attr('imagesrcset'),
+          imagesizes: attr('imagesizes'),
+          crossorigin: attr('crossorigin'),
+          referrerpolicy: attr('referrerpolicy'),
+        }
+      })
+  }
 
   async function getImageUrls(browser) {
     return await Promise.all(
@@ -96,22 +114,7 @@ describe('Image Component Default Tests', () => {
       expect(result).not.toBe(0)
     })
 
-    const links = await browser.elementsByCss('link[rel=preload][as=image]')
-    const entries = []
-    for (const link of links) {
-      const fetchpriority = await link.getAttribute('fetchpriority')
-      const imagesrcset = await link.getAttribute('imagesrcset')
-      const imagesizes = await link.getAttribute('imagesizes')
-      const crossorigin = await link.getAttribute('crossorigin')
-      const referrerpolicy = await link.getAttribute('referrerPolicy')
-      entries.push({
-        fetchpriority,
-        imagesrcset,
-        imagesizes,
-        crossorigin,
-        referrerpolicy,
-      })
-    }
+    const entries = await getImagePreloads('/priority')
 
     expect(
       entries.find(
@@ -229,22 +232,7 @@ describe('Image Component Default Tests', () => {
       expect(result).not.toBe(0)
     })
 
-    const links = await browser.elementsByCss('link[rel=preload][as=image]')
-    const entries = []
-    for (const link of links) {
-      const fetchpriority = await link.getAttribute('fetchpriority')
-      const imagesrcset = await link.getAttribute('imagesrcset')
-      const imagesizes = await link.getAttribute('imagesizes')
-      const crossorigin = await link.getAttribute('crossorigin')
-      const referrerpolicy = await link.getAttribute('referrerPolicy')
-      entries.push({
-        fetchpriority,
-        imagesrcset,
-        imagesizes,
-        crossorigin,
-        referrerpolicy,
-      })
-    }
+    const entries = await getImagePreloads('/preload')
 
     expect(
       entries.find(
@@ -771,10 +759,10 @@ describe('Image Component Default Tests', () => {
         .map((log) => log.message)
         .join('\n')
       expect(warnings).toMatch(
-        /Image with src "\/wide.png" has either width or height modified, but not the other./gm
+        /Image with src "\/wide.png" is rendered with a different aspect ratio than its intrinsic dimensions./gm
       )
       expect(warnings).not.toMatch(
-        /Image with src "\/test.png" has either width or height modified, but not the other./gm
+        /Image with src "\/test.png" is rendered with a different aspect ratio than its intrinsic dimensions./gm
       )
     }
   })
@@ -1693,6 +1681,8 @@ describe('Image Component Default Tests', () => {
       format: 'json',
       isLocal: true,
       validator: 'whatwg',
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     })) as any
     expect(result.isValid).toBe(true)
     expect(result.errors).toEqual([])

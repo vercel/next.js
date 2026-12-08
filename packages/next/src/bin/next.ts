@@ -3,6 +3,7 @@
 import '../server/require-hook'
 
 import os from 'os'
+import path from 'path'
 import {
   Argument,
   Command,
@@ -10,7 +11,7 @@ import {
   Option,
 } from 'next/dist/compiled/commander'
 
-import { warn } from '../build/output/log'
+import { info, warn } from '../build/output/log'
 import semver from 'next/dist/compiled/semver'
 import { bold, cyan, italic } from '../lib/picocolors'
 import { formatCliHelpOutput } from '../lib/format-cli-help-output'
@@ -28,12 +29,23 @@ import type { NextTelemetryOptions } from '../cli/next-telemetry.js'
 import type { NextStartOptions } from '../cli/next-start.js'
 import type { NextInfoOptions } from '../cli/next-info.js'
 import type { NextDevOptions } from '../cli/next-dev.js'
-import type { NextAnalyzeOptions } from '../cli/next-analyze.js'
+import type {
+  NextAnalyzeOptions,
+  NextAnalyzeExportOptions,
+} from '../cli/next-analyze.js'
 import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
-import type { NextRequestInsightsOptions } from '../cli/next-request-insights.js'
+import type {
+  GetRequestInsightOptions,
+  ListRequestInsightsOptions,
+} from '../cli/next-request-insights.js'
+import { captureOriginalEnv } from '../lib/upgrade/original-env'
+
+// Before anything below changes process.env, so agent upgrades can hand the
+// coding agent the user's environment.
+captureOriginalEnv()
 
 /**
  * Create `.next-profiles` (with its `.gitignore`) when profiling/tracing is
@@ -75,27 +87,25 @@ if (
 
 process.env.NEXT_PRIVATE_START_TIME = Date.now().toString()
 
-for (const dependency of ['react', 'react-dom']) {
-  try {
-    // When 'npm link' is used it checks the clone location. Not the project.
-    require.resolve(dependency)
-  } catch (err) {
-    console.warn(
-      `The module '${dependency}' was not found. Next.js requires that you include it in 'dependencies' of your 'package.json'. To add it, run 'npm install ${dependency}'`
-    )
-  }
-}
-
 class NextRootCommand extends Command {
   createCommand(name: string) {
     const command = new Command(name)
 
-    command.hook('preAction', (event) => {
+    command.hook('preAction', (event, actionCommand) => {
       const commandName = event.name()
-      const defaultEnv = commandName === 'dev' ? 'development' : 'production'
+      const defaultEnv =
+        commandName === 'dev' ||
+        (commandName === 'internal' &&
+          actionCommand.name() === 'browser-warnings')
+          ? 'development'
+          : 'production'
       const standardEnv = ['production', 'development', 'test']
+      // `next build` reruns itself as a child to show the upgrade menu. The
+      // parent already warned, and it sets NODE_ENV for --debug-prerender.
+      const isUpgradeBuildChild =
+        process.env.NEXT_PRIVATE_UPGRADE_BUILD_CHILD === '1'
 
-      if (process.env.NODE_ENV) {
+      if (process.env.NODE_ENV && !isUpgradeBuildChild) {
         const isNotStandard = !standardEnv.includes(process.env.NODE_ENV)
         const shouldWarnCommands =
           process.env.NODE_ENV === 'development'
@@ -109,10 +119,18 @@ class NextRootCommand extends Command {
         }
       }
 
-      ;(process.env as any).NODE_ENV = process.env.NODE_ENV || defaultEnv
-      ;(process.env as any).NEXT_RUNTIME = 'nodejs'
+      // The upgrade harness may run both dev and production checks. Preserve
+      // its caller's environment instead of forcing all child commands into
+      // production mode merely because they were launched through this CLI.
+      if (commandName !== 'upgrade' || !event.getOptionValue('agent')) {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
+        ;(process.env as any).NODE_ENV = process.env.NODE_ENV || defaultEnv
+        process.env.NEXT_RUNTIME = 'nodejs'
+      }
 
       if (
+        !isUpgradeBuildChild &&
         process.platform === 'darwin' &&
         process.arch === 'x64' &&
         os.cpus().some((cpu) => cpu.model.includes('Apple'))
@@ -158,6 +176,13 @@ function parseValidInspectAddress(value: string): DebugAddress {
 
 const program = new NextRootCommand()
 
+// Commander needs positional options on both ancestors (program and analyze)
+// to keep identically named capture/export flags local after the subcommand.
+// Leave option parsing for the rest of the CLI unchanged.
+program.enablePositionalOptions(
+  process.argv[2] === 'analyze' || process.argv[2] === 'experimental-analyze'
+)
+
 program
   .name('next')
   .description(
@@ -186,10 +211,16 @@ program
       'If no directory is provided, the current directory will be used.'
     )}`
   )
-  .option(
-    '--experimental-analyze',
-    'Analyze bundle output. Only compatible with Turbopack.'
-  )
+  .option('--analyze', 'Analyze bundle output. Only compatible with Turbopack.')
+  .addOption(new Option('--experimental-analyze').hideHelp())
+  .addOption(new Option('--no-lint').hideHelp())
+  .on('option:no-lint', () => {
+    program.error(
+      'error: The --no-lint option has been removed in Next.js 16. next build no longer runs linting.\n' +
+        'Remove --no-lint from your build command and run ESLint or Biome directly if needed.\n' +
+        'Read more: https://nextjs.org/docs/app/guides/upgrading/version-16#next-lint-command'
+    )
+  })
   .option('-d, --debug', 'Enables a more verbose build output.')
   .option(
     '--debug-prerender',
@@ -200,7 +231,8 @@ program
   .option('--experimental-app-only', 'Builds only App Router routes.')
   .option('--turbo', 'Builds using Turbopack.')
   .option('--turbopack', 'Builds using Turbopack.')
-  .option('--webpack', 'Builds using webpack.')
+  .option('--webpack', 'Builds using the bundled webpack.')
+  .option('--custom-webpack', 'Builds using your project-installed webpack.')
   .addOption(
     new Option(
       '--experimental-build-mode [mode]',
@@ -245,6 +277,9 @@ program
     if (options.experimentalNextConfigStripTypes) {
       process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
     }
+    if (options.customWebpack || process.env.NEXT_PRIVATE_LOCAL_WEBPACK) {
+      process.env.NEXT_PRIVATE_LOCAL_WEBPACK = path.resolve(directory || '.')
+    }
     if (options.experimentalCpuProf) {
       process.env.NEXT_CPU_PROF = '1'
       process.env.__NEXT_PRIVATE_CPU_PROFILE = 'build-main'
@@ -271,8 +306,11 @@ program
   })
   .usage('[directory] [options]')
 
-program
-  .command('experimental-analyze')
+const analyzeCommand = program
+  .command('analyze')
+  .alias('experimental-analyze')
+  .enablePositionalOptions()
+  .version(program.version()!, '-v, --version', 'Outputs the Next.js version.')
   .description(
     'Analyze production bundle output with an interactive web ui. Does not produce an application build. Only compatible with Turbopack.'
   )
@@ -286,8 +324,8 @@ program
   .option('--profile', 'Enables production profiling for React.')
   .option('--experimental-app-only', 'Analyzes only App Router routes.')
   .option(
-    '--baseline-name <name>',
-    'Name this baseline in the snapshot metadata, overriding branch/sha in the comparison UI.'
+    '--snapshot <name>',
+    'Save a named snapshot, replacing an existing capture with that name.'
   )
   .option(
     '-o, --output',
@@ -304,8 +342,9 @@ program
       .env('PORT')
   )
   .action((directory: string, options: NextAnalyzeOptions) => {
-    return import('../cli/next-analyze.js')
-      .then((mod) => mod.nextAnalyze(options, directory))
+    const { nextAnalyze } =
+      require('../cli/next-analyze.js') as typeof import('../cli/next-analyze.js')
+    return nextAnalyze(options, directory)
       .then(() => {
         if (options.output) {
           // The Next.js process is held open by something on the event loop. Exit manually like the `build` command does.
@@ -313,6 +352,62 @@ program
           process.exit(0)
         }
       })
+      .catch((error) => {
+        console.error(error)
+        process.exit(1)
+      })
+  })
+
+analyzeCommand
+  .command('export')
+  .version(program.version()!, '-v, --version', 'Outputs the Next.js version.')
+  .description(
+    'Stream a saved analyzer graph as JSON Lines without building or serving.'
+  )
+  .argument(
+    '[directory]',
+    `The application directory containing the saved analysis. ${italic(
+      'If no directory is provided, the current directory will be used.'
+    )}`
+  )
+  .option(
+    '--snapshot <name>',
+    'Select a saved snapshot by name (defaults to latest).'
+  )
+  .option('--route <route>', 'Filter graph records to a route.')
+  .option(
+    '--dist-dir <directory>',
+    'Read from an explicitly chosen build directory (defaults to .next).'
+  )
+  .action(async (directory: string, options: NextAnalyzeExportOptions) => {
+    try {
+      // Reject explicit capture/server options before the subcommand, but
+      // ignore defaults and inherited PORT. Options after export are local.
+      const captureOptions = [
+        ['output', '--output'],
+        ['profile', '--profile'],
+        ['experimentalAppOnly', '--experimental-app-only'],
+        ['mangling', '--no-mangling'],
+        ['port', '--port'],
+        ['snapshot', '--snapshot'],
+      ]
+      const offending = captureOptions
+        .filter(([key]) => analyzeCommand.getOptionValueSource(key) === 'cli')
+        .map(([, flag]) => flag)
+      if (offending.length > 0) {
+        throw new Error(
+          `next analyze export cannot use capture/server options before export: ${offending.join(', ')}`
+        )
+      }
+      const { nextAnalyzeExport } =
+        require('../cli/next-analyze.js') as typeof import('../cli/next-analyze.js')
+      nextAnalyzeExport(options, directory)
+      // The synchronous exporter has completed every fd write, including slow pipes.
+      process.exit(0)
+    } catch (error) {
+      console.error(error)
+      process.exit(1)
+    }
   })
 
 program
@@ -334,7 +429,11 @@ program
   )
   .option('--turbo', 'Starts development mode using Turbopack.')
   .option('--turbopack', 'Starts development mode using Turbopack.')
-  .option('--webpack', 'Starts development mode using webpack.')
+  .option('--webpack', 'Starts development mode using the bundled webpack.')
+  .option(
+    '--custom-webpack',
+    'Starts development mode using your project-installed webpack.'
+  )
   .addOption(
     new Option(
       '-p, --port <port>',
@@ -398,6 +497,11 @@ program
     (directory: string, options: NextDevOptions, { _optionValueSources }) => {
       if (options.experimentalNextConfigStripTypes) {
         process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
+      }
+      if (options.customWebpack || process.env.NEXT_PRIVATE_LOCAL_WEBPACK) {
+        process.env.NEXT_PRIVATE_LOCAL_WEBPACK = path.resolve(
+          process.env.NEXT_PRIVATE_DEV_DIR || directory || '.'
+        )
       }
       if (options.experimentalCpuProf) {
         process.env.NEXT_CPU_PROF = '1'
@@ -481,6 +585,10 @@ program
     '--experimental-cpu-prof',
     'Enable CPU profiling. Profiles are saved to .next-profiles/ on exit.'
   )
+  .option(
+    '--experimental-new-server',
+    'Use the experimental Switchyard server (requires a Switchyard binary).'
+  )
   .action((directory: string, options: NextStartOptions) => {
     if (options.experimentalNextConfigStripTypes) {
       process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
@@ -554,6 +662,7 @@ program
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
   .command('upgrade')
+  .aliases(['update', 'up'])
   .description(
     'Upgrade Next.js apps to desired versions with a single command.'
   )
@@ -576,9 +685,50 @@ program
           : 'latest'
   )
   .option('--verbose', 'Verbose output', false)
+  .addOption(
+    new Option(
+      '--agent [type]',
+      'Upgrade with an agent to security, latest, or experimental-future. Defaults to security.'
+    ).conflicts('revision')
+  )
+  .addOption(
+    new Option(
+      '--ci [policy]',
+      'Set up scheduled GitHub upgrades with the security or latest policy.'
+    ).conflicts(['agent', 'revision', 'internalNudgeId'])
+  )
+  // Keep nudge attribution available to agents without exposing it in public help.
+  .addOption(new Option('--internal-nudge-id <id>').hideHelp())
   .action(async (directory, options) => {
+    if (options.ci !== undefined) {
+      const { setupUpgradeCI } = await import('../lib/upgrade/setup-ci.js')
+      const result = await setupUpgradeCI({
+        directory: directory ?? '.',
+        policy: options.ci,
+      })
+      if (result.status === 'cancelled') {
+        info('Setup cancelled.')
+      }
+
+      if (
+        result.status === 'blocked' ||
+        result.status === 'failed' ||
+        result.status === 'cancelled'
+      ) {
+        process.exitCode = 1
+      }
+
+      return
+    }
+
     const mod = await import('../cli/next-upgrade.js')
-    mod.spawnNextUpgrade(directory, options)
+    await mod.spawnNextUpgrade(
+      directory,
+      options,
+      options.internalNudgeId !== undefined
+        ? { id: options.internalNudgeId, recipient: 'agent' }
+        : null
+    )
   })
 
 program
@@ -614,39 +764,147 @@ program
   )
   .usage('[directory] [options]')
 
-program
+const requestInsights = program
   .command('experimental-request-insights')
   .description(
-    'Inspect experimental Request Insights from a running Next.js dev server.'
+    'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
+requestInsights
+  .command('legacy', { isDefault: true, hidden: true })
+  .argument('[directory]')
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the raw Request Insights snapshot as JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(20)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights({ ...options, sort: 'newest' }, directory, true)
+    )
+  )
+
+requestInsights.addHelpText(
+  'after',
+  `
+Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+List requests: next experimental-request-insights list
+Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
+)
+
+requestInsights
+  .command('list')
+  .alias('ls')
+  .description('List recent Request Insights.')
   .argument(
     '[directory]',
-    `A directory containing the Next.js application. ${italic(
-      'If no directory is provided, the current directory will be used.'
-    )}`
+    'A directory containing the Next.js application. Defaults to the current directory.'
   )
-  .option(
-    '--url <url>',
-    'Override automatic discovery with the complete HTTP(S) URL of the running Next.js dev server.'
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output request summaries as JSON.')
+  .option('--route <route>', 'Match a route template or request URL pathname.')
+  .addOption(
+    new Option('--sort <order>', 'Sort requests by newest or start time.')
+      .choices(['newest', 'start'])
+      .default('newest')
   )
-  .option('--json', 'Print raw request insight JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(10)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights(options, directory)
+    )
+  )
+
+requestInsights
+  .command('get')
+  .description('Inspect one request by ID.')
+  .argument('<request-id>', 'A full request ID or unambiguous prefix.')
+  .argument(
+    '[directory]',
+    'A directory containing the Next.js application. Defaults to the current directory.'
+  )
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the complete request as JSON.')
   .addOption(
     new Option(
-      '--limit <count>',
-      'Maximum number of recent request summaries to print.'
-    ).argParser(parseValidPositiveInteger)
+      '--kind <kind>',
+      'Select the request or its Instant Insights entry when both share an ID.'
+    ).choices(['request', 'instant-insights'])
   )
-  .action((directory: string, options: NextRequestInsightsOptions) => {
-    return import('../cli/next-request-insights.js').then((mod) =>
-      mod.nextRequestInsights(options, directory)
-    )
-  })
-  .usage('[directory] [options]')
+  .action(
+    (requestId: string, directory: string, options: GetRequestInsightOptions) =>
+      import('../cli/next-request-insights.js').then((mod) =>
+        mod.getRequestInsight(requestId, options, directory)
+      )
+  )
 
 const internal = program
   .command('internal')
   .description(
     'Internal debugging commands. Use with caution. Not covered by semver.'
+  )
+
+// Agents use the pinned CLI to report completion after the upgrade has changed dependencies.
+internal
+  .command('report-agent-upgrade', { hidden: true })
+  .argument('<run-id>', 'The upgrade run UUID.')
+  .argument('<result>', 'The agent-reported success or failure result.')
+  .action((runId: string, result: string) =>
+    import('../cli/next-upgrade.js').then((mod) =>
+      mod.reportAgentUpgradeAgentResult(runId, result)
+    )
+  )
+
+internal
+  .command('agent-feedback-instructions', { hidden: true })
+  .option(
+    '--dry-run',
+    'Print report preview URLs without opening the review form.'
+  )
+  .action((options: { dryRun?: boolean }) =>
+    import('../cli/internal/agent-feedback-instructions.js').then((mod) =>
+      mod.agentFeedbackInstructionsCli(options)
+    )
+  )
+
+internal
+  .command('agent-feedback', { hidden: true })
+  .argument(
+    '[report]',
+    'An unpadded base64url-encoded schema version 5 report. Reads from standard input when omitted.'
+  )
+  .option('--dry-run', 'Print the review URL without opening a browser.')
+  .action((report: string | undefined, options: { dryRun?: boolean }) => {
+    return import('../cli/internal/agent-feedback.js').then((mod) =>
+      mod.nextFeedback(report, options)
+    )
+  })
+
+internal
+  .command('browser-warnings')
+  .description(
+    'Summarize recorded browser warnings and errors after visiting the app in next dev.'
+  )
+  .argument(
+    '[directory]',
+    'Project directory. Defaults to the current directory.'
+  )
+  .option(
+    '--log-file <path>',
+    'Read this log file instead of the project’s development log. Relative paths are resolved from the current directory.'
+  )
+  .action(
+    async (directory: string | undefined, options: { logFile?: string }) => {
+      const { browserWarningsCli } = await import(
+        '../cli/internal/browser-warnings.js'
+      )
+      await browserWarningsCli(directory, options.logFile)
+    }
   )
 
 internal
@@ -701,17 +959,38 @@ internal
   .addOption(
     new Option(
       '--sort <mode>',
-      'Sort mode: "value" for corrected duration descending, "name" for alphabetical.'
-    ).choices(['value', 'name'])
+      'Sort mode: "value" for corrected duration descending, "name" for alphabetical, "allocations" for total allocated bytes descending, "persistent-allocations" for persistentAllocations descending.'
+    ).choices(['value', 'name', 'allocations', 'persistent-allocations'])
   )
   .addOption(
-    new Option('--search <search>', 'Substring filter on span name/category.')
+    new Option(
+      '--search <search>',
+      'Substring filter on span name/category. Searches the whole subtree below --parent.'
+    )
+  )
+  .addOption(
+    new Option(
+      '--max-depth <depth>',
+      'Levels to descend for --search and --depth (default 32, also the cap).'
+    ).argParser(parseValidPositiveInteger)
+  )
+  .addOption(
+    new Option(
+      '--depth <depth>',
+      'Levels of descendants to nest inline under each span (default 1).'
+    ).argParser(parseValidPositiveInteger)
   )
   .addOption(new Option('--json', 'Output as JSON instead of markdown.'))
   .addOption(
     new Option('--page <page>', 'Page number (1-based, default 1).').argParser(
       parseValidPositiveInteger
     )
+  )
+  .addOption(
+    new Option(
+      '--page-size <size>',
+      'Spans per page (default 20, max 500).'
+    ).argParser(parseValidPositiveInteger)
   )
   .addHelpText('after', ({ command }) => {
     const port = (command.opts() as { port?: number }).port ?? 5748
@@ -764,7 +1043,7 @@ internal
 internal
   .command('static-routes-info')
   .description(
-    'Analyze a built Next.js app and report per-route bundle sizes across server bundled JS, server source maps, server unbundled, client JS, client source maps, and client CSS categories.'
+    'Analyze a built Next.js app and report per-route bundle sizes across server bundled JS, server source maps, server unbundled, client JS, client source maps, and client CSS categories. Loads executable build manifests. Only analyze builds you trust.'
   )
   .argument(
     '[directory]',

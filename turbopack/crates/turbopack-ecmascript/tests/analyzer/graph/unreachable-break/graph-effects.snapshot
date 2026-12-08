@@ -4,6 +4,7 @@
         export: Some(
             "calledA1",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -53,6 +54,7 @@
             ),
         ],
         span: 191..199,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -175,6 +177,7 @@
         export: Some(
             "unreachableA3",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -224,6 +227,7 @@
             ),
         ],
         span: 286..299,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -297,6 +301,7 @@
         export: Some(
             "unreachableB1",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -360,6 +365,7 @@
             ),
         ],
         span: 350..363,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -496,6 +502,7 @@
         export: Some(
             "calledB1",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -545,6 +552,7 @@
             ),
         ],
         span: 403..411,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -618,6 +626,7 @@
         export: Some(
             "calledC1",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -681,6 +690,7 @@
             ),
         ],
         span: 484..492,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -817,6 +827,7 @@
         export: Some(
             "calledC2",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -866,6 +877,7 @@
             ),
         ],
         span: 532..540,
+        usage: Escapes,
     },
     Call {
         func: Member(

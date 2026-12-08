@@ -20,6 +20,7 @@ import { printBuildErrors } from '../print-build-errors'
 import { normalizePath } from '../../lib/normalize-path'
 import type { ProjectOptions, RawEntrypoints } from '../swc/types'
 import { Bundler } from '../../lib/bundler'
+import { getStrictRouteMatchingDefaultWarning } from '../../server/lib/router-utils/strict-route-matching-config'
 
 export async function turbopackBuild(telemetry: Telemetry): Promise<{
   duration: number
@@ -73,6 +74,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     projectPath: normalizePath(path.relative(rootPath, dir) || '.'),
     distDir,
     nextConfig: config,
+    ensureShallowSourceMaps: NextBuildContext.analyze,
     watch: {
       enable: false,
     },
@@ -113,6 +115,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
 
   const sharedTurboOptions = {
     turbopackMemoryEviction: config.experimental.turbopackMemoryEvictionMode,
+    gc: config.experimental.turbopackGcOptions,
     dependencyTracking: persistentCaching || hasDeferredEntries,
     isCi: isCI,
     isShortSession: true,
@@ -121,7 +124,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
 
   const sriEnabled = Boolean(config.experimental.sri?.algorithm)
 
-  const project = await bindings.turbo.createProject(
+  const projectResult = await bindings.turbo.createProject(
     {
       ...sharedProjectOptions,
       debugBuildPaths: NextBuildContext.debugBuildPaths,
@@ -142,6 +145,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
         }
       : undefined
   )
+  const project = projectResult.value
   const shutdownController = new AbortController()
   const compilationEvents = backgroundLogCompilationEvents(project, {
     // Compilation events carry their own timestamps, so they hang directly off
@@ -150,28 +154,29 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     signal: shutdownController.signal,
   })
   const runShutdown = async () => {
-    // Shutdown may trigger final compilation events (e.g. persistence,
-    // compaction trace spans).  This is the last chance to capture them.
-    // After shutdown resolves we abort the signal to close the iterator
-    // and drain any remaining buffered events.
-
     await project.shutdown()
+    // Shutdown flushes and closes the compilation event queue, so the
+    // subscription ends once final events (e.g. persistence, compaction trace
+    // spans) have been delivered. The timeout is only a backstop against a
+    // subscription that never closes.
+    await Promise.race([
+      compilationEvents,
+      new Promise((resolve) => setTimeout(resolve, 10_000).unref()),
+    ])
     shutdownController.abort()
     await compilationEvents
   }
 
   try {
-    // Write an empty file in a known location to signal this was built with Turbopack
-    await fs.writeFile(path.join(distDir, 'turbopack'), '')
+    printBuildErrors(projectResult, dev)
+
+    // The `turbopack` marker file and the `package.json` of the distDir are
+    // written by Turbopack when creating the project.
 
     await fs.mkdir(path.join(distDir, 'server'), { recursive: true })
     await fs.mkdir(path.join(distDir, 'static', buildId), {
       recursive: true,
     })
-    await fs.writeFile(
-      path.join(distDir, 'package.json'),
-      '{"type": "commonjs"}'
-    )
 
     let appDirOnly = NextBuildContext.appDirOnly!
 
@@ -180,6 +185,8 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
     // keeping SSG errors more prominent than compile warnings.
     const { warnings } = printBuildErrors(entrypoints, dev, {
       deferWarnings: true,
+      strictRouteMatchingDefaultWarning:
+        getStrictRouteMatchingDefaultWarning(config),
     })
 
     // Skip when telemetry is fully off — featureUsage() isn't free.

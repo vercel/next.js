@@ -3,7 +3,16 @@ const glob = require('glob')
 const fs = require('fs/promises')
 const resolveFrom = require('resolve-from')
 const execa = require('execa')
+// Taskr evaluates this file without a `process` global.
+const nodeProcess = require('process')
 const recast = require('recast')
+const { createConverter, childPages, docsPath } = require('./taskfile-docs')
+
+const {
+  bundledDocPath,
+  createDocLinkRewriter,
+} = require('./taskfile-doc-links')
+const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
 
 export async function next__polyfill_nomodule(task, opts) {
   await task
@@ -31,18 +40,95 @@ export async function copy_regenerator_runtime(task, opts) {
 }
 
 export async function copy_docs(task, opts) {
-  // Copy documentation from repo root into the package.
-  // Rename .mdx → .md so AI agents find them when globbing for *.md.
+  // Copy documentation from repo root into the package, as Markdown: the
+  // website's MDX constructs are resolved (see taskfile-docs.js) and files
+  // are renamed .mdx → .md so AI agents find them when globbing for *.md.
   const docsSource = join(__dirname, '../../docs')
-  await task
-    .source(join(docsSource, '**/*'))
+  const errorsSource = join(__dirname, '../../errors')
+
+  // Pages that share another page's content name it as `app/guides/forms`.
+  const docsByPath = new Map()
+  const docsFiles = glob.sync('**/*.mdx', { cwd: docsSource })
+  for (const file of docsFiles) {
+    docsByPath.set(docsPath(file), join(docsSource, file))
+  }
+  const readDoc = (file) =>
+    require('fs').readFileSync(join(docsSource, file), 'utf8')
+  const readSource = (path) => {
+    const file = docsByPath.get(path) ?? docsByPath.get(`${path}/index`)
+    return file ? require('fs').readFileSync(file, 'utf8') : null
+  }
+  const index = []
+  const rewrite = await createDocLinkRewriter(
+    [
+      ...docsFiles,
+      ...glob
+        .sync('**/*.mdx', { cwd: errorsSource })
+        .map((file) => 'messages/' + file),
+    ],
+    { mdx: false }
+  )
+  const toMarkdown = await createConverter()
+  const asMarkdown = (root, prefix) =>
     // eslint-disable-next-line require-yield
-    .run({ every: true }, function* (file) {
-      if (file.base.endsWith('.mdx')) {
-        file.base = file.base.replace(/\.mdx$/, '.md')
+    function* (file) {
+      const relativePath = relative(root, join(file.dir, file.base))
+      // Taskr evaluates this file without a `Buffer` global.
+      try {
+        const source = file.data.toString('utf8')
+        const sourcePath = prefix + relativePath
+        index.push(docIndexEntry(sourcePath, source))
+        const markdown = toMarkdown(source, {
+          relativePath,
+          readSource,
+          children:
+            root === docsSource
+              ? childPages(relativePath, docsFiles, readDoc)
+              : [],
+        })
+        file.data = require('buffer').Buffer.from(rewrite(markdown, sourcePath))
+        const installed = bundledDocPath(sourcePath).slice(prefix.length)
+        file.dir = join(root, dirname(installed))
+        file.base = basename(installed)
+      } catch (cause) {
+        throw new Error(
+          'Cannot bundle ' + join(file.dir, file.base) + ': ' + cause.message,
+          { cause }
+        )
       }
-    })
+    }
+
+  // Do not leave stale pages (including the old numbered tree) on incremental builds.
+  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
+  await task
+    .source(join(docsSource, '**/*.mdx'))
+    .run({ every: true }, asMarkdown(docsSource, ''))
     .target('dist/docs')
+
+  // Errors and warnings link to nextjs.org/docs/messages/<name>. Ship those
+  // pages too, at the same path under the bundled docs, so the link resolves
+  // offline and matches the installed version.
+  await task
+    .source(join(errorsSource, '**/*.mdx'))
+    .run({ every: true }, asMarkdown(errorsSource, 'messages/'))
+    .target('dist/docs/messages')
+
+  await fs.writeFile(
+    join(__dirname, 'dist/docs/llms.txt'),
+    renderDocIndex(index)
+  )
+
+  // The agent-feedback protocol is intentionally kept out of dist/docs so
+  // agents globbing the bundled docs don't read its instructions out of
+  // context. `next internal agent-feedback-instructions` prints it on demand.
+  await task
+    .source(join(__dirname, 'src/agent-feedback/protocol.md'))
+    .target('dist/agent-feedback')
+
+  // Keep upgrade workflow instructions outside the public docs bundle.
+  await task
+    .source(join(__dirname, 'src/lib/upgrade/*.md'))
+    .target('dist/lib/upgrade')
 }
 
 export async function copy_styled_jsx_assets(task, opts) {
@@ -82,7 +168,6 @@ const externals = {
   fibers: 'fibers',
 
   chokidar: 'chokidar',
-  'jest-worker': 'jest-worker',
 
   'terser-webpack-plugin':
     'next/dist/build/webpack/plugins/terser-webpack-plugin/src',
@@ -528,60 +613,6 @@ export async function ncc_watchpack(task, opts) {
     .source(relative(__dirname, require.resolve('watchpack')))
     .ncc({ packageName: 'watchpack', externals })
     .target('src/compiled/watchpack')
-}
-
-externals['jest-worker'] = 'next/dist/compiled/jest-worker'
-export async function ncc_jest_worker(task, opts) {
-  await rmrf(join(__dirname, 'src/compiled/jest-worker'))
-  await fs.mkdir(join(__dirname, 'src/compiled/jest-worker/workers'), {
-    recursive: true,
-  })
-
-  const workers = ['processChild.js', 'threadChild.js']
-
-  await task
-    .source(relative(__dirname, require.resolve('jest-worker')))
-    .ncc({ packageName: 'jest-worker', externals })
-    .target('src/compiled/jest-worker')
-
-  for (const worker of workers) {
-    const content = await fs.readFile(
-      join(
-        dirname(require.resolve('jest-worker/package.json')),
-        'build/workers',
-        worker
-      ),
-      'utf8'
-    )
-    await fs.writeFile(
-      join(
-        dirname(require.resolve('jest-worker/package.json')),
-        'build/workers',
-        worker + '.tmp.js'
-      ),
-      content.replace(/require\(file\)/g, '__non_webpack_require__(file)')
-    )
-    await task
-      .source(
-        relative(
-          __dirname,
-          join(
-            dirname(require.resolve('jest-worker/package.json')),
-            'build/workers',
-            worker + '.tmp.js'
-          )
-        )
-      )
-      .ncc({ externals })
-      .target('src/compiled/jest-worker/out')
-
-    await fs.rename(
-      join(__dirname, 'src/compiled/jest-worker/out', worker + '.tmp.js'),
-      join(__dirname, 'src/compiled/jest-worker', worker)
-    )
-  }
-  await rmrf(join(__dirname, 'src/compiled/jest-worker/workers'))
-  await rmrf(join(__dirname, 'src/compiled/jest-worker/out'))
 }
 
 export async function ncc_react_refresh_utils(task, opts) {
@@ -1236,8 +1267,8 @@ export async function ncc_ignore_loader(task, opts) {
 externals['is-animated'] = 'next/dist/compiled/is-animated'
 export async function ncc_is_animated(task, opts) {
   await task
-    .source(relative(__dirname, require.resolve('is-animated')))
-    .ncc({ packageName: 'is-animated', externals })
+    .source('src/bundles/is-animated/index.js')
+    .ncc({ packageName: 'is-animated', externals, esm: false })
     .target('src/compiled/is-animated')
 }
 externals['ipaddr.js'] = 'next/dist/compiled/ipaddr.js'
@@ -1268,18 +1299,15 @@ export async function ncc_json5(task, opts) {
     .ncc({ packageName: 'json5', externals })
     .target('src/compiled/json5')
 }
-externals['jsonwebtoken'] = 'next/dist/compiled/jsonwebtoken'
-export async function ncc_jsonwebtoken(task, opts) {
+externals['fast-jwt'] = 'next/dist/compiled/fast-jwt'
+export async function ncc_fast_jwt(task, opts) {
   await task
-    .source(relative(__dirname, require.resolve('jsonwebtoken')))
+    .source(relative(__dirname, require.resolve('fast-jwt')))
     .ncc({
-      packageName: 'jsonwebtoken',
-      externals: {
-        ...externals,
-        semver: 'next/dist/lib/semver-noop',
-      },
+      packageName: 'fast-jwt',
+      externals,
     })
-    .target('src/compiled/jsonwebtoken')
+    .target('src/compiled/fast-jwt')
 }
 externals['loader-runner'] = 'next/dist/compiled/loader-runner'
 export async function ncc_loader_runner(task, opts) {
@@ -1659,7 +1687,12 @@ export async function copy_vendor_react(task_) {
       'cjs/react-dom-server.bun.production.min.js',
       'cjs/react-dom-test-utils.development.js',
       'cjs/react-dom-test-utils.production.min.js',
-      'unstable_server-external-runtime.js',
+      // `unstable_server-external-runtime.js` is deliberately kept. It is the
+      // standalone browser runtime that applies Fizz's instruction set when
+      // `unstable_externalRuntimeSrc` is set, and it is served as a static
+      // asset rather than bundled. React only publishes it on the experimental
+      // channel, so it is absent from the `react-dom` copy and present in the
+      // `react-dom-experimental` one.
     ]
     for (const item of itemsToRemove) {
       yield rmrf(join(reactDomCompiledDir, item))
@@ -1901,6 +1934,29 @@ export async function ncc_string_hash(task, opts) {
     .source(relative(__dirname, require.resolve('string-hash')))
     .ncc({ packageName: 'string-hash', externals })
     .target('src/compiled/string-hash')
+}
+// Bundle only SHA-256, using browser entrypoints so this is safe in Edge.
+export async function ncc_hash_sha256(task, opts) {
+  await task
+    .source(relative(__dirname, require.resolve('hash.js/lib/hash/sha/256')))
+    .ncc({
+      packageName: 'hash.js',
+      bundleName: 'hash.js/sha256',
+      externals,
+      mainFields: ['browser', 'main'],
+    })
+    .target('src/compiled/hash.js/sha256')
+
+  // hash.js publishes its license in the README rather than a LICENSE file.
+  const readme = await fs.readFile(require.resolve('hash.js/README.md'), 'utf8')
+  const license = readme.split('#### LICENSE\n')[1]
+  if (!license) {
+    throw new Error('Missing hash.js license')
+  }
+  await fs.writeFile(
+    join(__dirname, 'src/compiled/hash.js/sha256/LICENSE'),
+    `${license.trim()}\n`
+  )
 }
 externals['strip-ansi'] = 'next/dist/compiled/strip-ansi'
 externals['next/dist/compiled/strip-ansi'] = 'next/dist/compiled/strip-ansi'
@@ -2310,7 +2366,7 @@ export async function ncc(task, opts) {
         'ncc_is_docker',
         'ncc_is_wsl',
         'ncc_json5',
-        'ncc_jsonwebtoken',
+        'ncc_fast_jwt',
         'ncc_loader_runner',
         'ncc_loader_utils2',
         'ncc_loader_utils3',
@@ -2339,6 +2395,7 @@ export async function ncc(task, opts) {
         'ncc_source_map08',
         'ncc_serve_handler',
         'ncc_string_hash',
+        'ncc_hash_sha256',
         'ncc_strip_ansi',
         'ncc_superstruct',
         'ncc_zod',
@@ -2378,7 +2435,6 @@ export async function ncc(task, opts) {
       'copy_constants_browserify',
       'copy_vendor_react',
       'ncc_sass_loader',
-      'ncc_jest_worker',
       'ncc_edge_runtime_cookies',
       'ncc_edge_runtime_primitives',
       'ncc_edge_runtime_ponyfill',
@@ -2429,10 +2485,83 @@ export async function next_compile(task, opts) {
       'shared_re_exported',
       'shared_re_exported_esm',
       'server_wasm',
+      'switchyard',
       'experimental_testing',
       'experimental_testmode',
     ],
     opts
+  )
+}
+
+// Switchyard, the Go server `next start` runs in front of Node with __NEXT_EXPERIMENTAL_SWITCHYARD=1
+// (src/server/switchyard, launched by src/server/lib/switchyard.ts). While it is
+// experimental, the binaries are built into dist/server/switchyard only with
+// NEXT_BUILD_SWITCHYARD=1 (named in src/server/lib/switchyard-env.ts), so
+// `next` doesn't grow and its build doesn't need Go. The launcher finds them
+// there, or wherever __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY points
+// (src/server/lib/switchyard-binary.ts). Only this machine's binary is built: the
+// opt-in is for trying Switchyard locally, and nothing ships these files yet.
+// Shipping them would mean a release build that makes every target in
+// src/server/switchyard/targets.json (for example one npm package per platform,
+// as @next/swc-* does). The file names come from targets.json; the minimum
+// Go version from its go.mod.
+export async function switchyard(task, opts) {
+  // switchyard-binary.ts reads this at runtime, with or without the binaries.
+  await task
+    .source('src/server/switchyard/targets.json')
+    .target('dist/server/switchyard')
+  if (nodeProcess.env.NEXT_BUILD_SWITCHYARD !== '1') {
+    return
+  }
+
+  const switchyardDir = join(__dirname, 'src/server/switchyard')
+  const targets = require('./src/server/switchyard/targets.json')
+  const goMod = await fs.readFile(join(switchyardDir, 'go.mod'), 'utf8')
+  const [minMajor, minMinor] = /^go (\d+)\.(\d+)/m
+    .exec(goMod)
+    .slice(1)
+    .map(Number)
+  const go = nodeProcess.env.TURBOPACK_GO || 'go'
+  const goVersion = await execa(go, ['env', 'GOVERSION'], { reject: false })
+  const [major, minor] = (/^go(\d+)\.(\d+)/.exec(goVersion.stdout ?? '') || [])
+    .slice(1)
+    .map(Number)
+  const hasGo =
+    goVersion.exitCode === 0 &&
+    (major > minMajor || (major === minMajor && minor >= minMinor))
+  if (!hasGo) {
+    throw new Error(
+      `NEXT_BUILD_SWITCHYARD=1 needs Go ${minMajor}.${minMinor}+ (packages/next/src/server/switchyard/go.mod), which wasn't found (tried "${go}"; set TURBOPACK_GO to pick another).`
+    )
+  }
+
+  const os = nodeProcess.platform
+  const arch = targets.goArch[nodeProcess.arch]
+  if (!targets.targets.some((t) => t.os === os && t.arch === arch)) {
+    throw new Error(
+      `NEXT_BUILD_SWITCHYARD=1: switchyard has no build for ${nodeProcess.platform}/${nodeProcess.arch} (packages/next/src/server/switchyard/targets.json).`
+    )
+  }
+  await execa(
+    go,
+    [
+      'build',
+      '-trimpath',
+      '-buildvcs=false',
+      '-ldflags=-s -w',
+      '-o',
+      join(
+        __dirname,
+        'dist/server/switchyard',
+        targets.binaryName.replace('{os}', os).replace('{arch}', arch)
+      ),
+      '.',
+    ],
+    {
+      cwd: switchyardDir,
+      env: { CGO_ENABLED: '0', GOOS: os, GOARCH: arch, GOTOOLCHAIN: 'local' },
+      stdio: 'inherit',
+    }
   )
 }
 
@@ -2753,6 +2882,9 @@ export default async function (task) {
   await task.watch('src/bin', 'bin', opts)
   await task.watch('src/pages', 'pages', opts)
   await task.watch('src/server', ['server', 'server_esm', 'server_wasm'], opts)
+  // task.watch watches a directory (it doesn't expand globs), so a pattern
+  // like switchyard/*.go would never fire.
+  await task.watch('src/server/switchyard', 'switchyard', opts)
   await task.watch('src/api', 'api_esm', opts)
   await task.watch(
     'src/build',

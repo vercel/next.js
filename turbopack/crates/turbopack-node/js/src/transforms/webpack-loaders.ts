@@ -3,24 +3,22 @@ declare const __turbopack_external_require__: {
 } & ((id: string, thunk: () => any, esm?: boolean) => any)
 
 import type { Channel as Ipc } from '../types'
-import { dirname, resolve as pathResolve, relative } from 'path'
+import { dirname, resolve as pathResolve } from 'path'
 import {
   StackFrame,
   parse as parseStackTrace,
 } from '../compiled/stacktrace-parser'
 import { structuredError, type StructuredError } from '../error'
-import {
-  fromPath,
-  getReadEnvVariables,
-  toPath,
-  type TransformIpc,
-} from './transforms'
+import { getReadEnvVariables, type TransformIpc } from './transforms'
 import {
   evaluateBundle,
   type ImportModuleResult,
 } from './webpack-loaders-runtime'
 import fs from 'fs'
 import path from 'path'
+import { absolutify, contextify, createHash } from './webpack-loaders-utils'
+import { fileURLToPath } from 'url'
+import { parse as parseQuery } from 'querystring'
 
 export type IpcInfoMessage =
   | {
@@ -29,6 +27,7 @@ export type IpcInfoMessage =
       directories?: Array<[string, string]>
       filePaths?: string[]
       buildFilePaths?: string[]
+      buildDependencyRequests?: Array<[string, boolean]>
     }
   | {
       type: 'emittedError'
@@ -164,7 +163,8 @@ const transform = (
   loaders: LoaderConfig[],
   target: string,
   mode: 'development' | 'production',
-  sourceMap: boolean
+  sourceMap: boolean,
+  inputSourceMap: Record<string, unknown> | null
 ) => {
   return new Promise((resolve, reject) => {
     const resource = pathResolve(contextDir, name)
@@ -173,6 +173,7 @@ const transform = (
     const loadersWithOptions = loaders.map((loader) =>
       typeof loader === 'string' ? { loader, options: {} } : loader
     )
+    const buildDependencies = new Set<string>()
 
     const logs: Array<{
       time: number
@@ -181,10 +182,11 @@ const transform = (
       trace: StackFrame[] | undefined
     }> = []
 
+    let loaderContext: any
     runLoaders(
       {
         resource: resource + query,
-        context: {
+        context: (loaderContext = {
           version: 2,
           _module: {
             // For debugging purpose, if someone find context is not full compatible to
@@ -196,18 +198,114 @@ const transform = (
           target,
           mode,
           sourceMap,
-          getOptions() {
-            const entry = this.loaders[this.loaderIndex]
-            return entry.options && typeof entry.options === 'object'
-              ? entry.options
-              : {}
+          utils: { absolutify, contextify, createHash },
+          getOptions(schema?: any) {
+            const entry = loaderContext.loaders[loaderContext.loaderIndex]
+            let options = entry.options
+            if (typeof options === 'string') {
+              if (options.startsWith('{') && options.endsWith('}')) {
+                try {
+                  // Match the formatting metadata added by webpack's JSON parser.
+                  const [, newline = '\n', indent = '  '] =
+                    options === '{}'
+                      ? []
+                      : /^\{((?:\r?\n)+)([\s\t]*)/.exec(options) || ['', '', '']
+                  options = JSON.parse(options)
+                  options[Symbol.for('newline')] = newline
+                  options[Symbol.for('indent')] = indent
+                } catch (err) {
+                  throw new Error(
+                    `Cannot parse string options: ${(err as Error).message}`
+                  )
+                }
+              } else {
+                options = parseQuery(options, '&', '=', { maxKeys: 0 })
+              }
+            }
+            options ??= {}
+            if (schema) {
+              const {
+                validate,
+              }: typeof import('schema-utils') = require('@vercel/turbopack/schema-utils')
+              let name = 'Loader'
+              let baseDataPath = 'options'
+              const match = schema.title && /^(.+) (.+)$/.exec(schema.title)
+              if (match) {
+                name = match[1]
+                baseDataPath = match[2]
+              }
+              validate(schema, options, { name, baseDataPath })
+            }
+            return options
+          },
+          addBuildDependency(dependency: string) {
+            buildDependencies.add(dependency)
           },
           fs: {
+            readdir(p: fs.PathLike, optionsOrCb: any, maybeCb?: any) {
+              // Subscribe before reading, including when the directory is missing.
+              // Node supplies the actual entries, options and filesystem errors.
+              if (typeof p === 'string' && !path.isAbsolute(p)) {
+                p = pathResolve(fs.realpathSync('.'), p)
+              }
+              const directory =
+                p instanceof URL ? fileURLToPath(p) : p.toString()
+              const recursive =
+                typeof optionsOrCb === 'object' &&
+                optionsOrCb?.recursive === true
+              ipc
+                .sendRequest({
+                  type: 'trackDirectoryRead',
+                  directory,
+                  recursive,
+                })
+                .then(
+                  () => {
+                    if (typeof optionsOrCb === 'function') {
+                      fs.readdir(p, optionsOrCb)
+                    } else {
+                      fs.readdir(p, optionsOrCb, maybeCb)
+                    }
+                  },
+                  (err) => ipc.sendError(err)
+                )
+            },
+            stat(
+              p: fs.PathLike,
+              optionsOrCallback:
+                | fs.StatOptions
+                | undefined
+                | ((
+                    err: NodeJS.ErrnoException | null,
+                    stats: fs.Stats | fs.BigIntStats
+                  ) => void),
+              callback?: (
+                err: NodeJS.ErrnoException | null,
+                stats: fs.Stats | fs.BigIntStats
+              ) => void
+            ) {
+              const file = p instanceof URL ? fileURLToPath(p) : p.toString()
+              ipc
+                .sendRequest({
+                  type: 'trackFileStat',
+                  file,
+                })
+                .then(
+                  () => {
+                    if (typeof optionsOrCallback === 'function') {
+                      fs.stat(p, optionsOrCallback)
+                    } else {
+                      fs.stat(p, optionsOrCallback, callback!)
+                    }
+                  },
+                  (err) => ipc.sendError(err)
+                )
+            },
             readFile(p: string, optionsOrCb: any, maybeCb: any) {
               ipc
                 .sendRequest({
                   type: 'trackFileRead',
-                  file: relative(contextDir, pathResolve(p)),
+                  file: p,
                 })
                 .then(
                   () => {
@@ -344,13 +442,13 @@ const transform = (
                 .sendRequest({
                   type: 'resolve',
                   options: rustOptions,
-                  lookupPath: toPath(lookupPath),
+                  lookupPath,
                   request,
                 })
                 .then((unknownResult) => {
                   let result = unknownResult as { path: string }
                   if (result && typeof result.path === 'string') {
-                    return fromPath(result.path)
+                    return result.path
                   } else {
                     throw Error(
                       'Expected { path: string } from resolve request'
@@ -405,7 +503,7 @@ const transform = (
 
               const result = (await ipc.sendRequest({
                 type: 'importModule',
-                lookupPath: toPath(resourceDir),
+                lookupPath: resourceDir,
                 request: actualRequest,
               })) as ImportModuleResult
 
@@ -529,7 +627,7 @@ const transform = (
               },
             }
           },
-        },
+        }),
 
         loaders: loadersWithOptions.map((loader) => ({
           loader: __turbopack_external_require__.resolve(loader.loader, {
@@ -537,13 +635,20 @@ const transform = (
           }),
           options: loader.options,
         })),
-        readResource: (_filename, callback) => {
+        readResource: (
+          _filename,
+          callback: (
+            error: NodeJS.ErrnoException | null,
+            data: Buffer,
+            sourceMap?: Record<string, unknown> | null
+          ) => void
+        ) => {
           // TODO assuming that filename === resource, but loaders might change that
           let data =
             typeof content === 'string'
               ? Buffer.from(content, 'utf-8')
               : Buffer.from(content.binary, 'base64')
-          callback(null, data)
+          callback(null, data, inputSourceMap ?? undefined)
         },
       },
       (err, result) => {
@@ -557,11 +662,28 @@ const transform = (
           filePaths: [
             ...result.fileDependencies,
             ...result.missingDependencies,
-          ].map(toPath),
-          directories: result.contextDependencies.map((dep) => [
-            toPath(dep),
-            '**',
-          ]),
+          ],
+          directories: result.contextDependencies.map((dep) => [dep, '**']),
+          buildDependencyRequests: [...buildDependencies]
+            .map((dependency) => {
+              // Webpack uses a trailing slash or backslash to identify directory build dependencies:
+              // https://github.com/webpack/webpack/blob/v5.98.0/lib/FileSystemInfo.js#L1741-L1748
+              const isDirectory = /[\\/]$/.test(dependency)
+              let request = isDirectory ? dependency.slice(0, -1) : dependency
+              if (path.isAbsolute(request)) {
+                request = path.relative(contextDir, request)
+                if (
+                  !path.isAbsolute(request) &&
+                  request.split(path.sep)[0] !== '..'
+                ) {
+                  request = `./${request}`
+                }
+              }
+              request =
+                path.sep === '/' ? request : request.replaceAll(path.sep, '/')
+              return [request, isDirectory] as [string, boolean]
+            })
+            .sort(([a], [b]) => a.localeCompare(b)),
         })
         if (err) {
           // Resolve loader paths to include in the error message using

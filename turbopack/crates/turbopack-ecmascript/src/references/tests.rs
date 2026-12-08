@@ -39,13 +39,13 @@ fn fixture(input: PathBuf) {
             noop_backing_storage(),
         ));
         tt.run_once(async move {
-            fixture_op(input.clone(), AnalyzeMode::CodeGeneration)
+            fixture_op(input.clone(), AnalyzeMode::code_generation())
                 .read_strongly_consistent()
                 .await?;
-            fixture_op(input.clone(), AnalyzeMode::Tracing)
+            fixture_op(input.clone(), AnalyzeMode::tracing())
                 .read_strongly_consistent()
                 .await?;
-            fixture_op(input, AnalyzeMode::CodeGenerationAndTracing)
+            fixture_op(input, AnalyzeMode::code_generation_and_tracing())
                 .read_strongly_consistent()
                 .await?;
             anyhow::Ok(())
@@ -136,7 +136,10 @@ async fn fixture_op(input: RcStr, analyze_mode: AnalyzeMode) -> anyhow::Result<(
             }
         });
 
-    let mut value = format!("runtime: {runtime_read:#?}");
+    let mut value = format!(
+        "runtime_all: {}\nruntime: {runtime_read:#?}",
+        env_var_info.runtime_all
+    );
     if !runtime_existence.is_empty() {
         value.push_str(&format!("\nruntime_existence: {runtime_existence:#?}"));
     }
@@ -144,10 +147,11 @@ async fn fixture_op(input: RcStr, analyze_mode: AnalyzeMode) -> anyhow::Result<(
     NormalizedOutput::from(value)
         .compare_to_file(input.with_file_name(format!(
             "env-vars{}.snapshot",
-            match analyze_mode {
-                AnalyzeMode::CodeGenerationAndTracing => "",
-                AnalyzeMode::CodeGeneration => ".codegen",
-                AnalyzeMode::Tracing => ".tracing",
+            match (analyze_mode.is_codegen, analyze_mode.trace_file_references,) {
+                (true, true) => "",
+                (true, false) => ".codegen",
+                (false, true) => ".tracing",
+                (false, false) => ".tracing-import-only",
             }
         )))
         .unwrap();

@@ -12,21 +12,21 @@ function normalizeCliOutput(output: string) {
   )
 }
 
+// Deploy mode exclusion: This suite asserts local CLI or runtime logs that deployments do not expose.
+// Deploy tests don't have access to runtime logs.
+// Manually verify that the runtime logs match.
+// @force-gate !deploy
 describe('app-dir - server source maps', () => {
   const dependencies = {
     // `link:` simulates a package in a monorepo
     'internal-pkg': `link:./internal-pkg`,
     'external-pkg': `file:./external-pkg`,
   }
-  const { skipped, next, isNextDev, isTurbopack, isRspack } = nextTestSetup({
+  const { next, isNextDev, isTurbopack, isRspack } = nextTestSetup({
     dependencies,
     files: path.join(__dirname, 'fixtures/default'),
     // Deploy tests don't have access to runtime logs.
-    // Manually verify that the runtime logs match.
-    skipDeployment: true,
   })
-
-  if (skipped) return
 
   it('logged errors have a sourcemapped stack with a codeframe', async () => {
     if (isNextDev) {
@@ -394,6 +394,63 @@ describe('app-dir - server source maps', () => {
         // TODO(veil): line/column numbers are flaky in Webpack
       }
     }
+  })
+
+  it('Server Component frames in SSR owner stacks are sourcemapped', async () => {
+    if (isNextDev) {
+      const outputIndex = next.cliOutput.length
+      await next.render('/ssr-owner-stack')
+
+      await retry(() => {
+        expect(next.cliOutput.slice(outputIndex)).toContain(
+          'Error: ssr-owner-stack'
+        )
+      })
+      const output = normalizeCliOutput(next.cliOutput.slice(outputIndex))
+      // The owners are Server Components, so their frames come from the fake
+      // functions created by the SSR Flight client.
+      expect(output).toContain(
+        'Error: ssr-owner-stack' +
+          '\n    at ServerComponent (app/ssr-owner-stack/page.tsx:4:10)' +
+          '\n    at Page (app/ssr-owner-stack/page.tsx:8:10)' +
+          '\n'
+      )
+    } else {
+      // Owner stacks are only available in development.
+    }
+  })
+
+  // Fake React frames are only emitted in development.
+  // @force-gate dev
+  it('logged Server Component errors during ssr have sourcemapped fake frames', async () => {
+    const outputIndex = next.cliOutput.length
+    await next.render('/ssr-error-log-server-error')
+
+    await retry(() => {
+      expect(next.cliOutput.slice(outputIndex)).toContain(
+        'Error: ssr-error-log-server-error'
+      )
+    })
+    const output = normalizeCliOutput(next.cliOutput.slice(outputIndex))
+    // The revived error's stack replays the Server Component frames through
+    // React's fake functions...
+    expect(output).toContain(
+      'ssr-error-log-server-error has server frames: true'
+    )
+    // ...which are sourcemapped back to the Server Component.
+    expect(output).toContain(
+      'Error: ssr-error-log-server-error' +
+        '\n    at createServerError (app/ssr-error-log-server-error/page.js:4:10)' +
+        '\n    at Page (app/ssr-error-log-server-error/page.js:8:17)' +
+        '\n  2 |' +
+        '\n  3 | function createServerError() {' +
+        "\n> 4 |   return new Error('ssr-error-log-server-error')" +
+        '\n    |          ^' +
+        '\n  5 | }' +
+        '\n  6 |' +
+        '\n  7 | export default function Page() {'
+    )
+    expect(output).not.toContain('about://React/')
   })
 
   it('stack frames are ignore-listed in ssr', async () => {

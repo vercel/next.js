@@ -1,94 +1,15 @@
-import { FileRef, isNextDev, isNextStart, nextTestSetup } from 'e2e-utils'
+import { isNextStart } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import { createTestDataServer } from 'test-data-service/writer'
+import { createTestLog } from 'test-log'
 import { NEXT_RSC_UNION_QUERY } from 'next/dist/client/components/app-router-headers'
-import path from 'path'
-
-import { SavedSpan } from './constants'
-import { type Collector, connectCollector } from './collector'
-
-const EXTERNAL = {
-  traceId: 'ee75cd9e534ff5e9ed78b4a0c706f0f2',
-  spanId: '0f6a325411bdc432',
-} as const
-
-const COLLECTOR_PORT = 9001
-const ROUTE_PREPARATION_COLLECTOR_PORT = 9002
-const INSTRUMENTATION_STARTUP_COLLECTOR_PORT = 9003
-const APP_ROUTE_MODULE_LOADING_COLLECTOR_PORT = 9004
-
-type NextInstance = ReturnType<typeof nextTestSetup>['next']
-
-function setupCollector(next: NextInstance, port: number) {
-  let collector: Collector | undefined
-
-  // The app's span exporter remains active for the entire suite. Keep its
-  // endpoint available for the same lifetime and only reset collected state.
-  beforeAll(async () => {
-    collector = await connectCollector({ port })
-    await next.start()
-  })
-
-  beforeEach(() => {
-    collector?.reset()
-  })
-
-  afterAll(async () => {
-    await collector?.shutdown()
-  })
-
-  return function getCollector(): Collector {
-    if (!collector) {
-      throw new Error('OpenTelemetry collector is not connected')
-    }
-    return collector
-  }
-}
-
-function setup({ useDirectEntrypointHandler, useNodeMiddleware }) {
-  const testSetup = nextTestSetup({
-    files: __dirname,
-    skipDeployment: true,
-    skipStart: true,
-    dependencies: require('./package.json').dependencies,
-    ...(!useDirectEntrypointHandler
-      ? {
-          env: {
-            TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-            NEXT_TELEMETRY_DISABLED: '1',
-          },
-        }
-      : {
-          startCommand: 'pnpm start-entrypoint',
-          packageJson: {
-            scripts: {
-              'start-entrypoint':
-                'pnpm tsx custom-entrypoint-server.ts --without-parent-span',
-            },
-          },
-          serverReadyPattern: /- Local:/,
-          env: {
-            TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-            NEXT_TELEMETRY_DISABLED: '1',
-            NODE_ENV: 'production',
-          },
-        }),
-    overrideFiles: useNodeMiddleware
-      ? {
-          'middleware.ts': new FileRef(
-            path.join(__dirname, 'middleware-node.ts')
-          ),
-        }
-      : undefined,
-  })
-  return {
-    next: testSetup,
-    getCollector: testSetup.skipped
-      ? () => {
-          throw new Error('OpenTelemetry test setup was skipped')
-        }
-      : setupCollector(testSetup.next, COLLECTOR_PORT),
-  }
-}
+import type { Collector } from './collector'
+import type { SavedSpan } from './constants'
+import {
+  EXTERNAL,
+  expectTrace,
+  setupOpenTelemetry,
+} from '../instrumentation-test-utils'
 
 describe.each(
   [
@@ -102,7 +23,7 @@ describe.each(
   const {
     next: { next, skipped, isNextDev },
     getCollector,
-  } = setup({
+  } = setupOpenTelemetry({
     useDirectEntrypointHandler,
     useNodeMiddleware: false,
   })
@@ -138,7 +59,7 @@ describe.each(
   })
 
   it('closes collector connections after each export', async () => {
-    const response = await fetch(`http://localhost:${COLLECTOR_PORT}`, {
+    const response = await fetch(`http://localhost:${getCollector().port}`, {
       method: 'POST',
       body: '[]',
     })
@@ -146,6 +67,352 @@ describe.each(
     expect(response.status).toBe(202)
     expect(response.headers.get('connection')).toBe('close')
   })
+
+  // The custom entrypoint server has an explicit route table and does not
+  // include this streamed page.
+  if (!useDirectEntrypointHandler) {
+    describe('client component loading across streamed renders', () => {
+      const pendingGates = new Map<string, () => void>()
+      const gateServer = createTestDataServer((id, response) => {
+        pendingGates.set(id, () => response.resolve())
+        gateArrivals.log(id)
+      })
+      let gateArrivals = createTestLog()
+      let traceNumber = 0
+
+      function newTraceId() {
+        return (++traceNumber).toString(16).padStart(32, '0')
+      }
+
+      function traceparent(traceId: string) {
+        return `00-${traceId}-${'1'.repeat(16)}-01`
+      }
+
+      beforeAll(() => {
+        gateServer.listen(Number(next.env.TEST_CLIENT_COMPONENT_GATE_PORT))
+      })
+      beforeEach(() => {
+        gateArrivals = createTestLog()
+      })
+      afterEach(() => {
+        for (const release of pendingGates.values()) release()
+        pendingGates.clear()
+      })
+      afterAll(() => gateServer.close())
+
+      function releaseGate(id: string) {
+        const gate = pendingGates.get(id)
+        expect(gate).toBeDefined()
+        pendingGates.delete(id)
+        gate!()
+      }
+
+      async function openPage({
+        id,
+        traceId,
+        extra = false,
+      }: {
+        id: string
+        traceId: string
+        extra?: boolean
+      }) {
+        // The gate timeout starts after response headers arrive so it excludes
+        // dev compilation.
+        const response = await next.fetch(
+          `/app/test/client-component-loading?id=${id}${extra ? '&variant=extra' : ''}`,
+          { headers: { traceparent: traceparent(traceId) } }
+        )
+        expect(response.status).toBe(200)
+        await gateArrivals.waitFor([id])
+        return response
+      }
+
+      async function finishPage(response: Response, extra = false) {
+        const html = await response.text()
+        expect(html).toContain('<span id="early-client">')
+        expect(html).toContain('<span id="late-client">')
+        if (extra) expect(html).toContain('<span id="extra-late-client">')
+      }
+
+      function loadingSpans(traceId: string): SavedSpan[] {
+        return getCollector()
+          .getSpans()
+          .filter(
+            (span) =>
+              span.traceId === traceId &&
+              span.attributes?.['next.span_type'] ===
+                'NextNodeServer.clientComponentLoading'
+          )
+      }
+
+      async function expectNoLoadingSpanWhileBlocked(traceId: string) {
+        // Flush in-flight exports before making a negative assertion.
+        const response = await next.fetch(
+          '/api/app/test/client-component-flush',
+          { method: 'POST' }
+        )
+        expect(response.status).toBe(204)
+        expect(loadingSpans(traceId)).toEqual([])
+      }
+
+      async function loadCount(traceId: string): Promise<number> {
+        return retry(() => {
+          const spans = loadingSpans(traceId)
+          expect(spans).toHaveLength(1)
+          const requestSpans = getCollector()
+            .getSpans()
+            .filter(
+              (span) =>
+                span.traceId === traceId &&
+                span.attributes?.['next.span_type'] ===
+                  'BaseServer.handleRequest'
+            )
+          expect(requestSpans).toHaveLength(1)
+          expect(spans[0].parentId).toBe(requestSpans[0].id)
+          const count = spans[0].attributes?.[
+            'next.clientComponentLoadCount'
+          ] as number
+          expect(count).toBeGreaterThan(0)
+          return count
+        })
+      }
+
+      async function renderBaseline(extra: boolean): Promise<number> {
+        const traceId = newTraceId()
+        const id = `baseline-${traceId}`
+        const response = await openPage({ id, traceId, extra })
+        releaseGate(id)
+        await finishPage(response, extra)
+        return loadCount(traceId)
+      }
+
+      it.each(['a', 'b'] as const)(
+        'keeps overlapping render metrics when %s finishes first',
+        async (finishFirst) => {
+          // Warm both module sets before measuring the sequential baselines.
+          await renderBaseline(false)
+          await renderBaseline(true)
+          const normalCount = await renderBaseline(false)
+          const extraCount = await renderBaseline(true)
+          expect(extraCount).toBeGreaterThan(normalCount)
+
+          const traceA = newTraceId()
+          const traceB = newTraceId()
+          const responseA = await openPage({ id: 'a', traceId: traceA })
+          const responseB = await openPage({
+            id: 'b',
+            traceId: traceB,
+            extra: true,
+          })
+          await expectNoLoadingSpanWhileBlocked(traceA)
+          await expectNoLoadingSpanWhileBlocked(traceB)
+
+          const requests = {
+            a: {
+              id: 'a',
+              response: responseA,
+              traceId: traceA,
+              count: normalCount,
+              extra: false,
+            },
+            b: {
+              id: 'b',
+              response: responseB,
+              traceId: traceB,
+              count: extraCount,
+              extra: true,
+            },
+          }
+          const first = requests[finishFirst]
+          const second = requests[finishFirst === 'a' ? 'b' : 'a']
+
+          releaseGate(first.id)
+          await finishPage(first.response, first.extra)
+          expect(await loadCount(first.traceId)).toBe(first.count)
+
+          expect(pendingGates.has(second.id)).toBe(true)
+          await expectNoLoadingSpanWhileBlocked(second.traceId)
+          releaseGate(second.id)
+          await finishPage(second.response, second.extra)
+          expect(await loadCount(second.traceId)).toBe(second.count)
+        }
+      )
+
+      const actionPath = '/app/test/client-component-action'
+
+      async function getActionPage(traceId: string) {
+        const $ = await next.render$(actionPath, undefined, {
+          headers: { traceparent: traceparent(traceId) },
+        })
+        expect($('#action-result').text()).toBe('none')
+        return { $, count: await loadCount(traceId) }
+      }
+
+      it('reports HTML loading after a form POST and leaves the next GET unchanged', async () => {
+        await getActionPage(newTraceId())
+        const { $, count: baseline } = await getActionPage(newTraceId())
+        const form = $('form').first()
+        expect(form.length).toBe(1)
+        const formData = new FormData()
+        form.find('input[type="hidden"]').each((_, input) => {
+          const name = $(input).attr('name')
+          if (name) formData.append(name, $(input).attr('value') ?? '')
+        })
+        formData.set('marker', 'action-completed')
+
+        const actionTrace = newTraceId()
+        const response = await next.fetch(actionPath, {
+          method: 'POST',
+          headers: {
+            traceparent: traceparent(actionTrace),
+            origin: new URL(next.url).origin,
+          },
+          body: formData,
+        })
+        expect(response.status).toBe(200)
+        expect(await response.text()).toContain(
+          '<p id="action-result">action-completed</p>'
+        )
+        await retry(() => {
+          expect(
+            getCollector()
+              .getSpans()
+              .filter(
+                (span) =>
+                  span.traceId === actionTrace &&
+                  span.name === 'test.serverActionCompleted'
+              )
+          ).toHaveLength(1)
+        })
+        await loadCount(actionTrace)
+
+        const { count: nextGetCount } = await getActionPage(newTraceId())
+        expect(nextGetCount).toBe(baseline)
+      })
+
+      it('does not report HTML loading metrics for an enhanced Server Action', async () => {
+        const browser = await next.browser(actionPath)
+        expect(await browser.elementByCss('#action-result').text()).toBe('none')
+
+        // Flush the initial document's metrics before measuring the action.
+        const flush = async () => {
+          const response = await next.fetch(
+            '/api/app/test/client-component-flush',
+            { method: 'POST' }
+          )
+          expect(response.status).toBe(204)
+        }
+        await flush()
+        getCollector().reset()
+
+        await browser.elementByCss('button[type="submit"]').click()
+        await retry(async () => {
+          expect(await browser.elementByCss('#action-result').text()).toBe(
+            'action-completed'
+          )
+        })
+        await flush()
+        const actionRequest = await retry(() => {
+          const requests = getCollector()
+            .getSpans()
+            .filter(
+              (span) =>
+                span.attributes?.['http.method'] === 'POST' &&
+                span.attributes?.['http.target'] === actionPath &&
+                span.attributes?.['next.span_type'] ===
+                  'BaseServer.handleRequest'
+            )
+          expect(requests).toHaveLength(1)
+          return requests[0]
+        })
+        await retry(() => {
+          expect(
+            getCollector()
+              .getSpans()
+              .filter(
+                (span) =>
+                  span.traceId === actionRequest.traceId &&
+                  span.name === 'test.serverActionCompleted'
+              )
+          ).toHaveLength(1)
+        })
+        expect(loadingSpans(actionRequest.traceId)).toEqual([])
+      })
+
+      it('reports HTML loading before unused delayed Flight content finishes', async () => {
+        const traceId = newTraceId()
+        const id = `html-boundary-${traceId}`
+        const responsePromise = next.fetch(
+          `/app/test/client-component-html-boundary?id=${id}`,
+          { headers: { traceparent: traceparent(traceId) } }
+        )
+        await gateArrivals.waitFor([id])
+        const response = await responsePromise
+        expect(response.status).toBe(200)
+
+        const flush = async () => {
+          const result = await next.fetch(
+            '/api/app/test/client-component-flush',
+            { method: 'POST' }
+          )
+          expect(result.status).toBe(204)
+        }
+        await flush()
+
+        let html: string
+        let earlySpan: SavedSpan | undefined
+        try {
+          // The closed panel lets HTML finish even though its unused Flight
+          // child remains behind the gate.
+          await retry(() => {
+            const renderSpans = getCollector()
+              .getSpans()
+              .filter(
+                (span) =>
+                  span.traceId === traceId &&
+                  span.attributes?.['next.span_type'] ===
+                    'AppRender.getBodyResult'
+              )
+            expect(renderSpans).toHaveLength(1)
+            const spans = loadingSpans(traceId)
+            expect(spans).toHaveLength(1)
+            earlySpan = spans[0]
+          })
+          expect(pendingGates.has(id)).toBe(true)
+        } finally {
+          releaseGate(id)
+          html = await response.text()
+        }
+
+        expect(html).toContain('id="closed-panel"')
+        expect(html).toContain('closed')
+        expect(html).not.toContain('id="unused-client"')
+        expect(earlySpan).toBeDefined()
+        await flush()
+        expect(loadingSpans(traceId)).toEqual([earlySpan])
+      })
+
+      it('includes async client module evaluation in HTML loading duration', async () => {
+        const measurePath = '/api/app/test/client-component-measure'
+        const reset = await next.fetch(measurePath, { method: 'DELETE' })
+        expect(reset.status).toBe(204)
+
+        const response = await next.fetch('/app/test/slow-async-client', {
+          headers: { traceparent: traceparent(newTraceId()) },
+        })
+        expect(response.status).toBe(200)
+        expect(await response.text()).toContain(
+          '<span id="slow-async-client">async client component</span>'
+        )
+
+        const measurements = await next.fetch(measurePath)
+        expect(measurements.status).toBe(200)
+        const durations = (await measurements.json()) as number[]
+        expect(durations).toHaveLength(1)
+        expect(durations[0]).toBeGreaterThan(1_000)
+      })
+    })
+  }
 
   // Edge runtime is currently not implemented in custom-entrypoint-server.ts
   const itEdge = useDirectEntrypointHandler ? it.skip : it
@@ -197,6 +464,15 @@ describe.each(
                 traceId: env.span.traceId,
                 parentId: env.span.rootParentId,
                 spans: [
+                  {
+                    attributes: {
+                      'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                      'next.span_type': 'NextNodeServer.clientComponentLoading',
+                    },
+                    kind: 0,
+                    name: 'NextNodeServer.clientComponentLoading',
+                    status: { code: 0 },
+                  },
                   {
                     name: 'render route (app) /app/[param]/rsc-fetch',
                     attributes: {
@@ -276,18 +552,6 @@ describe.each(
                         },
                         kind: 0,
                         status: { code: 0 },
-                      },
-                      {
-                        attributes: {
-                          'next.clientComponentLoadCount': isNextDev ? 8 : 7,
-                          'next.span_type':
-                            'NextNodeServer.clientComponentLoading',
-                        },
-                        kind: 0,
-                        name: 'NextNodeServer.clientComponentLoading',
-                        status: {
-                          code: 0,
-                        },
                       },
                       {
                         name: 'start response',
@@ -616,6 +880,95 @@ describe.each(
             ])
           })
 
+          it('should preserve the committed status when a route response stream errors', async () => {
+            const response = await next.fetch(
+              '/api/app/param/stream-error',
+              env.fetchInit
+            )
+
+            expect(response.status).toBe(200)
+            await expect(response.text()).rejects.toThrow()
+
+            await retry(() => {
+              expect(next.cliOutput).toContain(
+                '[instrumentation] observed app route stream error'
+              )
+            })
+
+            await expectTrace(getCollector(), [
+              {
+                name: 'GET /api/app/[param]/stream-error',
+                attributes: {
+                  'http.method': 'GET',
+                  'http.route': '/api/app/[param]/stream-error',
+                  'http.status_code': 200,
+                  'http.target': '/api/app/param/stream-error',
+                  'next.route': '/api/app/[param]/stream-error',
+                  'next.span_name': 'GET /api/app/[param]/stream-error',
+                  'next.span_type': 'BaseServer.handleRequest',
+                  'error.type': 'Error',
+                },
+                kind: 1,
+                status: { code: 2, message: 'failed to pipe response' },
+                traceId: env.span.traceId,
+                parentId: env.span.rootParentId,
+                spans: [
+                  {
+                    name: 'executing api route (app) /api/app/[param]/stream-error',
+                    attributes: {
+                      'next.route': '/api/app/[param]/stream-error',
+                      'next.span_name':
+                        'executing api route (app) /api/app/[param]/stream-error',
+                      'next.span_type': 'AppRouteRouteHandlers.runHandler',
+                    },
+                    kind: 0,
+                    status: { code: 0 },
+                  },
+                  ...(useDirectEntrypointHandler
+                    ? []
+                    : [
+                        {
+                          name: 'resolve page components',
+                          attributes: {
+                            'next.route': '/api/app/[param]/stream-error',
+                            'next.span_name': 'resolve page components',
+                            'next.span_type':
+                              'NextNodeServer.findPageComponents',
+                          },
+                          kind: 0,
+                          status: { code: 0 },
+                        },
+                      ]),
+                  {
+                    name: 'start response',
+                    attributes: {
+                      'next.span_name': 'start response',
+                      'next.span_type': 'NextNodeServer.startResponse',
+                    },
+                    kind: 0,
+                    status: { code: 0 },
+                  },
+                ],
+              },
+            ])
+          })
+
+          if (useDirectEntrypointHandler && env.name === 'root context') {
+            it('should end a committed response when pending revalidation fails', async () => {
+              const response = await next.fetch(
+                '/api/app/param/revalidation-error'
+              )
+
+              expect(response.status).toBe(200)
+
+              const rejectResponse = await next.fetch(
+                '/api/app/param/revalidation-error/reject'
+              )
+              expect(rejectResponse.status).toBe(204)
+              await expect(response.text()).resolves.toBe('committed')
+            })
+          }
+
           it('should record accurate status code for non-200 route handler responses', async () => {
             await next.fetch('/api/app/param/status', env.fetchInit)
 
@@ -806,6 +1159,15 @@ describe.each(
                 parentId: env.span.rootParentId,
                 spans: [
                   {
+                    attributes: {
+                      'next.clientComponentLoadCount': isNextDev ? 12 : 10,
+                      'next.span_type': 'NextNodeServer.clientComponentLoading',
+                    },
+                    kind: 0,
+                    name: 'NextNodeServer.clientComponentLoading',
+                    status: { code: 0 },
+                  },
+                  {
                     name: 'render route (app) /app/[param]/rsc-fetch/error',
                     attributes: {
                       'next.route': '/app/[param]/rsc-fetch/error',
@@ -873,18 +1235,6 @@ describe.each(
                         status: { code: 0 },
                       },
                       {
-                        attributes: {
-                          'next.clientComponentLoadCount': isNextDev ? 12 : 10,
-                          'next.span_type':
-                            'NextNodeServer.clientComponentLoading',
-                        },
-                        kind: 0,
-                        name: 'NextNodeServer.clientComponentLoading',
-                        status: {
-                          code: 0,
-                        },
-                      },
-                      {
                         name: 'start response',
                         attributes: {
                           'next.span_name': 'start response',
@@ -938,6 +1288,15 @@ describe.each(
                 traceId: env.span.traceId,
                 parentId: env.span.rootParentId,
                 spans: [
+                  {
+                    attributes: {
+                      'next.clientComponentLoadCount': isNextDev ? 9 : 8,
+                      'next.span_type': 'NextNodeServer.clientComponentLoading',
+                    },
+                    kind: 0,
+                    name: 'NextNodeServer.clientComponentLoading',
+                    status: { code: 0 },
+                  },
                   {
                     name: 'render route (app) /app/[param]/loading/error',
                     attributes: {
@@ -999,18 +1358,6 @@ describe.each(
                         },
                         kind: 0,
                         status: { code: 0 },
-                      },
-                      {
-                        attributes: {
-                          'next.clientComponentLoadCount': isNextDev ? 9 : 8,
-                          'next.span_type':
-                            'NextNodeServer.clientComponentLoading',
-                        },
-                        kind: 0,
-                        name: 'NextNodeServer.clientComponentLoading',
-                        status: {
-                          code: 0,
-                        },
                       },
                       {
                         name: 'start response',
@@ -1397,6 +1744,16 @@ describe.each(
                   ...(isNextDev
                     ? [
                         {
+                          name: 'NextNodeServer.clientComponentLoading',
+                          attributes: {
+                            'next.clientComponentLoadCount': expect.any(Number),
+                            'next.span_type':
+                              'NextNodeServer.clientComponentLoading',
+                          },
+                          kind: 0,
+                          status: { code: 0 },
+                        },
+                        {
                           name: 'render route (app) /_not-found',
                           attributes: {
                             'next.route': '/_not-found',
@@ -1592,927 +1949,3 @@ describe.each(
     )
   }
 })
-
-if (isNextStart) {
-  describe('opentelemetry route module preparation with direct entrypoint handler', () => {
-    let collector: Collector | undefined
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipDeployment: true,
-      skipStart: true,
-      dependencies: require('./package.json').dependencies,
-      startCommand: 'pnpm start-entrypoint',
-      packageJson: {
-        scripts: {
-          'start-entrypoint':
-            'pnpm tsx custom-entrypoint-server.ts --without-parent-span',
-        },
-      },
-      serverReadyPattern: /- Local:/,
-      env: {
-        TEST_OTEL_COLLECTOR_PORT: String(ROUTE_PREPARATION_COLLECTOR_PORT),
-        NEXT_TELEMETRY_DISABLED: '1',
-        NODE_ENV: 'production',
-      },
-    })
-
-    if (skipped) {
-      return
-    }
-
-    afterAll(async () => {
-      await collector?.shutdown()
-    })
-
-    it('should trace route module preparation', async () => {
-      const connectedCollector = await connectCollector({
-        port: ROUTE_PREPARATION_COLLECTOR_PORT,
-      })
-      collector = connectedCollector
-      await next.start()
-
-      await next.fetch('/app/param/rsc-fetch')
-      await next.fetch('/api/app/param/data')
-
-      await retry(async () => {
-        const prepareSpans = connectedCollector
-          .getSpans()
-          .filter(
-            (span) =>
-              span.attributes?.['next.span_type'] === 'RouteModule.prepare'
-          )
-
-        expect(prepareSpans).toEqual([
-          expect.objectContaining({
-            runtime: 'nodejs',
-            name: 'prepare route module',
-            attributes: {
-              'next.span_category': 'nextjs',
-              'next.span_name': 'prepare route module',
-              'next.span_type': 'RouteModule.prepare',
-            },
-            status: { code: 0 },
-          }),
-        ])
-      })
-    })
-  })
-}
-
-describe.each(
-  [
-    { name: 'default', useDirectEntrypointHandler: false },
-    isNextStart && {
-      name: 'direct entrypoints',
-      useDirectEntrypointHandler: true,
-    },
-  ].filter(Boolean)
-)(
-  'opentelemetry App Route module loading - $name',
-  ({ useDirectEntrypointHandler }) => {
-    let collector: Collector | undefined
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipDeployment: true,
-      skipStart: true,
-      dependencies: require('./package.json').dependencies,
-      ...(!useDirectEntrypointHandler
-        ? {
-            env: {
-              TEST_OTEL_COLLECTOR_PORT: String(
-                APP_ROUTE_MODULE_LOADING_COLLECTOR_PORT
-              ),
-              NEXT_TELEMETRY_DISABLED: '1',
-            },
-          }
-        : {
-            startCommand: 'pnpm start-entrypoint',
-            packageJson: {
-              scripts: {
-                'start-entrypoint':
-                  'pnpm tsx custom-entrypoint-server.ts --without-parent-span',
-              },
-            },
-            serverReadyPattern: /- Local:/,
-            env: {
-              TEST_OTEL_COLLECTOR_PORT: String(
-                APP_ROUTE_MODULE_LOADING_COLLECTOR_PORT
-              ),
-              NEXT_TELEMETRY_DISABLED: '1',
-              NODE_ENV: 'production',
-            },
-          }),
-    })
-
-    if (skipped) {
-      return
-    }
-
-    afterAll(async () => {
-      await collector?.shutdown()
-    })
-
-    it('should trace cold App Route module loading once', async () => {
-      collector = await connectCollector({
-        port: APP_ROUTE_MODULE_LOADING_COLLECTOR_PORT,
-      })
-      await next.start()
-
-      const pathname = '/api/app/param/data'
-      const route = '/api/app/[param]/data'
-      expect((await next.fetch(pathname)).status).toBe(200)
-
-      let coldSpanId: string | undefined
-      await retry(async () => {
-        const spans = collector?.getSpans() ?? []
-        const rootSpan = spans.find(
-          (span) =>
-            span.attributes?.['next.span_type'] ===
-              'BaseServer.handleRequest' &&
-            span.attributes?.['http.target'] === pathname
-        )
-        const moduleLoadSpans = spans.filter(
-          (span) =>
-            span.attributes?.['next.span_type'] ===
-              'AppRouteRouteModule.loadUserland' &&
-            span.attributes?.['next.route'] === route
-        )
-
-        expect(rootSpan).toBeDefined()
-        expect(moduleLoadSpans).toEqual([
-          expect.objectContaining({
-            runtime: 'nodejs',
-            name: 'load app route module',
-            traceId: rootSpan?.traceId,
-            attributes: {
-              'next.route': route,
-              'next.span_category': 'nextjs',
-              'next.span_name': 'load app route module',
-              'next.span_type': 'AppRouteRouteModule.loadUserland',
-            },
-            status: { code: 0 },
-          }),
-        ])
-
-        const moduleLoadSpan = moduleLoadSpans[0]
-        const ancestorIds = new Set<string>()
-        const parentBySpanId = new Map(
-          spans.map((span) => [span.id, span.parentId])
-        )
-        let parentId = moduleLoadSpan.parentId
-        while (parentId) {
-          ancestorIds.add(parentId)
-          parentId = parentBySpanId.get(parentId)
-        }
-        expect(ancestorIds).toContain(rootSpan?.id)
-        coldSpanId = moduleLoadSpan.id
-      })
-
-      expect((await next.fetch(pathname)).status).toBe(200)
-      await retry(async () => {
-        const spans = collector?.getSpans() ?? []
-        expect(
-          spans.filter(
-            (span) =>
-              span.attributes?.['next.span_type'] ===
-                'AppRouteRouteModule.loadUserland' &&
-              span.attributes?.['next.route'] === route
-          )
-        ).toEqual([expect.objectContaining({ id: coldSpanId })])
-        expect(
-          spans.filter(
-            (span) =>
-              span.attributes?.['next.span_type'] ===
-                'BaseServer.handleRequest' &&
-              span.attributes?.['http.target'] === pathname
-          )
-        ).toHaveLength(2)
-      })
-    })
-  }
-)
-
-describe.each(
-  [
-    { name: 'default', useDirectEntrypointHandler: false },
-    isNextStart && {
-      name: 'direct entrypoints',
-      useDirectEntrypointHandler: true,
-    },
-  ].filter(Boolean)
-)('opentelemetry - middleware $name', ({ useDirectEntrypointHandler }) => {
-  describe.each(['edge', 'nodejs'])('%s runtime', (runtime) => {
-    const {
-      next: { next, skipped },
-      getCollector,
-    } = setup({
-      useDirectEntrypointHandler,
-      useNodeMiddleware: runtime === 'nodejs',
-    })
-
-    if (skipped) {
-      return
-    }
-
-    if (useDirectEntrypointHandler && runtime === 'edge') {
-      it.skip('direct entrypoint handler is not implemented for edge runtime', () => {})
-      return
-    }
-
-    for (const env of [
-      {
-        name: 'root context',
-        fetchInit: undefined,
-        span: {
-          traceId: '[trace-id]',
-          rootParentId: undefined,
-        },
-      },
-      {
-        name: 'incoming context propagation',
-        fetchInit: {
-          headers: {
-            traceparent: `00-${EXTERNAL.traceId}-${EXTERNAL.spanId}-01`,
-          },
-        },
-        span: {
-          traceId: EXTERNAL.traceId,
-          rootParentId: EXTERNAL.spanId,
-        },
-      },
-    ]) {
-      ;(process.env.__NEXT_CACHE_COMPONENTS ? describe.skip : describe)(
-        env.name,
-        () => {
-          it('should trace middleware', async () => {
-            await next.fetch('/behind-middleware', env.fetchInit)
-            let expected = [
-              {
-                runtime: runtime,
-                traceId: env.span.traceId,
-                parentId: env.span.rootParentId,
-                name: 'middleware GET',
-                attributes: {
-                  'http.method': 'GET',
-                  'http.target': '/behind-middleware',
-                  'next.span_name': 'middleware GET',
-                  'next.span_type': 'Middleware.execute',
-                },
-                status: { code: 0 },
-                spans: [],
-              },
-              {
-                runtime: 'nodejs',
-                traceId: env.span.traceId,
-                parentId: env.span.rootParentId,
-                name: 'GET /behind-middleware',
-                attributes: {
-                  'http.method': 'GET',
-                  'http.route': '/behind-middleware',
-                  'http.status_code': 200,
-                  'http.target': '/behind-middleware',
-                  'next.route': '/behind-middleware',
-                  'next.span_name': 'GET /behind-middleware',
-                  'next.span_type': 'BaseServer.handleRequest',
-                },
-              },
-            ]
-            if (runtime === 'nodejs') {
-              // TODO unclear why this is reversed for Node.js runtime
-              expected.reverse()
-            }
-            await expectTrace(getCollector(), expected)
-          })
-        }
-      )
-    }
-  })
-})
-
-describe.each(
-  [
-    { name: 'default' },
-    isNextStart && {
-      name: 'direct entrypoints',
-      useDirectEntrypointHandler: true,
-    },
-  ].filter(Boolean)
-)(
-  'opentelemetry instrumentation startup - $name',
-  ({ useDirectEntrypointHandler }) => {
-    let collector: Collector | undefined
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipDeployment: true,
-      skipStart: true,
-      dependencies: require('./package.json').dependencies,
-      ...(!useDirectEntrypointHandler
-        ? {
-            env: {
-              TEST_OTEL_COLLECTOR_PORT: String(
-                INSTRUMENTATION_STARTUP_COLLECTOR_PORT
-              ),
-              NEXT_TELEMETRY_DISABLED: '1',
-            },
-          }
-        : {
-            startCommand: 'pnpm start-entrypoint',
-            packageJson: {
-              scripts: {
-                'start-entrypoint':
-                  'pnpm tsx custom-entrypoint-server.ts --without-parent-span',
-              },
-            },
-            serverReadyPattern: /- Local:/,
-            env: {
-              TEST_OTEL_COLLECTOR_PORT: String(
-                INSTRUMENTATION_STARTUP_COLLECTOR_PORT
-              ),
-              NEXT_TELEMETRY_DISABLED: '1',
-              NODE_ENV: 'production',
-            },
-          }),
-    })
-
-    if (skipped) {
-      return
-    }
-
-    afterAll(async () => {
-      await collector?.shutdown()
-    })
-
-    it('should trace instrumentation startup', async () => {
-      collector = await connectCollector({
-        port: INSTRUMENTATION_STARTUP_COLLECTOR_PORT,
-      })
-      await next.start()
-      await next.fetch('/app/param/rsc-fetch')
-
-      await retry(async () => {
-        const spans = collector?.getSpans() ?? []
-        const loadModuleSpan = spans.find(
-          (span) =>
-            span.attributes?.['next.span_type'] === 'Instrumentation.loadModule'
-        )
-        const registerSpan = spans.find(
-          (span) =>
-            span.attributes?.['next.span_type'] === 'Instrumentation.register'
-        )
-
-        expect(
-          spans.filter((span) =>
-            ['Instrumentation.loadModule', 'Instrumentation.register'].includes(
-              span.attributes?.['next.span_type'] as string
-            )
-          )
-        ).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              runtime: 'nodejs',
-              name: 'load instrumentation module',
-              attributes: {
-                'next.span_category': 'nextjs',
-                'next.span_name': 'load instrumentation module',
-                'next.span_type': 'Instrumentation.loadModule',
-              },
-              status: { code: 0 },
-            }),
-            expect.objectContaining({
-              runtime: 'nodejs',
-              name: 'register instrumentation',
-              attributes: {
-                'next.span_category': 'nextjs',
-                'next.span_name': 'register instrumentation',
-                'next.span_type': 'Instrumentation.register',
-              },
-              status: { code: 0 },
-            }),
-          ])
-        )
-        expect(loadModuleSpan?.timestamp).toBeLessThanOrEqual(
-          registerSpan!.timestamp!
-        )
-      })
-    })
-  }
-)
-;(process.env.__NEXT_CACHE_COMPONENTS ? describe.skip : describe)(
-  'opentelemetry NEXT_OTEL_VERBOSE=1',
-  () => {
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipDeployment: true,
-      skipStart: true,
-      dependencies: require('./package.json').dependencies,
-      env: {
-        TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-        NEXT_TELEMETRY_DISABLED: '1',
-        NEXT_OTEL_VERBOSE: '1',
-      },
-    })
-
-    if (skipped) {
-      return
-    }
-
-    const getCollector = setupCollector(next, COLLECTOR_PORT)
-
-    // Regression for https://github.com/vercel/otel/issues/107.
-    it('all spans (including verbose) inherit traceId from incoming traceparent header', async () => {
-      const pathname = '/app/param/rsc-fetch'
-      await next.fetch(pathname, {
-        headers: {
-          traceparent: `00-${EXTERNAL.traceId}-${EXTERNAL.spanId}-01`,
-        },
-      })
-
-      let spans: SavedSpan[] = []
-      await retry(async () => {
-        const all = getCollector().getSpans()
-        const root = all.find(
-          (s) =>
-            s.attributes?.['next.span_type'] === 'BaseServer.handleRequest' &&
-            s.attributes?.['http.target'] === pathname
-        )
-        expect(root).toBeDefined()
-        expect(root!.traceId).toBe(EXTERNAL.traceId)
-
-        spans = all.filter((s) => s.traceId === root!.traceId)
-        expect(spans.length).toBeGreaterThan(1)
-
-        const verbose = spans.find(
-          (s) =>
-            s.attributes?.['next.span_type'] === 'NextServer.getRequestHandler'
-        )
-        expect(verbose).toBeDefined()
-        expect(verbose!.traceId).toBe(EXTERNAL.traceId)
-        const parentSpanId = verbose!.parentId
-        expect(parentSpanId).toBe(EXTERNAL.spanId)
-      })
-
-      for (const span of spans) {
-        expect(span.traceId).toBe(EXTERNAL.traceId)
-      }
-    })
-  }
-)
-
-describe('opentelemetry with disabled fetch tracing', () => {
-  const { next, skipped } = nextTestSetup({
-    files: __dirname,
-    skipDeployment: true,
-    skipStart: true,
-    dependencies: require('./package.json').dependencies,
-    env: {
-      NEXT_OTEL_FETCH_DISABLED: '1',
-      TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-    },
-  })
-
-  if (skipped) {
-    return
-  }
-
-  const getCollector = setupCollector(next, COLLECTOR_PORT)
-  ;(process.env.__NEXT_CACHE_COMPONENTS ? describe.skip : describe)(
-    'root context',
-    () => {
-      describe('app router with disabled fetch', () => {
-        it('should handle RSC with disabled fetch', async () => {
-          await next.fetch('/app/param/rsc-fetch')
-
-          await expectTrace(getCollector(), [
-            {
-              name: 'GET /app/[param]/rsc-fetch',
-              traceId: '[trace-id]',
-              parentId: undefined,
-              spans: [
-                {
-                  name: 'render route (app) /app/[param]/rsc-fetch',
-                  spans: [
-                    {
-                      name: 'build component tree',
-                      spans: [
-                        {
-                          name: 'resolve segment modules',
-                        },
-                        {
-                          name: 'resolve segment modules',
-                        },
-                      ],
-                    },
-                    {
-                      name: 'generateMetadata /app/[param]/layout',
-                    },
-                    {
-                      name: 'generateMetadata /app/[param]/rsc-fetch/page',
-                    },
-                    {
-                      name: 'NextNodeServer.clientComponentLoading',
-                    },
-                    {
-                      name: 'start response',
-                    },
-                  ],
-                },
-                {
-                  name: 'resolve page components',
-                },
-              ],
-            },
-          ])
-        })
-      })
-    }
-  )
-})
-
-describe('opentelemetry with custom server', () => {
-  const { next, skipped } = nextTestSetup({
-    files: __dirname,
-    skipDeployment: true,
-    skipStart: true,
-    dependencies: require('./package.json').dependencies,
-    startCommand: 'pnpm start',
-    packageJson: {
-      scripts: {
-        start: 'pnpm tsx custom-server.ts',
-      },
-    },
-    serverReadyPattern: /- Local:/,
-    env: {
-      TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-      NEXT_TELEMETRY_DISABLED: '1',
-      NODE_ENV: isNextDev ? 'development' : 'production',
-    },
-  })
-
-  if (skipped) {
-    return
-  }
-
-  const getCollector = setupCollector(next, COLLECTOR_PORT)
-
-  it('should set attributes correctly on handleRequest span', async () => {
-    await next.fetch('/app/param/rsc-fetch')
-
-    await expectTrace(getCollector(), [
-      {
-        name: 'custom-server-request',
-        traceId: '[trace-id]',
-        parentId: undefined,
-        spans: [
-          {
-            name: 'GET /app/[param]/rsc-fetch',
-            attributes: {
-              'http.method': 'GET',
-              'http.route': '/app/[param]/rsc-fetch',
-              'http.status_code': 200,
-              'http.target': '/app/param/rsc-fetch',
-              'next.route': '/app/[param]/rsc-fetch',
-              'next.rsc': false,
-              'next.span_name': 'GET /app/[param]/rsc-fetch',
-              'next.span_type': 'BaseServer.handleRequest',
-            },
-            kind: 1,
-            status: { code: 0 },
-            spans: [
-              {
-                name: 'render route (app) /app/[param]/rsc-fetch',
-                attributes: {
-                  'next.route': '/app/[param]/rsc-fetch',
-                  'next.span_name': 'render route (app) /app/[param]/rsc-fetch',
-                  'next.span_type': 'AppRender.getBodyResult',
-                },
-                kind: 0,
-                status: { code: 0 },
-                spans: [
-                  {
-                    name: 'build component tree',
-                    attributes: {
-                      'next.span_name': 'build component tree',
-                      'next.span_type': 'NextNodeServer.createComponentTree',
-                    },
-                    kind: 0,
-                    status: { code: 0 },
-                    spans: [
-                      {
-                        name: 'resolve segment modules',
-                        attributes: {
-                          'next.segment': '__PAGE__',
-                          'next.span_name': 'resolve segment modules',
-                          'next.span_type':
-                            'NextNodeServer.getLayoutOrPageModule',
-                        },
-                        kind: 0,
-                        status: { code: 0 },
-                      },
-                      {
-                        name: 'resolve segment modules',
-                        attributes: {
-                          'next.segment': '[param]',
-                          'next.span_name': 'resolve segment modules',
-                          'next.span_type':
-                            'NextNodeServer.getLayoutOrPageModule',
-                        },
-                        kind: 0,
-                        status: { code: 0 },
-                      },
-                    ],
-                  },
-                  {
-                    name: 'fetch GET https://example.vercel.sh/',
-                    attributes: {
-                      'http.method': 'GET',
-                      'http.url': 'https://example.vercel.sh/',
-                      'net.peer.name': 'example.vercel.sh',
-                      'next.span_name': 'fetch GET https://example.vercel.sh/',
-                      'next.span_type': 'AppRender.fetch',
-                    },
-                    kind: 2,
-                    status: { code: 0 },
-                  },
-                  {
-                    name: 'generateMetadata /app/[param]/layout',
-                    attributes: {
-                      'next.page': '/app/[param]/layout',
-                      'next.span_name': 'generateMetadata /app/[param]/layout',
-                      'next.span_type': 'ResolveMetadata.generateMetadata',
-                    },
-                    kind: 0,
-                    status: { code: 0 },
-                  },
-                  {
-                    name: 'generateMetadata /app/[param]/rsc-fetch/page',
-                    attributes: {
-                      'next.page': '/app/[param]/rsc-fetch/page',
-                      'next.span_name':
-                        'generateMetadata /app/[param]/rsc-fetch/page',
-                      'next.span_type': 'ResolveMetadata.generateMetadata',
-                    },
-                    kind: 0,
-                    status: { code: 0 },
-                  },
-                  {
-                    attributes: {
-                      'next.clientComponentLoadCount': isNextDev ? 8 : 7,
-                      'next.span_type': 'NextNodeServer.clientComponentLoading',
-                    },
-                    kind: 0,
-                    name: 'NextNodeServer.clientComponentLoading',
-                    status: {
-                      code: 0,
-                    },
-                  },
-                  {
-                    name: 'start response',
-                    attributes: {
-                      'next.span_name': 'start response',
-                      'next.span_type': 'NextNodeServer.startResponse',
-                    },
-                    kind: 0,
-                    status: { code: 0 },
-                  },
-                ],
-              },
-              {
-                name: 'resolve page components',
-                attributes: {
-                  'next.route': '/app/[param]/rsc-fetch',
-                  'next.span_name': 'resolve page components',
-                  'next.span_type': 'NextNodeServer.findPageComponents',
-                },
-                kind: 0,
-                status: { code: 0 },
-              },
-            ],
-          },
-        ],
-      },
-    ])
-  })
-})
-
-if (isNextStart) {
-  describe('opentelemetry with direct entrypoint handler', () => {
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipDeployment: true,
-      skipStart: true,
-      dependencies: require('./package.json').dependencies,
-      startCommand: 'pnpm start-entrypoint',
-      packageJson: {
-        scripts: {
-          'start-entrypoint': 'pnpm tsx custom-entrypoint-server.ts',
-        },
-      },
-      serverReadyPattern: /- Local:/,
-      env: {
-        TEST_OTEL_COLLECTOR_PORT: String(COLLECTOR_PORT),
-        NEXT_TELEMETRY_DISABLED: '1',
-        NODE_ENV: 'production',
-      },
-    })
-
-    if (skipped) {
-      return
-    }
-
-    const getCollector = setupCollector(next, COLLECTOR_PORT)
-
-    const directEntrypointCases = [
-      { pathname: '/app/param/rsc-fetch', route: '/app/[param]/rsc-fetch' },
-      { pathname: '/api/app/param/data', route: '/api/app/[param]/data' },
-      {
-        pathname: '/pages/param/getServerSideProps',
-        route: '/pages/[param]/getServerSideProps',
-      },
-      {
-        pathname: '/api/pages/param/basic',
-        route: '/api/pages/[param]/basic',
-      },
-    ] as const
-
-    describe.each(directEntrypointCases)(
-      'direct entrypoint $pathname',
-      ({ pathname, route }) => {
-        it(`should add route names to handleRequest and parent spans for direct entrypoint ${pathname}`, async () => {
-          const response = await next.fetch(pathname)
-          expect(response.status).toBe(200)
-
-          await retry(
-            async () => {
-              const spans = getCollector().getSpans()
-              const handleRequestSpan = spans.find((span) => {
-                if (
-                  span.attributes?.['next.span_type'] !==
-                  'BaseServer.handleRequest'
-                ) {
-                  return false
-                }
-                const target = span.attributes?.['http.target'] as
-                  | string
-                  | undefined
-                return Boolean(target && target.includes(pathname))
-              })
-
-              expect(handleRequestSpan).toBeDefined()
-              expect(handleRequestSpan!.name).toBe(`GET ${route}`)
-              expect(handleRequestSpan!.attributes?.['http.target']).toContain(
-                pathname
-              )
-              expect(handleRequestSpan!.attributes?.['next.route']).toBe(route)
-              expect(handleRequestSpan!.attributes?.['http.route']).toBe(route)
-              expect(handleRequestSpan!.attributes?.['next.span_name']).toBe(
-                `GET ${route}`
-              )
-
-              const parentSpan = spans.find(
-                (span) =>
-                  span.traceId === handleRequestSpan!.traceId &&
-                  !span.parentId &&
-                  !span.attributes?.['next.span_type'] &&
-                  span.name === handleRequestSpan!.name
-              )
-              expect(parentSpan).toBeDefined()
-              expect(parentSpan!.name).toBe(`GET ${route}`)
-            },
-            30_000,
-            1_000,
-            `direct entrypoint span route naming ${pathname}`
-          )
-        })
-
-        it(`should propagate incoming context without next-server wrapper for direct entrypoint ${pathname}`, async () => {
-          const response = await next.fetch(pathname, {
-            headers: {
-              traceparent: `00-${EXTERNAL.traceId}-${EXTERNAL.spanId}-01`,
-            },
-          })
-          expect(response.status).toBe(200)
-
-          await expectTrace(getCollector(), [
-            {
-              name: `GET ${route}`,
-              traceId: EXTERNAL.traceId,
-              parentId: EXTERNAL.spanId,
-              attributes: {
-                'http.target': pathname,
-                'next.span_type': 'BaseServer.handleRequest',
-                'http.route': route,
-                'next.route': route,
-              },
-            },
-          ])
-        })
-      }
-    )
-  })
-}
-
-type HierSavedSpan = SavedSpan & { spans?: HierSavedSpan[] }
-type SpanMatch = Omit<Partial<HierSavedSpan>, 'spans'> & { spans?: SpanMatch[] }
-
-async function expectTrace(
-  collector: Collector,
-  match: SpanMatch[],
-  edgeOnly?: boolean
-) {
-  // Extract expected http.target values from the match to filter out extra spans
-  // that may be generated in production mode (e.g., RSC prefetch requests)
-  const expectedTargets = new Set(
-    match
-      .map((m) => m.attributes?.['http.target'] as string | undefined)
-      .filter(Boolean)
-  )
-
-  await retry(async () => {
-    const traces = collector
-      .getSpans()
-      .filter(
-        (span) =>
-          ![
-            'LoadComponents.loadRouteModule',
-            'AppRouteRouteModule.loadUserland',
-            'RouteModule.prepare',
-            'Instrumentation.loadModule',
-            'Instrumentation.register',
-          ].includes(span.attributes?.['next.span_type'] as string)
-      )
-
-    const tree: HierSavedSpan[] = []
-    const spansForTree: HierSavedSpan[] = traces.map((span) => ({
-      ...span,
-      spans: [],
-    }))
-    for (const span of spansForTree) {
-      // for edge runtime with `next start` the nodejs runtime spans
-      // will not be updated as the sandbox can't update spans across
-      // node -> edge boundary, these spans also are not present when
-      // deployed as next-server is not invoking edge functions there
-      if (span.runtime === 'nodejs' && edgeOnly) {
-        continue
-      }
-
-      const parent =
-        !span.parentId || span.parentId === EXTERNAL.spanId
-          ? null
-          : spansForTree.find((s) => s.id === span.parentId)
-      if (parent) {
-        parent.spans.push(span)
-      } else {
-        tree.push(span)
-      }
-    }
-    for (const span of spansForTree) {
-      delete span.duration
-      delete span.timestamp
-
-      span.traceId =
-        span.traceId === EXTERNAL.traceId ? span.traceId : '[trace-id]'
-      span.parentId = span.parentId || undefined
-
-      span.spans.sort((a, b) => {
-        const nameDiff = a.name.localeCompare(b.name)
-        if (nameDiff !== 0) {
-          return nameDiff
-        }
-        const segmentDiff =
-          (a.attributes?.['next.segment'] ?? '').localeCompare(
-            b.attributes?.['next.segment'] ?? ''
-          ) ?? 0
-        if (segmentDiff !== 0) {
-          return segmentDiff
-        }
-        return (
-          (a.attributes?.['next.route'] ?? '').localeCompare(
-            b.attributes?.['next.route'] ?? ''
-          ) ?? 0
-        )
-      })
-    }
-
-    // Filter root spans to only those matching expected http.target values
-    // This prevents flakiness from extra spans in prod mode (RSC prefetch, etc.)
-    const filteredTree =
-      expectedTargets.size > 0
-        ? tree.filter((span) => {
-            const target = span.attributes?.['http.target'] as
-              | string
-              | undefined
-            return target && expectedTargets.has(target)
-          })
-        : tree
-
-    filteredTree.sort((a, b) => {
-      const runtimeDiff = (a.runtime ?? '').localeCompare(b.runtime ?? '')
-      if (runtimeDiff !== 0) {
-        return runtimeDiff
-      }
-      return a.name.localeCompare(b.name)
-    })
-
-    expect(filteredTree).toMatchObject(match)
-  })
-}

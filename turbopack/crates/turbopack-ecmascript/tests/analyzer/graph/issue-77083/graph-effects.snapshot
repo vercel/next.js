@@ -13,6 +13,7 @@
                         export: Some(
                             "assert",
                         ),
+                        member: None,
                         ast_path: [
                             Program(
                                 Module,
@@ -76,6 +77,7 @@
                             ),
                         ],
                         span: 108..114,
+                        usage: Escapes,
                     },
                     Call {
                         func: Member(
@@ -109,6 +111,7 @@
                                         ),
                                     ),
                                 ),
+                                [],
                             ),
                             Value(
                                 Constant(
@@ -118,6 +121,7 @@
                                         ),
                                     ),
                                 ),
+                                [],
                             ),
                         ],
                         ast_path: [
@@ -228,42 +232,9 @@
                     },
                 ],
                 range: Exact(
-                    [
-                        Program(
-                            Module,
-                        ),
-                        Module(
-                            Body(
-                                1,
-                            ),
-                        ),
-                        ModuleItem(
-                            Stmt,
-                        ),
-                        Stmt(
-                            Decl,
-                        ),
-                        Decl(
-                            Fn,
-                        ),
-                        FnDecl(
-                            Function,
-                        ),
-                        Function(
-                            Body,
-                        ),
-                        FunctionBody(
-                            Stmts(
-                                0,
-                            ),
-                        ),
-                        Stmt(
-                            Labeled,
-                        ),
-                        LabeledStmt(
-                            Body,
-                        ),
-                    ],
+                    AstPathId(
+                        13,
+                    ),
                 ),
             },
         },
@@ -307,6 +278,7 @@
         export: Some(
             "assert",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -364,6 +336,7 @@
             ),
         ],
         span: 201..207,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -397,6 +370,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
             Value(
                 Constant(
@@ -406,6 +380,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -464,6 +439,7 @@
         export: Some(
             "assert",
         ),
+        member: None,
         ast_path: [
             Program(
                 Module,
@@ -513,6 +489,7 @@
             ),
         ],
         span: 222..228,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -546,6 +523,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
             Value(
                 Constant(
@@ -555,6 +533,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [

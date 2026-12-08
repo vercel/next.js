@@ -1,7 +1,7 @@
 use std::{
     future::Future,
     ops::Deref,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -15,7 +15,7 @@ use napi::{
 };
 use napi_derive::napi;
 use next_code_frame::{
-    CodeFrameColorMode, CodeFrameLocation, CodeFrameOptions, Location, render_code_frame,
+    CodeFrameColorMode, CodeFrameLocation, CodeFrameOptions, Language, Location, render_code_frame,
 };
 use regex::Regex;
 use rustc_hash::FxHashMap;
@@ -157,6 +157,9 @@ fn is_internal(file_path: &str) -> bool {
 
 /// Renders a code frame for a source location, if available.
 ///
+/// The frame is rendered from (and the internal-file check applies to) the source's own file,
+/// which, after source mapping, can differ from the issue's `file_path`.
+///
 /// This avoids transferring the full source file content across the NAPI
 /// boundary just to call back into Rust for code frame rendering.
 ///
@@ -165,13 +168,12 @@ fn is_internal(file_path: &str) -> bool {
 fn render_source_code_frame(
     severity: IssueSeverity,
     source: &PlainIssueSource,
-    file_path: &str,
 ) -> Result<Option<String>> {
     let Some((start, end)) = source.range else {
         return Ok(None);
     };
 
-    if is_internal(file_path) {
+    if is_internal(&source.asset.file_path) {
         return Ok(None);
     }
 
@@ -215,6 +217,7 @@ fn render_source_code_frame(
             max_width: terminal_size::terminal_size()
                 .map(|(w, _)| w.0 as usize)
                 .unwrap_or(100),
+            language: Language::from_path(&source.asset.file_path),
             ..Default::default()
         },
     )
@@ -225,7 +228,7 @@ fn render_issue_code_frame(issue: &PlainIssue) -> Result<Option<String>> {
     let Some(source) = issue.source.as_ref() else {
         return Ok(None);
     };
-    render_source_code_frame(issue.severity, source, &issue.file_path)
+    render_source_code_frame(issue.severity, source)
 }
 
 #[napi(object)]
@@ -274,12 +277,8 @@ impl From<&PlainIssue> for NapiIssue {
                 .iter()
                 .map(|s| NapiAdditionalIssueSource {
                     description: s.description.clone(),
-                    code_frame: render_source_code_frame(
-                        issue.severity,
-                        &s.source,
-                        &s.source.asset.file_path,
-                    )
-                    .unwrap_or_default(),
+                    code_frame: render_source_code_frame(issue.severity, &s.source)
+                        .unwrap_or_default(),
                     source: (&s.source).into(),
                 })
                 .collect(),
@@ -455,6 +454,63 @@ pub fn subscribe<
                 let result = handler()
                     .or_else(|e| ctx.throw_turbopack_internal_result(&e))
                     .await;
+
+                let status = func.call(result, ThreadsafeFunctionCallMode::NonBlocking);
+                if !matches!(status, Status::Ok) {
+                    let error = anyhow!("Error calling JS function: {}", status);
+                    eprintln!("{error}");
+                    return Err::<Vc<()>, _>(error);
+                }
+                Ok(Default::default())
+            }
+        }
+    });
+    Ok(External::new(SubscriptionTask {
+        turbopack_ctx: ctx,
+        task_id: Some(task_id),
+    }))
+}
+
+/// Like [`subscribe`], but only calls `func` when `handler` returns a value different from the
+/// last one it was called with. The root task also reruns when what it read changed and changed
+/// back while it was recomputed, which is not a change.
+pub fn subscribe_to_changes<
+    T: 'static + Send + Sync + PartialEq + Clone,
+    F: Future<Output = Result<T>> + Send,
+    V: 'static + ToNapiValue,
+>(
+    ctx: NextTurbopackContext,
+    env: &Env,
+    func: &FunctionRef<V, ()>,
+    handler: impl 'static + Sync + Send + Clone + Fn() -> F,
+    mapper: impl 'static + Sync + Send + FnMut(ThreadsafeCallContext<T>) -> napi::Result<V>,
+) -> napi::Result<External<SubscriptionTask>> {
+    let last = Arc::new(Mutex::new(None::<T>));
+    let js_func = func.borrow_back(env)?;
+    let func: ThreadsafeFunction<T, (), V, Status, true> = js_func
+        .build_threadsafe_function::<T>()
+        .callee_handled::<true>()
+        .build_callback(mapper)?;
+    let func = Arc::new(func);
+    let task_id = ctx.turbo_tasks().spawn_root_task({
+        let ctx = ctx.clone();
+        move || {
+            let ctx = ctx.clone();
+            let handler = handler.clone();
+            let func = func.clone();
+            let last = last.clone();
+            async move {
+                let result = handler()
+                    .or_else(|e| ctx.throw_turbopack_internal_result(&e))
+                    .await;
+
+                if let Ok(value) = &result {
+                    let mut last = last.lock().unwrap();
+                    if last.as_ref() == Some(value) {
+                        return Ok(Default::default());
+                    }
+                    *last = Some(value.clone());
+                }
 
                 let status = func.call(result, ThreadsafeFunctionCallMode::NonBlocking);
                 if !matches!(status, Status::Ok) {

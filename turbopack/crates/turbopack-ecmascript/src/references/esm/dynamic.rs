@@ -5,9 +5,7 @@ use swc_core::{
     ecma::ast::{CallExpr, Callee, Expr, ExprOrSpread, Lit},
     quote_expr,
 };
-use turbo_tasks::{
-    NonLocalValue, ResolvedVc, ValueToString, Vc, debug::ValueDebugFormat, trace::TraceRawVcs,
-};
+use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, debug::ValueDebugFormat};
 use turbopack_core::{
     chunk::{ChunkingContext, ChunkingType},
     issue::IssueSource,
@@ -24,14 +22,12 @@ use turbopack_resolve::ecmascript::esm_resolve;
 
 use crate::{
     analyzer::imports::ImportAnnotations,
+    ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
     async_chunk::proxy::LazyCompilationProxyModule,
     chunk::EcmascriptChunkPlaceable,
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
-    references::{
-        AstPath,
-        pattern_mapping::{PatternMapping, ResolveType},
-    },
+    references::pattern_mapping::{PatternMapping, ResolveType},
 };
 
 #[turbo_tasks::value]
@@ -42,7 +38,6 @@ pub struct EsmAsyncAssetReference {
     pub request: ResolvedVc<Request>,
     pub issue_source: IssueSource,
     pub error_mode: ResolveErrorMode,
-    pub import_externals: bool,
     /// The export usage extracted from the dynamic import usage pattern.
     /// Detected from destructured await, member access on await, .then()
     /// callback destructuring, or webpackExports/turbopackExports comments.
@@ -60,7 +55,6 @@ impl EsmAsyncAssetReference {
         issue_source: IssueSource,
         annotations: ImportAnnotations,
         error_mode: ResolveErrorMode,
-        import_externals: bool,
         export_usage: ExportUsage,
         resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
         lazy_compilation: bool,
@@ -81,7 +75,6 @@ impl EsmAsyncAssetReference {
             request,
             issue_source,
             error_mode,
-            import_externals,
             export_usage,
             resolve_override,
             lazy_compilation,
@@ -128,6 +121,7 @@ impl ModuleReference for EsmAsyncAssetReference {
         BindingUsage {
             import: Default::default(),
             export: self.export_usage.clone(),
+            required: false,
         }
     }
 
@@ -143,7 +137,8 @@ impl IntoCodeGenReference for EsmAsyncAssetReference {
 
     fn into_code_gen_reference(
         self,
-        path: AstPath,
+        _trie: &AstPathTrieBuilder,
+        path: AstPathId,
     ) -> (ResolvedVc<Box<dyn ModuleReference>>, CodeGen) {
         let reference = self.resolved_cell();
         (
@@ -156,17 +151,16 @@ impl IntoCodeGenReference for EsmAsyncAssetReference {
     }
 }
 
-#[derive(
-    PartialEq, Eq, TraceRawVcs, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode,
-)]
+#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct EsmAsyncAssetReferenceCodeGen {
-    path: AstPath,
+    path: AstPathId,
     reference: ResolvedVc<EsmAsyncAssetReference>,
 }
 
 impl EsmAsyncAssetReferenceCodeGen {
     pub async fn code_generation(
         &self,
+        trie: &AstPathTrie,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
     ) -> Result<CodeGeneration> {
         let reference = self.reference.await?;
@@ -185,9 +179,7 @@ impl EsmAsyncAssetReferenceCodeGen {
         )
         .await?;
 
-        let import_externals = reference.import_externals;
-
-        let visitor = create_visitor!(self.path, visit_mut_expr, |expr: &mut Expr| {
+        let visitor = create_visitor!(trie, self.path, visit_mut_expr, |expr: &mut Expr| {
             let old_expr = expr.take();
             let message = if let Expr::Call(CallExpr { args, .. }) = old_expr {
                 match args.into_iter().next() {
@@ -195,7 +187,7 @@ impl EsmAsyncAssetReferenceCodeGen {
                         spread: None,
                         expr: key_expr,
                     }) => {
-                        *expr = pm.create_import(*key_expr, import_externals);
+                        *expr = pm.create_import(*key_expr);
                         return;
                     }
                     // These are SWC bugs: https://github.com/swc-project/swc/issues/5394

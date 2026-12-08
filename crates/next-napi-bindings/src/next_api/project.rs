@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,7 +20,8 @@ use napi::{
 use napi_derive::napi;
 use next_api::{
     aggregate_hmr::{
-        ServerHmrChunkListVersion, ServerHmrChunkLists, ServerHmrUpdate, compute_server_hmr_update,
+        ServerHmrChunkLists, ServerHmrRouteModules, ServerHmrUpdate, compute_server_hmr_update,
+        reset_server_hmr_state,
     },
     entrypoints::Entrypoints,
     next_server_nft::next_server_nft_assets,
@@ -29,12 +30,15 @@ use next_api::{
         RouteOperation,
     },
     project::{
-        DebugBuildPaths, DefineEnv, DraftModeOptions, PartialProjectOptions, Project,
-        ProjectContainer, ProjectOptions, WatchOptions, activate_lazy_chunk_operation,
+        AdditionalRootConfig, AdditionalRootName, DebugBuildPaths, DefineEnv, DraftModeOptions,
+        PartialProjectOptions, Project, ProjectContainer, ProjectOptions, WatchOptions,
+        activate_lazy_chunk_operation, compute_whole_app_client_style_groups_early,
     },
     project_asset_hashes_manifest::immutable_hashes_manifest_asset_if_enabled,
     route::{Endpoint, EndpointGroupKey, Route},
+    route_bundle_stats::route_bundle_stats_asset_if_enabled,
     routes_hashes_manifest::routes_hashes_manifest_asset_if_enabled,
+    shutdown::ShutdownHooks,
 };
 use next_core::{
     app_structure::find_app_dir,
@@ -55,9 +59,9 @@ use turbo_tasks::{
     Effects, FxIndexSet, GcRoot, OperationValue, OperationVc, PrettyPrintError, ReadRef,
     ResolvedVc, TransientInstance, TryJoinIterExt, TurboTasksApi, TurboTasksCallApi, UpdateInfo,
     Vc, mark_top_level_task,
-    message_queue::{CompilationEvent, Severity},
-    read_strongly_consistent_and_apply_effects, take_effects,
-    trace::TraceRawVcs,
+    memory::release_freed_memory,
+    message_queue::{CompilationEvent, Severity, TraceEvent},
+    read_strongly_consistent_and_apply_effects, take_effects, turbo_tasks,
     unmark_top_level_task_may_leak_eventually_consistent_state,
 };
 use turbo_tasks_backend::{BackingStorageOptions, db_invalidation::invalidation_reasons};
@@ -67,6 +71,7 @@ use turbo_tasks_fs::{
     DiskFileSystem, FileContent, FileSystem, FileSystemPath, canonicalize_to_rcstr, invalidation,
     util::uri_from_file,
 };
+use turbo_tasks_malloc::TurboMalloc;
 use turbo_unix_path::{get_relative_path_to, unix_to_sys};
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME, SOURCE_URL_PROTOCOL,
@@ -79,7 +84,7 @@ use turbopack_ecmascript_hmr_protocol::{ClientUpdateInstruction, Issue, Resource
 use turbopack_trace_utils::{
     exit::{ExitHandler, ExitReceiver},
     filter_layer::FilterLayer,
-    raw_trace::RawTraceLayer,
+    raw_trace::{RawTraceLayer, RawTraceLayerOptions},
     trace_writer::TraceWriter,
 };
 use url::Url;
@@ -90,7 +95,7 @@ use crate::{
         endpoint::ExternalEndpoint,
         turbopack_ctx::{
             MemoryEvictionMode, NapiNextTurbopackCallbacks, NapiNextTurbopackCallbacksJsObject,
-            NextTurboTasks, NextTurbopackContext, create_turbo_tasks,
+            NapiTurbopackGcOptions, NextTurboTasks, NextTurbopackContext, create_turbo_tasks,
         },
         utils::{
             DetachedVc, NapiIssue, NapiUsedFeature, SubscriptionTask, TurbopackResult, get_issues,
@@ -149,6 +154,13 @@ pub struct NapiWatchOptions {
 }
 
 #[napi(object)]
+pub struct NapiAdditionalRoot {
+    pub key: RcStr,
+    pub path: RcStr,
+    pub ignore_if_missing: Option<bool>,
+}
+
+#[napi(object)]
 pub struct NapiProjectOptions {
     /// An absolute root path (Unix or Windows path) from which all files must be nested under.
     /// Trying to access a file outside this root will fail, so think of this as a chroot.
@@ -169,6 +181,9 @@ pub struct NapiProjectOptions {
 
     /// The contents of next.config.js, serialized to JSON.
     pub next_config: RcStr,
+
+    /// Additional filesystem roots from next.config.js.
+    pub additional_roots: Vec<NapiAdditionalRoot>,
 
     /// A map of environment variables to use when compiling code.
     pub env: Vec<NapiEnvVar>,
@@ -218,6 +233,8 @@ pub struct NapiProjectOptions {
 
     /// Whether server-side HMR is enabled (disabled with --no-server-fast-refresh).
     pub server_hmr: Option<bool>,
+    /// Retains shallow source maps for `analyze` without changing the emitted source map variant.
+    pub ensure_shallow_source_maps: Option<bool>,
 }
 
 /// The subset of [`NapiProjectOptions`] that may change without restarting the process. Used by
@@ -226,12 +243,6 @@ pub struct NapiProjectOptions {
 /// Refer to [`NapiProjectOptions`] for documentation on this struct's fields.
 #[napi(object)]
 pub struct NapiPartialProjectOptions {
-    pub root_path: Option<RcStr>,
-
-    pub project_path: Option<RcStr>,
-
-    pub watch: Option<NapiWatchOptions>,
-
     pub next_config: Option<RcStr>,
 
     pub env: Option<Vec<NapiEnvVar>>,
@@ -273,6 +284,8 @@ pub struct NapiTurboEngineOptions {
     pub skip_compaction: Option<bool>,
     /// Turbopack memory eviction mode for the persistent cache.
     pub turbopack_memory_eviction: MemoryEvictionMode,
+    /// Tuning for Turbopack's reference-counting GC. `None` disables the GC.
+    pub gc: Option<NapiTurbopackGcOptions>,
 }
 
 impl From<NapiWatchOptions> for WatchOptions {
@@ -287,8 +300,9 @@ impl From<NapiWatchOptions> for WatchOptions {
     }
 }
 
-impl From<NapiProjectOptions> for ProjectOptions {
-    fn from(val: NapiProjectOptions) -> Self {
+impl NapiProjectOptions {
+    fn into_project_options(self) -> ProjectOptions {
+        let val = self;
         let NapiProjectOptions {
             root_path,
             project_path,
@@ -296,6 +310,7 @@ impl From<NapiProjectOptions> for ProjectOptions {
             dist_dir: _,
             watch,
             next_config,
+            additional_roots,
             env,
             define_env,
             dev,
@@ -311,12 +326,21 @@ impl From<NapiProjectOptions> for ProjectOptions {
             is_persistent_caching_enabled,
             next_version,
             server_hmr,
+            ensure_shallow_source_maps,
         } = val;
         ProjectOptions {
             root_path,
             project_path,
             watch: watch.into(),
             next_config,
+            additional_roots: additional_roots
+                .into_iter()
+                .map(|root| AdditionalRootConfig {
+                    name: AdditionalRootName::Configured(root.key),
+                    path: root.path,
+                    ignore_if_missing: root.ignore_if_missing.unwrap_or(false),
+                })
+                .collect(),
             env: env.into_iter().map(|var| (var.name, var.value)).collect(),
             define_env: define_env.into(),
             dev,
@@ -335,16 +359,15 @@ impl From<NapiProjectOptions> for ProjectOptions {
             is_persistent_caching_enabled,
             next_version,
             server_hmr: server_hmr.unwrap_or(false),
+            ensure_shallow_source_maps: ensure_shallow_source_maps.unwrap_or(false),
         }
     }
 }
 
-impl From<NapiPartialProjectOptions> for PartialProjectOptions {
-    fn from(val: NapiPartialProjectOptions) -> Self {
+impl NapiPartialProjectOptions {
+    fn into_partial_project_options(self) -> PartialProjectOptions {
+        let val = self;
         let NapiPartialProjectOptions {
-            root_path,
-            project_path,
-            watch,
             next_config,
             env,
             define_env,
@@ -357,9 +380,6 @@ impl From<NapiPartialProjectOptions> for PartialProjectOptions {
             write_routes_hashes_manifest,
         } = val;
         PartialProjectOptions {
-            root_path,
-            project_path,
-            watch: watch.map(From::from),
             next_config,
             env: env.map(|env| env.into_iter().map(|var| (var.name, var.value)).collect()),
             define_env: define_env.map(|env| env.into()),
@@ -402,17 +422,24 @@ pub struct ProjectInstance {
     container: ResolvedVc<ProjectContainer>,
     // Never locked across an await point.
     exit_receiver: Mutex<Option<ExitReceiver>>,
+    shutdown: Arc<ShutdownHooks>,
     // Pin the ProjectContainer for as long as this struct survives.
     _container_gc_root: GcRoot<ProjectContainer>,
 }
 
-#[napi(ts_return_type = "Promise<{ __napiType: \"Project\" }>")]
+#[napi(object, object_from_js = false)]
+pub struct NapiProject {
+    #[napi(ts_type = "{ __napiType: \"Project\" }")]
+    pub project: External<ProjectInstance>,
+}
+
+#[napi(ts_return_type = "Promise<TurbopackResult<{ project: { __napiType: \"Project\" } }>>")]
 pub fn project_new<'env>(
     env: &'env Env,
     mut options: NapiProjectOptions,
     turbo_engine_options: NapiTurboEngineOptions,
     napi_callbacks: NapiNextTurbopackCallbacksJsObject,
-) -> napi::Result<PromiseRaw<'env, External<ProjectInstance>>> {
+) -> napi::Result<PromiseRaw<'env, TurbopackResult<NapiProject>>> {
     let napi_callbacks = NapiNextTurbopackCallbacks::from_js(env, napi_callbacks)?;
     let (exit, exit_receiver) = ExitHandler::new_receiver();
 
@@ -452,8 +479,11 @@ pub fn project_new<'env>(
         None,
         GzipFast,
         GzipBest,
+        /// zstd with the given compression level
+        Zstd(i32),
     }
     let mut compress = Compression::None;
+    let mut raw_trace_options = RawTraceLayerOptions::default();
     if let Some(mut trace) = trace {
         let trace_path_override = std::env::var_os("NEXT_TURBOPACK_TRACING_PATH")
             .filter(|v| !v.is_empty())
@@ -499,6 +529,22 @@ pub fn project_new<'env>(
                         compress = Compression::GzipBest;
                         return None;
                     }
+                    "zstd" => {
+                        compress = Compression::Zstd(3);
+                        return None;
+                    }
+                    "zstd-fast" => {
+                        compress = Compression::Zstd(1);
+                        return None;
+                    }
+                    "zstd-best" => {
+                        compress = Compression::Zstd(19);
+                        return None;
+                    }
+                    "no-memory" => {
+                        raw_trace_options.memory = false;
+                        return None;
+                    }
                     _ => Cow::Borrowed(item),
                 })
             })
@@ -541,8 +587,17 @@ pub fn project_new<'env>(
                 let trace_writer = GzEncoder::new(trace_writer, flate2::Compression::best());
                 TraceWriter::new(trace_writer)
             }
+            Compression::Zstd(level) => {
+                let trace_writer = std::fs::File::create(trace_file.clone()).unwrap();
+                // `auto_finish` completes the zstd frame when the trace writer drops it on exit.
+                let trace_writer = zstd::Encoder::new(trace_writer, level)
+                    .unwrap()
+                    .auto_finish();
+                TraceWriter::new(trace_writer)
+            }
         };
-        let subscriber = subscriber.with(RawTraceLayer::new(trace_writer));
+        let subscriber =
+            subscriber.with(RawTraceLayer::with_options(trace_writer, raw_trace_options));
 
         exit.on_exit(async move {
             tokio::task::spawn_blocking(move || drop(trace_writer_guard))
@@ -564,7 +619,6 @@ pub fn project_new<'env>(
     env.spawn_future(
         async move {
             let dependency_tracking = turbo_engine_options.dependency_tracking.unwrap_or(true);
-            let turbopack_memory_eviction = turbo_engine_options.turbopack_memory_eviction;
             let turbo_tasks = create_turbo_tasks(
                 PathBuf::from(&options.dist_dir),
                 &options.next_version,
@@ -575,7 +629,8 @@ pub fn project_new<'env>(
                     is_short_session: turbo_engine_options.is_short_session.unwrap_or(false),
                     skip_compaction: turbo_engine_options.skip_compaction.unwrap_or(false),
                 },
-                turbopack_memory_eviction,
+                turbo_engine_options.turbopack_memory_eviction,
+                turbo_engine_options.gc,
             )?;
             let turbopack_ctx = NextTurbopackContext::new(turbo_tasks.clone(), napi_callbacks);
 
@@ -595,16 +650,27 @@ pub fn project_new<'env>(
                 });
             }
 
-            let options = ProjectOptions::from(options);
+            let options = options.into_project_options();
             let is_dev = options.dev;
             let root_path = options.root_path.clone();
-            let (container, container_op) = turbo_tasks
+            let shutdown = Arc::new(ShutdownHooks::default());
+            let shutdown_hooks = shutdown.clone();
+            let (container, container_op, initialization_issues) = turbo_tasks
                 .run(async move {
                     let container_op = ProjectContainer::new_operation(rcstr!("next.js"), is_dev);
-                    ProjectContainer::initialize(container_op, options).await?;
+                    let initialization_issues =
+                        ProjectContainer::initialize(container_op, options).await?;
                     let container = container_op.resolve().strongly_consistent().await?;
+                    container.await?.register_shutdown_hooks(&shutdown_hooks);
+                    // Write the files of the dist dir that don't belong to any entrypoint before
+                    // anything is executed from the dist dir.
+                    read_strongly_consistent_and_apply_effects(
+                        write_dist_dir_files_operation(container),
+                        |effects| effects,
+                    )
+                    .await?;
                     // Return the operation itself so we can pin it below
-                    Ok((container, container_op))
+                    Ok((container, container_op, initialization_issues))
                 })
                 .or_else(|e| turbopack_ctx.throw_turbopack_internal_result(&e.into()))
                 .await?;
@@ -645,15 +711,41 @@ pub fn project_new<'env>(
                 });
             }
 
-            Ok(External::new(ProjectInstance {
-                turbopack_ctx,
-                container,
-                exit_receiver: Mutex::new(Some(exit_receiver)),
-                _container_gc_root: container_gc_root,
-            }))
+            Ok(TurbopackResult {
+                result: NapiProject {
+                    project: External::new(ProjectInstance {
+                        turbopack_ctx,
+                        container,
+                        exit_receiver: Mutex::new(Some(exit_receiver)),
+                        shutdown,
+                        _container_gc_root: container_gc_root,
+                    }),
+                },
+                issues: initialization_issues
+                    .iter()
+                    .map(|issue| NapiIssue::from(&**issue))
+                    .collect(),
+            })
         }
         .instrument(tracing::info_span!("create project")),
     )
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn write_dist_dir_files_inner_operation(
+    container: ResolvedVc<ProjectContainer>,
+) -> Result<Vc<()>> {
+    container.project().write_dist_dir_files().await?;
+    Ok(Vc::cell(()))
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn write_dist_dir_files_operation(
+    container: ResolvedVc<ProjectContainer>,
+) -> Result<Vc<Effects>> {
+    let op = write_dist_dir_files_inner_operation(container);
+    op.read_strongly_consistent().await?;
+    Ok(take_effects(op).await?.cell())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -690,8 +782,8 @@ impl CompilationEvent for SlowFilesystemEvent {
 /// more than `SLOW_FILESYSTEM_THRESHOLD`.
 ///
 /// This idea is copied from Bun:
-/// - https://x.com/jarredsumner/status/1637549427677364224
-/// - https://github.com/oven-sh/bun/blob/06a9aa80c38b08b3148bfeabe560/src/install/install.zig#L3038
+/// - <https://x.com/jarredsumner/status/1637549427677364224>
+/// - <https://github.com/oven-sh/bun/blob/06a9aa80c38b08b3148bfeabe560/src/install/install.zig#L3038>
 async fn benchmark_file_io(turbo_tasks: &NextTurboTasks, dir: &Path) -> Result<()> {
     let temp_path = dir.join(format!(
         "tmp_file_io_benchmark_{:x}",
@@ -739,7 +831,7 @@ pub async fn project_update(
     options: NapiPartialProjectOptions,
 ) -> napi::Result<()> {
     let ctx = &project.turbopack_ctx;
-    let options = options.into();
+    let options = options.into_partial_project_options();
     let container = project.container;
     ctx.turbo_tasks()
         .run(async move { container.update(options).await })
@@ -783,14 +875,15 @@ pub async fn project_invalidate_file_system_cache(
     Ok(())
 }
 
-/// Runs exit handlers for the project registered using the [`ExitHandler`] API.
+/// Runs resource cleanup and exit handlers for the project registered using the [`ExitHandler`]
+/// API.
 ///
-/// This is called by `project_shutdown`, so if you're calling that API, you shouldn't call this
-/// one.
+/// This cleanup is included in `project_shutdown`, so callers should normally use only one API.
 #[napi]
 pub async fn project_on_exit(
     #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
 ) -> napi::Result<()> {
+    run_shutdown_hooks(project).await;
     run_exit_handlers(&project.exit_receiver).await;
     Ok(())
 }
@@ -811,7 +904,32 @@ async fn run_exit_handlers(exit_receiver: &Mutex<Option<ExitReceiver>>) {
         .await;
 }
 
-/// Runs `project_on_exit`, and then waits for turbo_tasks to gracefully shut down.
+/// Resource cleanup can still read task-backed state, so it must finish before engine shutdown.
+async fn run_shutdown_hooks(project: &ProjectInstance) {
+    if project.shutdown.is_empty() {
+        return;
+    }
+    let shutdown = project.shutdown.clone();
+    if let Err(error) = project
+        .turbopack_ctx
+        .turbo_tasks()
+        .run_once(async move {
+            shutdown.run().await;
+            Ok(())
+        })
+        .await
+    {
+        eprintln!("Failed to run project pre-shutdown hooks: {error:#}");
+    }
+}
+
+/// Runs resource cleanup, stops Turbo Tasks, and then flushes the project's exit handlers.
+///
+/// Stopping persists and drops the turbo-tasks storage, which is most of the process's heap. The
+/// allocator is in eager purge mode meanwhile (see [`TurboMalloc::enter_eager_purge_mode`]), so
+/// that memory is returned to the OS progressively while it's freed, and before resolving, this
+/// also returns the rest (see [`release_freed_memory`]). That way it isn't held while the caller
+/// does other memory-hungry work (e.g. static generation workers), during or after the shutdown.
 ///
 /// This is used in builds where it's important that we completely persist turbo-tasks to disk, but
 /// it's skipped in the development server (`project_on_exit` is used instead with a short timeout),
@@ -822,8 +940,18 @@ pub async fn project_shutdown(
     #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
 ) -> napi::Result<()> {
     let tt = project.turbopack_ctx.turbo_tasks();
+    let eager_purge = TurboMalloc::enter_eager_purge_mode();
+    run_shutdown_hooks(project).await;
     tt.stop_and_wait().await;
     run_exit_handlers(&project.exit_receiver).await;
+    // End eager purge mode before `release_freed_memory`, they can't overlap. Memory freed before
+    // eager purge mode started is scheduled to be returned to the OS after the usual delay. With
+    // a purge delay of 0, mimalloc skips scheduled returns entirely (it assumes nothing is
+    // scheduled), even in the forced collect, so that memory would stay resident.
+    drop(eager_purge);
+    release_freed_memory()
+        .instrument(tracing::info_span!("release freed memory"))
+        .await;
     Ok(())
 }
 
@@ -901,6 +1029,17 @@ impl NapiRoute {
                         })
                         .collect(),
                 ),
+                ..Default::default()
+            },
+            RouteOperation::AppGoRoute {
+                original_name,
+                endpoint,
+            } => NapiRoute {
+                pathname,
+                original_name: Some(original_name),
+                r#type: "app-route-go",
+                endpoint: convert_endpoint(endpoint),
+                has_action_manifest: Some(false),
                 ..Default::default()
             },
             RouteOperation::AppRoute {
@@ -1076,7 +1215,7 @@ pub struct NapiDebugBuildPaths {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Clone, Copy, Debug, Eq, Hash, OperationValue, PartialEq, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Copy, Debug, Eq, Hash, OperationValue, PartialEq, Encode, Decode)]
 enum EntrypointsWritePhase {
     All,
     NonDeferred,
@@ -1110,7 +1249,7 @@ fn is_deferred_app_route(route: &str, deferred_entries: &[RcStr]) -> bool {
     })
 }
 
-#[derive(Clone, Debug, TraceRawVcs)]
+#[derive(Clone, Debug)]
 struct DeferredPhaseBuildPaths {
     non_deferred: DebugBuildPaths,
     all: DebugBuildPaths,
@@ -1181,7 +1320,7 @@ fn compute_deferred_phase_build_paths(
                     non_deferred_app.insert(app_debug_path);
                 }
             }
-            Route::AppRoute { original_name, .. } => {
+            Route::AppRoute { original_name, .. } | Route::AppGoRoute { original_name, .. } => {
                 let app_debug_path = to_app_debug_path(route_key.as_str(), "route");
                 if is_deferred_app_route(route_key.as_str(), deferred_entries) {
                     deferred_app.insert(app_debug_path);
@@ -1594,11 +1733,22 @@ pub async fn all_entrypoints_write_to_disk_operation(
     app_dir_only: bool,
     write_phase: EntrypointsWritePhase,
 ) -> Result<Vc<Entrypoints>> {
+    let start = Instant::now();
+    let wall_start = SystemTime::now();
     // Compute all outputs for this phase but do not emit to disk yet.
     let output_assets_operation = output_assets_operation(project, app_dir_only, write_phase);
-    let _ = output_assets_operation.connect().await?;
+    let result = output_assets_operation
+        .connect()
+        .await
+        .map(|_| project.entrypoints());
 
-    Ok(project.entrypoints())
+    turbo_tasks().send_compilation_event(Arc::new(TraceEvent::new_with_duration(
+        "turbopack-write-entrypoints",
+        wall_start,
+        start.elapsed(),
+        serde_json::json!([]),
+    )));
+    result
 }
 
 #[turbo_tasks::function(operation)]
@@ -1655,16 +1805,29 @@ async fn emit_all_output_assets_once_with_issues_operation(
     app_dir_only: bool,
     has_deferred_entrypoints: bool,
 ) -> Result<Vc<OperationResult>> {
-    let entrypoints_operation = EntrypointsOperation::new(emit_all_output_assets_once_operation(
-        container,
-        app_dir_only,
-        has_deferred_entrypoints,
-    ));
-    let filter = container.project().issue_filter().await?;
-    let (_, issues, effects) =
-        strongly_consistent_catch_collectables(entrypoints_operation, &filter).await?;
+    let start = Instant::now();
+    let wall_start = SystemTime::now();
+    let result = async {
+        let entrypoints_operation =
+            EntrypointsOperation::new(emit_all_output_assets_once_operation(
+                container,
+                app_dir_only,
+                has_deferred_entrypoints,
+            ));
+        let filter = container.project().issue_filter().await?;
+        let (_, issues, effects) =
+            strongly_consistent_catch_collectables(entrypoints_operation, &filter).await?;
+        Ok(OperationResult { issues, effects }.cell())
+    }
+    .await;
 
-    Ok(OperationResult { issues, effects }.cell())
+    turbo_tasks().send_compilation_event(Arc::new(TraceEvent::new_with_duration(
+        "turbopack-emit",
+        wall_start,
+        start.elapsed(),
+        serde_json::json!([]),
+    )));
+    result
 }
 
 #[turbo_tasks::function(operation)]
@@ -1697,8 +1860,13 @@ async fn output_assets_operation(
     let endpoint_assets = endpoints
         .iter()
         .map(async |endpoint| endpoint.output().await?.output_assets.await)
-        .try_join()
-        .await?;
+        .try_join();
+    // Start the whole-app style groups while the endpoints are being chunked, rather than when
+    // the first endpoint's CSS chunking asks for them.
+    let (endpoint_assets, ()) = futures_util::try_join!(
+        endpoint_assets,
+        compute_whole_app_client_style_groups_early(project)
+    )?;
 
     let output_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = endpoint_assets
         .iter()
@@ -1717,6 +1885,7 @@ async fn output_assets_operation(
     let routes_hashes_manifest = routes_hashes_manifest_asset_if_enabled(project).await?;
     let immutable_hashes_manifest_asset =
         immutable_hashes_manifest_asset_if_enabled(project).await?;
+    let route_bundle_stats = route_bundle_stats_asset_if_enabled(project, app_dir_only).await?;
 
     Ok(Vc::cell(
         output_assets
@@ -1724,6 +1893,7 @@ async fn output_assets_operation(
             .chain(nft.iter().copied())
             .chain(routes_hashes_manifest.iter().copied())
             .chain(immutable_hashes_manifest_asset.iter().copied())
+            .chain(route_bundle_stats.iter().copied())
             .collect(),
     ))
 }
@@ -1869,7 +2039,7 @@ async fn hmr_update_with_issues_operation(
 #[turbo_tasks::value(serialization = "skip")]
 struct ServerHmrSnapshotWithEffects {
     chunk_lists: ReadRef<ServerHmrChunkLists>,
-    version: ReadRef<ServerHmrChunkListVersion>,
+    route: ReadRef<ServerHmrRouteModules>,
     issues: Arc<Vec<ReadRef<PlainIssue>>>,
     effects: Arc<Effects>,
 }
@@ -1877,7 +2047,7 @@ struct ServerHmrSnapshotWithEffects {
 #[turbo_tasks::value(serialization = "skip")]
 struct ServerHmrSnapshot {
     chunk_lists: ReadRef<ServerHmrChunkLists>,
-    version: ReadRef<ServerHmrChunkListVersion>,
+    route: ReadRef<ServerHmrRouteModules>,
 }
 
 #[turbo_tasks::function(operation, root)]
@@ -1885,19 +2055,17 @@ async fn project_server_hmr_snapshot_operation(
     project: ResolvedVc<Project>,
     entry_paths: Vec<RcStr>,
 ) -> Result<Vc<ServerHmrSnapshot>> {
-    let chunk_lists = project.server_hmr_chunks_for_entries(entry_paths).await?;
-    let version = ServerHmrChunkListVersion::from_chunk_lists(chunk_lists.as_slice())
+    let chunk_lists = project
+        .server_hmr_chunks_for_entries(entry_paths.into_iter().collect())
+        .await?;
+    let route = ServerHmrRouteModules::from_chunk_lists(chunk_lists.as_slice())
         .await?
         .cell()
         .await?;
-    Ok(ServerHmrSnapshot {
-        chunk_lists,
-        version,
-    }
-    .cell())
+    Ok(ServerHmrSnapshot { chunk_lists, route }.cell())
 }
 
-/// Snapshot only; diffing here would keep old baselines active.
+/// Snapshot only; the diff against the loaded state happens outside of tasks.
 #[tracing::instrument(level = "info", name = "server hmr snapshot", skip_all)]
 #[turbo_tasks::function(operation, root)]
 async fn server_hmr_snapshot_with_effects_operation(
@@ -1916,56 +2084,48 @@ async fn server_hmr_snapshot_with_effects_operation(
     let effects = Arc::new(take_effects(snapshot_op).await?);
     Ok(ServerHmrSnapshotWithEffects {
         chunk_lists: snapshot.chunk_lists.clone(),
-        version: snapshot.version.clone(),
+        route: snapshot.route.clone(),
         issues,
         effects,
     }
     .cell())
 }
 
-pub struct ServerHmrVersion(ReadRef<ServerHmrChunkListVersion>);
-
 #[napi(object, object_from_js = false)]
 pub struct NapiServerHmrUpdate {
     #[napi(ts_type = "\"none\" | \"partial\" | \"restart\"")]
     pub kind: String,
-    /// `unknown` forces the TypeScript boundary to narrow the payload.
+    /// For `partial`: one merged update per runtime directory, each touching only chunks of its
+    /// runtime. `unknown` forces the TypeScript boundary to narrow the payload.
     #[napi(ts_type = "unknown")]
-    pub instruction: Option<serde_json::Value>,
-    pub version: Option<External<ServerHmrVersion>>,
+    pub updates: Option<serde_json::Value>,
 }
 
 impl NapiServerHmrUpdate {
     /// Flattens the union for napi; `swc/types.ts` restores it.
     fn new(update: &ServerHmrUpdate) -> Result<Self> {
-        let (kind, to, instruction) = match update {
-            ServerHmrUpdate::NoRuntimeUpdate { to } => ("none", to.as_ref(), None),
-            ServerHmrUpdate::FullReevaluation { to } => ("restart", Some(to), None),
-            ServerHmrUpdate::Partial { to, instruction } => {
-                ("partial", Some(to), Some(instruction))
-            }
+        let (kind, updates) = match update {
+            ServerHmrUpdate::None => ("none", None),
+            ServerHmrUpdate::FullReevaluation => ("restart", None),
+            ServerHmrUpdate::Partial(updates) => ("partial", Some(updates)),
         };
 
         Ok(Self {
             kind: kind.into(),
-            instruction: instruction.map(serde_json::to_value).transpose()?,
-            version: to.map(|to| External::new(ServerHmrVersion(to.clone()))),
+            updates: updates.map(serde_json::to_value).transpose()?,
         })
     }
 }
 
-#[tracing::instrument(level = "info", name = "get server HMR update", skip_all)]
-#[napi]
-pub async fn project_get_server_hmr_update(
-    #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
-    from: Option<&External<ServerHmrVersion>>,
+/// Snapshots the route with the given entries (writing its chunks), while the project is held.
+async fn server_hmr_snapshot(
+    project: &ProjectInstance,
     entry_paths: Vec<RcStr>,
-) -> napi::Result<TurbopackResult<NapiServerHmrUpdate>> {
+) -> napi::Result<(ResolvedVc<Project>, ReadRef<ServerHmrSnapshotWithEffects>)> {
     let container = project.container;
-    let turbo_tasks = project.turbopack_ctx.turbo_tasks();
-    let from = from.map(|from| from.0.clone());
-
-    let (project, read) = turbo_tasks
+    project
+        .turbopack_ctx
+        .turbo_tasks()
         .run(async move {
             // HACK(bgw): Remove this unmark call
             unmark_top_level_task_may_leak_eventually_consistent_state();
@@ -1978,22 +2138,41 @@ pub async fn project_get_server_hmr_update(
             Ok((project, read))
         })
         .await
-        .map_err(|e| napi::Error::from_reason(PrettyPrintError(&e.into()).to_string()))?;
+        .map_err(|e| napi::Error::from_reason(PrettyPrintError(&e.into()).to_string()))
+}
 
-    // Diffing must not remain active after the pull completes.
-    let (update, issues) = turbo_tasks
+/// Pulls the update that brings the server runtimes up to date for the route with the given
+/// entries, and records the route's modules as loaded.
+#[tracing::instrument(level = "info", name = "get server HMR update", skip_all)]
+#[napi]
+pub async fn project_get_server_hmr_update(
+    #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
+    entry_paths: Vec<RcStr>,
+) -> napi::Result<TurbopackResult<NapiServerHmrUpdate>> {
+    let container = project.container;
+    let (keep_alive, read) = server_hmr_snapshot(project, entry_paths.clone()).await?;
+
+    // The diff reads and updates the loaded state, so it must not run in a task.
+    let (update, issues) = project
+        .turbopack_ctx
+        .turbo_tasks()
         .run(async move {
             // The snapshot's chunk-list `Vc`s are only valid while the project is held.
-            let _project_keep_alive = project;
+            let _project_keep_alive = keep_alive;
             let ServerHmrSnapshotWithEffects {
                 chunk_lists,
-                version,
+                route,
                 issues,
                 ..
             } = &*read;
-            let update =
-                compute_server_hmr_update(chunk_lists.as_slice(), from.as_deref(), version.clone())
-                    .await?;
+            let container = container.await?;
+            let update = compute_server_hmr_update(
+                chunk_lists.as_slice(),
+                route,
+                entry_paths.into_iter().collect(),
+                container.server_hmr_loaded_state(),
+            )
+            .await?;
             Ok::<_, anyhow::Error>((update, issues.clone()))
         })
         .await
@@ -2007,6 +2186,39 @@ pub async fn project_get_server_hmr_update(
             .map(|issue| NapiIssue::from(&**issue))
             .collect(),
     })
+}
+
+/// Forgets what the server runtimes have loaded. Must be called whenever all server modules are
+/// re-evaluated. When the runtimes load a route next, pass its entries to record its modules as
+/// loaded.
+#[napi]
+pub async fn project_reset_server_hmr_state(
+    #[napi(ts_arg_type = "{ __napiType: \"Project\" }")] project: &External<ProjectInstance>,
+    entry_paths: Option<Vec<RcStr>>,
+) -> napi::Result<()> {
+    let container = project.container;
+    let snapshot = match entry_paths {
+        Some(entry_paths) => Some((
+            server_hmr_snapshot(project, entry_paths.clone()).await?,
+            entry_paths,
+        )),
+        None => None,
+    };
+    project
+        .turbopack_ctx
+        .turbo_tasks()
+        .run(async move {
+            let container = container.await?;
+            // The snapshot's chunk-list `Vc`s are only valid while the project is held, which
+            // `snapshot` does.
+            let route = snapshot.as_ref().map(|((_, read), entry_paths)| {
+                (&*read.route, entry_paths.iter().cloned().collect())
+            });
+            reset_server_hmr_state(container.server_hmr_loaded_state(), route);
+            Ok(())
+        })
+        .await
+        .map_err(|e| napi::Error::from_reason(PrettyPrintError(&e.into()).to_string()))
 }
 
 #[tracing::instrument(level = "info", name = "get client HMR events", skip(env, project, func), fields(chunk_name = %chunk_name))]
@@ -2347,8 +2559,10 @@ pub fn project_compilation_events_subscribe(
 
     let tt = project.turbopack_ctx.turbo_tasks().clone();
     within_runtime_if_available(|| {
+        // Subscribe before spawning, so the subscription is registered by the
+        // time this function returns (e.g. before the project is closed).
+        let mut receiver = tt.subscribe_to_compilation_events(event_types);
         tokio::spawn(async move {
-            let mut receiver = tt.subscribe_to_compilation_events(event_types);
             while let Some(msg) = receiver.recv().await {
                 let status = tsfn.call(Ok(msg), ThreadsafeFunctionCallMode::Blocking);
 
@@ -2374,7 +2588,7 @@ pub fn project_compilation_events_subscribe(
 
 #[napi(object)]
 #[turbo_tasks::task_input]
-#[derive(Clone, Debug, Eq, Hash, OperationValue, PartialEq, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Debug, Eq, Hash, OperationValue, PartialEq, Encode, Decode)]
 pub struct StackFrame {
     pub is_server: bool,
     pub is_ignored: Option<bool>,

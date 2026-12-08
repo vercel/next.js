@@ -1,4 +1,9 @@
-use std::{path::Path, time::Duration};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -11,7 +16,12 @@ use next_core::{
     instrumentation::instrumentation_files,
     middleware::middleware_files,
     mode::NextMode,
-    next_app::{AppPage, AppPath},
+    next_app::{
+        AppPage, AppPath,
+        metadata::{
+            match_global_metadata_file, match_local_metadata_file, normalize_metadata_route,
+        },
+    },
     next_client::{
         ClientChunkingContextOptions, ClientContextType, ServiceWorkerChunkingContextOptions,
         get_client_chunking_context, get_client_compile_time_info,
@@ -37,17 +47,24 @@ use next_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tracing::{Instrument, field::Empty};
+use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, Completions, FxIndexMap, NonLocalValue, OperationValue, OperationVc, ReadRef,
-    ResolvedVc, State, TransientInstance, TryFlatJoinIterExt, TryJoinIterExt, Vc,
-    debug::ValueDebugFormat, fxindexmap, trace::TraceRawVcs,
+    FixintU64, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue, OperationVc,
+    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TryFlatJoinIterExt,
+    TryJoinIterExt, Vc,
+    debug::ValueDebugFormat,
+    fxindexmap,
+    graph::{AdjacencyMap, GraphTraversal},
+    message_queue::TraceEvent,
+    turbo_tasks,
 };
 use turbo_tasks_env::{EnvMap, ProcessEnv};
 use turbo_tasks_fs::{
-    DiskFileSystem, DiskWatcherConfig, FileContent, FileSystem, FileSystemPath, VirtualFileSystem,
-    canonicalize_to_rcstr, invalidation,
+    DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, File, FileContent, FileSystem,
+    FileSystemPath, VirtualFileSystem, invalidation,
 };
+use turbo_tasks_hash::{HashAlgorithm, Xxh3Hash64Hasher};
 use turbo_unix_path::join_path;
 use turbopack::{
     ModuleAssetContext, evaluate_context::node_build_environment, externals_tracing_module_context,
@@ -55,9 +72,9 @@ use turbopack::{
 };
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME,
-    changed::content_changed,
+    asset::{AssetContent, no_hash_salt},
     chunk::{
-        ChunkingContext, EvaluatableAssets, UnusedReferences,
+        ChunkType, ChunkingContext, EvaluatableAssets, UnusedReferences,
         chunk_id_strategy::{ModuleIdFallback, ModuleIdStrategy},
     },
     compile_time_info::CompileTimeInfo,
@@ -66,40 +83,50 @@ use turbopack_core::{
     file_source::FileSource,
     ident::Layer,
     issue::{
-        CollectibleIssuesExt, Issue, IssueExt, IssueFilter, IssueSeverity, IssueStage, StyledString,
+        CollectibleIssuesExt, Issue, IssueExt, IssueFilter, IssueSeverity, IssueStage, PlainIssue,
+        StyledString,
     },
-    module::{Module, Modules},
+    module::{Module, Modules, StyleModule},
     module_graph::{
-        GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
+        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph, SingleModuleGraphNode,
+        VisitedModules,
         binding_usage_info::{
             BindingUsageInfo, OptionBindingUsageInfo, compute_binding_usage_info,
         },
         chunk_group_info::{ChunkGroupEntry, EntryHeuristics},
+        style_groups::StyleGroupsConfig,
     },
     output::{
         ExpandOutputAssetsInput, ExpandedOutputAssets, OutputAsset, OutputAssets,
-        expand_output_assets,
+        get_referenced_assets,
     },
     reference::all_assets_from_entries,
     reference_type::{CommonJsReferenceSubType, ReferenceType},
     resolve::{FindContextFileResult, find_context_file},
+    source::{OptionSource, Source},
+    source_map::{SourceMapGenerationOptions, SourceMapType},
     version::{
         NotFoundVersion, OptionVersionedContent, Update, Version, VersionState, VersionedContent,
     },
+    virtual_source::VirtualSource,
 };
 use turbopack_ecmascript::async_chunk::proxy::{
     activation_key_from_chunk_path, lazy_compilation_state,
 };
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 use turbopack_node::child_process_backend;
-use turbopack_node::execution_context::ExecutionContext;
 #[cfg(feature = "worker_pool")]
 use turbopack_node::worker_threads_backend;
+use turbopack_node::{NodePoolOptions, execution_context::ExecutionContext};
 use turbopack_nodejs::{NodeJsChunkingContext, fs::NodeModulesPathMatcher};
 
+pub use crate::additional_roots::{AdditionalRootConfig, AdditionalRootName, BuiltinRootKind};
 use crate::{
-    aggregate_hmr::ServerHmrChunkLists,
-    app::{AppProject, OptionAppProject},
+    additional_roots::{
+        AdditionalDiskFileSystem, BuiltinRootsConfig, create_additional_root_file_systems,
+    },
+    aggregate_hmr::{ServerHmrChunkLists, ServerHmrLoadedState},
+    app::{AppProject, CLIENT_TRANSITION_NAME, OptionAppProject},
     empty::EmptyEndpoint,
     entrypoints::Entrypoints,
     instrumentation::InstrumentationEndpoint,
@@ -114,19 +141,13 @@ use crate::{
     versioned_content_map::VersionedContentMap,
 };
 
+/// How long a Node.js process (e.g. one running webpack loaders) may stay idle before it is
+/// stopped. Matches the default keep-alive of tokio's blocking threads.
+const NODE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[turbo_tasks::task_input]
 #[derive(
-    Debug,
-    Serialize,
-    Deserialize,
-    Clone,
-    PartialEq,
-    Eq,
-    Hash,
-    TraceRawVcs,
-    OperationValue,
-    Encode,
-    Decode,
+    Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, OperationValue, Encode, Decode,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct DraftModeOptions {
@@ -134,6 +155,10 @@ pub struct DraftModeOptions {
     pub preview_mode_encryption_key: RcStr,
     pub preview_mode_signing_key: RcStr,
 }
+
+/// A cell holding [`DraftModeOptions`], some of these change in every session.
+#[turbo_tasks::value(transparent)]
+struct DraftModeOptionsValue(DraftModeOptions);
 
 #[turbo_tasks::task_input]
 #[derive(
@@ -146,7 +171,6 @@ pub struct DraftModeOptions {
     PartialEq,
     Eq,
     Hash,
-    TraceRawVcs,
     OperationValue,
     Encode,
     Decode,
@@ -171,7 +195,6 @@ pub struct WatchOptions {
     PartialEq,
     Eq,
     Hash,
-    TraceRawVcs,
     OperationValue,
     Encode,
     Decode,
@@ -189,12 +212,32 @@ struct DebugBuildPathsRouteKeys {
 }
 
 impl DebugBuildPathsRouteKeys {
-    fn app_route_key_from_debug_path(path: &str) -> Result<RcStr> {
+    fn app_route_key_from_debug_path(path: &str, page_extensions: &[RcStr]) -> Result<RcStr> {
         let mut segments = path
             .trim_start_matches('/')
             .split('/')
             .filter(|segment| !segment.is_empty())
             .collect::<Vec<_>>();
+
+        if let Some(filename) = segments.last().copied()
+            && let Some(dynamic) = match_local_metadata_file(filename, page_extensions)
+                .map(|metadata| metadata.dynamic)
+                .or_else(|| {
+                    match_global_metadata_file(filename, page_extensions)
+                        .map(|metadata| metadata.dynamic)
+                })
+        {
+            if dynamic {
+                let (stem, _) = filename
+                    .rsplit_once('.')
+                    .context("metadata file must have an extension")?;
+                segments.pop();
+                segments.push(stem);
+            }
+
+            let page = normalize_metadata_route(AppPage::parse(&segments.join("/"))?)?;
+            return Ok(AppPath::from(page).to_string().into());
+        }
 
         if let Some(last_segment) = segments.last()
             && (*last_segment == "page"
@@ -240,12 +283,12 @@ impl DebugBuildPathsRouteKeys {
         })
     }
 
-    fn from_debug_build_paths(paths: &DebugBuildPaths) -> Result<Self> {
+    fn from_debug_build_paths(paths: &DebugBuildPaths, page_extensions: &[RcStr]) -> Result<Self> {
         Ok(Self {
             app: paths
                 .app
                 .iter()
-                .map(|path| Self::app_route_key_from_debug_path(path))
+                .map(|path| Self::app_route_key_from_debug_path(path, page_extensions))
                 .collect::<Result<_>>()?,
             pages: paths
                 .pages
@@ -285,7 +328,6 @@ impl DebugBuildPathsRouteKeys {
     Clone,
     PartialEq,
     Eq,
-    TraceRawVcs,
     NonLocalValue,
     OperationValue,
     Encode,
@@ -301,6 +343,9 @@ pub struct ProjectOptions {
     /// - It gives us a root to configure the file system watcher with.
     /// - It ensures the cache is portable when the root path is moved, since every other path is
     ///   relative to it.
+    ///
+    /// Symlinks outside of the `root_path` can still be resolved if the targets exist in
+    /// [`ProjectOptions::additional_roots`].
     pub root_path: RcStr,
 
     /// A path which contains the app/pages directories, relative to [`Project::project_path`].
@@ -309,6 +354,9 @@ pub struct ProjectOptions {
 
     /// The contents of next.config.js, serialized to JSON.
     pub next_config: RcStr,
+
+    /// Additional filesystem roots. Canonicalized during initialization.
+    pub additional_roots: Vec<AdditionalRootConfig>,
 
     /// A map of environment variables to use when compiling code.
     pub env: Vec<(RcStr, RcStr)>,
@@ -359,6 +407,10 @@ pub struct ProjectOptions {
 
     /// Whether server-side HMR is enabled (disabled with `--no-server-fast-refresh`).
     pub server_hmr: bool,
+
+    /// Retains shallow source maps (e.g. for `next analyze`) without changing the emitted source
+    /// map variant.
+    pub ensure_shallow_source_maps: bool,
 }
 
 /// The subset of [`ProjectOptions`] that may change without restarting the process. Used by
@@ -367,17 +419,11 @@ pub struct ProjectOptions {
 /// Refer to [`ProjectOptions`] for documentation on this struct's fields.
 #[derive(Default)]
 pub struct PartialProjectOptions {
-    pub root_path: Option<RcStr>,
-
-    pub project_path: Option<RcStr>,
-
     pub next_config: Option<RcStr>,
 
     pub env: Option<Vec<(RcStr, RcStr)>>,
 
     pub define_env: Option<DefineEnv>,
-
-    pub watch: Option<WatchOptions>,
 
     pub dev: Option<bool>,
 
@@ -398,17 +444,7 @@ pub struct PartialProjectOptions {
 
 #[turbo_tasks::task_input]
 #[derive(
-    Debug,
-    Serialize,
-    Deserialize,
-    Clone,
-    PartialEq,
-    Eq,
-    Hash,
-    TraceRawVcs,
-    OperationValue,
-    Encode,
-    Decode,
+    Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, OperationValue, Encode, Decode,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct DefineEnv {
@@ -417,22 +453,36 @@ pub struct DefineEnv {
     pub nodejs: Vec<(RcStr, Option<RcStr>)>,
 }
 
-#[derive(TraceRawVcs, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
+#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct Middleware {
     pub endpoint: ResolvedVc<Box<dyn Endpoint>>,
     pub is_proxy: bool,
 }
 
-#[derive(TraceRawVcs, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
+#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct Instrumentation {
     pub node_js: ResolvedVc<Box<dyn Endpoint>>,
     pub edge: ResolvedVc<Box<dyn Endpoint>>,
 }
 
-#[turbo_tasks::value]
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, OperationValue, Encode, Decode)]
+struct ProjectFileSystemState {
+    project_file_system: OperationVc<DiskFileSystem>,
+    output_file_system: OperationVc<DiskFileSystem>,
+}
+
+#[turbo_tasks::value(evict = "never", eq = "manual", cell = "new")]
 pub struct ProjectContainer {
     name: RcStr,
+    go_sessions: ResolvedVc<turbopack_go::GoSessionPool>,
     options_state: State<Option<ProjectOptions>>,
+    file_systems_state: State<Option<ProjectFileSystemState>>,
+    additional_roots_state: State<Vec<(RcStr, AdditionalDiskFileSystem)>>,
+    /// What the server runtimes have loaded, for server HMR.
+    server_hmr_loaded_state: State<ServerHmrLoadedState>,
+    #[turbo_tasks(debug_ignore, unsafe_ignore)]
+    #[bincode(skip)]
+    fs_map_init_lock: tokio::sync::Mutex<()>,
     versioned_content_map: Option<ResolvedVc<VersionedContentMap>>,
 }
 
@@ -440,8 +490,10 @@ pub struct ProjectContainer {
 impl ProjectContainer {
     #[turbo_tasks::function(operation, root)]
     pub fn new_operation(name: RcStr, dev: bool) -> Result<Vc<Self>> {
+        let go_sessions = turbopack_go::GoSessionPool::new();
         Ok(ProjectContainer {
             name,
+            go_sessions,
             // we only need to enable versioning in dev mode, since build
             // is assumed to be operating over a static snapshot
             versioned_content_map: if dev {
@@ -450,14 +502,184 @@ impl ProjectContainer {
                 None
             },
             options_state: State::new(None),
+            file_systems_state: State::new(None),
+            additional_roots_state: State::new(Vec::new()),
+            server_hmr_loaded_state: State::new(ServerHmrLoadedState::default()),
+            fs_map_init_lock: tokio::sync::Mutex::new(()),
         }
         .cell())
     }
 }
 
-#[turbo_tasks::function(operation, root)]
-fn project_operation(project: ResolvedVc<ProjectContainer>) -> Vc<Project> {
-    project.project()
+impl ProjectContainer {
+    /// What the server runtimes have loaded, for server HMR. It must be cleared whenever all
+    /// server modules are re-evaluated.
+    pub fn server_hmr_loaded_state(&self) -> &State<ServerHmrLoadedState> {
+        &self.server_hmr_loaded_state
+    }
+
+    /// Attach process-local cleanup after resolving the container. Shutdown hooks must not be
+    /// task inputs: making the container transient also prevents its project graph from persisting.
+    pub fn register_shutdown_hooks(&self, shutdown: &crate::shutdown::ShutdownHooks) {
+        shutdown.on_shutdown(self.go_sessions, |sessions| {
+            Box::pin(async move {
+                sessions
+                    .await?
+                    .shutdown()
+                    .await
+                    .context("shutting down Go compiler sessions")
+            })
+        });
+    }
+}
+
+/// Constructs and activates the initial project container state, including its filesystem
+/// watchers. Called by [`ProjectContainer::initialize`].
+async fn prepare_project_container_state(
+    container_vc: ResolvedVc<ProjectContainer>,
+    options: ProjectOptions,
+) -> Result<Vec<ReadRef<PlainIssue>>> {
+    let container = container_vc.await?;
+    // Operations created during initialization may begin running immediately. Keep operations that
+    // require the complete filesystem map blocked until both filesystem states are populated.
+    let fs_map_init_guard = container.fs_map_init_lock.lock().await;
+
+    let map = disk_file_system_map_operation(container_vc);
+    let config_json: serde_json::Value = serde_json::from_str(&options.next_config)?;
+
+    let dist_dir_root = config_json
+        .get("distDirRoot")
+        .and_then(|value| value.as_str())
+        .unwrap_or(".next");
+
+    let builtin_roots = BuiltinRootsConfig {
+        detect_global_virtual_store: config_json
+            .pointer("/experimental/turbopackDetectGlobalVirtualStore")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    };
+
+    let watcher_config = DiskWatcherConfig {
+        poll_interval: options.watch.poll_interval,
+        report_invalidation_reason: true,
+        ..Default::default()
+    };
+
+    let denied_paths = vec![
+        RcStr::from(
+            join_path(&options.project_path, dist_dir_root)
+                .context("distDirRoot must stay inside the project root")?,
+        ),
+        // CPU profiles are written to `.next-profiles/` at the project root (see `--cpu-prof`).
+        // Deny access to it so the bundler doesn't traverse into the profiling output directory.
+        RcStr::from(join_path(&options.project_path, DIST_PROFILES_DIR_NAME).unwrap()),
+    ];
+
+    let enable_watch = options.watch.enable;
+    let configured_additional_roots = options.additional_roots.clone();
+    let project_root = options.root_path.clone();
+    let project_path = options.project_path.clone();
+
+    // `project_root_path_operation` reads `options_state`, so publish it first. This operation
+    // cannot depend on `fs_map_init_lock` because we must eagerly resolve `project_fs_op` to
+    // create `config_path`.
+    container.options_state.set(Some(options));
+
+    // Wrap `options.root_path` in an `OperationVc`
+    // Note: It's important that the identity of this operation is stable, so that we don't end up
+    // changing the identity of every `FileSystemPath` that depends on its output cell.
+    let root_path_op = project_root_path_operation(container_vc);
+
+    let project_fs_op = disk_file_system_operation(
+        PROJECT_FILESYSTEM_NAME.clone(),
+        root_path_op,
+        denied_paths,
+        watcher_config,
+        map,
+    );
+
+    let output_fs_op = disk_file_system_operation(
+        rcstr!("output"),
+        root_path_op,
+        Vec::new(),
+        DiskWatcherConfig::default(),
+        DiskFileSystemMap::empty(),
+    );
+
+    // The filesystem only stores (and does not resolve) the filesystem map.
+    container
+        .file_systems_state
+        .set(Some(ProjectFileSystemState {
+            project_file_system: project_fs_op,
+            output_file_system: output_fs_op,
+        }));
+    let project_fs_vc = project_fs_op.resolve().strongly_consistent().await?;
+    let project_fs = project_fs_op.read_strongly_consistent().await?;
+
+    let config_file_name = config_json
+        .get("configFileName")
+        .and_then(|value| value.as_str())
+        .unwrap_or("next.config.js");
+    let config_path = FileSystemPath::new_normalized_unchecked(
+        ResolvedVc::upcast(project_fs_vc),
+        RcStr::default(),
+    )
+    .join(&project_path)?
+    .join(config_file_name)?;
+    let additional_roots = create_additional_root_file_systems(
+        container_vc,
+        configured_additional_roots,
+        builtin_roots,
+        &project_root,
+        &project_path,
+        watcher_config,
+        map,
+        config_path,
+    )
+    .await?;
+
+    let additional_file_systems = additional_roots
+        .roots_by_name
+        .values()
+        .map(|root| root.file_system)
+        .collect::<Vec<_>>();
+
+    // This state must be populated before the lazy additional filesystem operations or the
+    // filesystem map are first resolved.
+    container
+        .additional_roots_state
+        .set(additional_roots.roots_by_name.into_iter().collect());
+    drop(fs_map_init_guard);
+
+    // perform complete invalidations of all paths and watcher setup after finalizing the `map`
+    fn invalidation_reason(path: &Path) -> impl InvalidationReason + Clone + use<> {
+        invalidation::Initialize {
+            path: RcStr::from(path.to_string_lossy()),
+        }
+    }
+    if enable_watch {
+        project_fs.start_watching().await?;
+        for op in &additional_file_systems {
+            let fs = op.read_strongly_consistent().await?;
+            fs.start_watching().await?;
+        }
+    } else {
+        project_fs.invalidate_with_reason(invalidation_reason);
+        for op in &additional_file_systems {
+            op.read_strongly_consistent()
+                .await?
+                .invalidate_with_reason(invalidation_reason);
+        }
+    }
+
+    // we never watch `output_file_system`, but we do invalidate it across restarts, in case some
+    // other process modified or deleted files.
+    output_fs_op
+        .read_strongly_consistent()
+        .await?
+        .invalidate_with_reason(invalidation_reason);
+
+    Ok(additional_roots.issues)
 }
 
 /// Activates the lazy dynamic import that `chunk_path` names, returning whether it named one. The
@@ -472,13 +694,85 @@ pub async fn activate_lazy_chunk_operation(chunk_path: RcStr) -> Result<Vc<bool>
 }
 
 #[turbo_tasks::function(operation, root)]
-fn project_fs_operation(project: ResolvedVc<Project>) -> Vc<DiskFileSystem> {
-    project.project_fs()
+pub(crate) fn disk_file_system_operation(
+    name: RcStr,
+    canonical_root: OperationVc<RcStr>,
+    denied_paths: Vec<RcStr>,
+    mut watcher_config: DiskWatcherConfig,
+    map: OperationVc<DiskFileSystemMap>,
+) -> Vc<DiskFileSystem> {
+    watcher_config.extended_batch_delay_matcher =
+        Some(ResolvedVc::upcast(NodeModulesPathMatcher.resolved_cell()));
+    DiskFileSystem::new_with_options(
+        name,
+        canonical_root.connect(),
+        denied_paths,
+        watcher_config,
+        map,
+    )
 }
 
 #[turbo_tasks::function(operation, root)]
-fn output_fs_operation(project: ResolvedVc<Project>) -> Vc<DiskFileSystem> {
-    project.project_fs()
+async fn project_root_path_operation(container: ResolvedVc<ProjectContainer>) -> Result<Vc<RcStr>> {
+    let container = container.await?;
+    let root_path = container
+        .options_state
+        .get()
+        .as_ref()
+        .context("Unexpected: ProjectContainer is uninitialized")?
+        .root_path
+        .clone();
+    Ok(Vc::cell(root_path))
+}
+
+#[turbo_tasks::function(operation, root)]
+pub(crate) async fn additional_root_path_operation(
+    container: ResolvedVc<ProjectContainer>,
+    key: RcStr,
+) -> Result<Vc<RcStr>> {
+    let container = container.await?;
+    let _guard = container.fs_map_init_lock.lock().await;
+    let roots = container.additional_roots_state.get();
+    let root = roots
+        .iter()
+        .find_map(|(name, root)| (name == &key).then_some(root))
+        .with_context(|| format!("Unexpected: additional root {key} is missing"))?;
+    Ok(Vc::cell(root.canonical_path.clone()))
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn disk_file_system_map_operation(
+    container: ResolvedVc<ProjectContainer>,
+) -> Result<Vc<DiskFileSystemMap>> {
+    let (project_file_system, additional_file_systems) = {
+        let container = container.await?;
+        let _guard = container.fs_map_init_lock.lock().await;
+        let file_systems = container.file_systems_state.get();
+        let file_systems = file_systems
+            .as_ref()
+            .context("Unexpected: ProjectContainer is uninitialized")?;
+        (
+            file_systems.project_file_system,
+            container
+                .additional_roots_state
+                .get()
+                .iter()
+                .map(|(_, root)| root.file_system)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let filesystems = iter::once(project_file_system)
+        .chain(additional_file_systems)
+        .map(async |operation| {
+            let fs = operation.connect().to_resolved().await?;
+            Ok((PathBuf::from(fs.await?.root()), fs))
+        })
+        .try_join()
+        .await?;
+    Ok(filesystems
+        .into_iter()
+        .collect::<DiskFileSystemMap>()
+        .cell())
 }
 
 enum EnvDiffType {
@@ -564,7 +858,10 @@ impl ProjectContainer {
     ///
     /// This is an associated function instead of a method because we don't currently implement
     /// [`std::ops::Receiver`] on [`OperationVc`].
-    pub async fn initialize(this_op: OperationVc<Self>, options: ProjectOptions) -> Result<()> {
+    pub async fn initialize(
+        this_op: OperationVc<Self>,
+        options: ProjectOptions,
+    ) -> Result<Vec<ReadRef<PlainIssue>>> {
         let this = this_op.read_strongly_consistent().await?;
         let span = tracing::info_span!(
             "initialize project",
@@ -582,44 +879,8 @@ impl ProjectContainer {
         );
         let span_clone = span.clone();
         async move {
-            let watch = options.watch;
-
-            if let Some(old_options) = &*this.options_state.get_untracked() {
-                span.record(
-                    "env_diff",
-                    define_env_diff_report(&old_options.define_env, &options.define_env).as_str(),
-                );
-            }
-            this.options_state.set(Some(options));
-
-            #[turbo_tasks::function(operation, root)]
-            fn project_from_container_operation(
-                container: OperationVc<ProjectContainer>,
-            ) -> Vc<Project> {
-                container.connect().project()
-            }
-            let project = project_from_container_operation(this_op)
-                .resolve()
-                .strongly_consistent()
-                .await?;
-            let project_fs = project_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-            if watch.enable {
-                project_fs.start_watching().await?;
-            } else {
-                project_fs.invalidate_with_reason(|path| invalidation::Initialize {
-                    // this path is just used for display purposes
-                    path: RcStr::from(path.to_string_lossy()),
-                });
-            }
-            let output_fs = output_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-            output_fs.invalidate_with_reason(|path| invalidation::Initialize {
-                path: RcStr::from(path.to_string_lossy()),
-            });
-            Ok(())
+            let container = this_op.resolve().strongly_consistent().await?;
+            prepare_project_container_state(container, options).await
         }
         .instrument(span_clone)
         .await
@@ -648,12 +909,9 @@ impl ProjectContainer {
                 .read_strongly_consistent()
                 .await?;
             let PartialProjectOptions {
-                root_path,
-                project_path,
                 next_config,
                 env,
                 define_env,
-                watch,
                 dev,
                 encryption_key,
                 build_id,
@@ -664,18 +922,15 @@ impl ProjectContainer {
                 debug_build_paths,
             } = options;
 
+            // Filesystem roots and watcher options are initialization-only. Changing them requires
+            // restarting the process so their process-local watchers can be recreated safely.
             let mut new_options = this
                 .options_state
-                .get()
+                .get_untracked()
                 .clone()
                 .context("ProjectContainer need to be initialized with initialize()")?;
+            let old_define_env = new_options.define_env.clone();
 
-            if let Some(root_path) = root_path {
-                new_options.root_path = canonicalize_to_rcstr(Path::new(&*root_path))?;
-            }
-            if let Some(project_path) = project_path {
-                new_options.project_path = project_path;
-            }
             if let Some(next_config) = next_config {
                 new_options.next_config = next_config;
             }
@@ -684,9 +939,6 @@ impl ProjectContainer {
             }
             if let Some(define_env) = define_env {
                 new_options.define_env = define_env;
-            }
-            if let Some(watch) = watch {
-                new_options.watch = watch;
             }
             if let Some(dev) = dev {
                 new_options.dev = dev;
@@ -713,55 +965,11 @@ impl ProjectContainer {
                 new_options.debug_build_paths = Some(debug_build_paths);
             }
 
-            // TODO: Handle mode switch, should prevent mode being switched.
-            let watch = new_options.watch;
-
-            let project = project_operation(self)
-                .resolve()
-                .strongly_consistent()
-                .await?;
-            let prev_project_fs = project_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-            let prev_output_fs = output_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-
-            if let Some(old_options) = &*this.options_state.get_untracked() {
-                span.record(
-                    "env_diff",
-                    define_env_diff_report(&old_options.define_env, &new_options.define_env)
-                        .as_str(),
-                );
-            }
+            span.record(
+                "env_diff",
+                define_env_diff_report(&old_define_env, &new_options.define_env).as_str(),
+            );
             this.options_state.set(Some(new_options));
-            let project = project_operation(self)
-                .resolve()
-                .strongly_consistent()
-                .await?;
-            let project_fs = project_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-            let output_fs = output_fs_operation(project)
-                .read_strongly_consistent()
-                .await?;
-
-            if !ReadRef::ptr_eq(&prev_project_fs, &project_fs) {
-                if watch.enable {
-                    // TODO stop watching: prev_project_fs.stop_watching()?;
-                    project_fs.start_watching().await?;
-                } else {
-                    project_fs.invalidate_with_reason(|path| invalidation::Initialize {
-                        // this path is just used for display purposes
-                        path: RcStr::from(path.to_string_lossy()),
-                    });
-                }
-            }
-            if !ReadRef::ptr_eq(&prev_output_fs, &output_fs) {
-                prev_output_fs.invalidate_with_reason(|path| invalidation::Initialize {
-                    path: RcStr::from(path.to_string_lossy()),
-                });
-            }
 
             Ok(())
         }
@@ -792,9 +1000,17 @@ impl ProjectContainer {
         let deferred_entries;
         let is_persistent_caching_enabled;
         let server_hmr;
+        let ensure_shallow_source_maps;
+        let project_file_system;
+        let output_file_system;
+        let additional_roots;
         {
             let options = self.options_state.get();
             let options = options
+                .as_ref()
+                .context("ProjectContainer need to be initialized with initialize()")?;
+            let file_systems = self.file_systems_state.get();
+            let file_systems = file_systems
                 .as_ref()
                 .context("ProjectContainer need to be initialized with initialize()")?;
             env_map = Vc::cell(options.env.iter().cloned().collect());
@@ -820,12 +1036,21 @@ impl ProjectContainer {
             deferred_entries = options.deferred_entries.clone().unwrap_or_default();
             is_persistent_caching_enabled = options.is_persistent_caching_enabled;
             server_hmr = options.server_hmr;
+            ensure_shallow_source_maps = options.ensure_shallow_source_maps;
+            project_file_system = file_systems.project_file_system;
+            output_file_system = file_systems.output_file_system;
+            additional_roots = self.additional_roots_state.get().iter().cloned().collect();
         }
 
         let root_path = ResolvedVc::cell(root_path_str);
         let dist_dir = next_config.dist_dir().owned().await?;
         let dist_dir_root = next_config.dist_dir_root().owned().await?;
         Ok(Project {
+            go_sessions: if *next_config.go_routes().await? {
+                Some(self.go_sessions)
+            } else {
+                None
+            },
             root_path,
             project_path,
             watch,
@@ -841,9 +1066,9 @@ impl ProjectContainer {
                 NextMode::Build.resolved_cell()
             },
             versioned_content_map: self.versioned_content_map,
-            build_id,
-            encryption_key,
-            preview_props,
+            build_id: ResolvedVc::cell(build_id),
+            encryption_key: ResolvedVc::cell(encryption_key),
+            preview_props: ResolvedVc::cell(preview_props),
             no_mangling,
             write_routes_hashes_manifest,
             current_node_js_version,
@@ -851,6 +1076,10 @@ impl ProjectContainer {
             deferred_entries,
             is_persistent_caching_enabled,
             server_hmr,
+            ensure_shallow_source_maps,
+            project_file_system,
+            output_file_system,
+            additional_roots,
         }
         .cell())
     }
@@ -870,15 +1099,24 @@ impl ProjectContainer {
     /// Gets a source map for a particular `file_path`. If `dev` mode is disabled, this will always
     /// return [`FileContent::NotFound`].
     #[turbo_tasks::function]
-    pub fn get_source_map(
-        &self,
+    pub async fn get_source_map(
+        self: Vc<Self>,
         file_path: FileSystemPath,
         section: Option<RcStr>,
-    ) -> Vc<FileContent> {
-        if let Some(map) = self.versioned_content_map {
-            map.get_source_map(file_path, section)
+    ) -> Result<Vc<FileContent>> {
+        if let Some(map) = self.await?.versioned_content_map {
+            let project = self.project();
+            // Error tracing must use shallow maps when input source maps are disabled.
+            let ty = if project.client_source_map_generation_options().await?.full
+                || project.server_source_map_generation_options().await?.full
+            {
+                SourceMapType::Full
+            } else {
+                SourceMapType::Shallow
+            };
+            Ok(map.get_source_map(file_path, section, ty))
         } else {
-            FileContent::NotFound.cell()
+            Ok(FileContent::NotFound.cell())
         }
     }
 }
@@ -886,6 +1124,7 @@ impl ProjectContainer {
 #[derive(Clone)]
 #[turbo_tasks::value]
 pub struct Project {
+    pub(crate) go_sessions: Option<ResolvedVc<turbopack_go::GoSessionPool>>,
     /// An absolute root path (Windows or Unix path) from which all files must be nested under.
     /// Trying to access a file outside this root will fail, so think of this as a chroot.
     /// E.g. `/home/user/projects/my-repo`.
@@ -926,11 +1165,16 @@ pub struct Project {
 
     versioned_content_map: Option<ResolvedVc<VersionedContentMap>>,
 
-    build_id: RcStr,
+    /// Stored in a separate cell, as it can change between builds. Keeping it out of the
+    /// [`Project`] value avoids invalidating every task that reads the [`Project`].
+    build_id: ResolvedVc<RcStr>,
 
-    encryption_key: RcStr,
+    /// Stored in a separate cell, as it can change between builds (e.g. key rotation or a
+    /// per-build `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`). Keeping it out of the [`Project`] value
+    /// avoids invalidating every task that reads the [`Project`].
+    encryption_key: ResolvedVc<RcStr>,
 
-    preview_props: DraftModeOptions,
+    preview_props: ResolvedVc<DraftModeOptionsValue>,
 
     /// When the code is minified, this opts out of the default mangling of
     /// local names for variables, functions etc., which can be useful for
@@ -954,6 +1198,12 @@ pub struct Project {
 
     /// Whether server-side HMR is enabled (disabled with --no-server-fast-refresh).
     server_hmr: bool,
+    /// Retains shallow source maps for `analyze` without changing the emitted source map variant.
+    ensure_shallow_source_maps: bool,
+
+    project_file_system: OperationVc<DiskFileSystem>,
+    output_file_system: OperationVc<DiskFileSystem>,
+    pub(crate) additional_roots: OrderedAutoMap<RcStr, AdditionalDiskFileSystem>,
 }
 
 #[turbo_tasks::value]
@@ -1020,6 +1270,44 @@ impl Issue for ConflictIssue {
     }
 }
 
+impl Project {
+    /// Whether the project uses the deterministic module-id strategy, i.e. whether
+    /// `get_global_module_id_strategy` runs (and therefore whether the module graph needs each
+    /// module's stringified ident). `Named` (the dev default, and an opt-in build config) does not.
+    ///
+    /// The strategy only ever runs on the whole-app graph, which is only built when *not* using
+    /// per-page graphs — so this also requires `!per_page_module_graph`. Encoding that here means
+    /// every graph (per-page or whole-app) can derive `include_ident_strings` from this single
+    /// query without the caller having to know which graph it's building.
+    pub(super) async fn uses_deterministic_module_ids(self: Vc<Self>) -> Result<bool> {
+        Ok(!*self.per_page_module_graph().await?
+            && matches!(
+                *self.next_config().module_ids(self.next_mode()).await?,
+                ModuleIdStrategyConfig::Deterministic
+            ))
+    }
+
+    /// Builds the [`ModuleGraphOptions`] shared by all project-config-derived module graphs, so the
+    /// per-page and whole-app graphs can't drift. Every field is derived from project config;
+    /// `include_ident_strings` follows [`Self::uses_deterministic_module_ids`] (the only consumer
+    /// of the stringified idents is `get_global_module_id_strategy`, which runs only on the
+    /// whole-app graph).
+    pub(super) async fn module_graph_options(self: Vc<Self>) -> Result<ModuleGraphOptions> {
+        let next_mode = self.next_mode();
+        Ok(ModuleGraphOptions {
+            include_ident_strings: self.uses_deterministic_module_ids().await?,
+            include_side_effects: *self
+                .next_config()
+                .turbopack_remove_unused_imports(next_mode)
+                .await?,
+            include_mergeable: *self.next_config().turbo_scope_hoisting(next_mode).await?,
+            include_traced: *self.should_trace().await?,
+            include_binding_usage: self.next_mode().await?.is_production(),
+            force_activated: false,
+        })
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl Project {
     #[turbo_tasks::function]
@@ -1041,37 +1329,7 @@ impl Project {
 
     #[turbo_tasks::function]
     pub fn project_fs(&self) -> Result<Vc<DiskFileSystem>> {
-        let denied_path = match join_path(&self.project_path, &self.dist_dir_root) {
-            Some(dist_dir_root) => dist_dir_root.into(),
-            None => {
-                bail!(
-                    "Invalid distDirRoot: {:?}. distDirRoot should not navigate out of the \
-                     projectPath.",
-                    self.dist_dir_root
-                );
-            }
-        };
-
-        // CPU profiles are written to `.next-profiles/` at the project root (see `--cpu-prof`).
-        // Deny access to it so the bundler doesn't traverse into the profiling output directory.
-        let denied_profiles_path = join_path(&self.project_path, DIST_PROFILES_DIR_NAME)
-            .unwrap()
-            .into();
-
-        Ok(DiskFileSystem::new_with_options(
-            PROJECT_FILESYSTEM_NAME,
-            *self.root_path,
-            vec![denied_path, denied_profiles_path],
-            DiskWatcherConfig {
-                poll_interval: self.watch.poll_interval,
-                // the dev server reports these to the user
-                report_invalidation_reason: true,
-                extended_batch_delay_matcher: Some(ResolvedVc::upcast(
-                    NodeModulesPathMatcher.resolved_cell(),
-                )),
-                ..Default::default()
-            },
-        ))
+        Ok(self.project_file_system.connect())
     }
 
     #[turbo_tasks::function]
@@ -1082,7 +1340,7 @@ impl Project {
 
     #[turbo_tasks::function]
     pub fn output_fs(&self) -> Vc<DiskFileSystem> {
-        DiskFileSystem::new(rcstr!("output"), *self.root_path)
+        self.output_file_system.connect()
     }
 
     #[turbo_tasks::function]
@@ -1095,6 +1353,26 @@ impl Project {
             .join(&this.project_path)?
             .join(&this.dist_dir)?
             .cell())
+    }
+
+    /// Writes the files in the node root (dist dir) that don't belong to any entrypoint:
+    /// - `turbopack`: an empty marker file signaling that the output was produced by Turbopack.
+    /// - `package.json`: ensures CommonJS handling of the files in the dist dir, even when the
+    ///   project's `package.json` has `"type": "module"`.
+    ///
+    /// The writes are emitted as effects, which need to be applied by the caller.
+    #[turbo_tasks::function]
+    pub async fn write_dist_dir_files(self: Vc<Self>) -> Result<Vc<()>> {
+        let node_root = self.node_root().await?;
+        let marker = node_root
+            .join("turbopack")?
+            .write(FileContent::Content(File::from(rcstr!(""))).cell());
+        let package_json = node_root
+            .join("package.json")?
+            .write(FileContent::Content(File::from(rcstr!(r#"{"type": "commonjs"}"#))).cell());
+        marker.await?;
+        package_json.await?;
+        Ok(Vc::cell(()))
     }
 
     #[turbo_tasks::function]
@@ -1192,15 +1470,49 @@ impl Project {
     }
 
     #[turbo_tasks::function]
+    pub(super) fn watch_poll_interval_ms(&self) -> Vc<Option<u64>> {
+        Vc::cell(
+            self.watch
+                .poll_interval
+                .map(|interval| interval.as_millis().try_into().unwrap_or(u64::MAX)),
+        )
+    }
+
+    #[turbo_tasks::function]
     pub(super) fn should_write_routes_hashes_manifest(&self) -> Result<Vc<bool>> {
         Ok(Vc::cell(self.write_routes_hashes_manifest))
     }
 
+    /// Whether `.nft.json` file-trace manifests should be emitted for server entrypoints.
+    ///
+    /// This only controls writing the manifests; whether the tracing work itself is performed is
+    /// controlled by [`Project::should_trace`].
     #[turbo_tasks::function]
     pub(super) async fn should_write_nft_manifests(&self) -> Result<Vc<bool>> {
         Ok(Vc::cell(
             self.mode.await?.is_production()
                 && *self.next_config.output().await? != Some(OutputType::Export),
+        ))
+    }
+
+    /// Whether file tracing should be performed: server code analysis creates `Traced` references
+    /// for file accesses (`trace_file_references`), externals are traced
+    /// (`enable_externals_tracing`), and module graphs follow `Traced` edges (`include_traced`).
+    ///
+    /// This is separate from [`Project::should_write_nft_manifests`] so that tracing can be enabled
+    /// without emitting `.nft.json` files: tracing is performed in production builds, and in
+    /// development when `experimental.turbopackFileTracingForDev` is enabled (never with
+    /// `output: 'export'`).
+    #[turbo_tasks::function]
+    pub(super) async fn should_trace(&self) -> Result<Vc<bool>> {
+        if *self.next_config.output().await? == Some(OutputType::Export) {
+            return Ok(Vc::cell(false));
+        }
+        let mode = self.mode.await?;
+        Ok(Vc::cell(
+            mode.is_production()
+                || (mode.is_development()
+                    && *self.next_config.turbopack_file_tracing_for_dev().await?),
         ))
     }
 
@@ -1216,12 +1528,39 @@ impl Project {
 
     #[turbo_tasks::function]
     pub(super) fn encryption_key(&self) -> Vc<RcStr> {
-        Vc::cell(self.encryption_key.clone())
+        *self.encryption_key
     }
 
     #[turbo_tasks::function]
     pub(super) fn no_mangling(&self) -> Vc<bool> {
         Vc::cell(self.no_mangling)
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn client_source_map_generation_options(
+        &self,
+    ) -> Result<Vc<SourceMapGenerationOptions>> {
+        let mut generation = SourceMapGenerationOptions::from_emitted(
+            *self.next_config.client_source_maps(*self.mode).await?,
+        );
+        if self.ensure_shallow_source_maps {
+            generation.shallow = true;
+            generation.shallow_sources_content = !*self.next_config.input_source_maps().await?;
+        }
+        Ok(generation.cell())
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn server_source_map_generation_options(
+        &self,
+    ) -> Result<Vc<SourceMapGenerationOptions>> {
+        let mut generation =
+            SourceMapGenerationOptions::from_emitted(*self.next_config.server_source_maps().await?);
+        if self.ensure_shallow_source_maps {
+            generation.shallow = true;
+            generation.shallow_sources_content = !*self.next_config.input_source_maps().await?;
+        }
+        Ok(generation.cell())
     }
 
     #[turbo_tasks::function]
@@ -1232,11 +1571,21 @@ impl Project {
             .next_config()
             .turbopack_plugin_runtime_strategy()
             .await?;
+        let pool_options = NodePoolOptions {
+            idle_timeout: NODE_POOL_IDLE_TIMEOUT,
+            // In watch mode (dev), keep one process per pool so that the next change doesn't
+            // have to wait for one to boot. In builds, stop all of them once they are idle.
+            min_idle: if *self.is_watch_enabled().await? {
+                1
+            } else {
+                0
+            },
+        };
         let node_backend = match strategy {
             #[cfg(feature = "worker_pool")]
-            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(),
+            TurbopackPluginRuntimeStrategy::WorkerThreads => worker_threads_backend(pool_options),
             #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
-            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(),
+            TurbopackPluginRuntimeStrategy::ChildProcesses => child_process_backend(pool_options),
         };
 
         let node_execution_chunking_context = Vc::upcast(
@@ -1250,7 +1599,7 @@ impl Project {
                 node_build_environment().to_resolved().await?,
                 next_mode.runtime_type(),
             )
-            .source_maps(*self.next_config().server_source_maps().await?)
+            .emitted_source_map_type(*self.next_config().server_source_maps().await?)
             // This context is shared by every node-side transform that needs to evaluate JS at
             // build time (postcss configs, webpack loaders, next/font/google, ...). Each of those
             // builds its own module graph but they all emit the same `[turbopack]_runtime.js`, so
@@ -1369,7 +1718,8 @@ impl Project {
                         },
                     ));
                 }
-                Route::AppRoute {
+                Route::AppGoRoute { endpoint, .. }
+                | Route::AppRoute {
                     original_name: _,
                     endpoint,
                     ..
@@ -1431,8 +1781,8 @@ impl Project {
         let result = GraphEntries::concatenate(
             endpoint_entries
                 .into_iter()
-                .chain(std::iter::once(self.client_main_modules().owned().await?))
-                .chain(std::iter::once(GraphEntries::new(
+                .chain(iter::once(self.client_main_modules().owned().await?))
+                .chain(iter::once(GraphEntries::new(
                     vec![],
                     // The superset of what any endpoint traces, so that these modules and their
                     // references are part of the graph. Which endpoint actually traces them is
@@ -1472,8 +1822,7 @@ impl Project {
                         modules: vec![entry],
                         heuristics: EntryHeuristics::default(),
                     },
-                    /* include_traced */ *self.should_write_nft_manifests().await?,
-                    /* include_binding_usage */ self.next_mode().await?.is_production(),
+                    self.module_graph_options().await?,
                 )],
                 None,
             )
@@ -1502,8 +1851,7 @@ impl Project {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    /* include_traced */ *self.should_write_nft_manifests().await?,
-                    /* include_binding_usage */ self.next_mode().await?.is_production(),
+                    self.module_graph_options().await?,
                 )],
                 None,
             )
@@ -1522,9 +1870,7 @@ impl Project {
         self: ResolvedVc<Self>,
     ) -> Result<Vc<BaseAndFullModuleGraph>> {
         let module_graphs_op = whole_app_module_graph_operation(self);
-        let module_graphs_vc = module_graphs_op.connect();
-        scale_down_node_pool(self).await?;
-        Ok(module_graphs_vc)
+        Ok(module_graphs_op.connect())
     }
 
     /// Computes the whole app module graph, dropping issues in development mode so that
@@ -1541,7 +1887,6 @@ impl Project {
             module_graphs_op.drop_issues();
             *vc
         };
-        scale_down_node_pool(self).await?;
         Ok(module_graphs_vc)
     }
 
@@ -1572,15 +1917,16 @@ impl Project {
     }
 
     #[turbo_tasks::function]
-    pub(super) fn edge_env(&self) -> Vc<EnvMap> {
+    pub(super) async fn edge_env(&self) -> Result<Vc<EnvMap>> {
+        let preview_props = self.preview_props.await?;
         let edge_env = fxindexmap! {
-            rcstr!("__NEXT_BUILD_ID") => self.build_id.clone(),
-            rcstr!("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY") => self.encryption_key.clone(),
-            rcstr!("__NEXT_PREVIEW_MODE_ID") => self.preview_props.preview_mode_id.clone(),
-            rcstr!("__NEXT_PREVIEW_MODE_ENCRYPTION_KEY") => self.preview_props.preview_mode_encryption_key.clone(),
-            rcstr!("__NEXT_PREVIEW_MODE_SIGNING_KEY") => self.preview_props.preview_mode_signing_key.clone(),
+            rcstr!("__NEXT_BUILD_ID") => self.build_id.owned().await?,
+            rcstr!("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY") => self.encryption_key.owned().await?,
+            rcstr!("__NEXT_PREVIEW_MODE_ID") => preview_props.preview_mode_id.clone(),
+            rcstr!("__NEXT_PREVIEW_MODE_ENCRYPTION_KEY") => preview_props.preview_mode_encryption_key.clone(),
+            rcstr!("__NEXT_PREVIEW_MODE_SIGNING_KEY") => preview_props.preview_mode_signing_key.clone(),
         };
-        Vc::cell(edge_env)
+        Ok(Vc::cell(edge_env.into()))
     }
 
     #[turbo_tasks::function]
@@ -1606,13 +1952,15 @@ impl Project {
             export_usage: self.export_usage(),
             unused_references: self.unused_references(),
             minify: self.next_config().turbo_client_minify(self.next_mode()),
-            source_maps: self.next_config().client_source_maps(self.next_mode()),
+            emitted_source_map_type: self.next_config().client_source_maps(self.next_mode()),
+            source_map_generation_options: self.client_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
             nested_async_chunking: self
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
+            external_browser_runtime: self.next_config().enable_external_browser_runtime(),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()
@@ -1631,6 +1979,7 @@ impl Project {
             chunking_min_chunk_size: turbopack_chunking.min_chunk_size,
             chunking_max_chunk_count_per_group: turbopack_chunking.max_chunk_count_per_group,
             chunking_max_merge_chunk_size: turbopack_chunking.max_merge_chunk_size,
+            chunking_max_chunk_size: turbopack_chunking.max_chunk_size,
             chunking_min_component_chunk_size: turbopack_chunking.min_component_chunk_size,
             generate_component_chunks: self.next_config().turbopack_generate_component_chunks(),
         }))
@@ -1648,7 +1997,8 @@ impl Project {
                 output_root_to_root_path: self.node_root_to_root_path().owned().await?,
                 environment: self.client_compile_time_info().environment(),
                 minify: self.next_config().turbo_client_minify(self.next_mode()),
-                source_maps: self.next_config().client_source_maps(self.next_mode()),
+                emitted_source_map_type: self.next_config().client_source_maps(self.next_mode()),
+                source_map_generation_options: self.client_source_map_generation_options(),
                 no_mangling: self.no_mangling(),
                 hash_salt: self.next_config().output_hash_salt().to_resolved().await?,
             },
@@ -1670,6 +2020,7 @@ impl Project {
                 self.next_mode(),
                 self.next_config(),
                 self.encryption_key(),
+                self.client_source_map_generation_options(),
             ),
             get_client_resolve_options_context(
                 self.project_path().owned().await?,
@@ -1682,12 +2033,16 @@ impl Project {
         )))
     }
 
+    // Proxy and instrumentation stay eager: the lazy activation hook rebuilds route entries,
+    // not these startup entries.
     #[turbo_tasks::function]
     pub(super) async fn server_chunking_context(
         self: Vc<Self>,
         client_assets: bool,
+        supports_lazy_dynamic_imports: bool,
     ) -> Result<Vc<NodeJsChunkingContext>> {
         let css_url_suffix = self.next_config().asset_suffix_path();
+        let turbopack_chunking = self.next_config().turbopack_chunking().await?;
         let options = ServerChunkingContextOptions {
             mode: self.next_mode(),
             root_path: self.project_root_path().owned().await?,
@@ -1698,7 +2053,8 @@ impl Project {
             export_usage: self.export_usage(),
             unused_references: self.unused_references(),
             minify: self.next_config().turbo_server_minify(self.next_mode()),
-            source_maps: self.next_config().server_source_maps(),
+            emitted_source_map_type: self.next_config().server_source_maps(),
+            source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
             nested_async_chunking: self
@@ -1716,6 +2072,14 @@ impl Project {
             hash_salt: self.next_config().output_hash_salt().to_resolved().await?,
             style_groups_algorithm: self.next_config().css_chunking().owned().await?,
             per_page_module_graph: self.per_page_module_graph(),
+            lazy_dynamic_imports: supports_lazy_dynamic_imports
+                && *self
+                    .next_config()
+                    .turbopack_lazy_dynamic_imports_ssr(*self.next_mode().await?)
+                    .await?,
+            chunking_min_chunk_size: turbopack_chunking.min_server_chunk_size,
+            chunking_max_merge_chunk_size: turbopack_chunking.max_merge_server_chunk_size,
+            chunking_max_chunk_size: turbopack_chunking.max_server_chunk_size,
         };
         Ok(if client_assets {
             get_server_chunking_context_with_client_assets(options)
@@ -1740,7 +2104,8 @@ impl Project {
             export_usage: self.export_usage(),
             unused_references: self.unused_references(),
             turbo_minify: self.next_config().turbo_edge_minify(self.next_mode()),
-            turbo_source_maps: self.next_config().server_source_maps(),
+            emitted_source_map_type: self.next_config().server_source_maps(),
+            source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
             nested_async_chunking: self
@@ -1757,6 +2122,11 @@ impl Project {
             hash_salt: self.next_config().output_hash_salt().to_resolved().await?,
             cross_origin: self.next_config().cross_origin(),
             style_groups_algorithm: self.next_config().css_chunking().owned().await?,
+            chunking_max_chunk_size: self
+                .next_config()
+                .turbopack_chunking()
+                .await?
+                .max_server_chunk_size,
         };
         Ok(if client_assets {
             get_edge_chunking_context_with_client_assets(options)
@@ -1773,7 +2143,10 @@ impl Project {
     ) -> Vc<Box<dyn ChunkingContext>> {
         match runtime {
             NextRuntime::Edge => self.edge_chunking_context(client_assets),
-            NextRuntime::NodeJs => Vc::upcast(self.server_chunking_context(client_assets)),
+            NextRuntime::NodeJs => Vc::upcast(self.server_chunking_context(
+                client_assets,
+                true, // supports_lazy_dynamic_imports
+            )),
         }
     }
 
@@ -1815,16 +2188,34 @@ impl Project {
         // appears in the module graph, but the synthesized `target.css` module's path suffix does.
         // `ident.path.path` does not include the query string (that lives on `ident.query`), so
         // `ends_with` is the correct matcher here.
-        static FEATURE_MODULE_PATH_SUFFIXES: &[(&str, &str)] = &[
-            ("next/image", "/next/image.js"),
-            ("next/future/image", "/next/future/image.js"),
-            ("next/legacy/image", "/next/legacy/image.js"),
-            ("next/script", "/next/script.js"),
-            ("next/dynamic", "/next/dynamic.js"),
-            ("next/font/google", "/next/font/google/target.css"),
-            ("next/font/local", "/next/font/local/target.css"),
-            ("@next/font/google", "/@next/font/google/target.css"),
-            ("@next/font/local", "/@next/font/local/target.css"),
+        static FEATURE_MODULE_PATH_SUFFIXES: &[(RcStr, &str)] = &[
+            (rcstr!("next/image"), "/next/image.js"),
+            (rcstr!("next/image"), "/next/dist/api/image.js"),
+            (rcstr!("next/image"), "/next/dist/esm/api/image.js"),
+            // next/dist/api/image.js re-exports this module. When Turbopack can prove that
+            // the re-export has no side effects, it may flatten the re-export
+            // chain and leave this as the feature module in the graph.
+            (rcstr!("next/image"), "/next/dist/client/image-component.js"),
+            (
+                rcstr!("next/image"),
+                "/next/dist/esm/client/image-component.js",
+            ),
+            (
+                rcstr!("next/image"),
+                "/next/dist/shared/lib/image-external-get-image-props.js",
+            ),
+            (
+                rcstr!("next/image"),
+                "/next/dist/esm/shared/lib/image-external-get-image-props.js",
+            ),
+            (rcstr!("next/future/image"), "/next/future/image.js"),
+            (rcstr!("next/legacy/image"), "/next/legacy/image.js"),
+            (rcstr!("next/script"), "/next/script.js"),
+            (rcstr!("next/dynamic"), "/next/dynamic.js"),
+            (rcstr!("next/font/google"), "/next/font/google/target.css"),
+            (rcstr!("next/font/local"), "/next/font/local/target.css"),
+            (rcstr!("@next/font/google"), "/@next/font/google/target.css"),
+            (rcstr!("@next/font/local"), "/@next/font/local/target.css"),
         ];
 
         // TODO: useSwcLoader is not being reported as it is not directly corresponds (it checks
@@ -1891,12 +2282,12 @@ impl Project {
         //     to that feature's unique-importer set.
         let module_graph = self.whole_app_module_graphs().await?.full.await?;
 
-        let matching: FxHashMap<ResolvedVc<Box<dyn Module>>, &'static str> = module_graph
-            .iter_nodes()
-            .map(async |node| {
-                let ident = node.ident().await?;
+        let matching: FxHashMap<ResolvedVc<Box<dyn Module>>, &'static RcStr> = module_graph
+            .iter_modules_with_idents()
+            .map(async |(node, ident)| {
+                let ident = ident.await?;
                 let path = &ident.path.path;
-                for &(feature, suffix) in FEATURE_MODULE_PATH_SUFFIXES {
+                for (feature, suffix) in FEATURE_MODULE_PATH_SUFFIXES {
                     if path.ends_with(suffix) {
                         return Ok(Some((node, feature)));
                     }
@@ -1915,13 +2306,16 @@ impl Project {
         // We could filter via `BindingUsageInfo` to only count edges that survive tree-shaking,
         // but staying parallel to webpack lets dashboards compare counts across the two bundlers
         // directly.
-        let mut pairs: FxHashSet<(&'static str, ResolvedVc<Box<dyn Module>>)> =
-            FxHashSet::default();
+        let mut pairs: Vec<(&'static RcStr, ResolvedVc<Box<dyn Module>>)> =
+            Vec::with_capacity(matching.len() * 2);
         module_graph.traverse_edges_unordered(|parent, node| {
             if let Some((parent_node, _)) = parent
                 && let Some(&feature) = matching.get(&node)
+                // A feature's public entry point may re-export another matched module. Only
+                // count the external importer, not the internal re-export edge.
+                && matching.get(&parent_node) != Some(&feature)
             {
-                pairs.insert((feature, parent_node));
+                pairs.push((feature, parent_node));
             }
             Ok(())
         })?;
@@ -1933,7 +2327,7 @@ impl Project {
         let parent_source_keys = pairs
             .into_iter()
             .map(async |(feature, parent)| {
-                let ident = parent.ident().await?;
+                let ident = module_graph.module_ident(parent)?.await?;
                 let key = (
                     ident.path.path.clone(),
                     ident.query.clone(),
@@ -1944,13 +2338,13 @@ impl Project {
             .try_join()
             .await?;
 
-        let mut importers: FxHashMap<&'static str, FxHashSet<(RcStr, RcStr, RcStr)>> =
+        let mut importers: FxHashMap<&'static RcStr, FxHashSet<(RcStr, RcStr, RcStr)>> =
             FxHashMap::default();
         for (feature, key) in parent_source_keys {
             importers.entry(feature).or_default().insert(key);
         }
         for (feature, unique_sources) in importers {
-            features.push((RcStr::from(feature), unique_sources.len() as u32));
+            features.push((feature.clone(), unique_sources.len() as u32));
         }
 
         features.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1975,11 +2369,14 @@ impl Project {
         let pages_project = self.pages_project();
 
         // Convert debug build paths to route keys once for O(1) lookups
-        let debug_build_paths_route_keys = this
-            .debug_build_paths
-            .as_ref()
-            .map(DebugBuildPathsRouteKeys::from_debug_build_paths)
-            .transpose()?;
+        let debug_build_paths_route_keys = if let Some(paths) = &this.debug_build_paths {
+            Some(DebugBuildPathsRouteKeys::from_debug_build_paths(
+                paths,
+                &self.next_config().page_extensions().await?,
+            )?)
+        } else {
+            None
+        };
 
         if let Some(app_project) = &*app_project.await? {
             let app_routes = app_project.routes_with_filter(app_route_filter);
@@ -2051,8 +2448,7 @@ impl Project {
             None
         };
 
-        let instrumentation = self.find_instrumentation();
-        let instrumentation = if let FindContextFileResult::Found(..) = *instrumentation.await? {
+        let instrumentation = if self.instrumentation_source().await?.is_some() {
             Some(Instrumentation {
                 node_js: self.instrumentation_endpoint(false).to_resolved().await?,
                 edge: self.instrumentation_endpoint(true).to_resolved().await?,
@@ -2062,7 +2458,7 @@ impl Project {
         };
 
         Ok(Entrypoints {
-            routes,
+            routes: routes.into(),
             middleware,
             instrumentation,
             pages_document_endpoint,
@@ -2082,11 +2478,11 @@ impl Project {
         let app_project = *self.app_project().await?;
 
         let ecmascript_client_reference_transition_name =
-            app_project.map(|_| AppProject::client_transition_name());
+            app_project.map(|_| CLIENT_TRANSITION_NAME.clone());
 
         if let Some(app_project) = app_project {
             transitions.push((
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 app_project
                     .edge_ecmascript_client_reference_transition()
                     .to_resolved()
@@ -2117,6 +2513,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 // There is no NFT on edge
                 false,
+                self.server_source_map_generation_options(),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2147,11 +2544,11 @@ impl Project {
         let app_project = *self.app_project().await?;
 
         let ecmascript_client_reference_transition_name =
-            app_project.map(|_| AppProject::client_transition_name());
+            app_project.map(|_| CLIENT_TRANSITION_NAME.clone());
 
         if let Some(app_project) = app_project {
             transitions.push((
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 app_project
                     .edge_ecmascript_client_reference_transition()
                     .to_resolved()
@@ -2180,7 +2577,8 @@ impl Project {
                 self.encryption_key(),
                 self.server_compile_time_info().environment(),
                 self.client_compile_time_info().environment(),
-                *self.should_write_nft_manifests().await?,
+                *self.should_trace().await?,
+                self.server_source_map_generation_options(),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2198,10 +2596,13 @@ impl Project {
     }
 
     #[turbo_tasks::function]
-    async fn find_middleware(self: Vc<Self>) -> Result<Vc<FindContextFileResult>> {
+    pub(crate) async fn find_middleware(self: Vc<Self>) -> Result<Vc<FindContextFileResult>> {
         Ok(find_context_file(
             self.project_path().owned().await?,
-            middleware_files(self.next_config().page_extensions()),
+            middleware_files(
+                self.next_config().page_extensions(),
+                self.next_config().go_routes(),
+            ),
             // our callers do not care about affecting sources
             false,
         ))
@@ -2213,13 +2614,19 @@ impl Project {
         let FindContextFileResult::Found(fs_path, _) = &*middleware.await? else {
             return Ok(Vc::upcast(EmptyEndpoint::new(self)));
         };
+        if fs_path.file_name() == "proxy.go" {
+            return Ok(crate::app::go_proxy_endpoint(
+                self.to_resolved().await?,
+                fs_path.clone(),
+            ));
+        }
         let source = Vc::upcast(FileSource::new(fs_path.clone()));
         let app_dir = find_app_dir(self.project_path().owned().await?)
             .owned()
             .await?;
         let ecmascript_client_reference_transition_name = (*self.app_project().await?)
             .as_ref()
-            .map(|_| AppProject::client_transition_name());
+            .map(|_| CLIENT_TRANSITION_NAME.clone());
 
         let is_proxy = convention_file_base_name(fs_path.file_name()) == "proxy";
         let config = parse_segment_config_from_source(
@@ -2261,13 +2668,12 @@ impl Project {
             .await?;
         let app_project = &*self.app_project().await?;
 
-        let ecmascript_client_reference_transition_name = app_project
-            .as_ref()
-            .map(|_| AppProject::client_transition_name());
+        let ecmascript_client_reference_transition_name =
+            app_project.as_ref().map(|_| CLIENT_TRANSITION_NAME.clone());
 
         if let Some(app_project) = app_project {
             transitions.push((
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 app_project
                     .ecmascript_client_reference_transition()
                     .to_resolved()
@@ -2296,7 +2702,8 @@ impl Project {
                 self.encryption_key(),
                 self.server_compile_time_info().environment(),
                 self.client_compile_time_info().environment(),
-                *self.should_write_nft_manifests().await?,
+                *self.should_trace().await?,
+                self.server_source_map_generation_options(),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2325,13 +2732,12 @@ impl Project {
             .await?;
         let app_project = &*self.app_project().await?;
 
-        let ecmascript_client_reference_transition_name = app_project
-            .as_ref()
-            .map(|_| AppProject::client_transition_name());
+        let ecmascript_client_reference_transition_name =
+            app_project.as_ref().map(|_| CLIENT_TRANSITION_NAME.clone());
 
         if let Some(app_project) = app_project {
             transitions.push((
-                AppProject::client_transition_name(),
+                CLIENT_TRANSITION_NAME.clone(),
                 app_project
                     .edge_ecmascript_client_reference_transition()
                     .to_resolved()
@@ -2362,6 +2768,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 // There is no NFT on edge
                 false,
+                self.server_source_map_generation_options(),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2391,22 +2798,74 @@ impl Project {
         ))
     }
 
+    /// The source compiled into the instrumentation slot. Without `instrumentationInject`, that is
+    /// the project's instrumentation file, including one in a parent directory. Otherwise a
+    /// virtual module at the project root requires every `instrumentationInject` entry, so the
+    /// bundler resolves them there, then the project's file, and runs all of their hooks.
+    /// `entrypoints` and `instrumentation_endpoint` both read this.
+    #[turbo_tasks::function]
+    async fn instrumentation_source(self: Vc<Self>) -> Result<Vc<OptionSource>> {
+        let project_file = match &*self.find_instrumentation().await? {
+            FindContextFileResult::Found(fs_path, _) => Some(fs_path.clone()),
+            _ => None,
+        };
+        let inject = self.next_config().instrumentation_inject().await?;
+        if inject.is_empty() {
+            let Some(fs_path) = project_file else {
+                return Ok(Vc::cell(None));
+            };
+            let source = Vc::upcast::<Box<dyn Source>>(FileSource::new(fs_path));
+            return Ok(Vc::cell(Some(source.to_resolved().await?)));
+        }
+        let project_path = self.project_path().owned().await?;
+        let mut specifiers: Vec<RcStr> = inject.iter().cloned().collect();
+        if let Some(fs_path) = &project_file {
+            let request = project_path
+                .get_relative_request_to(fs_path)
+                .context("project instrumentation file is outside the project filesystem")?;
+            specifiers.push(request);
+        }
+        // Keep in sync with
+        // packages/next/src/build/webpack/loaders/next-instrumentation-inject-loader.ts.
+        let requires = specifiers
+            .iter()
+            .map(|spec| {
+                Ok(format!(
+                    "require({})",
+                    serde_json::to_string(spec.as_str())?
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        let source_text = format!(
+            "const {{ combineInstrumentation }} = \
+             require('next/dist/lib/combine-instrumentation');\nmodule.exports = \
+             combineInstrumentation([{requires}]);\n"
+        );
+        // CommonJS so a `type: module` package.json can't change how it parses. Not a convention
+        // file name, so discovery never treats it as a project file.
+        let path = project_path.join("instrumentation.inject.cjs")?;
+        let source = Vc::upcast::<Box<dyn Source>>(VirtualSource::new(
+            path,
+            AssetContent::file(FileContent::Content(File::from(source_text)).cell()),
+        ));
+        Ok(Vc::cell(Some(source.to_resolved().await?)))
+    }
+
     #[turbo_tasks::function]
     async fn instrumentation_endpoint(
         self: Vc<Self>,
         is_edge: bool,
     ) -> Result<Vc<Box<dyn Endpoint>>> {
-        let instrumentation = self.find_instrumentation();
-        let FindContextFileResult::Found(fs_path, _) = &*instrumentation.await? else {
+        let Some(source) = *self.instrumentation_source().await? else {
             return Ok(Vc::upcast(EmptyEndpoint::new(self)));
         };
-        let source = Vc::upcast(FileSource::new(fs_path.clone()));
         let app_dir = find_app_dir(self.project_path().owned().await?)
             .owned()
             .await?;
         let ecmascript_client_reference_transition_name = (*self.app_project().await?)
             .as_ref()
-            .map(|_| AppProject::client_transition_name());
+            .map(|_| CLIENT_TRANSITION_NAME.clone());
 
         let instrumentation_asset_context = if is_edge {
             self.edge_instrumentation_context()
@@ -2417,7 +2876,7 @@ impl Project {
         Ok(Vc::upcast(InstrumentationEndpoint::new(
             self,
             instrumentation_asset_context,
-            source,
+            *source,
             is_edge,
             app_dir.clone(),
             ecmascript_client_reference_transition_name,
@@ -2543,25 +3002,18 @@ impl Project {
         }
     }
 
-    /// Server entry chunks shared by all pull baselines.
+    /// The server entry chunk lists of `entry_paths` (relative to the server HMR root) that a
+    /// server HMR pull diffs.
     #[turbo_tasks::function]
-    pub async fn server_hmr_chunks(self: Vc<Self>) -> Result<Vc<ServerHmrChunkLists>> {
+    pub async fn server_hmr_chunks_for_entries(
+        self: Vc<Self>,
+        entry_paths: FrozenSet<RcStr>,
+    ) -> Result<Vc<ServerHmrChunkLists>> {
         let Some(map) = self.await?.versioned_content_map else {
             bail!("must be in dev mode to hmr")
         };
         let root = self.server_hmr_root_path().owned().await?;
-        Ok(map.server_hmr_chunks_in_path(root))
-    }
-
-    #[turbo_tasks::function]
-    pub async fn server_hmr_chunks_for_entries(
-        self: Vc<Self>,
-        entry_paths: Vec<RcStr>,
-    ) -> Result<Vc<ServerHmrChunkLists>> {
-        let mut chunk_lists =
-            ServerHmrChunkLists::new(self.server_hmr_chunks().await?.as_slice().to_vec());
-        chunk_lists.retain_entry_paths(&entry_paths.into_iter().collect());
-        Ok(chunk_lists.cell())
+        Ok(map.server_hmr_chunks_in_path(root, entry_paths))
     }
 
     /// Gets a list of all client HMR chunk names that can be subscribed to.
@@ -2574,29 +3026,78 @@ impl Project {
         }
     }
 
-    /// Completion when server side changes are detected in output assets
+    /// Changes when server side changes are detected in output assets
     /// referenced from the roots
     #[turbo_tasks::function]
-    pub async fn server_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<Completion>> {
+    pub async fn server_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
         let path = self.node_root().owned().await?;
         Ok(any_output_changed(roots, path, true))
     }
 
-    /// Completion when client side changes are detected in output assets
+    /// Changes when client side changes are detected in output assets
     /// referenced from the roots
     #[turbo_tasks::function]
-    pub async fn client_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<Completion>> {
+    pub async fn client_changed(self: Vc<Self>, roots: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
         let path = self.client_root().owned().await?;
         Ok(any_output_changed(roots, path, false))
     }
 
+    /// Changes when server side changes are detected in the output assets of the lazily
+    /// compiled dynamic import `key` that `roots` reference. [`Project::server_changed`] doesn't
+    /// include them.
+    #[turbo_tasks::function]
+    pub async fn lazy_server_changed(
+        self: Vc<Self>,
+        roots: Vc<OutputAssets>,
+        key: RcStr,
+    ) -> Result<Vc<FixintU64>> {
+        let path = self.node_root().owned().await?;
+        Ok(lazy_output_changed(roots, path, true, key))
+    }
+
+    /// Changes when client side changes are detected in the output assets of the lazily
+    /// compiled dynamic import `key` that `roots` reference. [`Project::client_changed`] doesn't
+    /// include them.
+    #[turbo_tasks::function]
+    pub async fn lazy_client_changed(
+        self: Vc<Self>,
+        roots: Vc<OutputAssets>,
+        key: RcStr,
+    ) -> Result<Vc<FixintU64>> {
+        let path = self.client_root().owned().await?;
+        Ok(lazy_output_changed(roots, path, false, key))
+    }
+
+    /// Whether Pages Router endpoints are emitted, which is exactly when `get_all_endpoint_groups`
+    /// adds the `/_app` endpoint (i.e. there is at least one Pages Router route).
+    #[turbo_tasks::function]
+    pub async fn contains_pages_endpoints(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(
+            self.get_all_endpoint_groups(/* app_dir_only */ false)
+                .await?
+                .iter()
+                .any(|(key, _)| matches!(key, EndpointGroupKey::PagesApp)),
+        ))
+    }
+
     #[turbo_tasks::function]
     pub async fn client_main_modules(self: Vc<Self>) -> Result<Vc<GraphEntries>> {
-        let pages_project = self.pages_project();
-        let mut chunk_groups = vec![ChunkGroupEntry::Entry {
-            modules: vec![pages_project.client_main_module().to_resolved().await?],
-            heuristics: EntryHeuristics::high_priority(),
-        }];
+        let mut chunk_groups = Vec::new();
+
+        // The Pages Router client runtime is only needed when Pages endpoints are emitted.
+        // Otherwise including it would pull the whole Pages Router client graph into the
+        // whole-app module graph for nothing.
+        if *self.contains_pages_endpoints().await? {
+            chunk_groups.push(ChunkGroupEntry::Entry {
+                modules: vec![
+                    self.pages_project()
+                        .client_main_module()
+                        .to_resolved()
+                        .await?,
+                ],
+                heuristics: EntryHeuristics::high_priority(),
+            });
+        }
 
         if let Some(app_project) = *self.app_project().await? {
             chunk_groups.push(ChunkGroupEntry::Entry {
@@ -2665,15 +3166,6 @@ impl Project {
         }
     }
 
-    #[turbo_tasks::function]
-    pub async fn with_next_config(&self, next_config: Vc<NextConfig>) -> Result<Vc<Self>> {
-        Ok(Self {
-            next_config: next_config.to_resolved().await?,
-            ..(*self).clone()
-        }
-        .cell())
-    }
-
     /// Returns any modules specified as `nextConfig.cacheHandler` and/or `nextConfig.cacheHandlers`
     #[turbo_tasks::function]
     pub async fn additional_traced_modules(self: Vc<Self>) -> Result<Vc<Modules>> {
@@ -2687,8 +3179,12 @@ impl Project {
             .cache_handlers(project_path.clone())
             .await?;
 
-        let asset_context =
-            externals_tracing_module_context(get_tracing_compile_time_info(), false, None);
+        let asset_context = externals_tracing_module_context(
+            get_tracing_compile_time_info(),
+            /* resolve_typescript */ false,
+            /* prune */ None,
+            /* trace_file_references */ true,
+        );
 
         Ok(Vc::cell(
             cache_handler
@@ -2715,15 +3211,17 @@ impl Project {
     pub async fn pages_traced_modules(self: Vc<Self>) -> Result<Vc<Modules>> {
         let asset_context = Vc::upcast(externals_tracing_module_context(
             get_tracing_compile_time_info(),
-            false,
-            None,
+            /* resolve_typescript */ false,
+            /* prune */ None,
+            /* trace_file_references */ true,
         ));
         let hook_modules = require_hook_modules(self.project_path().owned().await?, asset_context)
             .owned()
             .await?;
-        let renderer_modules = pages_renderer_modules(self.project_path().owned().await?)
-            .owned()
-            .await?;
+        let renderer_modules =
+            pages_renderer_modules(self.project_path().owned().await?, asset_context)
+                .owned()
+                .await?;
 
         Ok(Vc::cell(
             self.additional_traced_modules()
@@ -2737,15 +3235,60 @@ impl Project {
     }
 }
 
-/// Scales down or shuts down the Node.js process pool after module graph computation.
-async fn scale_down_node_pool(project: ResolvedVc<Project>) -> Result<()> {
-    let execution_context = project.execution_context().await?;
-    let node_backend = execution_context.node_backend.into_trait_ref().await?;
-    if *project.is_watch_enabled().await? {
-        node_backend.scale_down()?;
-    } else {
-        node_backend.scale_zero()?;
+/// Computes the client style groups of the whole-app module graph, so that they are ready by the
+/// time chunking first needs them.
+///
+/// Chunking computes the style groups lazily: the first client chunk group that contains CSS
+/// requests them, which happens only after the merged modules and the server-side rendering chunk
+/// groups of an endpoint are done. The style groups are a single, mostly sequential task over all
+/// chunk groups, but they only depend on the chunk group info and the module batches. Requesting
+/// them here, concurrently with the endpoints, lets them run alongside that other work instead of
+/// after it.
+///
+/// This must request exactly the task `make_style_production_chunks` requests (same module graph,
+/// chunking context and config), so it doesn't compute anything extra. Apps without CSS never
+/// compute style groups, so this does nothing when the graph has no style modules.
+pub async fn compute_whole_app_client_style_groups_early(project: Vc<Project>) -> Result<()> {
+    if !project.next_mode().await?.is_production() || *project.per_page_module_graph().await? {
+        return Ok(());
     }
+
+    let module_graph = project.whole_app_module_graphs().await?.full;
+    let has_style_modules =
+        module_graph
+            .await?
+            .iter_reachable_nodes()?
+            .any(|(_, node)| match node {
+                SingleModuleGraphNode::Module(module) => {
+                    ResolvedVc::try_sidecast::<Box<dyn StyleModule>>(*module).is_some()
+                }
+                SingleModuleGraphNode::VisitedModule { .. } => false,
+            });
+    if !has_style_modules {
+        return Ok(());
+    }
+
+    let chunking_context = project.client_chunking_context().to_resolved().await?;
+    let chunking_configs = chunking_context.chunking_configs().await?;
+    chunking_configs
+        .iter()
+        .map(async |(ty, chunking_config)| {
+            if !*ty.is_style().await? {
+                return Ok(());
+            }
+            module_graph
+                .style_groups(
+                    *chunking_context,
+                    StyleGroupsConfig {
+                        max_chunk_size: chunking_config.max_merge_chunk_size,
+                        algorithm: chunking_config.style_groups_algorithm.clone(),
+                    },
+                )
+                .as_side_effect()
+                .await
+        })
+        .try_join()
+        .await?;
     Ok(())
 }
 
@@ -2755,30 +3298,32 @@ async fn scale_down_node_pool(project: ResolvedVc<Project>) -> Result<()> {
 async fn whole_app_module_graph_operation(
     project: ResolvedVc<Project>,
 ) -> Result<Vc<BaseAndFullModuleGraph>> {
+    let start = Instant::now();
+    let wall_start = SystemTime::now();
     let span = tracing::info_span!("whole app module graph", modules = Empty, edges = Empty);
     let span_clone = span.clone();
-    async move {
+    let result = async move {
         let next_mode = project.next_mode();
-        let should_trace = *project.should_write_nft_manifests().await?;
-        let should_read_binding_usage = next_mode.await?.is_production();
+        let turbopack_remove_unused_imports = *project
+            .next_config()
+            .turbopack_remove_unused_imports(next_mode)
+            .await?;
+        let graph_options = project.module_graph_options().await?;
         let base_single_module_graph = SingleModuleGraph::new_with_entries(
             project.get_all_entries().to_resolved().await?,
-            should_trace,
-            should_read_binding_usage,
+            graph_options,
         );
         let base_visited_modules = VisitedModules::from_graph(base_single_module_graph);
 
         let base = ModuleGraph::from_graphs(vec![base_single_module_graph], None);
 
-        let turbopack_remove_unused_imports = *project
-            .next_config()
-            .turbopack_remove_unused_imports(next_mode)
-            .await?;
-
         let base = if turbopack_remove_unused_imports {
             // TODO suboptimal that we do compute_binding_usage_info twice (once for the base
             // graph and later for the full graph)
-            let binding_usage_info = compute_binding_usage_info(base, true);
+            let binding_usage_info = compute_binding_usage_info(
+                base, /* remove_unused_imports */ true,
+                /* drop_unused_module_data */ false,
+            );
             ModuleGraph::from_graphs(vec![base_single_module_graph], Some(binding_usage_info))
         } else {
             base
@@ -2792,27 +3337,30 @@ async fn whole_app_module_graph_operation(
         let additional_module_graph = SingleModuleGraph::new_with_entries_visited(
             additional_entries,
             base_visited_modules,
-            should_trace,
-            should_read_binding_usage,
+            graph_options,
         );
 
         if !span.is_disabled() {
+            // INVALIDATION: This count is only used for tracing
             let base_module_count = base_single_module_graph
                 .connect()
                 .module_count()
                 .untracked()
                 .await?;
+            // INVALIDATION: This count is only used for tracing
             let additional_module_count = additional_module_graph
                 .connect()
                 .module_count()
                 .untracked()
                 .await?;
             span.record("modules", *base_module_count + *additional_module_count);
+            // INVALIDATION: This count is only used for tracing
             let base_edge_count = base_single_module_graph
                 .connect()
                 .edge_count()
                 .untracked()
                 .await?;
+            // INVALIDATION: This count is only used for tracing
             let additional_edge_count = additional_module_graph
                 .connect()
                 .edge_count()
@@ -2825,7 +3373,11 @@ async fn whole_app_module_graph_operation(
 
         let (full, binding_usage_info) = if turbopack_remove_unused_imports {
             let full_with_unused_references = ModuleGraph::from_graphs(graphs.clone(), None);
-            let binding_usage_info = compute_binding_usage_info(full_with_unused_references, true);
+            let binding_usage_info = compute_binding_usage_info(
+                full_with_unused_references,
+                /* remove_unused_imports */ true,
+                /* drop_unused_module_data */ true,
+            );
             (
                 ModuleGraph::from_graphs(graphs, Some(binding_usage_info)),
                 Some(binding_usage_info),
@@ -2842,7 +3394,14 @@ async fn whole_app_module_graph_operation(
         .cell())
     }
     .instrument(span_clone)
-    .await
+    .await;
+    turbo_tasks().send_compilation_event(Arc::new(TraceEvent::new_with_duration(
+        "turbopack-module-graph",
+        wall_start,
+        start.elapsed(),
+        serde_json::json!([]),
+    )));
+    result
 }
 
 #[turbo_tasks::value(shared)]
@@ -2855,42 +3414,198 @@ pub struct BaseAndFullModuleGraph {
     pub binding_usage_info: Option<OperationVc<BindingUsageInfo>>,
 }
 
+/// The [`activation_key`][turbopack_ecmascript::async_chunk::proxy::activation_key] of the lazily
+/// compiled dynamic import whose manifest chunk or chunk list `asset` is.
+async fn lazy_compilation_boundary_key(
+    asset: ResolvedVc<Box<dyn OutputAsset>>,
+) -> Result<Option<RcStr>> {
+    Ok(activation_key_from_chunk_path(&asset.path().await?.path))
+}
+
+/// The output assets reachable from some roots, split at the manifest chunks of lazily compiled
+/// dynamic imports. Activating an import changes only what is behind its manifest chunk, so
+/// `entry` is unaffected by activations.
+type OutputAssetList = Vec<ResolvedVc<Box<dyn OutputAsset>>>;
+
+#[turbo_tasks::value(shared)]
+struct LazyPartition {
+    /// The assets reached without crossing a manifest chunk of a lazily compiled import.
+    entry: OutputAssetList,
+    /// For each lazily compiled import, wherever it is reached (also nested in another import),
+    /// its manifest chunks and the assets behind them, without crossing the manifest chunks of
+    /// other imports.
+    lazy: Vec<(RcStr, OutputAssetList)>,
+}
+
+/// Expands `roots` once, like [`turbopack_core::output::expand_output_assets`], and partitions
+/// the result.
 #[turbo_tasks::function]
-async fn any_output_changed(
+async fn lazy_partition(roots: Vc<OutputAssets>) -> Result<Vc<LazyPartition>> {
+    let roots = roots
+        .await?
+        .iter()
+        .map(|&asset| ExpandOutputAssetsInput::Asset(asset))
+        .collect::<Vec<_>>();
+    let graph = AdjacencyMap::new()
+        .visit(roots.iter().copied(), |input: ExpandOutputAssetsInput| {
+            get_referenced_assets(true, input)
+        })
+        .await
+        .completed()?;
+
+    let keys = graph
+        .postorder_topological()
+        .filter_map(|node| match node {
+            ExpandOutputAssetsInput::Asset(asset) => Some(*asset),
+            ExpandOutputAssetsInput::Reference(_) => None,
+        })
+        .map(async |asset| {
+            Ok(lazy_compilation_boundary_key(asset)
+                .await?
+                .map(|key| (ExpandOutputAssetsInput::Asset(asset), key)))
+        })
+        .try_flat_join()
+        .await?
+        .into_iter()
+        .collect::<FxHashMap<_, _>>();
+
+    // The assets reached from `starts` without visiting the manifest chunks of imports other than
+    // `key`.
+    let collect = |starts: Vec<ExpandOutputAssetsInput>, key: Option<&RcStr>| {
+        let mut visited = turbo_tasks::FxIndexSet::default();
+        let mut stack = starts;
+        stack.reverse();
+        while let Some(node) = stack.pop() {
+            if keys
+                .get(&node)
+                .is_some_and(|node_key| Some(node_key) != key)
+                || !visited.insert(node)
+            {
+                continue;
+            }
+            if let Some(children) = graph.get(&node) {
+                let children = children.map(|(child, _)| *child).collect::<Vec<_>>();
+                stack.extend(children.into_iter().rev());
+            }
+        }
+        visited
+            .into_iter()
+            .filter_map(|node| match node {
+                ExpandOutputAssetsInput::Asset(asset) => Some(asset),
+                ExpandOutputAssetsInput::Reference(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut boundaries = FxIndexMap::<RcStr, Vec<ExpandOutputAssetsInput>>::default();
+    for node in graph.postorder_topological() {
+        if let Some(key) = keys.get(node) {
+            boundaries.entry(key.clone()).or_default().push(*node);
+        }
+    }
+    let lazy = boundaries
+        .into_iter()
+        .map(|(key, starts)| {
+            let assets = collect(starts, Some(&key));
+            (key, assets)
+        })
+        .collect();
+
+    Ok(LazyPartition {
+        entry: collect(roots, None),
+        lazy,
+    }
+    .cell())
+}
+
+/// Changes when the output behind the manifest chunk of the lazily compiled dynamic import
+/// `key` changes, as reached from `roots`. It is computed for the first time when the import is
+/// activated, so a subscriber that reads it then only observes changes made after that.
+#[turbo_tasks::function]
+fn lazy_output_changed(
     roots: Vc<OutputAssets>,
     path: FileSystemPath,
     server: bool,
-) -> Result<Vc<Completion>> {
-    let all_assets = expand_output_assets(
-        roots.await?.into_iter().map(ExpandOutputAssetsInput::Asset),
-        true,
-    )
-    .await?;
-    let completions = all_assets
-        .into_iter()
-        .map(|m| {
-            let path = path.clone();
+    key: RcStr,
+) -> Vc<FixintU64> {
+    output_assets_version(changed_output_assets(roots, path, server, Some(key)))
+}
 
+#[turbo_tasks::function]
+fn any_output_changed(
+    roots: Vc<OutputAssets>,
+    path: FileSystemPath,
+    server: bool,
+) -> Vc<FixintU64> {
+    output_assets_version(changed_output_assets(roots, path, server, None))
+}
+
+/// The output assets that [`any_output_changed`] (for `key: None`) or [`lazy_output_changed`]
+/// observe. A separate cell, so that recomputing it without a different result doesn't report a
+/// change.
+#[turbo_tasks::function]
+async fn changed_output_assets(
+    roots: Vc<OutputAssets>,
+    path: FileSystemPath,
+    server: bool,
+    key: Option<RcStr>,
+) -> Result<Vc<OutputAssets>> {
+    let partition = lazy_partition(roots).await?;
+    let assets = match &key {
+        Some(key) => partition
+            .lazy
+            .iter()
+            .find(|(lazy_key, _)| lazy_key == key)
+            .map(|(_, assets)| assets.clone())
+            .unwrap_or_default(),
+        None => partition.entry.clone(),
+    };
+    let assets = assets
+        .into_iter()
+        .map(|asset| {
+            let path = path.clone();
             async move {
-                let asset_path = m.path().await?;
-                if !asset_path.path.ends_with(".map")
+                let asset_path = asset.path().await?;
+                Ok((!asset_path.path.ends_with(".map")
                     && (!server || !asset_path.path.ends_with(".css"))
-                    && asset_path.is_inside_ref(&path)
-                {
-                    anyhow::Ok(Some(
-                        content_changed(*ResolvedVc::upcast(m))
-                            .to_resolved()
-                            .await?,
-                    ))
-                } else {
-                    Ok(None)
-                }
+                    && asset_path.is_inside_ref(&path))
+                .then_some(asset))
             }
         })
         .try_flat_join()
         .await?;
+    Ok(Vc::cell(assets))
+}
 
-    Ok(Vc::<Completions>::cell(completions).completed())
+/// A version of the paths and contents of `assets`. It doesn't change when they are recomputed with
+/// the same output, e.g. as new cells after the module graph changed.
+#[turbo_tasks::function]
+async fn output_assets_version(assets: Vc<OutputAssets>) -> Result<Vc<FixintU64>> {
+    let mut versions = assets
+        .await?
+        .iter()
+        .map(async |asset| {
+            anyhow::Ok((
+                asset.path().await?.path.clone(),
+                turbopack_core::asset::Asset::content(**asset)
+                    .content_hash(no_hash_salt(), HashAlgorithm::default())
+                    .owned()
+                    .await?,
+            ))
+        })
+        .try_join()
+        .await?;
+    // While the graph is recomputed, an asset can briefly be reached both as its old and its new
+    // cell. With the same path and content, they are the same output.
+    versions.sort_unstable();
+    versions.dedup();
+    let mut hasher = Xxh3Hash64Hasher::new();
+    hasher.write_value(versions.len());
+    for (path, hash) in versions {
+        hasher.write_value(path.as_str());
+        hasher.write_value(hash.as_deref().unwrap_or_default());
+    }
+    Ok(Vc::cell(hasher.finish()))
 }
 
 #[turbo_tasks::function(operation, root)]
