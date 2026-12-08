@@ -1187,7 +1187,7 @@ mod tests {
         let started = ctx.started.lock().clone();
         assert_eq!(started.len(), 10);
 
-        // Release all tasks in priority order (highest first, as they were queued).
+        // Release all finish gates concurrently. Exact completion order is not asserted.
         for i in (0..10).rev() {
             ctx.finish_gates[i].notify_one();
         }
