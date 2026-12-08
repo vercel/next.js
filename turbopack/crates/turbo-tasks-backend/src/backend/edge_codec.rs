@@ -14,7 +14,7 @@
 //!   neither can a codec.
 //! - `decode(decoder) -> Result<Field, DecodeError>` reads them back into the field's type.
 
-use bincode::{de::Decoder, error::DecodeError};
+use bincode::{Decode, de::Decoder, error::DecodeError};
 use smallvec::SmallVec;
 use turbo_bincode::{TurboBincodeEncoder, leb128};
 use turbo_tasks::{CellId, TaskId, ValueTypeId};
@@ -23,7 +23,7 @@ use crate::{backend::counter_map::CounterValue, data::CellRef};
 
 /// Entries sorted on the stack before they are written; larger sets spill to the heap. In a cold
 /// build of a large app (vercel-site), 96-99% of the sets of each edge field have at most 16
-/// entries, which is 64 bytes of ids, 128 bytes of (id, count) pairs or 192 bytes of cell refs.
+/// entries, which is 64 bytes of ids or 128 bytes of (id, count) pairs or cell refs.
 const SORT_INLINE: usize = 16;
 
 /// Writes `len` sorted, distinct ids: the length, then the ids like [`encode_id_gaps`].
@@ -214,13 +214,6 @@ pub mod task_id_counter_map {
     }
 }
 
-/// A cell id as its value type and index, which is also its order.
-type CellOrder = (u16, u32);
-
-fn cell_order(cell: CellId) -> CellOrder {
-    (*cell.type_id(), cell.index())
-}
-
 /// Writes a sorted run of distinct cell ids: a cell's value type as the gap to the previous
 /// cell's type, then, if the type repeats, its index as the gap to the previous index minus one,
 /// or else its index. The first cell is written as its type and index.
@@ -229,18 +222,20 @@ fn cell_order(cell: CellId) -> CellOrder {
 /// written together share a type and have small indices, which this writes in 2.
 #[derive(Default)]
 struct CellIdWriter {
-    prev: Option<CellOrder>,
+    prev: Option<CellId>,
 }
 
 impl CellIdWriter {
-    fn write(&mut self, (ty, index): CellOrder, encoder: &mut TurboBincodeEncoder<'_>) {
+    fn write(&mut self, cell: CellId, encoder: &mut TurboBincodeEncoder<'_>) {
+        let (ty, index) = (*cell.type_id(), cell.index());
         match self.prev {
             None => {
                 leb128::encode_u32(encoder, ty as u32);
                 leb128::encode_u32(encoder, index);
             }
-            Some((prev_ty, prev_index)) => {
-                debug_assert!((ty, index) > (prev_ty, prev_index), "cells must be sorted");
+            Some(prev) => {
+                debug_assert!(cell > prev, "cells must be sorted");
+                let (prev_ty, prev_index) = (*prev.type_id(), prev.index());
                 leb128::encode_u32(encoder, (ty - prev_ty) as u32);
                 if ty == prev_ty {
                     leb128::encode_u32(encoder, index - prev_index - 1);
@@ -249,14 +244,14 @@ impl CellIdWriter {
                 }
             }
         }
-        self.prev = Some((ty, index));
+        self.prev = Some(cell);
     }
 }
 
 /// Reads the cells written by a [`CellIdWriter`].
 #[derive(Default)]
 struct CellIdReader {
-    prev: Option<CellOrder>,
+    prev: Option<CellId>,
 }
 
 impl CellIdReader {
@@ -264,7 +259,8 @@ impl CellIdReader {
         const OUT_OF_RANGE: DecodeError = DecodeError::Other("cell id out of range");
         let (ty, index) = match self.prev {
             None => (leb128::decode_u32(decoder)?, leb128::decode_u32(decoder)?),
-            Some((prev_ty, prev_index)) => {
+            Some(prev) => {
+                let (prev_ty, prev_index) = (*prev.type_id(), prev.index());
                 let ty_gap = leb128::decode_u32(decoder)?;
                 let index = leb128::decode_u32(decoder)?;
                 if ty_gap == 0 {
@@ -284,10 +280,11 @@ impl CellIdReader {
         if ty > CellId::MAX_VALUE_TYPE_ID as u32 || index > CellId::MAX_CELL_INDEX {
             return Err(OUT_OF_RANGE);
         }
-        let ty = ty as u16;
-        let type_id = ValueTypeId::new(ty).ok_or(DecodeError::Other("zero value type id"))?;
-        self.prev = Some((ty, index));
-        Ok(CellId::new(type_id, index))
+        let type_id =
+            ValueTypeId::new(ty as u16).ok_or(DecodeError::Other("zero value type id"))?;
+        let cell = CellId::new(type_id, index);
+        self.prev = Some(cell);
+        Ok(cell)
     }
 }
 
@@ -300,9 +297,9 @@ impl CellIdReader {
 ///
 /// Format: `[len]`, then for a single entry `[task] [cell]`, and otherwise `[grouping]` (a byte:
 /// 0 by task, 1 by cell) and groups until `len` entries are read:
-/// - by task: `[task] [count] [cells]`, the tasks as gaps like [`task_id_set`] across groups, the
-///   group's cells like a [`CellIdWriter`].
-/// - by cell: `[cell] [count] [tasks]`, the cells like one [`CellIdWriter`] across groups, the
+/// - by task: `[task] [count - 1] [cells]`, the tasks as gaps like [`task_id_set`] across groups,
+///   the group's cells like a [`CellIdWriter`].
+/// - by cell: `[cell] [count - 1] [tasks]`, the cells like one [`CellIdWriter`] across groups, the
 ///   group's tasks like [`task_id_set`] without its length.
 pub mod cell_ref_set {
     use auto_hash_map::EdgeSet;
@@ -316,8 +313,8 @@ pub mod cell_ref_set {
         refs: impl Iterator<Item = &'a CellRef>,
         encoder: &mut TurboBincodeEncoder<'_>,
     ) -> usize {
-        let mut by_task: SmallVec<[(u32, CellOrder); SORT_INLINE]> =
-            refs.map(|r| (*r.task, cell_order(r.cell))).collect();
+        let mut by_task: SmallVec<[(u32, CellId); SORT_INLINE]> =
+            refs.map(|r| (*r.task, r.cell)).collect();
         let len = by_task.len();
         encode_count(encoder, len);
         if len <= 1 {
@@ -328,17 +325,17 @@ pub mod cell_ref_set {
             return len;
         }
         by_task.sort_unstable();
-        let mut by_cell: SmallVec<[(CellOrder, u32); SORT_INLINE]> =
+        let mut by_cell: SmallVec<[(CellId, u32); SORT_INLINE]> =
             by_task.iter().map(|&(task, cell)| (cell, task)).collect();
         by_cell.sort_unstable();
-        let tasks = by_task.chunk_by(|a, b| a.0 == b.0).count();
-        let cells = by_cell.chunk_by(|a, b| a.0 == b.0).count();
-        if cells < tasks {
+        let task_groups = by_task.chunk_by(|a, b| a.0 == b.0).count();
+        let cell_groups = by_cell.chunk_by(|a, b| a.0 == b.0).count();
+        if cell_groups < task_groups {
             bincode::enc::Encoder::writer(encoder).buffer.push(BY_CELL);
             let mut cells = CellIdWriter::default();
             for group in by_cell.chunk_by(|a, b| a.0 == b.0) {
                 cells.write(group[0].0, encoder);
-                encode_count(encoder, group.len());
+                encode_group_len(encoder, group.len());
                 encode_id_gaps(group.iter().map(|&(_, task)| task), encoder);
             }
         } else {
@@ -348,7 +345,7 @@ pub mod cell_ref_set {
                 let task = group[0].0;
                 leb128::encode_u32(encoder, prev_task.map_or(task, |prev| task - prev - 1));
                 prev_task = Some(task);
-                encode_count(encoder, group.len());
+                encode_group_len(encoder, group.len());
                 let mut cells = CellIdWriter::default();
                 for &(_, cell) in group {
                     cells.write(cell, encoder);
@@ -370,10 +367,8 @@ pub mod cell_ref_set {
             let cell = CellIdReader::default().read(decoder)?;
             set.push(CellRef { task, cell });
         } else if len > 1 {
-            let mut grouping = [0u8];
-            bincode::de::read::Reader::read(decoder.reader(), &mut grouping)?;
             let mut read = 0;
-            match grouping[0] {
+            match u8::decode(decoder)? {
                 BY_TASK => {
                     let mut prev_task: Option<u32> = None;
                     while read < len {
@@ -407,14 +402,21 @@ pub mod cell_ref_set {
     }
 }
 
-/// Reads a group's entry count, which must be at least one and fit in the remaining `len`.
+/// Writes a group's entry count. Groups are never empty, so this writes the count minus one.
+fn encode_group_len(encoder: &mut TurboBincodeEncoder<'_>, count: usize) {
+    debug_assert!(count > 0, "groups are never empty");
+    encode_count(encoder, count - 1);
+}
+
+/// Reads a group's entry count written by [`encode_group_len`], which must fit in the remaining
+/// `len`.
 fn decode_group_len<D: Decoder>(
     decoder: &mut D,
     read: usize,
     len: usize,
 ) -> Result<usize, DecodeError> {
-    let count = decode_count(decoder)?;
-    if count == 0 || count > len - read {
+    let count = decode_count(decoder)? + 1;
+    if count > len - read {
         return Err(DecodeError::Other("edge group count out of range"));
     }
     Ok(count)
@@ -582,12 +584,12 @@ mod tests {
         // each is a 0 type gap and an index gap minus one.
         assert_eq!(
             roundtrip_cell_refs(&[cell_ref(9, 3, 4), cell_ref(9, 3, 0), cell_ref(9, 3, 1)]),
-            [3, 0, 9, 3, 3, 0, 0, 0, 0, 2]
+            [3, 0, 9, 2, 3, 0, 0, 0, 0, 2]
         );
         // One cell, many tasks: grouped by cell (1), then the tasks as gaps.
         assert_eq!(
             roundtrip_cell_refs(&[cell_ref(9, 3, 0), cell_ref(7, 3, 0), cell_ref(8, 3, 0)]),
-            [3, 1, 3, 0, 3, 7, 0, 0]
+            [3, 1, 3, 0, 2, 7, 0, 0]
         );
         // Mixed groups, several value types, the largest ids.
         roundtrip_cell_refs(&[
@@ -625,9 +627,9 @@ mod tests {
         assert!(decode(&[1, 9, 0x80, 0x08, 2]).is_err());
         // An unknown grouping.
         assert!(decode(&[2, 2, 9, 1, 3, 0]).is_err());
-        // A group with more entries than the set.
-        assert!(decode(&[2, 0, 9, 3, 3, 0, 0]).is_err());
-        // An empty group.
-        assert!(decode(&[2, 0, 9, 0]).is_err());
+        // A group with more entries than the set (a count of 3 is written as 2).
+        assert!(decode(&[2, 0, 9, 2, 3, 0, 0, 0]).is_err());
+        // A group count past the end of the set.
+        assert!(decode(&[2, 0, 9, 0xff, 0xff, 0xff, 0xff, 0x0f]).is_err());
     }
 }
