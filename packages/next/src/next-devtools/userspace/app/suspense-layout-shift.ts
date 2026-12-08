@@ -40,6 +40,8 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
+  /** The fallback and its parent without what names one element. */
+  kind?: { fallback: string; parent?: string }
   /** The fallback itself. React takes it off the page at the reveal. */
   fallbackElement?: Element
   parent?: string
@@ -195,10 +197,21 @@ function followers(end: Comment): Element[] {
   return found
 }
 
-function describe(element: Element): string {
-  const id = element.id ? `#${element.id}` : ''
+/**
+ * An element as the warning names it. Utility classes can make unrelated
+ * elements read the same, so one without an id is named by its `data-testid`
+ * when it has one. `kind` leaves out what tells one element from the next: the
+ * rows of a list are the same kind of fallback whatever each is called.
+ */
+function describe(element: Element, kind = false): string {
+  const tag = element.tagName.toLowerCase()
   const className = element.classList[0] ? `.${element.classList[0]}` : ''
-  return `<${element.tagName.toLowerCase()}${id}${className}>`
+  if (kind) return `<${tag}${className}>`
+  if (element.id) return `<${tag}#${element.id}${className}>`
+  const testId = element.getAttribute('data-testid')
+  return testId
+    ? `<${tag}[data-testid="${testId.slice(0, 60)}"]>`
+    : `<${tag}${className}>`
 }
 
 const SUSPENSE_COMPONENT = 13
@@ -482,6 +495,7 @@ export function watchSuspenseLayoutShifts(
     revealedAt: number
     revealed?: Element
     was?: Element
+    kind: { fallback: string; parent?: string }
     marker: Comment
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
@@ -551,12 +565,10 @@ export function watchSuspenseLayoutShifts(
       timer?: ReturnType<typeof setTimeout>
     }
   >()
-  const count = ({
-    fallback,
-    parent,
-    fallbackHeight,
-    contentHeight,
-  }: SuspenseLayoutShift) => {
+  const count = (
+    { fallbackHeight, contentHeight }: SuspenseLayoutShift,
+    { fallback, parent }: { fallback: string; parent?: string }
+  ) => {
     // The same fallback somewhere else on the page is another place to fix.
     const key = `${fallback} ${parent ?? ''}`
     let group = counted.get(key)
@@ -621,9 +633,10 @@ export function watchSuspenseLayoutShifts(
         revealedAt,
         revealed: content,
         was,
+        kind,
         marker,
       } of revealed) {
-        if (count(shift)) continue
+        if (count(shift, kind)) continue
         const browser = findBrowserMovement(
           candidates,
           revealedAt,
@@ -723,13 +736,16 @@ export function watchSuspenseLayoutShifts(
         state.fallback = fallback
           ? describe(fallback)
           : (textBetween(start, end) ?? NO_ELEMENT)
-        const parent = start.parentElement
-        state.parent =
-          parent &&
-          parent !== document.body &&
-          parent !== document.documentElement
-            ? describe(parent)
-            : undefined
+        const parent =
+          start.parentElement !== document.body &&
+          start.parentElement !== document.documentElement
+            ? start.parentElement
+            : null
+        state.parent = parent ? describe(parent) : undefined
+        state.kind = {
+          fallback: fallback ? describe(fallback, true) : state.fallback,
+          ...(parent ? { parent: describe(parent, true) } : null),
+        }
         continue
       }
 
@@ -798,6 +814,7 @@ export function watchSuspenseLayoutShifts(
           revealedAt: measuredAt,
           ...(revealed ? { revealed } : null),
           ...(state.fallbackElement ? { was: state.fallbackElement } : null),
+          kind: state.kind ?? { fallback: state.fallback ?? NO_ELEMENT },
           marker: start,
         })
       }

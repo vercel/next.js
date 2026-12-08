@@ -75,6 +75,19 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('names an element without an id by its data-testid', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/test-id')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'Fallback <div[data-testid="spinner"]> in <div[data-testid="sidebar"]> 200px → 100px, replaced by <ul#rows>. <div[data-testid="links"]> moved 100px up.'
+    )
+  })
+
   it('only scores browser records that match the measured reveal', async () => {
     const outputIndex = next.cliOutput.length
     await next.browser('/shift', {
