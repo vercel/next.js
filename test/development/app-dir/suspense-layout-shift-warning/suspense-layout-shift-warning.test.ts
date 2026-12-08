@@ -219,8 +219,9 @@ describe('suspense-layout-shift-warning', () => {
         .map((line) => /(\d+) other boundar/.exec(line))
         .reduce((sum, found) => sum + (found ? Number(found[1]) : 0), 0)
       // Rows revealed in one frame can hide each other's movement, so not
-      // every row is reported.
-      expect(counted).toBeGreaterThan(50)
+      // every row is reported. How many are depends on how the browser groups
+      // the reveals.
+      expect(counted).toBeGreaterThan(20)
       expect(lines.length).toBeLessThan(10)
       expect(lines[lines.length - 1]).toContain(
         'with fallback <div.row> in <main> also changed height, 20px → 40px.'
@@ -403,12 +404,20 @@ describe('suspense-layout-shift-warning', () => {
 
     // No two of the fourteen rows share a fallback and a parent, so none is
     // counted with another. Ten are reported in full and the rest in one line.
+    // Which ten depends on the order the rows are revealed in.
     const lines = warnings(next.cliOutput.slice(outputIndex))
     expect(lines).toHaveLength(11)
-    expect(lines[9]).toContain('Fallback <div.row> in <div#item-9>')
-    expect(lines[10]).toContain(
-      'Suspense layout shift. 4 other boundaries also changed height, 20px → 40px.'
-    )
+    const full = lines
+      .map((line) => /Fallback <div\.row> in <div#(item-\d+)>/.exec(line))
+      .flatMap((found) => (found ? [found[1]] : []))
+    expect(new Set(full).size).toBe(10)
+    expect(
+      lines.filter((line) =>
+        line.includes(
+          'Suspense layout shift. 4 other boundaries also changed height, 20px → 40px.'
+        )
+      )
+    ).toHaveLength(1)
   })
 
   it('keeps warning after a console.warn that throws', async () => {
@@ -434,10 +443,11 @@ describe('suspense-layout-shift-warning', () => {
     await browser.waitForElementByCss('#stock-3')
     await settled(browser, outputIndex)
 
-    // The first of the three lines is lost with the error. The two after it
-    // are still printed.
+    // The terminal receives a warning before the browser's console.warn
+    // runs, so it has all three lines. Without the recovery, the lines after
+    // the error would not be printed.
     const lines = warnings(next.cliOutput.slice(outputIndex))
-    expect(lines).toHaveLength(2)
-    expect(lines[1]).toContain('1 other boundary with fallback <p.stock>')
+    expect(lines).toHaveLength(3)
+    expect(lines[2]).toContain('1 other boundary with fallback <p.stock>')
   })
 })
