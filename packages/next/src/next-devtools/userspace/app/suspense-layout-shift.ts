@@ -40,6 +40,8 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
+  /** The fallback itself. React takes it off the page at the reveal. */
+  fallbackElement?: Element
   parent?: string
 }
 
@@ -463,13 +465,14 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
 
 export function watchSuspenseLayoutShifts(
   /**
-   * `elements` are the revealed content and what moved, where they are still on
-   * the page: a console shows them as nodes that can be revealed in the page.
+   * `nodes` are the fallback as it was, the revealed content and what moved,
+   * each after a label. A console shows them as nodes: the fallback can be
+   * read but is no longer on the page, the other two can be found in it.
    */
-  report: (shift: SuspenseLayoutShift, elements?: Element[]) => void = (
+  report: (shift: SuspenseLayoutShift, nodes?: unknown[]) => void = (
     shift,
-    elements = []
-  ) => console.warn(formatSuspenseLayoutShift(shift), ...elements)
+    nodes = []
+  ) => console.warn(formatSuspenseLayoutShift(shift), ...nodes)
 ): () => void {
   const watched = new Map<Comment, Watched>()
 
@@ -478,6 +481,7 @@ export function watchSuspenseLayoutShifts(
     candidates: Movement[]
     revealedAt: number
     revealed?: Element
+    was?: Element
     marker: Comment
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
@@ -489,11 +493,16 @@ export function watchSuspenseLayoutShifts(
   let printed: Promise<unknown> = Promise.resolve()
   const print = (
     shift: SuspenseLayoutShift | Promise<SuspenseLayoutShift>,
-    elements?: Element[]
+    nodes: { was?: Element; content?: Element; moved?: Element } = {}
   ) => {
-    printed = printed.then(async () =>
-      report(await shift, elements?.filter(staysOnThePage))
-    )
+    printed = printed.then(async () => {
+      const { was, content, moved } = nodes
+      report(await shift, [
+        ...(was ? ['\nFallback (no longer on the page):', was] : []),
+        ...(content && staysOnThePage(content) ? ['\nContent:', content] : []),
+        ...(moved && staysOnThePage(moved) ? ['\nMoved:', moved] : []),
+      ])
+    })
   }
   // An element is passed to the console so that it can be found in the page.
   // One that is gone cannot be, and neither can the fallback of a boundary
@@ -611,6 +620,7 @@ export function watchSuspenseLayoutShifts(
         candidates,
         revealedAt,
         revealed: content,
+        was,
         marker,
       } of revealed) {
         if (count(shift)) continue
@@ -628,9 +638,6 @@ export function watchSuspenseLayoutShifts(
         // The content is asked second: its nearest boundary can be a nested
         // one that never showed a fallback.
         const origin = boundaryOf(marker, content)
-        const elements = [content, movement?.element].filter(
-          (element): element is Element => element !== undefined
-        )
         const full: SuspenseLayoutShift = {
           ...(origin ? { boundary: origin.boundary } : null),
           ...shift,
@@ -646,7 +653,7 @@ export function watchSuspenseLayoutShifts(
           sourceOf(origin?.frame).then((boundarySource) =>
             boundarySource ? { ...full, boundarySource } : full
           ),
-          elements
+          { was, content, moved: movement?.element }
         )
       }
       stopIfIdle()
@@ -712,6 +719,7 @@ export function watchSuspenseLayoutShifts(
             documentTop: y + window.scrollY,
           }
         })
+        state.fallbackElement = fallback ?? undefined
         state.fallback = fallback
           ? describe(fallback)
           : (textBetween(start, end) ?? NO_ELEMENT)
@@ -789,6 +797,7 @@ export function watchSuspenseLayoutShifts(
           candidates,
           revealedAt: measuredAt,
           ...(revealed ? { revealed } : null),
+          ...(state.fallbackElement ? { was: state.fallbackElement } : null),
           marker: start,
         })
       }
