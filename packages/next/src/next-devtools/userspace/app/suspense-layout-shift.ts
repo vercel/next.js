@@ -57,6 +57,14 @@ type BrowserLayoutShift = PerformanceEntry & {
 }
 
 export type SuspenseLayoutShift = {
+  /**
+   * Where the boundary is written, when React knows: its `name`, or the
+   * component that renders it. The fallback is gone by the time of the warning,
+   * and a tag and a class rarely say which boundary this was.
+   */
+  boundary?: string
+  /** The file and line that render the boundary, such as `app/page.tsx:24`. */
+  boundarySource?: string
   fallback: string
   fallbackHeight: number
   contentHeight: number
@@ -153,6 +161,108 @@ function describe(element: Element): string {
   return `<${element.tagName.toLowerCase()}${id}${className}>`
 }
 
+const SUSPENSE_COMPONENT = 13
+const NOT_A_CALL_SITE =
+  /react-stack-top-frame|fakeJSXCallSite|jsxDEV|react_stack_bottom_frame/
+
+type DebugFiber = {
+  tag: number
+  return: DebugFiber | null
+  memoizedProps?: { name?: unknown } | null
+  _debugOwner?: {
+    name?: string
+    type?: { displayName?: string; name?: string }
+  } | null
+  _debugStack?: { stack?: string } | null
+}
+
+/**
+ * The boundary an element was revealed in, as React's development build records
+ * it: the component that renders the `<Suspense>` and the line it does so on.
+ * Nothing when the content has not hydrated yet, or outside development.
+ */
+function boundaryOf(
+  element: Element | undefined
+): { boundary: string; frame?: string } | null {
+  if (!element) return null
+  const key = Object.keys(element).find((name) =>
+    name.startsWith('__reactFiber$')
+  )
+  let fiber = key
+    ? ((element as unknown as Record<string, DebugFiber>)[key] ?? null)
+    : null
+  while (fiber && fiber.tag !== SUSPENSE_COMPONENT) fiber = fiber.return
+  if (!fiber) return null
+  const name = fiber.memoizedProps?.name
+  const owner = fiber._debugOwner
+  const component =
+    owner?.name ?? owner?.type?.displayName ?? owner?.type?.name ?? undefined
+  // A route's loading file is a boundary that Next.js renders.
+  const boundary =
+    typeof name === 'string' && name
+      ? `"${name}"`
+      : component === 'LoadingBoundary'
+        ? 'the loading file of this route'
+        : component
+          ? `<${component}>`
+          : undefined
+  if (!boundary) return null
+  const frame = fiber._debugStack?.stack
+    ?.split('\n')
+    .slice(1)
+    .find((line) => !NOT_A_CALL_SITE.test(line))
+  return {
+    boundary,
+    ...(frame && component !== 'LoadingBoundary' ? { frame } : null),
+  }
+}
+
+/**
+ * The file and line a stack frame was written on. The frame names a compiled
+ * chunk, so the development server maps it, as it does for the error overlay.
+ */
+async function sourceOf(
+  frame: string | undefined
+): Promise<string | undefined> {
+  const at = frame && /at (\S+) \((.*):(\d+):(\d+)\)/.exec(frame)
+  if (!at) return undefined
+  let file = at[2]
+  // The server maps a browser chunk by its file in the build output, not by
+  // its address, as it does for the frames of an error.
+  const chunk = /^https?:\/\/[^/]+\/_next(\/static\/.+)$/.exec(file)
+  const distDir = process.env.__NEXT_DIST_DIR
+  if (chunk && distDir) {
+    file = 'file://' + distDir.replace(/\\/g, '/').replace(/\/$/, '') + chunk[1]
+  }
+  try {
+    const response = await fetch('/__nextjs_original-stack-frames', {
+      method: 'POST',
+      signal: AbortSignal.timeout(1000),
+      body: JSON.stringify({
+        frames: [
+          {
+            file,
+            methodName: at[1],
+            arguments: [],
+            line1: Number(at[3]),
+            column1: Number(at[4]),
+          },
+        ],
+        isServer: file.startsWith('about://React/Server/'),
+        isEdgeServer: false,
+        isAppDirectory: true,
+      }),
+    })
+    const [mapped] = response.ok ? await response.json() : []
+    const original = mapped?.value?.originalStackFrame
+    return original?.file && !original.ignored
+      ? `${original.file}:${original.line1}`
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function findBrowserMovement(
   candidates: Movement[],
   revealedAt: number,
@@ -239,7 +349,11 @@ const range = (from: number, to: number | undefined) =>
   to === undefined || to === from ? `${from}px` : `${from}px to ${to}px`
 
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
-  const message = ['Suspense layout shift.']
+  const message = [
+    shift.boundary
+      ? `Suspense layout shift in ${shift.boundary}${shift.boundarySource ? ` (${shift.boundarySource})` : ''}.`
+      : 'Suspense layout shift.',
+  ]
   if (shift.others !== undefined) {
     const named =
       shift.fallback === NO_ELEMENT
@@ -281,8 +395,14 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
 }
 
 export function watchSuspenseLayoutShifts(
-  report: (shift: SuspenseLayoutShift) => void = (shift) =>
-    console.warn(formatSuspenseLayoutShift(shift))
+  /**
+   * `elements` are the revealed content and what moved, where they are still on
+   * the page: a console shows them as nodes that can be revealed in the page.
+   */
+  report: (shift: SuspenseLayoutShift, elements?: Element[]) => void = (
+    shift,
+    elements = []
+  ) => console.warn(formatSuspenseLayoutShift(shift), ...elements)
 ): () => void {
   const watched = new Map<Comment, Watched>()
 
@@ -290,6 +410,7 @@ export function watchSuspenseLayoutShifts(
     shift: SuspenseLayoutShift
     candidates: Movement[]
     revealedAt: number
+    revealed?: Element
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
   // are waiting to be sent, so unrelated layout shifts do not accumulate.
@@ -387,7 +508,12 @@ export function watchSuspenseLayoutShifts(
       // records that frame as one entry with one score. Only a reveal that
       // was reported alone can be given the score of its entry.
       const alone = revealed.length === 1
-      for (const { shift, candidates, revealedAt } of revealed) {
+      for (const {
+        shift,
+        candidates,
+        revealedAt,
+        revealed: content,
+      } of revealed) {
         if (count(shift)) continue
         const browser = findBrowserMovement(
           candidates,
@@ -399,14 +525,24 @@ export function watchSuspenseLayoutShifts(
           alone && browser && !browser.entry.hadRecentInput
             ? browser.entry.value
             : 0
-        report({
+        const origin = boundaryOf(content)
+        const elements = [content, movement?.element].filter(
+          (element): element is Element => element?.isConnected === true
+        )
+        const full: SuspenseLayoutShift = {
+          ...(origin ? { boundary: origin.boundary } : null),
           ...shift,
           movement: movement && {
             element: describe(movement.element),
             by: movement.by,
           },
           ...(score > 0 ? { score } : null),
-        })
+        }
+        // The source line needs the development server; the warning does not
+        // wait on it for longer than a second.
+        void sourceOf(origin?.frame).then((boundarySource) =>
+          report(boundarySource ? { ...full, boundarySource } : full, elements)
+        )
       }
       stopIfIdle()
     }, SCORE_WAIT_MS)
@@ -547,6 +683,7 @@ export function watchSuspenseLayoutShifts(
           },
           candidates,
           revealedAt: measuredAt,
+          ...(revealed ? { revealed } : null),
         })
       }
     }

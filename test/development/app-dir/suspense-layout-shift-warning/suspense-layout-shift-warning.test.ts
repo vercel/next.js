@@ -23,7 +23,7 @@ describe('suspense-layout-shift-warning', () => {
   }
 
   const warnings = (output: string) =>
-    output.split('\n').filter((line) => line.includes('Suspense layout shift.'))
+    output.split('\n').filter((line) => line.includes('Suspense layout shift'))
 
   it('warns when the content is a different height than the fallback and moves what follows', async () => {
     const outputIndex = next.cliOutput.length
@@ -35,6 +35,10 @@ describe('suspense-layout-shift-warning', () => {
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
       'Fallback <ul.fallback> in <main> 600px → 200px, replaced by <ul#rows>. <footer#footer> moved 400px up.'
+    )
+    // Names the component that renders the boundary and the line it is on.
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toMatch(
+      /Suspense layout shift in <Page> \(app\/shift\/page\.tsx:\d+\)\./
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
       'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
