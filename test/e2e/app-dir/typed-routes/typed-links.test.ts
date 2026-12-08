@@ -203,6 +203,7 @@ export default function InvalidRedirects() {
 
       expect(exitCode).toBe(1)
       expect(cliOutput).toContain('No overload matches this call.')
+      expect(cliOutput).not.toContain("parameter of type 'never'")
       expect(cliOutput).toContain('"/invalid-route"')
       expect(cliOutput).toContain('"/another-invalid-route"')
     })

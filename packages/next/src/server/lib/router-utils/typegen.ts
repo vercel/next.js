@@ -336,20 +336,24 @@ declare namespace __next_route_internal_types__ {
       ? SplitRoutePath<Tail, [...Segments, Head extends '' ? false : Head]>
       : [...Segments, Path extends '' ? false : Path]
 
+  // Give rejected literals a name in overload diagnostics.
+  const invalidRouteLiteral: unique symbol
+  type InvalidRouteLiteral = { readonly [invalidRouteLiteral]: never }
+
   // A Record of concrete literal keys requires those keys. Open template types
   // and generic wrappers use the original matcher.
   type LiteralRoute<T extends string> =
     T extends \`/\${infer Path}\`
       ? {} extends Record<T, never>
-        ? never
+        ? InvalidRouteLiteral
         : SplitRoutePath<BeforeHash<BeforeSearch<Path>>> extends infer Segments
           ? [Segments] extends [never]
-            ? never
+            ? InvalidRouteLiteral
             : Segments extends DynamicRouteSegments
               ? T
-              : never
-          : never
-      : never
+              : InvalidRouteLiteral
+          : InvalidRouteLiteral
+      : InvalidRouteLiteral
 
   type LiteralRouteInput<T extends string> = T & LiteralRoute<T>
 
