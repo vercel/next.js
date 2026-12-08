@@ -140,15 +140,15 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
   height="804"
 />
 
-In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In production it might look more like this: the layout awaits the user, the page awaits the teams, a nested panel awaits its own data.
+In the demo all three reads sit in one function, so the waterfall is easy to spot in the source. In a larger app, the page might await the user before rendering a team panel. If the panel then awaits the teams before rendering the notifications list, the list starts its read last.
 
 ```txt
-app/layout.tsx              await getUser()
-  app/dashboard/page.tsx        await getTeams()
-    components/panel.tsx            await getNotifications()
+app/dashboard/page.tsx          await getUser()
+  components/team-panel.tsx       await getTeams(teamIds)
+    components/notifications.tsx    await getNotifications(teamIds)
 ```
 
-Scattered like this, no single file shows the serialization, but the track still draws the three spans back to back.
+Here each child starts its read only after its parent returns, so the track shows three waits back to back. App Router [layouts and pages render in parallel by default](/docs/app/getting-started/fetching-data#parallel-data-fetching).
 
 Because the other two need `user.teamIds`, `getUser` has to resolve first. But `getNotifications` and `getTeams` do not depend on each other, so run them together instead of in sequence:
 
