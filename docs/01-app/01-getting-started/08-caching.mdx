@@ -332,14 +332,14 @@ Operations like `Math.random()`, `Date.now()`, or `crypto.randomUUID()` produce 
 
 > **Good to know:** `performance.now()` is meant for telemetry, so Next.js doesn't treat it as a value to guard. Use it for timing and pass the result to your logger or metrics rather than rendering it.
 
-**To generate unique values per request**, defer to request time by calling [`connection()`](/docs/app/api-reference/functions/connection) before these operations, and wrap the component in `<Suspense>`:
+**To generate unique values per request**, defer to request time by calling [`await io()`](/docs/app/api-reference/functions/io) before these operations, and wrap the component in `<Suspense>`:
 
 ```tsx filename="page.tsx" highlight={1,4-6}
-import { connection } from 'next/server'
+import { io } from 'next/cache'
 import { Suspense } from 'react'
 
 async function UniqueContent() {
-  await connection()
+  await io()
   const uuid = crypto.randomUUID()
   return <p>Request ID: {uuid}</p>
 }
@@ -352,6 +352,8 @@ export default function Page() {
   )
 }
 ```
+
+If the code must wait for a real user request, use [`connection()`](/docs/app/api-reference/functions/connection) instead. See [how `io()` differs from `connection()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection).
 
 Alternatively, you can **cache the result** so all users see the same value until revalidation:
 
@@ -371,7 +373,7 @@ You don't need to memorize which operations behave this way. The dev overlay sur
     title="Generate on every request"
     href="/docs/messages/blocking-prerender-random#generate-on-every-request"
     snippets={[
-      { text: 'await connection()', highlight: true },
+      { text: 'await io()', highlight: true },
       { text: 'const id = Math.random()' },
       { text: 'return <Item id={id} />' },
     ]}
@@ -413,7 +415,7 @@ export default async function Page() {
 }
 ```
 
-> **Good to know:** This includes queries to embedded databases with synchronous APIs, such as `better-sqlite3` or Node.js's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html). If you need per-request data from a synchronous source, call [`connection()`](/docs/app/api-reference/functions/connection) before the query.
+> **Good to know:** This includes queries to embedded databases with synchronous APIs, such as `better-sqlite3` or Node.js's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html). If you need per-request data from a synchronous source, call [`await io()`](/docs/app/api-reference/functions/io) before the query, or [`connection()`](/docs/app/api-reference/functions/connection) if the query must wait for a real user request.
 
 Some asynchronous APIs read local resources that don't depend on the incoming request, such as fonts or configuration files. When those resources are expected to be the same for every request, read them once at module scope instead of during rendering
 
@@ -445,7 +447,7 @@ At build time, Next.js renders your route's component tree. How each component i
 - [`use cache`](#usage): the result is cached and included in the static shell, as long as its lifetime [isn't too short](/docs/app/api-reference/functions/cacheLife#prerendering-behavior)
 - [`<Suspense>`](#streaming-uncached-data): fallback UI is included in the static shell while the content streams at request time
 - [Predictable values](#predictable-values): module imports, `fs.readFileSync`, and pure computations complete during prerender and are included in the static shell automatically
-- [Random values and timestamps](#random-values-and-timestamps): use `connection()` + `<Suspense>` to get a unique value per request, or `use cache` to share one across users
+- [Random values and timestamps](#random-values-and-timestamps): use `io()` + `<Suspense>` to get a unique value per request, or `use cache` to share one across users
 
 This generates a static shell consisting of HTML for initial page loads and a serialized [RSC Payload](/docs/app/getting-started/server-and-client-components#on-the-server) for client-side navigation, ensuring the browser receives fully rendered content instantly whether users navigate directly to the URL or transition from another page. This rendering approach is called **Partial Prerendering (PPR)**, the default behavior with Cache Components.
 
