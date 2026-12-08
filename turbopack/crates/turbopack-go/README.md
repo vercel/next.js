@@ -89,6 +89,22 @@ Session owners must cancel compilation and stop module-cache watchers at shutdow
 `GoBuildSession::new` remains available for transient consumers. The application
 integration lives outside this crate.
 
+### Shared libraries
+
+`go_shared_library_from_sources(sources, session, import_path, main_module, main)`
+compiles the package of a source set into a C shared library: a package of the
+application called through a generated `main`. The `main` source, from the caller,
+imports the package as `import_path` and exports the C functions; it lives in a
+generated module, `main_module`, in a temporary directory, joined to the application's
+module by a generated `go.work` (see [src/shared_library.rs](src/shared_library.rs)),
+because cgo runs in the package's directory and can't use an overlay. The project needs
+a `go.mod` and can't have a `go.work`, and `go_module_path` reads its module path with
+`go mod edit -json`. Builds run with `CGO_ENABLED=1` and `-buildmode=c-shared`;
+packages of the application can't use cgo, since C sources aren't tracked. Discovery,
+compilation, input tracking and the result are the same as for executables, with a
+`GoBuildKind` selecting the differences, so publication works the same way, but the
+library has no executable permissions.
+
 ## Source analysis and managed sessions
 
 `go_source_set(boundary, directory, selection, session)` returns a tracked source set.
@@ -112,6 +128,24 @@ available while allowing the compiler to emit its usual diagnostics. `selected_f
 and `selected_packages` cover only the files Go's package file selection includes for the
 session's GOOS, GOARCH and build tags with cgo disabled, for consumers that compile the
 sources as an importable package.
+
+`go_exports(sources, host_session)` reports a package's exported functions: their
+parameters and results, type-checked from the package's own sources with `go/types`, and a
+problem at its position for each one that can't be called with JSON arguments and results.
+It never reads another package, so a type written as another package's (`pkg.T`) is a
+problem, while any other type that doesn't resolve is left for the compiler to report. A dot
+import (`import . "pkg"`) is a problem at the import, since the scanner can't tell which
+package a dot-imported type comes from.
+It applies build constraints for the host with no build tags. A function whose first parameter
+is a `context.Context` is reported as async, without that parameter; the scanner
+recognizes it by how it's written, a selector of `Context` on the file's import of
+`"context"`, since imports aren't read. A `context.Context` in any other parameter is a
+problem. Values travel as `encoding/json` encodes them, so a byte slice is a problem: it
+would be a base64 string. 64-bit integers are accepted, though they lose precision above 2^53
+in a consumer that decodes JSON numbers as doubles. Both queries are host tools (`GoHostTool` in
+[src/analysis.rs](src/analysis.rs)): an embedded Go source built once per host session,
+cached at `turbopack-go/<tool>-<digest>` in the build cache, and run with the source set
+on stdin.
 
 Resolve `go_source_set(...).to_resolved().await?` once to capture an immutable source
 generation. Share that resolved handle with declaration analysis and
