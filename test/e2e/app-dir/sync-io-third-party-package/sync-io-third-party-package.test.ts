@@ -19,6 +19,8 @@ const thirdPartyCases = [
   { pathname: '/client-time', packageName: 'external-time', isBundled: true },
 ]
 
+const appCodePaths = ['/user-time', '/callback-time']
+
 function getRedboxExplanation(browser: Playwright) {
   return browser.eval(() => {
     const portal = Array.from(document.querySelectorAll('nextjs-portal')).find(
@@ -110,20 +112,23 @@ describe('sync-io-third-party-package', () => {
       }
     )
 
-    it('does not name a package when app code reads the value', async () => {
-      const browser = await next.browser('/user-time')
-      await openRedbox(browser)
+    it.each(appCodePaths)(
+      'does not name a package when app code reads the value on %s',
+      async (pathname) => {
+        const browser = await next.browser(pathname)
+        await openRedbox(browser)
 
-      await retry(async () => {
-        expect(await getRedboxDescription(browser)).toContain(
-          'Next.js encountered the unstable value'
-        )
-      })
-      expect(await getRedboxExplanation(browser)).toEqual({
-        text: `${explanationFor('/user-time')} Learn more`,
-        docsUrl: docsUrlFor('/user-time'),
-      })
-    })
+        await retry(async () => {
+          expect(await getRedboxDescription(browser)).toContain(
+            'Next.js encountered the unstable value'
+          )
+          expect(await getRedboxExplanation(browser)).toEqual({
+            text: `${explanationFor(pathname)} Learn more`,
+            docsUrl: docsUrlFor(pathname),
+          })
+        })
+      }
+    )
   } else {
     describe.each([
       { name: 'without --debug-prerender', isDebugPrerender: false },
@@ -178,17 +183,21 @@ describe('sync-io-third-party-package', () => {
         }
       )
 
-      it('does not name a package when app code reads the value', async () => {
-        const output = await prerender('/user-time')
+      it.each(appCodePaths)(
+        'does not name a package when app code reads the value on %s',
+        async (pathname) => {
+          const output = await prerender(pathname)
 
-        expect(output).toContain(
-          'Route "/user-time": Next.js encountered the unstable value'
-        )
-        expect(output).not.toContain('The call comes from')
-        expect(output).not.toContain(
-          '#when-the-read-comes-from-an-external-library'
-        )
-      })
+          expect(output).toContain(
+            `Route "${pathname}": Next.js encountered the unstable value`
+          )
+          expect(output).toContain(`Learn more: ${docsUrlFor(pathname)}`)
+          expect(output).not.toContain('The call comes from')
+          expect(output).not.toContain(
+            '#when-the-read-comes-from-an-external-library'
+          )
+        }
+      )
     })
   }
 

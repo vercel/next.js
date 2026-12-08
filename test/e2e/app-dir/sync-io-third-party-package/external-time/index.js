@@ -6,3 +6,7 @@ export function readCurrentTime() {
 export function BlockingWidget() {
   return readCurrentTime()
 }
+
+export function runCallback(callback) {
+  return callback()
+}

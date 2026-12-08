@@ -612,6 +612,8 @@ export function findThirdPartyPackageInStack(error: Error): string | null {
       getUnparsedStackFrames(error, computeErrorName(error))
     )
     const sourceMapCache: SourceMapCache = new Map()
+    // Frames are ordered from the innermost call outward, so an app callback
+    // is visited before the library that invoked it.
     for (const frame of frames) {
       if (
         frame.file === null ||
