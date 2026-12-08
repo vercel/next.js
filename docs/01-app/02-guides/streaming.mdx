@@ -140,7 +140,7 @@ The fallback only becomes visible if the browser paints before it has received a
 
 Only the HTML of a direct visit behaves this way. A client-side navigation renders from the [component payload](#the-component-payload), so static content inside a boundary appears without a fallback.
 
-To check whether a boundary was affected, view the page source and look for the `<template id="B:0">` and `<div hidden id="S:0">` markers described in [Verifying that streaming works](#verifying-that-streaming-works). See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
+To check whether a page is affected, throttle the network in your browser's developer tools and reload it. See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
 
 ### Parallel streaming with sibling boundaries
 
