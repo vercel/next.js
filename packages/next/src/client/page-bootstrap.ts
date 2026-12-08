@@ -10,13 +10,44 @@ import {
   assign,
   urlQueryToSearchParams,
 } from '../shared/lib/router/utils/querystring'
-import { HMR_MESSAGE_SENT_TO_BROWSER } from '../server/dev/hot-reloader-types'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  type HmrMessageSentToBrowser,
+} from '../server/dev/hot-reloader-types'
 import { RuntimeErrorHandler } from './dev/runtime-error-handler'
 import { REACT_REFRESH_FULL_RELOAD_FROM_ERROR } from './dev/hot-reloader/shared'
 import { performFullReload } from './dev/hot-reloader/pages/hot-reloader-pages'
 import { dispatcher } from 'next/dist/compiled/next-devtools'
 
 export function pageBootstrap(assetPrefix: string) {
+  // Changes announced while the page's scripts are still loading before
+  // hydration finishes would otherwise be dropped. Buffer them until the
+  // router is ready.
+  const earlyMessages: Array<
+    Extract<
+      HmrMessageSentToBrowser,
+      {
+        type:
+          | HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE
+          | HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES
+          | HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES
+          | HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES
+      }
+    >
+  > = []
+  let handleMessage = (message: HmrMessageSentToBrowser) => {
+    switch (message.type) {
+      case HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE:
+      case HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES:
+      case HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES:
+      case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES:
+        earlyMessages.push(message)
+        break
+      default:
+        break
+    }
+  }
+  addMessageListener((message) => handleMessage(message))
   connectHMR({ assetPrefix, path: '/_next/hmr' })
 
   return hydrate({ beforeRender: displayContent }).then(() => {
@@ -24,7 +55,7 @@ export function pageBootstrap(assetPrefix: string) {
 
     let reloading = false
 
-    addMessageListener((message) => {
+    handleMessage = (message) => {
       if (reloading) return
 
       switch (message.type) {
@@ -52,6 +83,7 @@ export function pageBootstrap(assetPrefix: string) {
           break
         }
         case HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES: {
+          reloading = true
           return window.location.reload()
         }
         case HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES: {
@@ -70,7 +102,9 @@ export function pageBootstrap(assetPrefix: string) {
         case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES: {
           if (RuntimeErrorHandler.hadRuntimeError) {
             console.warn(REACT_REFRESH_FULL_RELOAD_FROM_ERROR)
+            reloading = true
             performFullReload(null)
+            return
           }
 
           const { pages } = message
@@ -79,6 +113,7 @@ export function pageBootstrap(assetPrefix: string) {
           // API route
           // TODO: Fix `__NEXT_PAGE` type
           if (pages.includes(router.query.__NEXT_PAGE as string)) {
+            reloading = true
             return window.location.reload()
           }
 
@@ -136,6 +171,25 @@ export function pageBootstrap(assetPrefix: string) {
         default:
           message satisfies never
       }
-    })
+    }
+
+    // Coalesce multiple SERVER_ONLY_CHANGES received before hydration so the
+    // page only refreshes once.
+    const earlyServerOnlyPages = new Set<string>()
+    for (const message of earlyMessages.splice(0)) {
+      if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES) {
+        for (const page of message.pages) {
+          earlyServerOnlyPages.add(page)
+        }
+      } else {
+        handleMessage(message)
+      }
+    }
+    if (earlyServerOnlyPages.size > 0) {
+      handleMessage({
+        type: HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES,
+        pages: Array.from(earlyServerOnlyPages),
+      })
+    }
   })
 }
