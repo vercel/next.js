@@ -18,7 +18,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Fallback <ul.fallback> 600px → 200px. <footer#footer> moved 400px up.'
+      'Fallback <ul.fallback> in <main> 600px → 200px, replaced by <ul#rows>. <footer#footer> moved 400px up.'
     )
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
       'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
@@ -105,24 +105,32 @@ describe('suspense-layout-shift-warning', () => {
     })
   })
 
-  it('reports a list of boundaries with the same fallback and heights once', async () => {
+  it('reports the first boundaries of a list in full and counts the rest', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/list')
     await browser.waitForElementByCss('#stock-3')
 
     await retry(() => {
-      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(3)
     })
-    const [warning] = warnings(next.cliOutput.slice(outputIndex))
-    expect(warning).toContain(
-      '3 matching reveals. Fallback <p.stock> 20px → 40px each. Nearby content moved.'
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines[0]).toContain(
+      'Fallback <p.stock> in <article> 20px → 40px, replaced by <p#stock-1>.'
     )
-    expect(warning).not.toContain('px down')
-    expect(warning).not.toContain('Browser shift score')
-    expect(warning).toContain('agent-browser react suspense --json')
+    expect(lines[1]).toContain(
+      'Fallback <p.stock> in <article> 20px → 40px, replaced by <p#stock-2>.'
+    )
+    expect(lines[2]).toContain(
+      '1 other boundary with fallback <p.stock> in <article> also changed height, 20px → 40px.'
+    )
+    // The three were revealed in one frame, which the browser scores once.
+    for (const line of lines) {
+      expect(line).not.toContain('Browser shift score')
+    }
   })
 
   it('does not measure boundaries that are still loading', async () => {
+    const outputIndex = next.cliOutput.length
     const browser = await next.browser('/many', {
       async beforePageLoad(page) {
         await page.addInitScript(() => {
@@ -143,6 +151,21 @@ describe('suspense-layout-shift-warning', () => {
     const reads = await browser.eval('window.__rectReads')
     expect(reads).toBeGreaterThan(0)
     expect(reads).toBeLessThan(100 * 1000)
+
+    // A hundred rows are a few lines, not a hundred.
+    await retry(() => {
+      const lines = warnings(next.cliOutput.slice(outputIndex))
+      const counted = lines
+        .map((line) => /(\d+) other boundar/.exec(line))
+        .reduce((sum, found) => sum + (found ? Number(found[1]) : 0), 0)
+      // Rows revealed in one frame can hide each other's movement, so not
+      // every row is reported.
+      expect(counted).toBeGreaterThan(50)
+      expect(lines.length).toBeLessThan(10)
+      expect(lines[lines.length - 1]).toContain(
+        'with fallback <div.row> in <main> also changed height, 20px → 40px.'
+      )
+    })
   })
 
   it('does not count the follower margin when the fallback took no space', async () => {
@@ -154,7 +177,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Fallback 0px → 200px. <footer#footer> moved 200px down.'
+      'Fallback in <main> 0px → 200px, replaced by <ul#rows>. <footer#footer> moved 200px down.'
     )
   })
 
@@ -167,7 +190,7 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Fallback <ul.fallback> 300px → 0px. <footer#footer> moved 300px up.'
+      'Fallback <ul.fallback> in <main> 300px → 0px. <footer#footer> moved 300px up.'
     )
   })
 
@@ -192,7 +215,9 @@ describe('suspense-layout-shift-warning', () => {
     await retry(() => {
       const lines = warnings(next.cliOutput.slice(outputIndex))
       expect(lines).toHaveLength(1)
-      expect(lines[0]).toContain('Fallback <ul.fallback> 100px → 200px.')
+      expect(lines[0]).toContain(
+        'Fallback <ul.fallback> in <main.mixed-movement> 100px → 200px, replaced by <ul#rows>.'
+      )
       expect(lines[0]).toContain(
         'Could not isolate this boundary’s effect on nearby movement.'
       )
@@ -255,10 +280,10 @@ describe('suspense-layout-shift-warning', () => {
     })
     const lines = warnings(next.cliOutput.slice(outputIndex))
     expect(lines[0]).toContain(
-      'Fallback <ul.fallback> 100px → 300px. <footer#footer> moved 200px down.'
+      'Fallback <ul.fallback> in <main> 100px → 300px, replaced by <ul.fallback>. <footer#footer> moved 200px down.'
     )
     expect(lines[1]).toContain(
-      'Fallback <ul.fallback> 300px → 200px. <footer#footer> moved 100px up.'
+      'Fallback <ul.fallback> in <main> 300px → 200px, replaced by <ul#rows>. <footer#footer> moved 100px up.'
     )
   })
   it('does not give one reveal the score of a frame it shares with another', async () => {
@@ -270,8 +295,12 @@ describe('suspense-layout-shift-warning', () => {
       expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(2)
     })
     const lines = warnings(next.cliOutput.slice(outputIndex))
-    expect(lines.join('\n')).toContain('Fallback <ul.fallback> 100px → 200px.')
-    expect(lines.join('\n')).toContain('Fallback <ul.fallback> 100px → 300px.')
+    expect(lines.join('\n')).toContain(
+      'Fallback <ul.fallback> in <main> 100px → 200px'
+    )
+    expect(lines.join('\n')).toContain(
+      'Fallback <ul.fallback> in <main> 100px → 300px'
+    )
     // The footer moved 300px, the sum of both reveals. Neither caused it alone.
     expect(lines.join('\n')).not.toContain('moved 300px')
     for (const line of lines) {

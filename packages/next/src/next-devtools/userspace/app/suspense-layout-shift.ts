@@ -22,6 +22,12 @@ const NOT_RENDERED = new Set(['SCRIPT', 'TEMPLATE', 'STYLE', 'LINK', 'META'])
 
 // How long after a reveal the browser's layout shift entries are waited for.
 const SCORE_WAIT_MS = 200
+// How long after the last reveal with a fallback already reported the count of
+// those reveals is held, so a list that streams row by row is counted once.
+const SUMMARY_WAIT_MS = 1000
+// How many boundaries with the same fallback and parent are reported in full
+// before the rest are counted. Two places can share a fallback; a list has more.
+const FULL_REPORTS = 2
 
 type Watched = {
   height?: number
@@ -34,6 +40,7 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
+  parent?: string
 }
 
 type Movement = { element: Element; by: number }
@@ -53,6 +60,10 @@ export type SuspenseLayoutShift = {
   fallback: string
   fallbackHeight: number
   contentHeight: number
+  /** The element that holds the boundary, when it is not the body. */
+  parent?: string
+  /** The first element of the revealed content, which is still on the page. */
+  content?: string
   /** The follower and displacement, when the movement can be attributed. */
   movement?: { element: string; by: number }
   /**
@@ -61,10 +72,14 @@ export type SuspenseLayoutShift = {
    */
   score?: number
   /**
-   * How many boundaries on the page had this fallback and these heights, when
-   * more than one. A list of items that each stream a line reports once.
+   * Set on a summary. The first boundaries with a fallback are reported in
+   * full; this is how many more with the same fallback and parent changed
+   * height after them, such as the other rows of a list. The heights are then the smallest of them,
+   * with the largest in `fallbackHeightMax` and `contentHeightMax`.
    */
-  count?: number
+  others?: number
+  fallbackHeightMax?: number
+  contentHeightMax?: number
 }
 
 /** The comment that closes the boundary `start` opens. */
@@ -199,17 +214,33 @@ function firstRendered(start: Comment, end: Comment): Element | null {
   return null
 }
 
+const NO_ELEMENT = 'no element'
+
 const DOCS_URL =
   'https://nextjs.org/docs/app/guides/streaming#debug-layout-shifts'
 
+const range = (from: number, to: number | undefined) =>
+  to === undefined || to === from ? `${from}px` : `${from}px to ${to}px`
+
 export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
-  const grouped = shift.count !== undefined && shift.count > 1
-  const movement = grouped ? undefined : shift.movement
   const message = ['Suspense layout shift.']
-  if (grouped) message.push(`${shift.count} matching reveals.`)
+  if (shift.others !== undefined) {
+    const named =
+      shift.fallback === NO_ELEMENT
+        ? 'an empty fallback'
+        : `fallback ${shift.fallback}`
+    const where = shift.parent ? ` in ${shift.parent}` : ''
+    message.push(
+      `${shift.others} other ${shift.others === 1 ? 'boundary' : 'boundaries'} with ${named}${where} also changed height, ${range(shift.fallbackHeight, shift.fallbackHeightMax)} → ${range(shift.contentHeight, shift.contentHeightMax)}.`
+    )
+    return message.join(' ')
+  }
+  const { movement } = shift
   const fallback = shift.fallbackHeight === 0 ? '' : ` ${shift.fallback}`
+  const parent = shift.parent ? ` in ${shift.parent}` : ''
+  const content = shift.content ? `, replaced by ${shift.content}` : ''
   message.push(
-    `Fallback${fallback} ${shift.fallbackHeight}px → ${shift.contentHeight}px${grouped ? ' each' : ''}.`
+    `Fallback${fallback}${parent} ${shift.fallbackHeight}px → ${shift.contentHeight}px${content}.`
   )
   if (movement) {
     const direction = movement.by > 0 ? 'down' : 'up'
@@ -217,14 +248,10 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
       `${movement.element} moved ${Math.abs(movement.by)}px ${direction}.`
     )
   } else {
-    message.push(
-      grouped
-        ? 'Nearby content moved.'
-        : 'Could not isolate this boundary’s effect on nearby movement.'
-    )
+    message.push('Could not isolate this boundary’s effect on nearby movement.')
   }
   // A score that rounds to zero says nothing.
-  if (!grouped && shift.score && shift.score >= 0.0005) {
+  if (shift.score && shift.score >= 0.0005) {
     message.push(`Browser shift score ${shift.score.toFixed(3)}.`)
   }
   message.push('Match fallback and content heights or reserve space.')
@@ -267,40 +294,85 @@ export function watchSuspenseLayoutShifts(
     shiftObserver.observe({ type: 'layout-shift' })
   }
 
+  // The first boundaries with a given fallback and parent are reported in full.
+  // The rows of a list share both, so the ones after them are counted and reported
+  // together once no more have been revealed for a moment.
+  const counted = new Map<
+    string,
+    {
+      full: number
+      others: number
+      fallbackHeight: [number, number]
+      contentHeight: [number, number]
+      timer?: ReturnType<typeof setTimeout>
+    }
+  >()
+  const count = ({
+    fallback,
+    parent,
+    fallbackHeight,
+    contentHeight,
+  }: SuspenseLayoutShift) => {
+    // The same fallback somewhere else on the page is another place to fix.
+    const key = `${fallback} ${parent ?? ''}`
+    let group = counted.get(key)
+    if (!group) {
+      group = {
+        full: 0,
+        others: 0,
+        fallbackHeight: [Infinity, -Infinity],
+        contentHeight: [Infinity, -Infinity],
+      }
+      counted.set(key, group)
+    }
+    if (group.full < FULL_REPORTS) {
+      group.full++
+      return false
+    }
+    group.others++
+    group.fallbackHeight = [
+      Math.min(group.fallbackHeight[0], fallbackHeight),
+      Math.max(group.fallbackHeight[1], fallbackHeight),
+    ]
+    group.contentHeight = [
+      Math.min(group.contentHeight[0], contentHeight),
+      Math.max(group.contentHeight[1], contentHeight),
+    ]
+    clearTimeout(group.timer)
+    group.timer = setTimeout(() => {
+      report({
+        fallback,
+        ...(parent ? { parent } : null),
+        others: group.others,
+        fallbackHeight: group.fallbackHeight[0],
+        fallbackHeightMax: group.fallbackHeight[1],
+        contentHeight: group.contentHeight[0],
+        contentHeightMax: group.contentHeight[1],
+      })
+      group.others = 0
+      group.fallbackHeight = [Infinity, -Infinity]
+      group.contentHeight = [Infinity, -Infinity]
+      group.timer = undefined
+    }, SUMMARY_WAIT_MS)
+    return true
+  }
+
   // The browser reports a shift after the frame that shows it, so a warning
-  // waits a moment for its score. Boundaries revealed in that time with the
-  // same fallback and heights, such as one per item of a list, are reported
-  // once with a count.
+  // waits a moment for its score.
   const scheduleReport = (reveal: (typeof waiting)[number]) => {
     waiting.push(reveal)
     if (reportTimer !== undefined) return
     reportTimer = setTimeout(() => {
-      const groups = new Map<string, typeof waiting>()
-      for (const item of waiting) {
-        const { shift } = item
-        const { fallback, fallbackHeight, contentHeight } = shift
-        const key = `${fallback} ${fallbackHeight} ${contentHeight}`
-        const group = groups.get(key)
-        if (group) group.push(item)
-        else groups.set(key, [item])
-      }
+      const revealed = waiting
       const browserShifts = shifts.splice(0)
-      const waitingCount = waiting.length
       waiting = []
       reportTimer = undefined
       // React can reveal several boundaries in one frame, and the browser
       // records that frame as one entry with one score. Only a reveal that
       // was reported alone can be given the score of its entry.
-      const alone = waitingCount === 1
-      for (const group of groups.values()) {
-        const { shift, candidates, revealedAt } = group[0]
-        if (group.length > 1) {
-          // A browser entry can contain movement from multiple reveals.
-          // Report their common heights without assigning that movement or
-          // its score to a representative boundary.
-          report({ ...shift, count: group.length })
-          continue
-        }
+      const alone = revealed.length === 1
+      for (const { shift, candidates, revealedAt } of revealed) {
+        if (count(shift)) continue
         const browser = findBrowserMovement(
           candidates,
           revealedAt,
@@ -383,7 +455,14 @@ export function watchSuspenseLayoutShifts(
             documentTop: y + window.scrollY,
           }
         })
-        state.fallback = fallback ? describe(fallback) : 'no element'
+        state.fallback = fallback ? describe(fallback) : NO_ELEMENT
+        const parent = start.parentElement
+        state.parent =
+          parent &&
+          parent !== document.body &&
+          parent !== document.documentElement
+            ? describe(parent)
+            : undefined
         continue
       }
 
@@ -393,6 +472,7 @@ export function watchSuspenseLayoutShifts(
 
       const box = boxBetween(start, end)
       const contentHeight = box ? box.height : 0
+      const revealed = firstRendered(start, end)
       const heightChange = contentHeight - state.height
       if (Math.abs(heightChange) <= MIN_PX) continue
 
@@ -441,9 +521,11 @@ export function watchSuspenseLayoutShifts(
       if (candidates.length > 0 || mixedMovement) {
         scheduleReport({
           shift: {
-            fallback: state.fallback ?? 'no element',
+            fallback: state.fallback ?? NO_ELEMENT,
             fallbackHeight: Math.round(state.height),
             contentHeight: Math.round(contentHeight),
+            ...(state.parent ? { parent: state.parent } : null),
+            ...(revealed ? { content: describe(revealed) } : null),
           },
           candidates,
           revealedAt: measuredAt,
@@ -503,5 +585,6 @@ export function watchSuspenseLayoutShifts(
     stopMeasuring()
     shiftObserver?.disconnect()
     clearTimeout(reportTimer)
+    for (const group of counted.values()) clearTimeout(group.timer)
   }
 }
