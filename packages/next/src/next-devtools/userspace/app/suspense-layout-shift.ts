@@ -43,6 +43,12 @@ const CLIENT_RENDER_WAIT_MS = 5000
 // How often the fallback of a client-rendered boundary is measured at most.
 // Nothing marks its content arriving, so it is measured while it waits.
 const CLIENT_MEASURE_MS = 50
+// How many boundaries on a page are reported in full before every further one
+// is counted. Rows that each have their own `id` share no fallback and parent,
+// so without this a long list is a warning and a source lookup per row.
+const MAX_FULL_REPORTS = 10
+// The `fallback` of a summary that counts boundaries with different fallbacks.
+const ANY_FALLBACK = 'any fallback'
 
 type Watched = {
   height?: number
@@ -55,7 +61,7 @@ type Watched = {
     documentTop: number
   }[]
   fallback?: string
-  /** The fallback and its parent without what names one element. */
+  /** The fallback and its parent as boundaries are counted together. */
   kind?: { fallback: string; parent?: string }
   /** The fallback itself. React takes it off the page at the reveal. */
   fallbackElement?: Element
@@ -121,6 +127,32 @@ export type SuspenseLayoutShift = {
   others?: number
   fallbackHeightMax?: number
   contentHeightMax?: number
+  /**
+   * Set when the shift is one the app allows, with `ALLOW_ATTRIBUTE` on the
+   * fallback or on an element around the boundary. These are not warned about;
+   * a caller that asks for them gets them with the attribute's value, if any.
+   */
+  allowed?: true
+  allowedReason?: string
+}
+
+/**
+ * Marks a shift as intended. On the fallback's element it allows that
+ * boundary; on an element around boundaries it allows all of them.
+ */
+const ALLOW_ATTRIBUTE = 'data-nextjs-allow-layout-shift'
+
+/** The value of the attribute that allows this boundary's shift, if one does. */
+function allowedBy(
+  fallback: Element | undefined,
+  parent: Element | null
+): string | null {
+  // The fallback has left the page, so it no longer has the boundary's parent
+  // above it: ask each.
+  const by =
+    fallback?.closest(`[${ALLOW_ATTRIBUTE}]`) ??
+    parent?.closest(`[${ALLOW_ATTRIBUTE}]`)
+  return by ? (by.getAttribute(ALLOW_ATTRIBUTE) ?? '') : null
 }
 
 /** The comment that closes the boundary `start` opens. */
@@ -229,18 +261,18 @@ function followers(end: Node): Element[] {
 /**
  * An element as the warning names it. Utility classes can make unrelated
  * elements read the same, so one without an id is named by its `data-testid`
- * when it has one. `kind` leaves out what tells one element from the next: the
- * rows of a list are the same kind of fallback whatever each is called.
+ * when it has one. `kind` leaves the test id out: boundaries are counted
+ * together by tag, id and class, and the rows of a list are the same kind of
+ * fallback whatever test id each has.
  */
 function describe(element: Element, kind = false): string {
   const tag = element.tagName.toLowerCase()
+  const id = element.id ? `#${element.id}` : ''
   const className = element.classList[0] ? `.${element.classList[0]}` : ''
-  if (kind) return `<${tag}${className}>`
-  if (element.id) return `<${tag}#${element.id}${className}>`
-  const testId = element.getAttribute('data-testid')
+  const testId = kind || id ? null : element.getAttribute('data-testid')
   return testId
     ? `<${tag}[data-testid="${testId.slice(0, 60)}"]>`
-    : `<${tag}${className}>`
+    : `<${tag}${id}${className}>`
 }
 
 const SUSPENSE_COMPONENT = 13
@@ -496,12 +528,14 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   ]
   if (shift.others !== undefined) {
     const named =
-      shift.fallback === NO_ELEMENT
-        ? 'an empty fallback'
-        : `fallback ${shift.fallback}`
+      shift.fallback === ANY_FALLBACK
+        ? ''
+        : shift.fallback === NO_ELEMENT
+          ? ' with an empty fallback'
+          : ` with fallback ${shift.fallback}`
     const where = shift.parent ? ` in ${shift.parent}` : ''
     message.push(
-      `${shift.others} other ${shift.others === 1 ? 'boundary' : 'boundaries'} with ${named}${where} also changed height, ${range(shift.fallbackHeight, shift.fallbackHeightMax)} → ${range(shift.contentHeight, shift.contentHeightMax)}.`
+      `${shift.others} other ${shift.others === 1 ? 'boundary' : 'boundaries'}${named}${where} also changed height, ${range(shift.fallbackHeight, shift.fallbackHeightMax)} → ${range(shift.contentHeight, shift.contentHeightMax)}.`
     )
     return message.join(' ')
   }
@@ -524,6 +558,14 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   if (shift.score && shift.score >= 0.0005) {
     message.push(`Browser shift score ${shift.score.toFixed(3)}.`)
   }
+  if (shift.allowed) {
+    message.push(
+      shift.allowedReason
+        ? `Allowed by ${ALLOW_ATTRIBUTE}: ${shift.allowedReason}.`
+        : `Allowed by ${ALLOW_ATTRIBUTE}.`
+    )
+    return message.join(' ')
+  }
   message.push('Match fallback and content heights or reserve space.')
   if (!movement) {
     message.push(
@@ -543,7 +585,12 @@ export function watchSuspenseLayoutShifts(
   report: (shift: SuspenseLayoutShift, nodes?: unknown[]) => void = (
     shift,
     nodes = []
-  ) => console.warn(formatSuspenseLayoutShift(shift), ...nodes)
+  ) => console.warn(formatSuspenseLayoutShift(shift), ...nodes),
+  /**
+   * Also report the shifts the app allows, marked `allowed`. They are left
+   * out by default, as early as possible: an allowed shift costs one lookup.
+   */
+  reportAllowed = false
 ): () => void {
   const watched = new Map<Comment, Watched>()
 
@@ -553,7 +600,7 @@ export function watchSuspenseLayoutShifts(
     revealedAt: number
     revealed?: Element
     was?: Element
-    kind: { fallback: string; parent?: string }
+    kind: { fallback: string; parent?: string; allowed?: true }
     marker: Comment
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
@@ -567,14 +614,24 @@ export function watchSuspenseLayoutShifts(
     shift: SuspenseLayoutShift | Promise<SuspenseLayoutShift>,
     nodes: { was?: Element; content?: Element; moved?: Element } = {}
   ) => {
-    printed = printed.then(async () => {
-      const { was, content, moved } = nodes
-      report(await shift, [
-        ...(was ? ['\nFallback (no longer on the page):', was] : []),
-        ...(content && staysOnThePage(content) ? ['\nContent:', content] : []),
-        ...(moved && staysOnThePage(moved) ? ['\nMoved:', moved] : []),
-      ])
-    })
+    printed = printed
+      .then(async () => {
+        const { was, content, moved } = nodes
+        report(await shift, [
+          ...(was ? ['\nFallback (no longer on the page):', was] : []),
+          ...(content && staysOnThePage(content)
+            ? ['\nContent:', content]
+            : []),
+          ...(moved && staysOnThePage(moved) ? ['\nMoved:', moved] : []),
+        ])
+      })
+      // A reporter that throws must not stop the warnings after it. Its error
+      // is thrown again outside the chain, so it is still seen.
+      .catch((error) => {
+        setTimeout(() => {
+          throw error
+        })
+      })
   }
   // An element is passed to the console so that it can be found in the page.
   // One that is gone cannot be, and neither can the fallback of a boundary
@@ -623,26 +680,26 @@ export function watchSuspenseLayoutShifts(
       timer?: ReturnType<typeof setTimeout>
     }
   >()
+  let fullReports = 0
   const count = (
     { fallbackHeight, contentHeight }: SuspenseLayoutShift,
-    { fallback, parent }: { fallback: string; parent?: string }
+    kind: { fallback: string; parent?: string; allowed?: true }
   ) => {
     // The same fallback somewhere else on the page is another place to fix.
-    const key = `${fallback} ${parent ?? ''}`
-    let group = counted.get(key)
-    if (!group) {
-      group = {
-        full: 0,
-        others: 0,
-        fallbackHeight: [Infinity, -Infinity],
-        contentHeight: [Infinity, -Infinity],
-      }
-      counted.set(key, group)
-    }
-    if (group.full < FULL_REPORTS) {
-      group.full++
+    const suffix = kind.allowed ? ' allowed' : ''
+    const own = groupOf(`${kind.fallback} ${kind.parent ?? ''}${suffix}`)
+    if (own.full < FULL_REPORTS && fullReports < MAX_FULL_REPORTS) {
+      own.full++
+      fullReports++
       return false
     }
+    // Past the page's limit, a boundary that would have been reported in full
+    // is counted with every other such boundary, whatever its fallback.
+    const shared = own.full >= FULL_REPORTS
+    const group = shared ? own : groupOf(`*${suffix}`)
+    const { fallback, parent, allowed } = shared
+      ? kind
+      : { ...kind, fallback: ANY_FALLBACK, parent: undefined }
     group.others++
     group.fallbackHeight = [
       Math.min(group.fallbackHeight[0], fallbackHeight),
@@ -657,6 +714,7 @@ export function watchSuspenseLayoutShifts(
       print({
         fallback,
         ...(parent ? { parent } : null),
+        ...(allowed ? { allowed } : null),
         others: group.others,
         fallbackHeight: group.fallbackHeight[0],
         fallbackHeightMax: group.fallbackHeight[1],
@@ -669,6 +727,19 @@ export function watchSuspenseLayoutShifts(
       group.timer = undefined
     }, SUMMARY_WAIT_MS)
     return true
+  }
+  const groupOf = (key: string) => {
+    let group = counted.get(key)
+    if (!group) {
+      group = {
+        full: 0,
+        others: 0,
+        fallbackHeight: [Infinity, -Infinity],
+        contentHeight: [Infinity, -Infinity],
+      }
+      counted.set(key, group)
+    }
+    return group
   }
 
   // The browser reports a shift after the frame that shows it, so a warning
@@ -884,6 +955,18 @@ export function watchSuspenseLayoutShifts(
       const revealed = firstRendered(first, end)
       const heightChange = contentHeight - state.height
       if (Math.abs(heightChange) <= MIN_PX) continue
+      const allowedReason = allowedBy(
+        state.fallbackElement,
+        state.place?.parent ?? start.parentElement
+      )
+      if (allowedReason !== null && !reportAllowed) continue
+      const allowed =
+        allowedReason === null
+          ? null
+          : {
+              allowed: true as const,
+              ...(allowedReason ? { allowedReason } : null),
+            }
 
       // Keep the movements that can be associated with this boundary.
       const candidates: Movement[] = []
@@ -935,12 +1018,16 @@ export function watchSuspenseLayoutShifts(
             contentHeight: Math.round(contentHeight),
             ...(state.parent ? { parent: state.parent } : null),
             ...(revealed ? { content: describe(revealed) } : null),
+            ...allowed,
           },
           candidates,
           revealedAt: measuredAt,
           ...(revealed ? { revealed } : null),
           ...(state.fallbackElement ? { was: state.fallbackElement } : null),
-          kind: state.kind ?? { fallback: state.fallback ?? NO_ELEMENT },
+          kind: {
+            ...(state.kind ?? { fallback: state.fallback ?? NO_ELEMENT }),
+            ...(allowed ? { allowed: true } : null),
+          },
           marker: start,
         })
       }

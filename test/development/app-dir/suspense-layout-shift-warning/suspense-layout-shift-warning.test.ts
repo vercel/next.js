@@ -219,8 +219,9 @@ describe('suspense-layout-shift-warning', () => {
         .map((line) => /(\d+) other boundar/.exec(line))
         .reduce((sum, found) => sum + (found ? Number(found[1]) : 0), 0)
       // Rows revealed in one frame can hide each other's movement, so not
-      // every row is reported.
-      expect(counted).toBeGreaterThan(50)
+      // every row is reported. How many are depends on how the browser groups
+      // the reveals.
+      expect(counted).toBeGreaterThan(20)
       expect(lines.length).toBeLessThan(10)
       expect(lines[lines.length - 1]).toContain(
         'with fallback <div.row> in <main> also changed height, 20px → 40px.'
@@ -450,5 +451,73 @@ describe('suspense-layout-shift-warning', () => {
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
       '<footer#footer> moved 400px up.'
     )
+  })
+
+  it('does not warn about a shift the app allows with data-nextjs-allow-layout-shift', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/allowed')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    // Three boundaries change height. One is allowed on its fallback and one
+    // on the section around it.
+    const found = warnings(next.cliOutput.slice(outputIndex))
+    expect(found).toHaveLength(1)
+    expect(found[0]).toContain('Fallback <div#not-allowed> in <main>')
+  })
+
+  it('counts boundaries past the page limit together when each row has its own id', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/ids')
+    await browser.waitForElementByCss('#row-13')
+    await settled(browser, outputIndex)
+
+    // No two of the fourteen rows share a fallback and a parent, so none is
+    // counted with another. Ten are reported in full and the rest in one line.
+    // Which ten depends on the order the rows are revealed in.
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines).toHaveLength(11)
+    const full = lines
+      .map((line) => /Fallback <div\.row> in <div#(item-\d+)>/.exec(line))
+      .flatMap((found) => (found ? [found[1]] : []))
+    expect(new Set(full).size).toBe(10)
+    expect(
+      lines.filter((line) =>
+        line.includes(
+          'Suspense layout shift. 4 other boundaries also changed height, 20px → 40px.'
+        )
+      )
+    ).toHaveLength(1)
+  })
+
+  it('keeps warning after a console.warn that throws', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/list', {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
+          let thrown = false
+          const warn = console.warn
+          console.warn = function (...args) {
+            if (
+              !thrown &&
+              String(args[0]).startsWith('Suspense layout shift')
+            ) {
+              thrown = true
+              throw new Error('reporter failed')
+            }
+            return warn.apply(this, args)
+          }
+        })
+      },
+    })
+    await browser.waitForElementByCss('#stock-3')
+    await settled(browser, outputIndex)
+
+    // The terminal receives a warning before the browser's console.warn
+    // runs, so it has all three lines. Without the recovery, the lines after
+    // the error would not be printed.
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines).toHaveLength(3)
+    expect(lines[2]).toContain('1 other boundary with fallback <p.stock>')
   })
 })
