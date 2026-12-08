@@ -112,6 +112,12 @@ impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
         Self(Repr::Flat(TinyVec::new()))
     }
 
+    /// An empty flat set with room for `capacity` elements. Building a set of known distinct
+    /// elements with [`EdgeSet::push`] from it gives an exactly sized array, like decoding does.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(Repr::Flat(Array::with_capacity(capacity)))
+    }
+
     #[inline]
     fn is_hashed(&self) -> bool {
         matches!(self.0, Repr::Hashed(_))
