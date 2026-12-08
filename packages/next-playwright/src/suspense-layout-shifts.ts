@@ -74,9 +74,9 @@ export type SuspenseLayoutShiftsOptions = {
    */
   includeAllowed?: boolean
   /**
-   * The application's build output directory. `next dev` uses it to find the
-   * file and line of a boundary in a Client Component. Defaults to `.next/dev`
-   * or `.next` in the current working directory.
+   * The application's `distDir`, when it is not `.next`, relative to the
+   * current working directory. `next dev` uses it to find the file and line of
+   * a boundary in a Client Component.
    */
   distDir?: string
 }
@@ -224,11 +224,11 @@ function initScript(options: SuspenseLayoutShiftsOptions | undefined): string {
     /^\/\/# sourceMappingURL=.*$/m,
     ''
   )
-  const distDir = options?.distDir
-    ? resolve(cwd, options.distDir)
-    : [join(cwd, '.next', 'dev'), join(cwd, '.next')].find((dir) =>
-        existsSync(dir)
-      )
+  // `next dev` keeps its output in a `dev` folder inside the build directory.
+  const buildDir = resolve(cwd, options?.distDir ?? '.next')
+  const distDir = [join(buildDir, 'dev'), buildDir].find((dir) =>
+    existsSync(dir)
+  )
 
   // The detector is a CommonJS module that reads one build-time constant.
   return `(() => {

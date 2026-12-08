@@ -347,13 +347,13 @@ Changing only search parameters updates the existing page. If the update suspend
 
 ## Finding Suspense layout shifts
 
-When streamed content replaces a [Suspense](/docs/app/guides/streaming) fallback of a different height, the content after it moves. The `suspenseLayoutShifts()` helper from `@next/playwright` returns each boundary that did this while a page loaded, with the fallback, the content and how far the page moved. The helper is experimental.
+When streamed content replaces a [Suspense](/docs/app/guides/streaming) fallback of a different height, the content after it moves. The `suspenseLayoutShifts()` helper from `@next/playwright` loads a page and returns each boundary that moved the page this way. The helper is experimental.
 
-It reports the same shifts as the [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning) warning, and works without that option, in `next dev` and against `next build` and `next start`. [Install the helper](#installing-the-helper) first.
+The helper returns the shifts that [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning) warns about. It does not need that option, and it works in `next dev` and against `next build` and `next start`. [Install the helper](#installing-the-helper) to use it.
 
 ### Checking a page
 
-Load the page inside the callback. The helper waits for the page to finish streaming, then returns what it found:
+Load the page inside the callback. The helper waits for the page to finish streaming, then returns the shifts:
 
 ```ts filename="e2e/layout-shifts.test.ts" highlight={5-7}
 import { expect, test } from '@playwright/test'
@@ -368,29 +368,20 @@ test('the dashboard loads without moving', async ({ page }) => {
 })
 ```
 
-Comparing the messages makes a failure readable: each one is the sentence the warning logs, such as `Suspense layout shift in <Dashboard> "Reviews" (app/dashboard/page.tsx:20). Fallback <div.skeleton> in <main> 600px → 200px, replaced by <ul#reviews>. <footer#footer> moved 400px up.`
+Each `message` is the sentence the warning logs, so a failing test prints which boundary moved the page:
 
-You can also pass a `Page` from `playwright` or `playwright-core` in a standalone script, for example to print the shifts of a page while you work on its fallbacks.
+```txt filename="Terminal"
+Suspense layout shift in <Dashboard> "Reviews" (app/dashboard/page.tsx:20). Fallback <div.skeleton> in <main> 600px → 200px, replaced by <ul#reviews>. <footer#footer> moved 400px up.
+```
 
-### What a shift contains
-
-| Field                             | Description                                                                                                                                                             |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `message`                         | The sentence the warning logs.                                                                                                                                          |
-| `boundary`                        | The component that renders the boundary and the boundary's `name` prop, such as `<Dashboard> "Reviews"`.                                                                |
-| `boundarySource`                  | The file and line of the boundary, such as `app/dashboard/page.tsx:20`.                                                                                                 |
-| `fallback`, `content`, `parent`   | The first element of the fallback, the first element of the content that replaced it, and the element that holds the boundary. Each is named as in the warning.         |
-| `fallbackHTML`                    | The fallback's markup as it was, up to 2,000 characters. The fallback is no longer on the page when the helper returns.                                                 |
-| `fallbackHeight`, `contentHeight` | Heights in CSS pixels.                                                                                                                                                  |
-| `movement`                        | An element after the boundary and how far it moved in CSS pixels, when the movement can be attributed to this boundary. A negative number is a move up.                 |
-| `score`                           | The browser's [layout shift score](/docs/app/guides/streaming#cls-cumulative-layout-shift) for the reveal, when it recorded one.                                        |
-| `others`                          | Set on a summary. When many boundaries share a fallback and a parent, such as the rows of a list, the first two are returned in full and the rest are counted together. |
-
-The component in `boundary` and the whole of `boundarySource` come from React's development build, so they are set in `next dev` only. Against a production build, give the boundaries you want to tell apart a `name`, or an `id` or `data-testid` on their fallback.
+You can also pass a `Page` from `playwright` or `playwright-core` to `suspenseLayoutShifts()` in a standalone script. The `@playwright/test` runner is optional.
 
 ### Production builds
 
-A production build needs no configuration for this helper. Only pages that stream at request time have a fallback to replace: a page that was prerendered at build time is sent complete and returns no shifts.
+The helper needs no configuration to run against a production build. Two things differ from `next dev`:
+
+- `boundary` contains only the boundary's `name`, and `boundarySource` is not set. The component and the source line come from React's development build. To tell boundaries apart, set a `name` on the boundary, or an `id` or `data-testid` on its fallback.
+- A page that was prerendered at build time returns no shifts, because it is sent complete and never shows a fallback.
 
 ### Parameters
 
@@ -402,24 +393,40 @@ function suspenseLayoutShifts(
 ): Promise<SuspenseLayoutShift[]>
 ```
 
-| Parameter                | Description                                                                                                                                                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `page`                   | The Playwright page to load and inspect.                                                                                                                                                                                     |
-| `callback`               | An async function that loads the page with `page.goto()` or `page.reload()`.                                                                                                                                                 |
-| `options.timeout`        | How long to wait for the page to finish streaming after the callback returns, in milliseconds. Defaults to `30000`.                                                                                                          |
-| `options.includeAllowed` | Also return shifts the app [allows](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift), each with `allowed: true` and the attribute's value in `allowedReason`. Defaults to `false`. |
-| `options.distDir`        | The application's build output directory, which `next dev` needs to find the line of a boundary in a Client Component. Defaults to `.next/dev` or `.next` in the working directory.                                          |
+| Parameter                | Description                                                                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `page`                   | The Playwright page to load and inspect.                                                                                                                                                                                             |
+| `callback`               | An async function that loads the page with `page.goto()` or `page.reload()`.                                                                                                                                                         |
+| `options.timeout`        | How long to wait, in milliseconds, for the page to finish streaming after the callback returns. Defaults to `30000`.                                                                                                                 |
+| `options.includeAllowed` | Also return shifts [allowed with `data-nextjs-allow-layout-shift`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift). Defaults to `false`.                                                  |
+| `options.distDir`        | The app's [`distDir`](/docs/app/api-reference/config/next-config-js/distDir), relative to the working directory. Defaults to `.next`. In `next dev`, the helper uses it to find the source line of a boundary in a Client Component. |
 
-The returned promise resolves about 1.5 seconds after the page has finished streaming, so that every shift has been measured.
+### Returns
+
+A promise that resolves to an array with one object for each shift. It resolves about 1.5 seconds after the page has finished streaming.
+
+| Field                             | Description                                                                                                                                                             |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `message`                         | The sentence the warning logs.                                                                                                                                          |
+| `boundary`                        | The component that renders the boundary and the boundary's `name` prop, such as `<Dashboard> "Reviews"`.                                                                |
+| `boundarySource`                  | The file and line of the boundary, such as `app/dashboard/page.tsx:20`.                                                                                                 |
+| `fallback`                        | The first element of the fallback, such as `<div.skeleton>`.                                                                                                            |
+| `fallbackHTML`                    | The fallback's markup, up to 2,000 characters. The fallback is no longer on the page when the helper returns.                                                           |
+| `content`                         | The first element of the content that replaced the fallback.                                                                                                            |
+| `parent`                          | The element that holds the boundary.                                                                                                                                    |
+| `fallbackHeight`, `contentHeight` | Heights in CSS pixels.                                                                                                                                                  |
+| `movement`                        | An element after the boundary and how far it moved in CSS pixels. A negative number is a move up. Not set when the movement cannot be attributed to this boundary.      |
+| `score`                           | The browser's [layout shift score](/docs/app/guides/streaming#cls-cumulative-layout-shift) for the reveal, when the browser recorded one.                               |
+| `others`                          | Set on a summary. When many boundaries share a fallback and a parent, such as the rows of a list, the first two are returned in full and the rest are counted together. |
+| `allowed`, `allowedReason`        | Set with `includeAllowed` on a shift the app allows. `allowedReason` is the attribute's value.                                                                          |
 
 ### Limitations
 
-- Only the document that streams in on a page load or reload is observed. A boundary that reveals during a client-side navigation is not reported, so load each route directly.
-- Run the helper from the project that has `next` installed. It reads the detector from that package, and throws on a Next.js version that does not include `experimental.suspenseLayoutShiftWarning`.
-- A boundary is reported when its height changes and something after it moves. Horizontal movement, and movement caused by images or fonts, is not. Use the [Performance panel](/docs/app/guides/streaming#debug-layout-shifts) for those.
-- Results depend on the viewport, since content can wrap. Check narrow and wide viewports separately.
-- A shift allowed with [`data-nextjs-allow-layout-shift`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift) is left out unless you pass `includeAllowed`. If you remove that attribute from production builds, the helper reports those shifts there.
-- Calls on the same page cannot be nested. Once a page has been used with the helper, the detector keeps running on its later page loads, so use a fresh page for timing measurements.
-- If the app also enables `experimental.suspenseLayoutShiftWarning`, the warning is still logged in `next dev`.
+- The helper observes a page load or reload. A boundary that reveals during a client-side navigation is not returned, so load each route directly.
+- A boundary is returned when its height changes and an element after it moves. Horizontal movement and movement caused by images or fonts are not. To inspect those, [record the page load in the Performance panel](/docs/app/guides/streaming#debug-layout-shifts).
+- Results depend on the viewport, because content can wrap. Check narrow and wide viewports separately.
+- Calls on the same page cannot be nested.
+- The helper requires a version of `next` that includes `experimental.suspenseLayoutShiftWarning`, installed in the project that runs the test.
+- If you [remove `data-nextjs-allow-layout-shift` from production builds](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#removing-the-attribute-from-production), allowed shifts are returned there.
 
 </AppOnly>
