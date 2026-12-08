@@ -2528,6 +2528,34 @@ export async function handleBuildComplete({
 
     normalizePathnames(config, outputs)
 
+    if (process.env.__NEXT_TEST_MODE) {
+      const staticFilesByPathname = new Map<
+        string,
+        AdapterOutput['STATIC_FILE']
+      >()
+      for (const output of outputs.staticFiles) {
+        const existingOutput = staticFilesByPathname.get(output.pathname)
+        if (existingOutput) {
+          throw new InvariantError(
+            `Multiple static file outputs target ${JSON.stringify(output.pathname)} (ids ${JSON.stringify(existingOutput.id)} and ${JSON.stringify(output.id)}, sources ${JSON.stringify(existingOutput.filePath)} and ${JSON.stringify(output.filePath)})`
+          )
+        }
+        staticFilesByPathname.set(output.pathname, output)
+      }
+
+      const prerendersByPathname = new Map<string, AdapterOutput['PRERENDER']>()
+      for (const output of outputs.prerenders) {
+        const { pathname } = output
+        const existingOutput = prerendersByPathname.get(pathname)
+        if (existingOutput) {
+          throw new InvariantError(
+            `Multiple prerender outputs target ${JSON.stringify(pathname)} (ids ${JSON.stringify(existingOutput.id)} and ${JSON.stringify(output.id)})`
+          )
+        }
+        prerendersByPathname.set(pathname, output)
+      }
+    }
+
     const dynamicRoutes: DynamicRouteItem[] = []
     const dynamicDataRoutes: DynamicRouteItem[] = []
     const dynamicSegmentRoutes: DynamicRouteItem[] = []
