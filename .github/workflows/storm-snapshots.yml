@@ -27,11 +27,57 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: vercel-labs/cnc/.github/actions/storm@bceac73bd428a2bb3b3fc2de89b94fbba2d0e7ac # main
+      - id: cache_bucket
+        name: Compute daily bin cache bucket
+        run: echo "bucket=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - id: bin_cache
+        name: Restore cached bin and storm
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          oidc-broker: ${{ vars.STORM_OIDC_BROKER }}
-          save-shared-snapshot: 'off'
-          command: snapshots build --all-suites --base "$GITHUB_SHA" --shared --credential vercel-oidc
+          path: |
+            ~/.bin-manager/bin
+            ~/.cache/bin-manager
+          key: bin-storm-${{ runner.os }}-${{ runner.arch }}-0.4.0-${{ steps.cache_bucket.outputs.bucket }}
+          restore-keys: |
+            bin-storm-${{ runner.os }}-${{ runner.arch }}-0.4.0-
+
+      - name: Provision storm via bin
+        env:
+          BIN_CACHE_HIT: ${{ steps.bin_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$BIN_CACHE_HIT" = "true" ] && [ -x "$HOME/.bin-manager/bin/storm" ]; then
+            echo "Using cached storm binary at $HOME/.bin-manager/bin/storm"
+          else
+            if [ ! -x "$HOME/.bin-manager/bin/bin" ]; then
+              npx --yes setup-bin@0.4.0
+            fi
+            "$HOME/.bin-manager/bin/bin" install storm
+          fi
+          if [ ! -x "$HOME/.bin-manager/bin/storm" ]; then
+            echo "::error::Expected bin to install executable storm at $HOME/.bin-manager/bin/storm"
+            exit 1
+          fi
+          "$HOME/.bin-manager/bin/storm" --version
+
+      - id: oidc
+        name: Exchange GitHub OIDC for Vercel OIDC token
+        env:
+          INPUT_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+          INPUT_EXPORT_ENV: 'false'
+          INPUT_REQUIRED: 'true'
+          INPUT_EVENT_NAME: ${{ github.event_name }}
+          INPUT_REPOSITORY: ${{ github.repository }}
+          INPUT_PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+        run: node scripts/storm/exchange-oidc.mjs
+
+      - name: Build shared Storm runner snapshot
+        env:
+          VERCEL_OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+        run: |
+          set -euo pipefail
+          "$HOME/.bin-manager/bin/storm" snapshots build --all-suites --base "$GITHUB_SHA" --shared --credential vercel-oidc
 
   prune:
     if: github.repository == 'vercel/next.js' && github.ref == 'refs/heads/canary' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -45,9 +91,54 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: vercel-labs/cnc/.github/actions/storm@bceac73bd428a2bb3b3fc2de89b94fbba2d0e7ac # main
+      - id: cache_bucket
+        name: Compute daily bin cache bucket
+        run: echo "bucket=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - id: bin_cache
+        name: Restore cached bin and storm
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          oidc-broker: ${{ vars.STORM_OIDC_BROKER }}
-          fetch-base: 'false'
-          save-shared-snapshot: 'off'
-          command: snapshots prune --credential vercel-oidc
+          path: |
+            ~/.bin-manager/bin
+            ~/.cache/bin-manager
+          key: bin-storm-${{ runner.os }}-${{ runner.arch }}-0.4.0-${{ steps.cache_bucket.outputs.bucket }}
+          restore-keys: |
+            bin-storm-${{ runner.os }}-${{ runner.arch }}-0.4.0-
+
+      - name: Provision storm via bin
+        env:
+          BIN_CACHE_HIT: ${{ steps.bin_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$BIN_CACHE_HIT" = "true" ] && [ -x "$HOME/.bin-manager/bin/storm" ]; then
+            echo "Using cached storm binary at $HOME/.bin-manager/bin/storm"
+          else
+            if [ ! -x "$HOME/.bin-manager/bin/bin" ]; then
+              npx --yes setup-bin@0.4.0
+            fi
+            "$HOME/.bin-manager/bin/bin" install storm
+          fi
+          if [ ! -x "$HOME/.bin-manager/bin/storm" ]; then
+            echo "::error::Expected bin to install executable storm at $HOME/.bin-manager/bin/storm"
+            exit 1
+          fi
+          "$HOME/.bin-manager/bin/storm" --version
+
+      - id: oidc
+        name: Exchange GitHub OIDC for Vercel OIDC token
+        env:
+          INPUT_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+          INPUT_EXPORT_ENV: 'false'
+          INPUT_REQUIRED: 'true'
+          INPUT_EVENT_NAME: ${{ github.event_name }}
+          INPUT_REPOSITORY: ${{ github.repository }}
+          INPUT_PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+        run: node scripts/storm/exchange-oidc.mjs
+
+      - name: Prune expired shared Storm runner snapshots
+        env:
+          VERCEL_OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+        run: |
+          set -euo pipefail
+          "$HOME/.bin-manager/bin/storm" snapshots prune --credential vercel-oidc

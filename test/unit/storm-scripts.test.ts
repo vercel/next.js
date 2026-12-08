@@ -2,6 +2,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  exchangeVercelOidcToken,
+  parseBrokerOrigin,
+  resolveOidcExchangePlan,
+} from '../../scripts/storm/exchange-oidc.mjs'
+import {
   computeStarterInputsHash,
   STARTER_INPUT_FILES,
 } from '../../scripts/storm/prewarm-e2e.mjs'
@@ -284,5 +289,169 @@ describe('storm run-tests argument parsing and env', () => {
     expect(webpackEnv.IS_WEBPACK_TEST).toBe('1')
     expect(webpackEnv.IS_TURBOPACK_TEST).toBeUndefined()
     expect(webpackEnv.TURBOPACK_DEV).toBeUndefined()
+  })
+})
+
+describe('storm OIDC broker exchange', () => {
+  it('validates broker origins strictly', () => {
+    expect(
+      parseBrokerOrigin('https://nextjs-storm.playground-vercel.tools')
+    ).toBe('https://nextjs-storm.playground-vercel.tools')
+    expect(
+      parseBrokerOrigin('https://nextjs-storm.playground-vercel.tools/')
+    ).toBeNull()
+    expect(
+      parseBrokerOrigin('http://nextjs-storm.playground-vercel.tools')
+    ).toBeNull()
+    expect(
+      parseBrokerOrigin('https://nextjs-storm.playground-vercel.tools/api')
+    ).toBeNull()
+    expect(parseBrokerOrigin('https://github.com')).toBeNull()
+    expect(parseBrokerOrigin('https://127.0.0.1')).toBeNull()
+    expect(parseBrokerOrigin('https://localhost')).toBeNull()
+  })
+
+  it('rejects pull_request_target and skips fork pull requests', () => {
+    expect(
+      resolveOidcExchangePlan({
+        broker: 'https://nextjs-storm.playground-vercel.tools',
+        exportEnv: 'false',
+        required: 'true',
+        eventName: 'pull_request_target',
+        repository: 'vercel/next.js',
+        prHeadRepoFullName: 'attacker/next.js',
+      })
+    ).toEqual({
+      ok: false,
+      message: expect.stringMatching(/pull_request_target/),
+    })
+
+    expect(
+      resolveOidcExchangePlan({
+        broker: 'https://nextjs-storm.playground-vercel.tools',
+        exportEnv: 'false',
+        required: 'true',
+        eventName: 'pull_request',
+        repository: 'vercel/next.js',
+        prHeadRepoFullName: 'contributor/next.js',
+      })
+    ).toEqual({
+      ok: true,
+      mode: 'skip-fork-pr',
+      origin: 'https://nextjs-storm.playground-vercel.tools',
+      exportEnv: false,
+      required: true,
+      isForkPr: true,
+    })
+  })
+
+  it('exchanges GitHub OIDC for a masked Vercel OIDC token and retries transient broker errors', async () => {
+    const masked: string[] = []
+    const outputs: string[] = []
+    const envLines: string[] = []
+    const sleeps: number[] = []
+    const requests: Array<{ url: string; method: string; redirect?: string }> =
+      []
+    let brokerAttempts = 0
+
+    const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      requests.push({
+        url,
+        method: init?.method ?? 'GET',
+        redirect: init?.redirect,
+      })
+
+      if (url.startsWith('https://token.actions.githubusercontent.com/')) {
+        return new Response(JSON.stringify({ value: 'gh-oidc-jwt' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+
+      brokerAttempts += 1
+      if (brokerAttempts === 1) {
+        return new Response(JSON.stringify({ error: 'temporary_overload' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json', 'retry-after': '1' },
+        })
+      }
+
+      return new Response(JSON.stringify({ token: 'vercel-oidc-jwt' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    const result = await exchangeVercelOidcToken({
+      env: {
+        INPUT_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+        INPUT_EXPORT_ENV: 'false',
+        INPUT_REQUIRED: 'true',
+        INPUT_EVENT_NAME: 'push',
+        INPUT_REPOSITORY: 'vercel/next.js',
+        ACTIONS_ID_TOKEN_REQUEST_URL:
+          'https://token.actions.githubusercontent.com/id?run=1',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'actions-req-token',
+        GITHUB_OUTPUT: '/tmp/gh-output',
+        GITHUB_ENV: '/tmp/gh-env',
+      },
+      fetchImpl,
+      maskSecret: (value) => masked.push(value),
+      writeOutput: (_path, line) => outputs.push(line),
+      writeEnv: (_path, line) => envLines.push(line),
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      authenticated: true,
+      isForkPr: false,
+      token: 'vercel-oidc-jwt',
+    })
+    expect(masked).toEqual(['gh-oidc-jwt', 'vercel-oidc-jwt'])
+    expect(outputs).toEqual([
+      'token=vercel-oidc-jwt\n',
+      'authenticated=true\n',
+      'is-fork-pr=false\n',
+    ])
+    expect(envLines).toEqual([])
+    expect(sleeps).toEqual([1000])
+    expect(requests).toEqual([
+      {
+        url: 'https://token.actions.githubusercontent.com/id?run=1&audience=https%3A%2F%2Fnextjs-storm.playground-vercel.tools',
+        method: 'GET',
+        redirect: 'manual',
+      },
+      {
+        url: 'https://nextjs-storm.playground-vercel.tools/api/oidc-token',
+        method: 'POST',
+        redirect: 'manual',
+      },
+      {
+        url: 'https://nextjs-storm.playground-vercel.tools/api/oidc-token',
+        method: 'POST',
+        redirect: 'manual',
+      },
+    ])
+  })
+
+  it('fails closed when ACTIONS_ID_TOKEN_REQUEST_URL is missing', async () => {
+    const result = await exchangeVercelOidcToken({
+      env: {
+        INPUT_BROKER: 'https://nextjs-storm.playground-vercel.tools',
+        INPUT_EXPORT_ENV: 'false',
+        INPUT_REQUIRED: 'true',
+        INPUT_EVENT_NAME: 'push',
+        INPUT_REPOSITORY: 'vercel/next.js',
+      },
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      message: expect.stringMatching(/id-token: write/),
+    })
   })
 })
