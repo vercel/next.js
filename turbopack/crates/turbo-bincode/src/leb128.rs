@@ -142,17 +142,17 @@ pub fn decode_usize<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
         .map_err(|_| DecodeError::Other("LEB128 varint overflows a usize"))
 }
 
-/// Maps a signed value to an unsigned one so that small magnitudes stay small: 0, -1, 1, -2, ...
-/// become 0, 1, 2, 3, ... (protobuf's `sint` encoding).
+/// Maps an `i32` to a `u32` so that small magnitudes stay small: 0, -1, 1, -2, ... become 0, 1, 2,
+/// 3, ... (protobuf's `sint32` encoding).
 #[inline]
-pub fn zigzag(value: i64) -> u64 {
-    ((value << 1) ^ (value >> 63)) as u64
+pub fn zigzag_i32(value: i32) -> u32 {
+    ((value << 1) ^ (value >> 31)) as u32
 }
 
-/// The inverse of [`zigzag`].
+/// The inverse of [`zigzag_i32`].
 #[inline]
-pub fn unzigzag(value: u64) -> i64 {
-    ((value >> 1) as i64) ^ -((value & 1) as i64)
+pub fn unzigzag_i32(value: u32) -> i32 {
+    ((value >> 1) as i32) ^ -((value & 1) as i32)
 }
 
 #[cfg(test)]
@@ -242,20 +242,13 @@ mod tests {
 
     #[test]
     fn zigzag_roundtrips() {
-        for value in [
-            0,
-            1,
-            -1,
-            2,
-            -2,
-            i32::MAX as i64,
-            i32::MIN as i64,
-            i64::MAX,
-            i64::MIN,
-        ] {
-            assert_eq!(unzigzag(zigzag(value)), value);
+        for value in [0, 1, -1, 2, -2, i32::MAX, i32::MIN] {
+            assert_eq!(unzigzag_i32(zigzag_i32(value)), value);
         }
-        assert_eq!(zigzag(-1), 1);
-        assert_eq!(zigzag(1), 2);
+        assert_eq!(zigzag_i32(0), 0);
+        assert_eq!(zigzag_i32(-1), 1);
+        assert_eq!(zigzag_i32(1), 2);
+        assert_eq!(zigzag_i32(i32::MAX), u32::MAX - 1);
+        assert_eq!(zigzag_i32(i32::MIN), u32::MAX);
     }
 }

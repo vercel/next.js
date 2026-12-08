@@ -123,36 +123,34 @@ pub trait EncodedCount: CounterValue {
     /// The count most entries have, which the encoding leaves out.
     const ONE: Self;
     /// The count as an unsigned varint value, zero only for a zero count.
-    fn to_encoded(self) -> u64;
+    fn to_encoded(self) -> u32;
     /// The inverse of [`EncodedCount::to_encoded`]. Rejects zero: a counter map has no entries
     /// with a zero count, so none are written.
-    fn from_encoded(value: u64) -> Result<Self, DecodeError>;
+    fn from_encoded(value: u32) -> Result<Self, DecodeError>;
 }
 
 impl EncodedCount for u32 {
     const ONE: Self = 1;
-    fn to_encoded(self) -> u64 {
-        self as u64
+    fn to_encoded(self) -> u32 {
+        self
     }
-    fn from_encoded(value: u64) -> Result<Self, DecodeError> {
-        match u32::try_from(value) {
-            Ok(0) => Err(DecodeError::Other("zero count")),
-            Ok(count) => Ok(count),
-            Err(_) => Err(DecodeError::Other("count overflows a u32")),
+    fn from_encoded(value: u32) -> Result<Self, DecodeError> {
+        match value {
+            0 => Err(DecodeError::Other("zero count")),
+            count => Ok(count),
         }
     }
 }
 
 impl EncodedCount for i32 {
     const ONE: Self = 1;
-    fn to_encoded(self) -> u64 {
-        leb128::zigzag(self as i64)
+    fn to_encoded(self) -> u32 {
+        leb128::zigzag_i32(self)
     }
-    fn from_encoded(value: u64) -> Result<Self, DecodeError> {
-        match i32::try_from(leb128::unzigzag(value)) {
-            Ok(0) => Err(DecodeError::Other("zero count")),
-            Ok(count) => Ok(count),
-            Err(_) => Err(DecodeError::Other("count overflows an i32")),
+    fn from_encoded(value: u32) -> Result<Self, DecodeError> {
+        match value {
+            0 => Err(DecodeError::Other("zero count")),
+            value => Ok(leb128::unzigzag_i32(value)),
         }
     }
 }
@@ -186,7 +184,7 @@ pub mod task_id_counter_map {
         for (index, &(_, value)) in sorted.iter().enumerate() {
             if value != V::ONE {
                 leb128::encode_usize(encoder, index - next);
-                leb128::encode_u64(encoder, value.to_encoded());
+                leb128::encode_u32(encoder, value.to_encoded());
                 next = index + 1;
             }
         }
@@ -207,7 +205,7 @@ pub mod task_id_counter_map {
                 .checked_add(leb128::decode_usize(decoder)?)
                 .filter(|&index| index < len)
                 .ok_or(DecodeError::Other("counter exception index out of range"))?;
-            entries[index].1 = V::from_encoded(leb128::decode_u64(decoder)?)?;
+            entries[index].1 = V::from_encoded(leb128::decode_u32(decoder)?)?;
             next = index + 1;
         }
         Ok(entries.into_iter().collect())
