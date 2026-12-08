@@ -66,8 +66,6 @@ The strategies above cover `next dev` and `next build`. A production server that
 
 A heap snapshot diff between an early and a late sample lists the objects that grew together with their retainer chains. The top of the chain usually names the cache, handler or timer that holds the memory.
 
-Tools such as [memlab](https://github.com/facebook/memlab) and [next-leak](https://github.com/xabierlameiro/next-leak) automate this loop and report a per-route verdict.
-
 ## Webpack build worker
 
 The Webpack build worker allows you to run Webpack compilations inside a separate Node.js worker which will decrease memory usage of your application during builds.
