@@ -7,13 +7,21 @@
  * a boundary is pending we keep the height of its fallback and the position of
  * the elements after it. Once React reveals the content we measure again.
  *
- * Only pending boundaries from the initial streamed document are seen. The
- * reveal of a boundary during a client navigation leaves no marker to observe.
+ * A boundary the server could not finish is marked `<!--$!-->` instead, and
+ * React renders it in the browser when it hydrates: it takes the markers and
+ * the fallback off the page and puts what it rendered before the element or
+ * text that followed them, which is the content or, while that is still
+ * loading, the fallback again. Such a boundary is then found between the
+ * siblings its markers had.
+ *
+ * Only boundaries from the initial streamed document are seen. The reveal of
+ * a boundary during a client navigation leaves no marker to observe.
  */
 
 // `$?` is a pending boundary. `$~` is one whose content has arrived and is
-// queued to be revealed.
-const PENDING = new Set(['$?', '$~'])
+// queued to be revealed. `$!` is one that React renders in the browser.
+const CLIENT_RENDERED = '$!'
+const PENDING = new Set(['$?', '$~', CLIENT_RENDERED])
 // A smaller change is not worth a warning: subpixel text and borders.
 const MIN_PX = 4
 // How many elements after a boundary are compared.
@@ -28,6 +36,13 @@ const SUMMARY_WAIT_MS = 1000
 // How many boundaries with the same fallback and parent are reported in full
 // before the rest are counted. Two places can share a fallback; a list has more.
 const FULL_REPORTS = 2
+// How long a client-rendered boundary is watched: for React to render it once
+// the document has loaded, and from then for its content. One that takes
+// longer is not reported.
+const CLIENT_RENDER_WAIT_MS = 5000
+// How often the fallback of a client-rendered boundary is measured at most.
+// Nothing marks its content arriving, so it is measured while it waits.
+const CLIENT_MEASURE_MS = 50
 
 type Watched = {
   height?: number
@@ -45,6 +60,20 @@ type Watched = {
   /** The fallback itself. React takes it off the page at the reveal. */
   fallbackElement?: Element
   parent?: string
+  /**
+   * Where a client-rendered boundary is: its nodes are the children of
+   * `parent` between `before` and `after`. `first` is the first of them that
+   * React rendered when the boundary was last looked at, and the marker itself
+   * until React removes it.
+   */
+  place?: {
+    parent: Element
+    before: Node | null
+    after: Node | null
+    first: Node | null
+    measuredAt: number
+    until: number
+  }
 }
 
 type Movement = { element: Element; by: number }
@@ -134,21 +163,21 @@ function contentsRects(node: Node, rects: DOMRect[]): void {
   }
 }
 
-function boxBetween(start: Comment, end: Comment): DOMRect | null {
+/** The box of `first` and the siblings after it, up to `end`. */
+function boxBetween(first: Node | null, end: Node | null): DOMRect | null {
   const rects: DOMRect[] = []
   const range = document.createRange()
-  range.setStartAfter(start)
-  range.setEndBefore(end)
+  if (first && first !== end) {
+    range.setStartBefore(first)
+    if (end) range.setEndBefore(end)
+    else range.setEndAfter(first.parentNode?.lastChild ?? first)
+  }
   // A boundary with nothing rendered in it has no box, and its rectangle would
   // be at the top left of the viewport.
   if (range.getClientRects().length > 0) {
     rects.push(range.getBoundingClientRect())
   }
-  for (
-    let node = start.nextSibling;
-    node && node !== end;
-    node = node.nextSibling
-  ) {
+  for (let node = first; node && node !== end; node = node.nextSibling) {
     contentsRects(node, rects)
   }
   if (rects.length < 2) return rects[0] ?? null
@@ -166,7 +195,7 @@ function hasBox(element: Element): boolean {
 }
 
 /** Elements that follow the boundary in the document, nearest first. */
-function followers(end: Comment): Element[] {
+function followers(end: Node): Element[] {
   const found: Element[] = []
   for (
     let node: Node | null = end;
@@ -222,11 +251,37 @@ type DebugFiber = {
   tag: number
   return: DebugFiber | null
   memoizedProps?: { name?: unknown } | null
+  /** Set while the boundary shows its fallback. */
+  memoizedState?: unknown
   _debugOwner?: {
     name?: string
     type?: { displayName?: string; name?: string }
   } | null
   _debugStack?: { stack?: string } | null
+}
+
+/** The nearest boundary React rendered a node in. */
+function suspenseFiberOf(node: Node | undefined): DebugFiber | null {
+  const key =
+    node && Object.keys(node).find((name) => name.startsWith('__reactFiber$'))
+  let fiber = key
+    ? ((node as unknown as Record<string, DebugFiber>)[key] ?? null)
+    : null
+  while (fiber && fiber.tag !== SUSPENSE_COMPONENT) fiber = fiber.return
+  return fiber
+}
+
+/**
+ * Whether the boundary React rendered these nodes in still shows a fallback.
+ * No marker says so for a boundary rendered in the browser. Nodes that React
+ * does not know, or none, are taken for content.
+ */
+function showsFallback(first: Node | null, end: Node | null): boolean {
+  for (let node = first; node && node !== end; node = node.nextSibling) {
+    const fiber = suspenseFiberOf(node)
+    if (fiber) return fiber.memoizedState != null
+  }
+  return false
 }
 
 /**
@@ -239,12 +294,7 @@ function boundaryOf(
 ): { boundary: string; frame?: string } | null {
   let fiber: DebugFiber | null = null
   for (const node of nodes) {
-    const key =
-      node && Object.keys(node).find((name) => name.startsWith('__reactFiber$'))
-    fiber = key
-      ? ((node as unknown as Record<string, DebugFiber>)[key] ?? null)
-      : null
-    while (fiber && fiber.tag !== SUSPENSE_COMPONENT) fiber = fiber.return
+    fiber = suspenseFiberOf(node)
     if (fiber) break
   }
   if (!fiber) return null
@@ -389,12 +439,8 @@ function findBrowserMovement(
 }
 
 /** A fallback that is only text, such as `fallback="Loading…"`, quoted. */
-function textBetween(start: Comment, end: Comment): string | null {
-  for (
-    let node = start.nextSibling;
-    node && node !== end;
-    node = node.nextSibling
-  ) {
+function textBetween(first: Node | null, end: Node | null): string | null {
+  for (let node = first; node && node !== end; node = node.nextSibling) {
     const text =
       node.nodeType === Node.TEXT_NODE ? node.textContent?.trim() : ''
     if (text) {
@@ -406,12 +452,24 @@ function textBetween(start: Comment, end: Comment): string | null {
 
 const top = (element: Element) => element.getBoundingClientRect().top
 
-function firstRendered(start: Comment, end: Comment): Element | null {
-  for (
-    let node = start.nextSibling;
-    node && node !== end;
-    node = node.nextSibling
+/**
+ * `node`, or the first sibling after it that can be an element or a text React
+ * rendered: not a marker, or a script of the stream.
+ */
+function rendered(node: Node | null): Node | null {
+  while (
+    node &&
+    (node.nodeType === Node.COMMENT_NODE ||
+      (node.nodeType === Node.ELEMENT_NODE &&
+        NOT_RENDERED.has((node as Element).tagName)))
   ) {
+    node = node.nextSibling
+  }
+  return node
+}
+
+function firstRendered(first: Node | null, end: Node | null): Element | null {
+  for (let node = first; node && node !== end; node = node.nextSibling) {
     if (
       node.nodeType === Node.ELEMENT_NODE &&
       !NOT_RENDERED.has((node as Element).tagName)
@@ -699,29 +757,94 @@ export function watchSuspenseLayoutShifts(
   const measure = () => {
     const measuredAt = performance.now()
     for (const [start, state] of watched) {
+      const { place } = state
+      // The boundary's nodes: `first` and the siblings after it, up to `end`.
+      let first = start.nextSibling
+      let end: Node | null = null
+      let pending = PENDING.has(start.data)
       if (!start.isConnected) {
-        watched.delete(start)
-        continue
-      }
-      if (start.data === '$?') {
+        // React has rendered a client-rendered boundary in the browser. What
+        // it rendered can only be told from the rest of the parent while the
+        // siblings the markers had are still there.
+        if (
+          !place ||
+          !place.parent.isConnected ||
+          (place.before && place.before.parentNode !== place.parent) ||
+          (place.after && place.after.parentNode !== place.parent)
+        ) {
+          watched.delete(start)
+          continue
+        }
+        first = place.before
+          ? place.before.nextSibling
+          : place.parent.firstChild
+        end = place.after
+        // The fallback that was measured is still there, or other nodes have
+        // replaced it: the content, or a fallback React rendered, whose
+        // content is waited for in turn.
+        const head = rendered(first)
+        const now = head === end ? null : head
+        pending = now === place.first || place.first?.isConnected === true
+        if (!pending) {
+          place.first = now
+          place.measuredAt = -Infinity
+          if (showsFallback(first, end)) {
+            place.until = measuredAt + CLIENT_RENDER_WAIT_MS
+          } else {
+            watched.delete(start)
+          }
+        }
+      } else if (start.data === '$?') {
         // Still loading. React marks a boundary `$~` when its content arrives
         // and reveals it in a later task, so its fallback is measured from
         // then on. Once the document has loaded, nothing can complete it.
         if (document.readyState !== 'loading') watched.delete(start)
         continue
+      } else {
+        end = closingComment(start)
       }
-      const pending = PENDING.has(start.data)
-      const end = closingComment(start)
-      if (!end) {
+      if (start.isConnected && !end) {
         // The parser can deliver the opening and closing markers in separate
         // chunks. Keep the opening marker until its closing marker can arrive.
         if (!pending || document.readyState !== 'loading') watched.delete(start)
         continue
       }
+      if (start.data === CLIENT_RENDERED && end && start.parentElement) {
+        // React reveals a boundary by moving its content into place, the
+        // markers of the boundaries inside it included. One that was measured
+        // before that is measured again.
+        const moved = place?.parent !== start.parentElement
+        state.place = {
+          parent: start.parentElement,
+          before: start.previousSibling,
+          // The closing marker of a boundary around this one can follow, and
+          // React puts what it renders after that.
+          after: rendered(end.nextSibling),
+          first: start,
+          measuredAt: !place || moved ? -Infinity : place.measuredAt,
+          until:
+            !place || document.readyState === 'loading'
+              ? measuredAt + CLIENT_RENDER_WAIT_MS
+              : place.until,
+        }
+      }
       if (pending) {
-        const fallback = firstRendered(start, end)
-        const after = followers(end)
-        const box = boxBetween(start, end)
+        if (state.place) {
+          if (measuredAt > state.place.until) {
+            watched.delete(start)
+            continue
+          }
+          if (measuredAt - state.place.measuredAt < CLIENT_MEASURE_MS) continue
+          state.place.measuredAt = measuredAt
+        }
+        const fallback = firstRendered(first, end)
+        // Once the markers are gone, the elements that were after them are
+        // still the ones after the boundary.
+        const after =
+          end && start.isConnected
+            ? followers(end)
+            : (state.followers ?? []).map(({ element }) => element)
+        const box = boxBetween(first, end)
         state.height = box ? box.height : 0
         state.hasFallbackBox = box !== null
         state.followers = after.map((element) => {
@@ -735,11 +858,11 @@ export function watchSuspenseLayoutShifts(
         state.fallbackElement = fallback ?? undefined
         state.fallback = fallback
           ? describe(fallback)
-          : (textBetween(start, end) ?? NO_ELEMENT)
+          : (textBetween(first, end) ?? NO_ELEMENT)
+        const holder = state.place?.parent ?? start.parentElement
         const parent =
-          start.parentElement !== document.body &&
-          start.parentElement !== document.documentElement
-            ? start.parentElement
+          holder !== document.body && holder !== document.documentElement
+            ? holder
             : null
         state.parent = parent ? describe(parent) : undefined
         state.kind = {
@@ -749,13 +872,16 @@ export function watchSuspenseLayoutShifts(
         continue
       }
 
-      // Revealed, or failed and client rendered. Either way it is done.
-      watched.delete(start)
-      if (start.data !== '$' || state.height === undefined) continue
+      if (start.isConnected) {
+        // Revealed, so it is done.
+        watched.delete(start)
+        if (start.data !== '$') continue
+      }
+      if (state.height === undefined) continue
 
-      const box = boxBetween(start, end)
+      const box = boxBetween(first, end)
       const contentHeight = box ? box.height : 0
-      const revealed = firstRendered(start, end)
+      const revealed = firstRendered(first, end)
       const heightChange = contentHeight - state.height
       if (Math.abs(heightChange) <= MIN_PX) continue
 

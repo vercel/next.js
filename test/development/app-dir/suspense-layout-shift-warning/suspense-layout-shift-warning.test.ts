@@ -312,6 +312,15 @@ describe('suspense-layout-shift-warning', () => {
 
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
+
+  it('does not warn when next/dynamic with ssr: false replaces a loading component of the same height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-steady')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
+  })
   // An empty fallback is not what the warning is about: it warns when
   // something after the boundary moves, and stays quiet when nothing does.
   it.each([
@@ -384,13 +393,11 @@ describe('suspense-layout-shift-warning', () => {
 
   // The three tests below load the 600px fallback and 200px rows of /shift,
   // which the first test in this file expects a warning for. Only the way the
-  // boundary resolves differs. The footer moves the same 400px and nothing is
-  // logged.
+  // boundary resolves differs. The footer moves the same 400px.
 
-  // The server sends this boundary as client-rendered (`<!--$!-->`), and the
-  // rows replace the `loading` component when the page hydrates. Only pending
-  // boundaries (`$?` and `$~`) are watched.
-  // @gate FIXME
+  // The server sends this boundary as client-rendered (`<!--$!-->`). When the
+  // page hydrates, React renders the `loading` component again in its place,
+  // and the rows replace that.
   it('warns when next/dynamic with ssr: false replaces a loading component of a different height', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/dynamic-no-ssr')
@@ -405,8 +412,7 @@ describe('suspense-layout-shift-warning', () => {
   })
 
   // A component that throws while rendering on the server leaves the same
-  // client-rendered boundary, and its content also arrives with hydration.
-  // @gate FIXME
+  // client-rendered boundary, and its content arrives with hydration.
   it('warns when content that failed to render on the server replaces the fallback in the browser', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/server-throw')
@@ -422,7 +428,8 @@ describe('suspense-layout-shift-warning', () => {
 
   // The reveal is done by a script inlined in the document, so it does not
   // wait for the client bundle. The watcher is part of that bundle, and on a
-  // slow connection it starts after the rows are already in place.
+  // slow connection it starts after the rows are already in place. Nothing is
+  // logged.
   // @gate FIXME
   it('warns when the content is revealed before the client scripts have loaded', async () => {
     const outputIndex = next.cliOutput.length
