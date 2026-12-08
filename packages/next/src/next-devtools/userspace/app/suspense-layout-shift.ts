@@ -106,15 +106,53 @@ function closingComment(start: Comment): Comment | null {
   return null
 }
 
+/**
+ * The rectangles of what an element with `display: contents` holds. Such an
+ * element has no box of its own, and a range that selects it leaves out the
+ * boxes of its children.
+ */
+function contentsRects(node: Node, rects: DOMRect[]): void {
+  if (
+    node.nodeType !== Node.ELEMENT_NODE ||
+    NOT_RENDERED.has((node as Element).tagName) ||
+    (node as Element).getClientRects().length > 0 ||
+    getComputedStyle(node as Element).display !== 'contents'
+  ) {
+    return
+  }
+  const range = document.createRange()
+  range.selectNodeContents(node)
+  if (range.getClientRects().length > 0) {
+    rects.push(range.getBoundingClientRect())
+  }
+  for (const child of node.childNodes) {
+    contentsRects(child, rects)
+  }
+}
+
 function boxBetween(start: Comment, end: Comment): DOMRect | null {
+  const rects: DOMRect[] = []
   const range = document.createRange()
   range.setStartAfter(start)
   range.setEndBefore(end)
   // A boundary with nothing rendered in it has no box, and its rectangle would
   // be at the top left of the viewport.
-  return range.getClientRects().length > 0
-    ? range.getBoundingClientRect()
-    : null
+  if (range.getClientRects().length > 0) {
+    rects.push(range.getBoundingClientRect())
+  }
+  for (
+    let node = start.nextSibling;
+    node && node !== end;
+    node = node.nextSibling
+  ) {
+    contentsRects(node, rects)
+  }
+  if (rects.length < 2) return rects[0] ?? null
+  const left = Math.min(...rects.map((rect) => rect.left))
+  const top = Math.min(...rects.map((rect) => rect.top))
+  const right = Math.max(...rects.map((rect) => rect.right))
+  const bottom = Math.max(...rects.map((rect) => rect.bottom))
+  return new DOMRect(left, top, right - left, bottom - top)
 }
 
 /** Whether the element takes space on the page. */
@@ -270,39 +308,41 @@ function findBrowserMovement(
   revealedAt: number,
   shifts: BrowserLayoutShift[]
 ): { movement: Movement; entry: BrowserLayoutShift } | undefined {
-  if (candidates.length === 0) return
-  for (const entry of shifts) {
-    if (
-      entry.startTime < revealedAt ||
-      entry.startTime > revealedAt + SCORE_WAIT_MS
-    ) {
-      continue
-    }
-    for (const { node, previousRect, currentRect } of entry.sources ?? []) {
+  // Candidates are ordered nearest the boundary first. Name the nearest one
+  // the browser confirms, not the first source the browser lists, which is
+  // often a large element further down the page such as a footer.
+  for (const candidate of candidates) {
+    for (const entry of shifts) {
       if (
-        !node ||
-        previousRect.width <= 0 ||
-        previousRect.height <= 0 ||
-        currentRect.width <= 0 ||
-        currentRect.height <= 0
+        entry.startTime < revealedAt ||
+        entry.startTime > revealedAt + SCORE_WAIT_MS
       ) {
         continue
       }
-      const by = Math.round(currentRect.top - previousRect.top)
-      // The browser identifies what moved, not why. Only use a source that
-      // agrees with the measured movement of a follower of this boundary.
-      // In particular, don't use the total displacement of several reveals.
-      if (
-        candidates.some(
-          (candidate) =>
-            Math.abs(candidate.by - by) <= 1 && candidate.element.contains(node)
-        )
-      ) {
-        const element =
-          node.nodeType === Node.ELEMENT_NODE
-            ? (node as Element)
-            : node.parentElement
-        if (element) return { movement: { element, by }, entry }
+      for (const { node, previousRect, currentRect } of entry.sources ?? []) {
+        if (
+          !node ||
+          previousRect.width <= 0 ||
+          previousRect.height <= 0 ||
+          currentRect.width <= 0 ||
+          currentRect.height <= 0
+        ) {
+          continue
+        }
+        const by = Math.round(currentRect.top - previousRect.top)
+        // The browser identifies what moved, not why. Only use a source that
+        // agrees with the measured movement of this follower. In particular,
+        // don't use the total displacement of several reveals.
+        if (
+          Math.abs(candidate.by - by) <= 1 &&
+          candidate.element.contains(node)
+        ) {
+          const element =
+            node.nodeType === Node.ELEMENT_NODE
+              ? (node as Element)
+              : node.parentElement
+          if (element) return { movement: { element, by }, entry }
+        }
       }
     }
   }
