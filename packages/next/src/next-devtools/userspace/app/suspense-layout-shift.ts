@@ -285,8 +285,13 @@ export function watchSuspenseLayoutShifts(
         else groups.set(key, [item])
       }
       const browserShifts = shifts.splice(0)
+      const waitingCount = waiting.length
       waiting = []
       reportTimer = undefined
+      // React can reveal several boundaries in one frame, and the browser
+      // records that frame as one entry with one score. Only a reveal that
+      // was reported alone can be given the score of its entry.
+      const alone = waitingCount === 1
       for (const group of groups.values()) {
         const { shift, candidates, revealedAt } = group[0]
         if (group.length > 1) {
@@ -303,7 +308,9 @@ export function watchSuspenseLayoutShifts(
         )
         const movement = browser?.movement ?? candidates[0]
         const score =
-          browser && !browser.entry.hadRecentInput ? browser.entry.value : 0
+          alone && browser && !browser.entry.hadRecentInput
+            ? browser.entry.value
+            : 0
         report({
           ...shift,
           movement: movement && {
@@ -410,9 +417,14 @@ export function watchSuspenseLayoutShifts(
         ) {
           continue
         }
-        if (Math.sign(by) !== Math.sign(observed)) {
+        if (
+          Math.sign(by) !== Math.sign(observed) ||
+          Math.abs(by) > Math.abs(heightChange) + MIN_PX
+        ) {
           // Another change (for example a reveal higher up in the same batch)
-          // can send the follower in the opposite direction. Keep looking for
+          // can send the follower in the opposite direction, and one between
+          // the boundary and the follower can move it further than this
+          // boundary's height changed. Keep looking for
           // a follower we can attribute; otherwise only report the height change.
           mixedMovement = true
           continue

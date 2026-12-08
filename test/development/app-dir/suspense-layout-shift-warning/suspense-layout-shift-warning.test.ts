@@ -238,4 +238,21 @@ describe('suspense-layout-shift-warning', () => {
       'Fallback <ul.fallback> 300px → 200px. <footer#footer> moved 100px up.'
     )
   })
+  it('does not give one reveal the score of a frame it shares with another', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/two-heights')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(2)
+    })
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines.join('\n')).toContain('Fallback <ul.fallback> 100px → 200px.')
+    expect(lines.join('\n')).toContain('Fallback <ul.fallback> 100px → 300px.')
+    // The footer moved 300px, the sum of both reveals. Neither caused it alone.
+    expect(lines.join('\n')).not.toContain('moved 300px')
+    for (const line of lines) {
+      expect(line).not.toContain('Browser shift score')
+    }
+  })
 })
