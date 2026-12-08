@@ -24,7 +24,7 @@ kind: insight
 
 With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js renders your route on the server to check whether navigation to a segment would be [instant](/docs/app/guides/instant-navigation). If this validation render doesn't reach a page, layout, or parallel route slot, Next.js can't check whether navigation to that segment would block. The route can still render normally in the browser.
 
-This can happen when a layout omits `{children}` or a parallel route slot, or when it wraps them in a component that only renders in the browser.
+A common cause is a layout that renders `{children}` or a parallel route slot only in some branches. The validation render can also miss a segment when a layout leaves out `{children}` or a slot entirely, or wraps either in a browser-only component.
 
 ## Ways to fix this
 
@@ -177,7 +177,7 @@ export default function ModalPage() {
 }
 ```
 
-The `instant` export requires a Server Component module. If the dropped page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
+The `instant` export requires a Server Component module. If the affected page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
 
 #### Keep child-page validation under an opted-out layout
 
