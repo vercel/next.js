@@ -102,6 +102,7 @@ type MpaFetchServerResponseResult = string
 export type FetchServerResponseResult =
   | MpaFetchServerResponseResult
   | SpaFetchServerResponseResult
+  | null
 
 export type RequestHeaders = {
   [RSC_HEADER]?: '1'
@@ -128,9 +129,12 @@ function doMpaNavigation(url: string): FetchServerResponseResult {
 let isPageUnloading = false
 
 if (typeof window !== 'undefined') {
-  // Track when the page is unloading, e.g. due to reloading the page or
-  // performing hard navigations. This allows us to suppress error logging when
-  // the browser cancels in-flight requests during page unload.
+  // Track when the page is about to unload, e.g. due to reloading the page or
+  // performing hard navigations. Browsers may cancel in-flight requests before
+  // `pagehide` fires, so listen to `beforeunload` as well.
+  window.addEventListener('beforeunload', () => {
+    isPageUnloading = true
+  })
   window.addEventListener('pagehide', () => {
     isPageUnloading = true
   })
@@ -314,6 +318,13 @@ export async function fetchServerResponse(
       throw err
     }
 
+    if (isPageUnloading) {
+      // The browser canceled the request because a document navigation has
+      // already started. Don't turn that into an MPA navigation that could
+      // interrupt the navigation the user initiated.
+      return null
+    }
+
     // If the fetch rejected due to a network error, wait for connectivity
     // to be restored and then retry. checkOfflineError returns true for
     // network errors (and starts the polling loop); returns false for
@@ -324,7 +335,7 @@ export async function fetchServerResponse(
     // all pending retries resume simultaneously. This is mitigated in PR 3
     // by reusing back-forward cache entries during offline navigation, which
     // avoids issuing new fetches in the first place.
-    if (process.env.__NEXT_USE_OFFLINE && !isPageUnloading) {
+    if (process.env.__NEXT_USE_OFFLINE) {
       const { checkOfflineError, getOffline, waitForConnection } =
         require('../offline') as typeof import('../offline')
       if (checkOfflineError(err)) {
@@ -336,12 +347,10 @@ export async function fetchServerResponse(
       }
     }
 
-    if (!isPageUnloading) {
-      console.error(
-        `Failed to fetch RSC payload for ${originalUrl}. Falling back to browser navigation.`,
-        err
-      )
-    }
+    console.error(
+      `Failed to fetch RSC payload for ${originalUrl}. Falling back to browser navigation.`,
+      err
+    )
 
     // If fetch fails handle it like a mpa navigation
     // TODO-APP: Add a test for the case where a CORS request fails, e.g. external url redirect coming from the response.

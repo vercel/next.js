@@ -1850,6 +1850,14 @@ async function fetchMissingDynamicData(
       isHmrRefresh: freshnessPolicy === FreshnessPolicy.HMRRefresh,
       signal,
     })
+    if (result === null) {
+      // The document is already navigating away, so abandon this router task.
+      return {
+        exitStatus: NavigationTaskExitStatus.Canceled,
+        url,
+        seed: null,
+      }
+    }
     if (typeof result === 'string') {
       // fetchServerResponse will return an href to indicate that the SPA
       // navigation failed. For example, if the server triggered a hard
