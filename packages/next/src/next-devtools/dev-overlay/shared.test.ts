@@ -1,3 +1,4 @@
+import { createUnrenderedSegmentError } from '../../shared/lib/instant-messages'
 import {
   createDynamicBodyError,
   createDynamicBodyErrorInNavigation,
@@ -371,9 +372,9 @@ describe('getInstantErrorRoute', () => {
   })
 
   it('returns the route for the unrendered-segment wrapper', () => {
-    const error = new Error(
-      `Route "${STATIC_ROUTE}": Could not validate that a segment in your UI has instant navigation.\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.\n\nDropped segment:\n  app/example/page.tsx`
-    )
+    const error = createUnrenderedSegmentError(STATIC_ROUTE, [
+      'app/example/page.tsx',
+    ])
     expect(getInstantErrorRoute(error)).toBe(STATIC_ROUTE)
   })
 

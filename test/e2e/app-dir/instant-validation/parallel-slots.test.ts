@@ -549,7 +549,7 @@ describe('instant validation - parallel slot configs', () => {
            │ │  │  │  ├─ show-only-breadcrumbs/
            │ │  │  │  │  ├─ (group)/
            │ │  │  │  │  │  ├─ unblocked/
-           │                   └─ page.tsx ← dropped from rendering
+           │                   └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }

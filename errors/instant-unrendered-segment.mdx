@@ -22,17 +22,17 @@ kind: insight
   come back here for the specific fix.
 </div>
 
-During [prerendering](/docs/app/glossary#prerendering), a segment in the route tree was dropped from rendering. With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js validates that every segment can produce an [instant navigation](/docs/app/guides/instant-navigation). When a segment is not rendered, that validation can't run and issues that would prevent instant navigation go undetected.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js renders your route on the server to check whether navigation to a segment would be [instant](/docs/app/guides/instant-navigation). If this validation render doesn't reach a page, layout, or parallel route slot, Next.js can't check whether navigation to that segment would block. The route can still render normally in the browser.
 
-This can happen when a layout omits `{children}` or a parallel route slot, or when it wraps them in a component that only renders in the browser.
+A common cause is a layout that renders `{children}` or a parallel route slot only in some branches. The validation render can also miss a segment when a layout leaves out `{children}` or a slot entirely, or wraps either in a browser-only component.
 
 ## Ways to fix this
 
 <FixCardGrid>
   <FixCard
     group="render"
-    title="Render the dropped segment"
-    href="#render-the-dropped-segment"
+    title="Render the segment"
+    href="#render-the-segment"
     snippets={[
       {
         text: 'function Layout({ children }) {',
@@ -65,7 +65,9 @@ This can happen when a layout omits `{children}` or a parallel route slot, or wh
   />
 </FixCardGrid>
 
-## Render the dropped segment
+<span id="render-the-dropped-segment" />
+
+## Render the segment
 
 Choose this fix when the segment should be part of the render tree. The layout that owns the segment needs to render `{children}` (or the parallel route slot prop) so Next.js can validate the subtree for instant navigation.
 
@@ -90,7 +92,7 @@ If a Client Component calls `use(browser())` around `{children}`, the server ren
 
 #### Render the parallel route slot
 
-When the dropped segment is a parallel route (e.g. `@modal`), the layout must render the slot prop. If the slot should be hidden in certain states, render it conditionally inside the slot's own page rather than omitting the prop from the layout.
+When the affected segment is a parallel route (e.g. `@modal`), the layout must render the slot prop. If the slot should be hidden in certain states, render it conditionally inside the slot's own page rather than omitting the prop from the layout.
 
 ```jsx filename="app/dashboard/layout.js"
 export default function DashboardLayout({ children, modal }) {
@@ -107,7 +109,7 @@ Learn more: [Parallel Routes](/docs/app/api-reference/file-conventions/parallel-
 
 #### Move auth or guard checks into the page
 
-A common cause is a layout that conditionally returns a sign-in screen (or redirects) instead of rendering `{children}`. Layouts and pages render separately, so put the guard at the page (or slot) level rather than in the layout. The layout always renders `{children}`. Each page decides whether to render its content or redirect.
+If a layout shows a sign-in screen or redirects before rendering `{children}`, move the check into the page or slot so the layout can render `{children}`. For a request-time session check, render an async component inside `<Suspense>` and perform the check there. Keep protected content inside that component.
 
 ```jsx filename="app/dashboard/layout.js"
 export default function DashboardLayout({ children }) {
@@ -121,10 +123,23 @@ export default function DashboardLayout({ children }) {
 ```
 
 ```jsx filename="app/dashboard/page.js"
+import { Suspense } from 'react'
 import { redirect } from 'next/navigation'
 import { getSession } from '@/lib/session'
+import Dashboard from './dashboard'
 
-export default async function DashboardPage() {
+export default function DashboardPage() {
+  return (
+    <>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Checking your session…</p>}>
+        <AuthenticatedDashboard />
+      </Suspense>
+    </>
+  )
+}
+
+async function AuthenticatedDashboard() {
   const session = await getSession()
   if (!session) redirect('/login')
   return <Dashboard session={session} />
@@ -139,20 +154,20 @@ The segment is always in the render tree, which means Next.js validates it on ev
 
 ### Gotchas
 
-- A layout that conditionally returns early without rendering `{children}` (e.g. a redirect guard) drops every segment in the subtree. Move the guard into a wrapper component inside `{children}` instead.
-- A Client Component that returns `null` on the server also drops its children from the render tree. Adding a `<Suspense>` boundary above the component doesn't restore the dropped segment. Render the segment outside the Client Component, or move the guard into the segment itself.
+- A layout that conditionally returns early without rendering `{children}` (e.g. a redirect guard) prevents validation from reaching any segment in that subtree. Move the guard into a wrapper component inside `{children}` instead.
+- A Client Component that returns `null` on the server prevents validation from reaching its children. Adding a `<Suspense>` boundary doesn't make the component render its children. Render the segment outside the Client Component, or move the guard into the segment itself.
 
 ## Skip validation on the segment
 
-Choose this fix when the segment is intentionally omitted from the server render, such as a modal that only appears on interaction or a page under a layout that renders its children only in the browser. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` on the dropped segment tells Next.js to skip validation for it.
+Choose this fix when the segment is intentionally omitted from the server render, such as a modal that only appears on interaction or a page under a layout that renders its children only in the browser. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` on the affected segment tells Next.js to skip validation for it.
 
 ### Patterns
 
-#### Opt the dropped segment out
+<span id="opt-the-dropped-segment-out" />
 
-Add the export to the page or layout file of the segment that was dropped from rendering.
+#### Opt the affected segment out
 
-If the diagnostic names a child page, setting `instant = false` on its parent layout does not opt that page out of validation. For example, if the dropped segment is `app/dashboard/page.tsx`, add the export to that file, even if `app/dashboard/layout.tsx` already exports `instant = false`.
+Add the export to the page or layout file named in the error. For example, if the error names `app/dashboard/page.tsx`, add it there, even when `app/dashboard/layout.tsx` already exports `instant = false`.
 
 ```jsx filename="app/dashboard/@modal/page.js"
 export const instant = false
@@ -162,9 +177,23 @@ export default function ModalPage() {
 }
 ```
 
-Learn more: [Route segment `instant` config](/docs/app/api-reference/file-conventions/route-segment-config/instant).
+The `instant` export requires a Server Component module. If the affected page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
 
-The `instant` export requires a Server Component module. If the dropped page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
+#### Keep child-page validation under an opted-out layout
+
+Set `instant = false` on a shared layout when entering it can wait for request-time work. Set `instant = true` on a child page to opt that page into validation explicitly.
+
+```tsx filename="app/dashboard/layout.tsx"
+export const instant = false
+```
+
+```tsx filename="app/dashboard/settings/page.tsx"
+export const instant = true
+```
+
+A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
+
+For more on how layouts and pages opt in and out, see the [`instant` API reference](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant).
 
 ### Trade-off
 
@@ -172,7 +201,8 @@ The segment is exempt from instant-navigation validation. If it has issues that 
 
 ### Gotchas
 
-- Put the export in the **dropped segment's own file** (page or layout). A layout opt-out allows navigations entering that layout to block, while navigations between child pages beneath the shared layout remain validated.
+- A layout’s `instant` export applies to the layout itself. Child pages follow their own export or the [validation default](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults).
+- For the separate [static shell check](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation), the highest explicit `instant` setting in the route tree takes precedence. A `false` on an ancestor can skip that check for a route whose page exports `true`.
 - Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` does not disable [prerendering](/docs/app/glossary#prerendering). The segment still prerenders if it can. It only disables the validation error.
 
 ## Verifying the fix
