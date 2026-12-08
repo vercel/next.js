@@ -5,6 +5,9 @@ const outputPath =
     ? '../../static/media'
     : '../static/media'
 
+const serverOutputPath =
+  process.env.NODE_ENV === 'production' ? 'server/chunks' : 'server'
+
 const loaderNames: Record<string, string> = {
   'per-compiler': 'compiler',
 }
@@ -34,7 +37,7 @@ const nextConfig: NextConfig = {
           loaders: [
             {
               loader: './compiler-loader.js',
-              options: { outputPath: 'static/media' },
+              options: { outputPath: 'static/media', serverOutputPath },
             },
           ],
           as: '*.js',
@@ -42,7 +45,10 @@ const nextConfig: NextConfig = {
         {
           condition: 'node',
           loaders: [
-            { loader: './compiler-loader.js', options: { outputPath } },
+            {
+              loader: './compiler-loader.js',
+              options: { outputPath, serverOutputPath: '.' },
+            },
           ],
           as: '*.js',
         },
@@ -66,6 +72,7 @@ const nextConfig: NextConfig = {
             ),
             options: {
               outputPath: isServer ? outputPath : 'static/media',
+              serverOutputPath: isServer ? '.' : serverOutputPath,
             },
           },
         ],

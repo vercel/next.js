@@ -28,7 +28,7 @@ describe('postcss-asset-messages', () => {
 
   // Manifest inspection requires a local production build; the asset requests also run on deploy.
   // @force-gate turbopack && !dev && !deploy
-  it('only includes assets in the immutable directory in the immutable manifest', async () => {
+  it('excludes emitted files from the immutable manifest', async () => {
     const hashes = JSON.parse(
       await next.readFile(`${next.distDir}/immutable-static-hashes.json`)
     )
@@ -39,5 +39,6 @@ describe('postcss-asset-messages', () => {
     )
     expect(hashes['static/media/postcss-text.txt']).toBeUndefined()
     expect(hashes['static/media/postcss-binary.bin']).toBeUndefined()
+    expect(hashes['static/immutable/postcss-unhashed.txt']).toBeUndefined()
   })
 })

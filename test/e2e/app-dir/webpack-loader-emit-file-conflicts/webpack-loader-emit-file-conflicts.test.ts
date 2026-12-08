@@ -60,14 +60,12 @@ describe('webpack-loader-emit-file-conflicts', () => {
   // Webpack's compilers each write their own copy, so the last one silently wins.
   // @force-gate !deploy
   it('rejects different compilers emitting different contents at the same path in Turbopack', async () => {
-    const outputStart = next.cliOutput.length
-    if (!isNextDev) {
-      await next.stop()
-    }
-    await next.patchFile(
-      'fixtures/value.per-compiler',
-      'per-compiler\n',
-      async () => {
+    for (const value of ['per-compiler\n', 'per-compiler non-static\n']) {
+      const outputStart = next.cliOutput.length
+      if (!isNextDev) {
+        await next.stop()
+      }
+      await next.patchFile('fixtures/value.per-compiler', value, async () => {
         if (isNextDev) {
           await retry(async () => {
             const response = await next.fetch('/')
@@ -91,8 +89,8 @@ describe('webpack-loader-emit-file-conflicts', () => {
             expect(exitCode).toBe(0)
           }
         }
-      }
-    )
+      })
+    }
   })
 
   // Turbopack development checks each route's emitted files separately.
