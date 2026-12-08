@@ -33,11 +33,17 @@ const thirdPartyCases = [
     packageName: 'external-time',
     isBundled: true,
   },
+  // The app callback calls the package that reads the clock.
+  {
+    pathname: '/queued-package-time',
+    packageName: 'external-time',
+    isBundled: true,
+  },
   // Dependency rendered from a Client Component.
   { pathname: '/client-time', packageName: 'external-time', isBundled: true },
 ]
 
-const appCodePaths = ['/user-time', '/callback-time']
+const appCodePaths = ['/user-time', '/callback-time', '/queued-app-time']
 
 function getRedboxExplanation(browser: Playwright) {
   return browser.eval(() => {
