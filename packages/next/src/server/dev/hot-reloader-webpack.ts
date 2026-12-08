@@ -697,10 +697,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         ) {
           deleteReactDebugChannelForHtmlRequest(htmlRequestId)
         }
-
-        if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_HMR) {
-          console.log('[hmr-test] socket-closed')
-        }
       })
     })
   }

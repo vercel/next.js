@@ -1933,9 +1933,6 @@ export async function createHotReloaderTurbopack(
           } else {
             clientsWithoutHtmlRequestId.delete(client)
           }
-          if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_HMR) {
-            console.log('[hmr-test] socket-closed')
-          }
         })
 
         client.addEventListener('message', async ({ data }) => {
