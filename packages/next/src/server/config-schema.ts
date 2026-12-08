@@ -249,6 +249,7 @@ export const experimentalSchema = {
   clientParamParsingOrigins: z.array(z.string()).optional(),
   dynamicOnHover: z.boolean().optional(),
   reactBrowserBailout: z.boolean().optional(),
+  progressiveChunkSize: z.number().int().positive().optional(),
   useOffline: z.boolean().optional(),
   optimisticRouting: z.boolean().optional(),
   concurrentRouterQueue: z.boolean().optional(),

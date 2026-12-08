@@ -602,6 +602,13 @@ export interface ExperimentalConfig {
    * bailouts instead of Next.js' internal bailout error.
    */
   reactBrowserBailout?: boolean
+  /**
+   * The size in bytes above which React outlines a completed Suspense boundary
+   * when it writes the HTML: the boundary's content is written into a hidden
+   * element and revealed by an inline script. Raise it to keep large
+   * boundaries in place. When unset, React's default (12,800 bytes) is used.
+   */
+  progressiveChunkSize?: number
   useOffline?: boolean
   optimisticRouting?: boolean
   /**
@@ -2573,6 +2580,7 @@ export const defaultConfig = Object.freeze({
     clientParamParsingOrigins: undefined,
     dynamicOnHover: false,
     reactBrowserBailout: true,
+    progressiveChunkSize: undefined,
     useOffline: false,
     varyParams: true,
     optimisticRouting: true,
@@ -2766,6 +2774,7 @@ export interface NextConfigRuntime {
     | 'prefetchInlining'
     | 'authInterrupts'
     | 'reactBrowserBailout'
+    | 'progressiveChunkSize'
     | 'useCacheTimeout'
     | 'durableUseCacheEntries'
     | 'clientTraceMetadata'
@@ -2840,6 +2849,7 @@ export function getNextConfigRuntime(
     prefetchInlining: ex.prefetchInlining,
     authInterrupts: ex.authInterrupts,
     reactBrowserBailout: ex.reactBrowserBailout,
+    progressiveChunkSize: ex.progressiveChunkSize,
     useCacheTimeout: ex.useCacheTimeout,
     durableUseCacheEntries: ex.durableUseCacheEntries,
     clientTraceMetadata: ex.clientTraceMetadata,
