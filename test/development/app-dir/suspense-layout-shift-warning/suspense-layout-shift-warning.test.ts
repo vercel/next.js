@@ -394,4 +394,50 @@ describe('suspense-layout-shift-warning', () => {
     expect(found).toHaveLength(1)
     expect(found[0]).toContain('Fallback <div#not-allowed> in <main>')
   })
+
+  it('counts boundaries past the page limit together when each row has its own id', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/ids')
+    await browser.waitForElementByCss('#row-13')
+    await settled(browser, outputIndex)
+
+    // No two of the fourteen rows share a fallback and a parent, so none is
+    // counted with another. Ten are reported in full and the rest in one line.
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines).toHaveLength(11)
+    expect(lines[9]).toContain('Fallback <div.row> in <div#item-9>')
+    expect(lines[10]).toContain(
+      'Suspense layout shift. 4 other boundaries also changed height, 20px → 40px.'
+    )
+  })
+
+  it('keeps warning after a console.warn that throws', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/list', {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
+          let thrown = false
+          const warn = console.warn
+          console.warn = function (...args) {
+            if (
+              !thrown &&
+              String(args[0]).startsWith('Suspense layout shift')
+            ) {
+              thrown = true
+              throw new Error('reporter failed')
+            }
+            return warn.apply(this, args)
+          }
+        })
+      },
+    })
+    await browser.waitForElementByCss('#stock-3')
+    await settled(browser, outputIndex)
+
+    // The first of the three lines is lost with the error. The two after it
+    // are still printed.
+    const lines = warnings(next.cliOutput.slice(outputIndex))
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toContain('1 other boundary with fallback <p.stock>')
+  })
 })
