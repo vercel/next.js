@@ -110,7 +110,7 @@ const MAX_WORKER_EXITS_PER_MINUTE = 10
 /** Warn about RSS near the machine limit once it stays there this long. */
 const RSS_WARNING_AFTER_MS = 5000
 const MEMORY_HINT =
-  'To avoid this, lower `experimental.staticGenerationMaxConcurrency` or `experimental.cpus`, or give the build more memory.'
+  "To avoid this, lower `experimental.staticGenerationMaxConcurrency` or `experimental.cpus`, use a build machine with more RAM, or raise the build container's memory limit."
 
 function formatMemory(bytes: number): string {
   const mb = Math.max(0, bytes) / (1024 * 1024)

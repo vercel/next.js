@@ -6,9 +6,8 @@
  * headroom for more pages, and lowers it when the worker becomes CPU bound or
  * gets close to its memory limit.
  *
- * Memory uses hysteresis: once usage crosses `highWater` the worker stops
- * taking new pages, and only takes new pages again after usage drops below
- * `lowWater`. Above `criticalWater` it also shrinks its window so in-flight
+ * At `highWater` the worker pauses admission until memory usage falls to
+ * `lowWater`. At `criticalWater` it also shrinks its window so in-flight
  * pages can finish and free memory.
  *
  * This class is pure: it has no timers and reads no globals, so it can be
@@ -20,8 +19,8 @@ export type AdmissionConfig = {
   minConcurrency: number
   initialConcurrency: number
   maxConcurrency: number
-  /** Raise the window while event loop utilization is below this. */
-  eluTarget: number
+  /** Raise the window below this fraction of time the event loop is active. */
+  eventLoopUtilizationTarget: number
   /** Stop taking new pages above this share of the memory limit. */
   highWater: number
   /** Take new pages again below this share of the memory limit. */
@@ -54,7 +53,7 @@ export function createAdmissionConfig(options: {
     minConcurrency: Math.min(8, maxConcurrency),
     initialConcurrency: Math.min(8, maxConcurrency),
     maxConcurrency,
-    eluTarget: 0.8,
+    eventLoopUtilizationTarget: 0.8,
     highWater: 0.75,
     lowWater: 0.65,
     criticalWater: 0.9,
@@ -65,8 +64,8 @@ export function createAdmissionConfig(options: {
 
 export type AdmissionSample = {
   now: number
-  /** Event loop utilization over the last interval, 0..1. */
-  elu: number
+  /** Fraction of the last sampling interval the event loop was active (0–1). */
+  eventLoopUtilization: number
   heapUsed: number
   /** Advisory heap observation when a major GC notification was delivered. */
   postGcHeap: number | undefined
@@ -96,15 +95,22 @@ export type AdmissionState = {
   memoryPerPage: number | undefined
   /** Estimated heap with no pages in flight, in bytes. */
   baselineHeap: number | undefined
-  elu: number
+  eventLoopUtilization: number
 }
 
-const EWMA_ALPHA = 0.2
+const NEW_SAMPLE_WEIGHT = 0.2
 
-function ewma(previous: number | undefined, value: number): number {
+/**
+ * Computes an exponentially weighted moving average. Each update gives the
+ * new sample 20% weight and the previous estimate 80%.
+ */
+function exponentialMovingAverage(
+  previous: number | undefined,
+  value: number
+): number {
   return previous === undefined
     ? value
-    : previous + EWMA_ALPHA * (value - previous)
+    : previous + NEW_SAMPLE_WEIGHT * (value - previous)
 }
 
 export class AdmissionController {
@@ -116,7 +122,7 @@ export class AdmissionController {
   private memoryPerPage: number | undefined
   private baselineHeap: number | undefined
   private lastAdjust = -Infinity
-  private lastElu = 0
+  private lastEventLoopUtilization = 0
   private lastPostGcHeap: number | undefined
 
   constructor(private readonly config: AdmissionConfig) {
@@ -131,7 +137,7 @@ export class AdmissionController {
       memoryUsage: this.memoryUsage,
       memoryPerPage: this.memoryPerPage,
       baselineHeap: this.baselineHeap,
-      elu: this.lastElu,
+      eventLoopUtilization: this.lastEventLoopUtilization,
     }
   }
 
@@ -142,7 +148,7 @@ export class AdmissionController {
 
   update(sample: AdmissionSample): void {
     const { config } = this
-    this.lastElu = sample.elu
+    this.lastEventLoopUtilization = sample.eventLoopUtilization
 
     const heapUsage = sample.heapUsed / sample.heapLimit
     const rssUsage =
@@ -166,7 +172,10 @@ export class AdmissionController {
         this.baselineHeap = sample.postGcHeap
       } else if (sample.running <= 1) {
         // A GC with nothing in flight measures the baseline directly.
-        this.baselineHeap = ewma(this.baselineHeap, sample.postGcHeap)
+        this.baselineHeap = exponentialMovingAverage(
+          this.baselineHeap,
+          sample.postGcHeap
+        )
       } else {
         // With pages in flight, a post-GC heap is an upper bound.
         this.baselineHeap = Math.min(this.baselineHeap, sample.postGcHeap)
@@ -179,10 +188,11 @@ export class AdmissionController {
       this.memoryPerPage =
         this.memoryPerPage === undefined || perPage > this.memoryPerPage
           ? perPage
-          : ewma(this.memoryPerPage, perPage)
+          : exponentialMovingAverage(this.memoryPerPage, perPage)
     }
 
-    // Hysteresis on admission.
+    // Pause admission at the high threshold and resume at the lower one.
+    // This avoids repeatedly pausing and resuming near a single cutoff.
     if (usage >= config.highWater) {
       this.saturated = true
     } else if (usage <= config.lowWater) {
@@ -229,7 +239,8 @@ export class AdmissionController {
       : config.maxConcurrency
 
     const floor = Math.min(config.minConcurrency, config.maxConcurrency)
-    const canGrowForIo = sample.elu < config.eluTarget
+    const canGrowForIo =
+      sample.eventLoopUtilization < config.eventLoopUtilizationTarget
     const windowFull = sample.running >= this.limit
     // Recover the minimum window after memory pressure, even when CPU bound.
     // Recovery still needs the same memory headroom as growth for I/O.
@@ -257,7 +268,10 @@ export class AdmissionController {
       return
     }
 
-    if (sample.elu > Math.min(0.98, config.eluTarget + 0.1)) {
+    if (
+      sample.eventLoopUtilization >
+      Math.min(0.98, config.eventLoopUtilizationTarget + 0.1)
+    ) {
       // CPU bound: windows grown for I/O only add memory and latency now.
       if (this.limit > floor) {
         this.limit = Math.max(floor, this.limit - 1)
@@ -267,16 +281,20 @@ export class AdmissionController {
   }
 
   /**
-   * How many more pages this worker should accept right now, given what is
-   * running and queued locally. `prefetch` pages may wait in the local queue
-   * so a slot never idles while the next pages are in transit.
+   * How many more pages this worker can accept given what is running and
+   * already queued. The allowance lets page jobs sent by the parent wait in
+   * the worker's local render queue beyond the current concurrency limit.
    */
-  acceptable(running: number, queued: number, prefetch: number): number {
+  acceptable(
+    running: number,
+    queued: number,
+    queuedPageAllowance: number
+  ): number {
     const { config } = this
     if (this.memoryUsage >= config.criticalWater || this.saturated) {
       // Always allow one page on an idle worker so the build makes progress.
       return running + queued === 0 ? 1 : 0
     }
-    return Math.max(0, this.limit + prefetch - running - queued)
+    return Math.max(0, this.limit + queuedPageAllowance - running - queued)
   }
 }

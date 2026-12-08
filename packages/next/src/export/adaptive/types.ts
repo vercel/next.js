@@ -58,7 +58,7 @@ export type AdaptiveWorkerStatus = {
   capacity: number
   concurrency: number
   saturated: boolean
-  elu: number
+  eventLoopUtilization: number
   /** Allocated memory: JS heap plus external (buffer) memory. */
   rss: number
   /** Resident set size. */

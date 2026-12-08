@@ -30,7 +30,7 @@ export function isMajorGc(entry: PerformanceEntry): boolean {
  * retained heap or justify terminating a worker.
  */
 export class MemoryMonitor {
-  private lastElu = performance.eventLoopUtilization()
+  private lastEventLoopUtilization = performance.eventLoopUtilization()
   private postGcHeap: number | undefined
   private recentPostGc: number[] = []
   private observer: PerformanceObserver | undefined
@@ -56,8 +56,9 @@ export class MemoryMonitor {
   }
 
   read(): MemorySnapshot {
-    const elu = performance.eventLoopUtilization(this.lastElu)
-    this.lastElu = performance.eventLoopUtilization()
+    const { utilization: eventLoopUtilization } =
+      performance.eventLoopUtilization(this.lastEventLoopUtilization)
+    this.lastEventLoopUtilization = performance.eventLoopUtilization()
     // Avoid `process.memoryUsage()` here: it walks every heap page, which
     // is expensive with a large heap and adds up when sampled 10 times a
     // second. `v8.getHeapStatistics()` and `process.memoryUsage.rss()` are
@@ -65,7 +66,7 @@ export class MemoryMonitor {
     const heap = v8.getHeapStatistics()
     const rss = process.memoryUsage.rss()
     return {
-      elu: elu.utilization,
+      eventLoopUtilization,
       heapUsed: heap.used_heap_size,
       heapLimit: heap.heap_size_limit,
       // In worker thread mode RSS belongs to the whole build process, not

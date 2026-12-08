@@ -13,7 +13,7 @@ function sampler(controller: AdmissionController) {
     now += 250
     controller.update({
       now,
-      elu: 0.2,
+      eventLoopUtilization: 0.2,
       heapUsed: 100 * MB,
       postGcHeap: undefined,
       rss: 200 * MB,
@@ -77,26 +77,27 @@ describe('AdmissionController', () => {
     update({ postGcHeap: 80 * MB, running: 1 })
     for (let i = 0; i < 4; i++) update({ heapUsed: 100 * MB })
     expect(controller.concurrency).toBeGreaterThan(8)
-    for (let i = 0; i < 60; i++) update({ elu: 1 })
+    for (let i = 0; i < 60; i++) update({ eventLoopUtilization: 1 })
     expect(controller.concurrency).toBe(8)
   })
 
   it.each([
-    { elu: 0.85, maxConcurrency: undefined, minimum: 8 },
-    { elu: 1, maxConcurrency: undefined, minimum: 8 },
-    { elu: 0.85, maxConcurrency: 3, minimum: 3 },
-    { elu: 1, maxConcurrency: 3, minimum: 3 },
+    { eventLoopUtilization: 0.85, maxConcurrency: undefined, minimum: 8 },
+    { eventLoopUtilization: 1, maxConcurrency: undefined, minimum: 8 },
+    { eventLoopUtilization: 0.85, maxConcurrency: 3, minimum: 3 },
+    { eventLoopUtilization: 1, maxConcurrency: 3, minimum: 3 },
   ])(
-    'recovers to $minimum after memory pressure at ELU $elu',
-    ({ elu, maxConcurrency, minimum }) => {
+    'recovers to $minimum after memory pressure at event loop utilization $eventLoopUtilization',
+    ({ eventLoopUtilization, maxConcurrency, minimum }) => {
       const controller = new AdmissionController(
         createAdmissionConfig({ maxConcurrency })
       )
       const update = sampler(controller)
-      for (let i = 0; i < 3; i++) update({ heapUsed: 950 * MB, elu })
+      for (let i = 0; i < 3; i++)
+        update({ heapUsed: 950 * MB, eventLoopUtilization })
       expect(controller.concurrency).toBe(1)
 
-      for (let i = 0; i < 20; i++) update({ elu })
+      for (let i = 0; i < 20; i++) update({ eventLoopUtilization })
       expect(controller.state.saturated).toBe(false)
       expect(controller.concurrency).toBe(minimum)
     }
@@ -105,27 +106,28 @@ describe('AdmissionController', () => {
   it('waits for the adjustment cooldown before recovering the minimum window', () => {
     const controller = new AdmissionController(createAdmissionConfig({}))
     const update = sampler(controller)
-    update({ heapUsed: 950 * MB, elu: 1 })
+    update({ heapUsed: 950 * MB, eventLoopUtilization: 1 })
     expect(controller.concurrency).toBe(4)
 
-    update({ now: 350, elu: 1 })
+    update({ now: 350, eventLoopUtilization: 1 })
     expect(controller.state.saturated).toBe(false)
     expect(controller.concurrency).toBe(4)
 
-    update({ elu: 1 })
+    update({ eventLoopUtilization: 1 })
     expect(controller.concurrency).toBeGreaterThan(4)
   })
 
   it('keeps the window below its minimum when recovery lacks memory headroom', () => {
     const controller = new AdmissionController(createAdmissionConfig({}))
     const update = sampler(controller)
-    update({ postGcHeap: 100 * MB, running: 1, elu: 1 })
-    update({ heapUsed: 920 * MB, running: 2, elu: 1 })
+    update({ postGcHeap: 100 * MB, running: 1, eventLoopUtilization: 1 })
+    update({ heapUsed: 920 * MB, running: 2, eventLoopUtilization: 1 })
     expect(controller.concurrency).toBe(1)
 
     // Each remaining page uses 500MB above the baseline. Memory has fallen
     // below low water, but another page would exceed the remaining headroom.
-    for (let i = 0; i < 20; i++) update({ heapUsed: 600 * MB, elu: 1 })
+    for (let i = 0; i < 20; i++)
+      update({ heapUsed: 600 * MB, eventLoopUtilization: 1 })
     expect(controller.state.saturated).toBe(false)
     expect(controller.concurrency).toBe(1)
   })

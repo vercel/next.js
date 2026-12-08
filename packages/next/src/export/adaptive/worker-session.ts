@@ -30,8 +30,8 @@ import type { ExportPagesResult } from '../types'
 export const MAX_STEP_WAIT_MS = 250
 
 export type MemorySnapshot = {
-  /** Event loop utilization since the previous snapshot, 0..1. */
-  elu: number
+  /** Fraction of time the event loop was active since the last snapshot (0–1). */
+  eventLoopUtilization: number
   heapUsed: number
   /** Resident set size of this worker, or 0 in worker thread mode. */
   rss: number
@@ -82,7 +82,7 @@ export class AdaptiveWorkerSession {
   private updateAdmission(memory: MemorySnapshot): void {
     this.controller.update({
       now: this.options.now(),
-      elu: memory.elu,
+      eventLoopUtilization: memory.eventLoopUtilization,
       heapUsed: memory.heapUsed,
       postGcHeap: memory.postGcHeap,
       rss: memory.liveRss,
@@ -97,7 +97,7 @@ export class AdaptiveWorkerSession {
     return this.running === 0 && this.queue.length === 0
   }
 
-  private prefetch(): number {
+  private queuedPageAllowance(): number {
     return Math.max(2, Math.ceil(this.controller.concurrency / 4))
   }
 
@@ -105,7 +105,7 @@ export class AdaptiveWorkerSession {
     return this.controller.acceptable(
       this.running,
       this.queue.length,
-      this.prefetch()
+      this.queuedPageAllowance()
     )
   }
 
@@ -119,7 +119,7 @@ export class AdaptiveWorkerSession {
       capacity: this.capacity(),
       concurrency: state.limit,
       saturated: state.saturated,
-      elu: state.elu,
+      eventLoopUtilization: state.eventLoopUtilization,
       rss: memory?.liveRss ?? 0,
       rawRss: memory?.rss ?? 0,
       heapUsed: memory?.heapUsed ?? 0,

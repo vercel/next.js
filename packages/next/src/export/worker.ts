@@ -909,7 +909,7 @@ export async function exportPagesAdaptive(
           capacity: 0,
           concurrency: 0,
           saturated: false,
-          elu: 0,
+          eventLoopUtilization: 0,
           rss: 0,
           rawRss: process.memoryUsage.rss(),
           heapUsed: 0,

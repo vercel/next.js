@@ -77,7 +77,7 @@ class FakeWorker {
               capacity: 0,
               concurrency: 0,
               saturated: false,
-              elu: 0,
+              eventLoopUtilization: 0,
               rss: 0,
               rawRss: 0,
               heapUsed: 0,
@@ -98,7 +98,7 @@ class FakeWorker {
           }),
           now: this.behavior.now ?? (() => Date.now()),
           readMemory: () => ({
-            elu: 0.1,
+            eventLoopUtilization: 0.1,
             heapUsed: 100 * MB,
             rss: 200 * MB,
             liveRss: 200 * MB,
@@ -601,7 +601,7 @@ describe('runAdaptiveStaticGeneration', () => {
     expect(chunksAfterFirstStep[1].every((size) => size === 1)).toBe(true)
     // Said once, although the limit holds for the rest of the build.
     expect(logs).toEqual([
-      'Static generation reached its memory limit: build workers are using 1.5 GB of their 1.6 GB budget (2.0 GB available to the build). Each worker now renders one page at a time until memory frees up. To avoid this, lower `experimental.staticGenerationMaxConcurrency` or `experimental.cpus`, or give the build more memory.',
+      "Static generation reached its memory limit: build workers are using 1.5 GB of their 1.6 GB budget (2.0 GB available to the build). Each worker now renders one page at a time until memory frees up. To avoid this, lower `experimental.staticGenerationMaxConcurrency` or `experimental.cpus`, use a build machine with more RAM, or raise the build container's memory limit.",
     ])
   })
 
