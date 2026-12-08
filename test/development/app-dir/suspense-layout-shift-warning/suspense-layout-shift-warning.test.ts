@@ -381,4 +381,67 @@ describe('suspense-layout-shift-warning', () => {
       expect(line).not.toContain('Browser shift score')
     }
   })
+
+  // The three tests below load the 600px fallback and 200px rows of /shift,
+  // which the first test in this file expects a warning for. Only the way the
+  // boundary resolves differs. The footer moves the same 400px and nothing is
+  // logged.
+
+  // The server sends this boundary as client-rendered (`<!--$!-->`), and the
+  // rows replace the `loading` component when the page hydrates. Only pending
+  // boundaries (`$?` and `$~`) are watched.
+  // @gate FIXME
+  it('warns when next/dynamic with ssr: false replaces a loading component of a different height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> moved 400px up.'
+    )
+  })
+
+  // A component that throws while rendering on the server leaves the same
+  // client-rendered boundary, and its content also arrives with hydration.
+  // @gate FIXME
+  it('warns when content that failed to render on the server replaces the fallback in the browser', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/server-throw')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> moved 400px up.'
+    )
+  })
+
+  // The reveal is done by a script inlined in the document, so it does not
+  // wait for the client bundle. The watcher is part of that bundle, and on a
+  // slow connection it starts after the rows are already in place.
+  // @gate FIXME
+  it('warns when the content is revealed before the client scripts have loaded', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/shift', {
+      async beforePageLoad(page) {
+        // Hold every script back until the rows are revealed.
+        await page.route(/\/_next\/static\/.*\.js/, async (route) => {
+          await page.waitForSelector('#rows', { state: 'visible' })
+          await route.continue()
+        })
+      },
+    })
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> moved 400px up.'
+    )
+  })
 })
