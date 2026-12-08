@@ -1,5 +1,4 @@
 import {
-  projectShouldHaveNoGitChanges,
   resolveNextTgzFilename,
   run,
   shouldBeTemplateProject,
@@ -47,76 +46,6 @@ describe('create-next-app --no-app (Pages Router)', () => {
         projectName,
         template: 'default',
         mode: 'js',
-      })
-      await tryNextDev({
-        cwd,
-        projectName,
-        isApp: false,
-      })
-    })
-  })
-
-  it('should create TypeScript project with --ts flag', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'pages-ts'
-      const { exitCode } = await run(
-        [
-          projectName,
-          '--ts',
-          '--no-app',
-          '--eslint',
-          '--no-src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-        }
-      )
-      expect(exitCode).toBe(0)
-      shouldBeTemplateProject({
-        cwd,
-        projectName,
-        template: 'default',
-        mode: 'ts',
-      })
-      await tryNextDev({ cwd, projectName, isApp: false })
-      await projectShouldHaveNoGitChanges({ cwd, projectName })
-    })
-  })
-
-  it('should create project inside "src" directory with --src-dir flag', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'pages-src-dir'
-      const { exitCode } = await run(
-        [
-          projectName,
-          '--ts',
-          '--no-app',
-          '--eslint',
-          '--src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-        }
-      )
-      expect(exitCode).toBe(0)
-      shouldBeTemplateProject({
-        cwd,
-        projectName,
-        template: 'default',
-        mode: 'ts',
-        srcDir: true,
       })
       await tryNextDev({
         cwd,

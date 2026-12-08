@@ -263,17 +263,25 @@ export async function expectPostLoadingAt(
     .waitFor({ state: 'visible' })
 }
 
-export function setupInstantNavPanelTests() {
+export function setupInstantNavPanelTests({ warmTargetPage = false } = {}) {
   const { isNextDev, isTurbopack, next } = nextTestSetup({
     files: __dirname,
   })
+  const targetPage = '/target-page/my-post?search=foo'
+
+  if (warmTargetPage && isNextDev && isTurbopack) {
+    beforeAll(async () => {
+      // Finish the target's first compilation before a browser begins a capture.
+      await next.render(targetPage)
+    })
+  }
 
   async function openHomeWithTargetPageWarmup() {
     const [browser] = await Promise.all([
       next.browser('/'),
       isNextDev && !isTurbopack
         ? // warmup target page compilation before clicking Start, to avoid extra flakiness.
-          next.render('/target-page/my-post?search=foo').catch(() => {})
+          next.render(targetPage).catch(() => {})
         : null,
     ])
     await clearInstantModeCookie(browser)

@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import fs from 'fs/promises'
-import { retry, waitFor } from 'next-test-utils'
+import type { BuildManifest } from 'next/dist/server/get-page-files'
+import { retry } from 'next-test-utils'
 import path from 'path'
 import type { Page, Request } from 'playwright'
 
@@ -34,14 +35,13 @@ describe('dev restart on a warm Turbopack dev cache', () => {
   })
 
   const RESTART_CYCLES = 6
-  const OBSERVE_MS = 8_000
 
   /**
-   * Latest modification time of a non-empty persisted table (`.sst`) in the
-   * Turbopack dev cache, or 0 if there is none. Metadata files such as
-   * `CURRENT` or `LOG` don't count, since they exist before any snapshot.
+   * Latest modification time of a non-empty committed table in the Turbopack
+   * dev cache, or 0 if there is none. Turbopack publishes CURRENT only after
+   * the table contents are complete, so a new table alone isn't sufficient.
    */
-  async function latestSnapshotWrite(
+  async function latestCommittedTableWrite(
     dir = path.join(next.testDir, '.next', 'dev', 'cache', 'turbopack')
   ): Promise<number> {
     // Walk the tree manually: `Dirent.parentPath` is missing on some of the
@@ -50,11 +50,20 @@ describe('dev restart on a warm Turbopack dev cache', () => {
     const entries = await fs
       .readdir(dir, { withFileTypes: true })
       .catch(() => [])
+    const current = entries.find(
+      (entry) => entry.isFile() && entry.name === 'CURRENT'
+    )
+    const committedSequence: number = current
+      ? JSON.parse(await fs.readFile(path.join(dir, current.name), 'utf8'))
+          .max_sequence_number
+      : 0
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        latest = Math.max(latest, await latestSnapshotWrite(entryPath))
+        latest = Math.max(latest, await latestCommittedTableWrite(entryPath))
       } else if (entry.isFile() && entry.name.endsWith('.sst')) {
+        const sequence = Number(entry.name.slice(0, -4))
+        if (!(sequence > 0 && sequence <= committedSequence)) continue
         const stat = await fs.stat(entryPath).catch(() => null)
         if (stat && stat.size > 0) {
           latest = Math.max(latest, stat.mtimeMs)
@@ -62,6 +71,45 @@ describe('dev restart on a warm Turbopack dev cache', () => {
       }
     }
     return latest
+  }
+
+  async function getEntryChunkLists(): Promise<string[]> {
+    const {
+      rootMainFiles,
+      rootMainFilesTree,
+      chunkLoadingGlobal = 'TURBOPACK',
+    }: BuildManifest = await next.readJSON(
+      path.join(next.distDir, 'server/app/page/build-manifest.json')
+    )
+    const sharedScripts = rootMainFiles.map(decodeURIComponent)
+    const scripts = new Set([
+      ...sharedScripts,
+      ...(rootMainFilesTree?.['/page'] ?? []).map(decodeURIComponent),
+    ])
+    const registration = `(globalThis[${JSON.stringify(
+      `${chunkLoadingGlobal}_CHUNK_LISTS`
+    )}]`
+    const entryChunkLists = (
+      await Promise.all(
+        Array.from(scripts, async (script) => {
+          const source = await next.readFile(path.join(next.distDir, script))
+          return source.startsWith(registration) &&
+            source.includes('source: "entry"')
+            ? script
+            : null
+        })
+      )
+    ).filter((script) => script !== null)
+
+    // The shared bootstrap list is where the reload loop was triggered. The
+    // route's list can finish with no updates even when the bootstrap restarts.
+    expect(
+      entryChunkLists.some((script) => sharedScripts.includes(script))
+    ).toBe(true)
+    expect(
+      entryChunkLists.some((script) => !sharedScripts.includes(script))
+    ).toBe(true)
+    return entryChunkLists
   }
 
   it('loads the page once after each restart instead of reloading in a loop', async () => {
@@ -88,22 +136,23 @@ describe('dev restart on a warm Turbopack dev cache', () => {
         await session.close()
       }
 
-      // Let the persistent cache write this session, then stop gracefully. A
-      // snapshot is written once the server has been idle for the configured
-      // 1 s: wait for a table written during this session, and until the
-      // cache has stopped changing.
+      // Wait for an idle snapshot to commit a table from this session before
+      // stopping the server.
       await retry(
         async () => {
-          const latest = await latestSnapshotWrite()
+          const latest = await latestCommittedTableWrite()
           expect(latest).toBeGreaterThan(sessionStart)
-          expect(Date.now() - latest).toBeGreaterThan(1_500)
         },
         15_000,
         250
       )
       await next.stop('SIGTERM')
       await next.start({
-        env: { NEXT_PUBLIC_RESTART_VALUE: `restart-${cycle}` },
+        env: {
+          NEXT_PUBLIC_RESTART_VALUE: `restart-${cycle}`,
+          NODE_OPTIONS:
+            `${process.env.NODE_OPTIONS ?? ''} --require ./observe-hmr.cjs`.trim(),
+        },
       })
 
       // A route handler is compiled by the restarted server first.
@@ -111,6 +160,7 @@ describe('dev restart on a warm Turbopack dev cache', () => {
       expect(await ping.text()).toBe('pong')
 
       const documentRequests: string[] = []
+      const subscribedChunks = new Set<string>()
       const browser = await next.browser('/', {
         beforePageLoad(page: Page) {
           page.on('request', (request: Request) => {
@@ -120,6 +170,15 @@ describe('dev restart on a warm Turbopack dev cache', () => {
             ) {
               documentRequests.push(request.url())
             }
+          })
+          page.on('websocket', (socket) => {
+            if (new URL(socket.url()).pathname !== '/_next/hmr') return
+            socket.on('framesent', ({ payload }) => {
+              const message = JSON.parse(String(payload))
+              if (message.type === 'turbopack-subscribe') {
+                subscribedChunks.add(message.path)
+              }
+            })
           })
         },
       })
@@ -133,7 +192,36 @@ describe('dev restart on a warm Turbopack dev cache', () => {
             )
           ).toBe(true)
         })
-        await waitFor(OBSERVE_MS)
+
+        // The HMR greeting precedes the native subscriptions. Wait for the
+        // browser to subscribe to each entry list and for each initial update.
+        // The server normally consumes an issues-only update without emitting
+        // a WebSocket frame, so the fixture preload observes that result.
+        const entryChunkLists = await getEntryChunkLists()
+        const initialUpdates = await retry(
+          () => {
+            expect([...subscribedChunks]).toEqual(
+              expect.arrayContaining(entryChunkLists)
+            )
+            const updates = new Map<string, string>()
+            for (const [, data] of next.cliOutput.matchAll(
+              /\[warm-cache-hmr\] (.+)\n/g
+            )) {
+              const { chunk, type }: { chunk: string; type: string } =
+                JSON.parse(data)
+              if (!updates.has(chunk)) updates.set(chunk, type)
+            }
+            expect([...updates.keys()]).toEqual(
+              expect.arrayContaining(entryChunkLists)
+            )
+            return entryChunkLists.map((chunk) => ({
+              chunk,
+              type: updates.get(chunk),
+            }))
+          },
+          15_000,
+          100
+        )
 
         // A looping page reloads many times per second. A healthy page only
         // has its initial document request.
@@ -148,6 +236,12 @@ describe('dev restart on a warm Turbopack dev cache', () => {
           cycle,
           restartFrames: 0,
         })
+        // A native restart fails even if its browser frame is still in flight.
+        expect(
+          initialUpdates.filter(
+            ({ type }) => type !== 'issues' && type !== 'partial'
+          )
+        ).toEqual([])
         // The page renders the restarted server's inlined value.
         expect(await browser.elementByCss('#counter').text()).toContain(
           `restart-${cycle}`

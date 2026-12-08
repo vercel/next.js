@@ -2,19 +2,25 @@ import { nextTestSetup, type Playwright } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import * as nodePath from 'node:path'
 
-// This suite restarts the dev server before every test, which makes it one of
-// the slowest files in CI. To keep shard times balanced, it's split into one
-// `*.test.ts` entry file per (fixture, load mode, partial prefetching)
-// combination, each calling this function. The slower combinations use
-// separate files for the cached data and request data groups.
+type DevWarmupTestGroup =
+  | 'cache-reads'
+  | 'private-cache'
+  | 'cache-lifetimes'
+  | 'request-apis'
+  | 'generated-params'
+  | 'partial-params'
+  | 'sync-io'
+
+// Each case needs a fresh dev server. The entry files run independent cache
+// and request cases in parallel for the slower fixture and load combinations.
 export function runDevWarmupTests({
   hasRuntimePrefetch,
   isInitialLoad,
-  testGroup,
+  testGroups,
 }: {
   hasRuntimePrefetch: boolean
   isInitialLoad: boolean
-  testGroup?: 'cached-data-and-sync-io' | 'request-data'
+  testGroups: readonly DevWarmupTestGroup[]
 }) {
   const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 
@@ -209,138 +215,157 @@ export function runDevWarmupTests({
           : 'Prerender'
       const RUNTIME_LINK_DATA = 'Prefetch'
 
-      if (testGroup !== 'request-data') {
+      const runCacheReads = testGroups.includes('cache-reads')
+      const runPrivateCache = testGroups.includes('private-cache')
+      const runCacheLifetimes = testGroups.includes('cache-lifetimes')
+      if (runCacheReads || runPrivateCache || runCacheLifetimes) {
         describe('cached data resolves in the correct phase', () => {
-          it('cached data + cached fetch', async () => {
-            const path = '/simple'
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              assertLog(logs, 'after cache read - layout', 'Prerender')
-              assertLog(logs, 'after cache read - page', 'Prerender')
-              assertLog(
-                logs,
-                'after successive cache reads - page',
-                'Prerender'
-              )
-              assertLog(logs, 'after cached fetch - layout', 'Prerender')
-              assertLog(logs, 'after cached fetch - page', 'Prerender')
+          if (runCacheReads) {
+            it('cached data + cached fetch', async () => {
+              const path = '/simple'
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                assertLog(logs, 'after cache read - layout', 'Prerender')
+                assertLog(logs, 'after cache read - page', 'Prerender')
+                assertLog(
+                  logs,
+                  'after successive cache reads - page',
+                  'Prerender'
+                )
+                assertLog(logs, 'after cached fetch - layout', 'Prerender')
+                assertLog(logs, 'after cached fetch - page', 'Prerender')
 
-              assertLog(logs, 'after uncached fetch - layout', 'Server')
-              assertLog(logs, 'after uncached fetch - page', 'Server')
-            }
+                assertLog(logs, 'after uncached fetch - layout', 'Server')
+                assertLog(logs, 'after uncached fetch - page', 'Server')
+              }
 
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+          }
 
-          it('cached data + private cache', async () => {
-            const path = '/private-cache'
+          if (runPrivateCache) {
+            it('cached data + private cache', async () => {
+              const path = '/private-cache'
 
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              assertLog(logs, 'after cache read - layout', 'Prerender')
-              assertLog(logs, 'after cache read - page', 'Prerender')
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                assertLog(logs, 'after cache read - layout', 'Prerender')
+                assertLog(logs, 'after cache read - page', 'Prerender')
 
-              // Private caches are dynamic holes in static prerenders,
-              // so they shouldn't resolve in the static stage.
-              assertLog(logs, 'after private cache read - page', 'Prefetch')
-              assertLog(logs, 'after private cache read - layout', 'Prefetch')
-              assertLog(
-                logs,
-                'after successive private cache reads - page',
-                'Prefetch'
-              )
+                // Private caches are dynamic holes in static prerenders,
+                // so they shouldn't resolve in the static stage.
+                assertLog(logs, 'after private cache read - page', 'Prefetch')
+                assertLog(logs, 'after private cache read - layout', 'Prefetch')
+                assertLog(
+                  logs,
+                  'after successive private cache reads - page',
+                  'Prefetch'
+                )
 
-              assertLog(logs, 'after uncached fetch - layout', 'Server')
-              assertLog(logs, 'after uncached fetch - page', 'Server')
-            }
+                assertLog(logs, 'after uncached fetch - layout', 'Server')
+                assertLog(logs, 'after uncached fetch - page', 'Server')
+              }
 
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+          }
 
-          it('cached data + short-lived cached data', async () => {
-            const path = '/short-lived-cache'
+          if (runCacheLifetimes) {
+            it('cached data + short-lived cached data', async () => {
+              const path = '/short-lived-cache'
 
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              assertLog(logs, 'after cache read - layout', 'Prerender')
-              assertLog(logs, 'after cache read - page', 'Prerender')
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                assertLog(logs, 'after cache read - layout', 'Prerender')
+                assertLog(logs, 'after cache read - page', 'Prerender')
 
-              // Short lived caches are dynamic holes in static prerenders,
-              // so they shouldn't resolve in the static stage.
-              assertLog(logs, 'after short-lived cache read - page', 'Prefetch')
-              assertLog(
-                logs,
-                'after short-lived cache read - layout',
-                'Prefetch'
-              )
+                // Short lived caches are dynamic holes in static prerenders,
+                // so they shouldn't resolve in the static stage.
+                assertLog(
+                  logs,
+                  'after short-lived cache read - page',
+                  'Prefetch'
+                )
+                assertLog(
+                  logs,
+                  'after short-lived cache read - layout',
+                  'Prefetch'
+                )
 
-              assertLog(logs, 'after uncached fetch - layout', 'Server')
-              assertLog(logs, 'after uncached fetch - page', 'Server')
-            }
+                assertLog(logs, 'after uncached fetch - layout', 'Server')
+                assertLog(logs, 'after uncached fetch - page', 'Server')
+              }
 
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
 
-          it('cached data + short-stale cached data', async () => {
-            const path = '/short-stale-cache'
+            it('cached data + short-stale cached data', async () => {
+              const path = '/short-stale-cache'
 
-            // A short stale time excludes the entry from both the runtime prefetch
-            // shell and the static shell.
+              // A short stale time excludes the entry from both the runtime prefetch
+              // shell and the static shell.
 
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              assertLog(logs, 'after cache read - layout', 'Prerender')
-              assertLog(logs, 'after cache read - page', 'Prerender')
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                assertLog(logs, 'after cache read - layout', 'Prerender')
+                assertLog(logs, 'after cache read - page', 'Prerender')
 
-              assertLog(logs, 'after short-stale cache read - page', 'Server')
-              assertLog(logs, 'after short-stale cache read - layout', 'Server')
+                assertLog(logs, 'after short-stale cache read - page', 'Server')
+                assertLog(
+                  logs,
+                  'after short-stale cache read - layout',
+                  'Server'
+                )
 
-              assertLog(logs, 'after uncached fetch - layout', 'Server')
-              assertLog(logs, 'after uncached fetch - page', 'Server')
-            }
+                assertLog(logs, 'after uncached fetch - layout', 'Server')
+                assertLog(logs, 'after uncached fetch - page', 'Server')
+              }
 
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+          }
 
-          it('cache reads that reveal more components with more caches', async () => {
-            const path = '/successive-caches'
+          if (runCacheReads) {
+            it('cache reads that reveal more components with more caches', async () => {
+              const path = '/successive-caches'
 
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              // No matter how deeply we nest the component tree,
-              // if all the IO is cached, it should be labeled as Prerender.
-              assertLog(logs, 'after cache 1', 'Prerender')
-              assertLog(logs, 'after cache 2', 'Prerender')
-              assertLog(logs, 'after caches 1 and 2', 'Prerender')
-              assertLog(logs, 'after cache 3', 'Prerender')
-            }
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                // No matter how deeply we nest the component tree,
+                // if all the IO is cached, it should be labeled as Prerender.
+                assertLog(logs, 'after cache 1', 'Prerender')
+                assertLog(logs, 'after cache 2', 'Prerender')
+                assertLog(logs, 'after caches 1 and 2', 'Prerender')
+                assertLog(logs, 'after cache 3', 'Prerender')
+              }
 
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+          }
         })
       }
 
-      if (testGroup !== 'cached-data-and-sync-io') {
+      if (testGroups.includes('request-apis')) {
         it('request APIs resolve in the correct phase', async () => {
           const path = '/apis/123'
 
@@ -391,77 +416,23 @@ export function runDevWarmupTests({
             await testNavigation(path, assertLogs)
           }
         })
+      }
 
+      const runGeneratedParams = testGroups.includes('generated-params')
+      const runPartialParams = testGroups.includes('partial-params')
+      if (runGeneratedParams || runPartialParams) {
         describe('mixed static and fallback params resolve in the correct phase', () => {
-          it('generated lang and novel id', async () => {
-            const path = '/mixed/en/123'
-
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              // The generators produce { lang: 'en', id: 'x' }. The optional
-              // /mixed/en/[id] shell can complete the novel id statically.
-              // `STATIC_LINK_DATA` accounts for App Shell deferral on navigation.
-              assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
-              assertLog(logs, 'after params - id', STATIC_LINK_DATA)
-            }
-
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
-
-          it('novel lang and id', async () => {
-            const path = '/mixed/fr/123'
-
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              // Both params have generators. The optional /mixed/[lang]/[id]
-              // shell can complete both novel values statically.
-              assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
-              assertLog(logs, 'after params - id', STATIC_LINK_DATA)
-            }
-
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
-
-          it('fully generated params', async () => {
-            const path = '/mixed/en/x'
-
-            const assertLogs = async (browser: Playwright) => {
-              const logs = await browser.log()
-              // This URL matches the concrete generated route. Neither param
-              // needs completion or fallback staging.
-              assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
-              assertLog(logs, 'after params - id', STATIC_LINK_DATA)
-            }
-
-            if (isInitialLoad) {
-              await testInitialLoad(path, assertLogs)
-            } else {
-              await testNavigation(path, assertLogs)
-            }
-          })
-
-          // Only lang has a generator, so id stays runtime-only.
-          // - en selects the required /partial/en/[id] shell.
-          // - fr completes lang from the optional /partial/[lang]/[id] shell.
-          it.each(['en', 'fr'])(
-            'partial generation with lang %s',
-            async (lang) => {
-              const path = `/partial/${lang}/123`
+          if (runGeneratedParams) {
+            it('generated lang and novel id', async () => {
+              const path = '/mixed/en/123'
 
               const assertLogs = async (browser: Playwright) => {
                 const logs = await browser.log()
+                // The generators produce { lang: 'en', id: 'x' }. The optional
+                // /mixed/en/[id] shell can complete the novel id statically.
+                // `STATIC_LINK_DATA` accounts for App Shell deferral on navigation.
                 assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
-                assertLog(logs, 'after cache read - layout', STATIC_LINK_DATA)
-                assertLog(logs, 'after params - id', RUNTIME_LINK_DATA)
-                assertLog(logs, 'after cache read - page', RUNTIME_LINK_DATA)
+                assertLog(logs, 'after params - id', STATIC_LINK_DATA)
               }
 
               if (isInitialLoad) {
@@ -469,12 +440,74 @@ export function runDevWarmupTests({
               } else {
                 await testNavigation(path, assertLogs)
               }
-            }
-          )
+            })
+
+            it('novel lang and id', async () => {
+              const path = '/mixed/fr/123'
+
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                // Both params have generators. The optional /mixed/[lang]/[id]
+                // shell can complete both novel values statically.
+                assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
+                assertLog(logs, 'after params - id', STATIC_LINK_DATA)
+              }
+
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+
+            it('fully generated params', async () => {
+              const path = '/mixed/en/x'
+
+              const assertLogs = async (browser: Playwright) => {
+                const logs = await browser.log()
+                // This URL matches the concrete generated route. Neither param
+                // needs completion or fallback staging.
+                assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
+                assertLog(logs, 'after params - id', STATIC_LINK_DATA)
+              }
+
+              if (isInitialLoad) {
+                await testInitialLoad(path, assertLogs)
+              } else {
+                await testNavigation(path, assertLogs)
+              }
+            })
+          }
+
+          if (runPartialParams) {
+            // Only lang has a generator, so id stays runtime-only.
+            // - en selects the required /partial/en/[id] shell.
+            // - fr completes lang from the optional /partial/[lang]/[id] shell.
+            it.each(['en', 'fr'])(
+              'partial generation with lang %s',
+              async (lang) => {
+                const path = `/partial/${lang}/123`
+
+                const assertLogs = async (browser: Playwright) => {
+                  const logs = await browser.log()
+                  assertLog(logs, 'after params - lang', STATIC_LINK_DATA)
+                  assertLog(logs, 'after cache read - layout', STATIC_LINK_DATA)
+                  assertLog(logs, 'after params - id', RUNTIME_LINK_DATA)
+                  assertLog(logs, 'after cache read - page', RUNTIME_LINK_DATA)
+                }
+
+                if (isInitialLoad) {
+                  await testInitialLoad(path, assertLogs)
+                } else {
+                  await testNavigation(path, assertLogs)
+                }
+              }
+            )
+          }
         })
       }
 
-      if (testGroup !== 'request-data') {
+      if (testGroups.includes('sync-io')) {
         it('sync IO in the static phase', async () => {
           const path = '/sync-io/static'
 

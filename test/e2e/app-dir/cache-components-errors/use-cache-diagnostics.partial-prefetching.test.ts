@@ -10,5 +10,5 @@ describe('Cache Components Errors', () => {
   runCacheComponentsErrorsTests((ctx) => {
     registerUseCacheTests(ctx, ['runtime-diagnostics', 'ignore-listed'])
     registerUseCachePrivateTests(ctx)
-  })
+  }, 'standard')
 })

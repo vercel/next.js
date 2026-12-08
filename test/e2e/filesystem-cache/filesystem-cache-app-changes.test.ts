@@ -7,5 +7,4 @@ describe('filesystem-caching with cache enabled', () => {
   const { testChangesWhileStopped } = setupFilesystemCacheTest(true)
 
   testChangesWhileStopped(['RSC change'])
-  testChangesWhileStopped(['RCC change'])
 })

@@ -1,15 +1,10 @@
 import { nextTestSetup } from 'e2e-utils'
 import { request } from 'http'
 import { join } from 'path'
-import {
-  expectProxyGoError,
-  pagesRouterError,
-  startOrBuild,
-} from '../native-proxy-go.util'
 
 // @force-gate turbopack && (!vercel || adapter)
 describe('native-proxy-go in src with Go route handlers', () => {
-  const { next, isNextDev } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: join(__dirname, 'src-fixture'),
   })
 
@@ -77,78 +72,5 @@ describe('native-proxy-go in src with Go route handlers', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('x-src-proxy')).toBe('yes')
     expect(await response.text()).toBe('native handler: proxy')
-  })
-
-  // @force-gate !deploy
-  it('requires Proxy to be declared in proxy.go instead of a sibling', async () => {
-    await next.stop()
-    const proxy = await next.readFile('src/proxy.go')
-    const helper = await next.readFile('src/proxy-handler.go')
-    try {
-      await next.patchFile('src/proxy.go', 'package proxy\n')
-      await next.patchFile(
-        'src/proxy-handler.go',
-        helper +
-          '\nfunc Proxy(w http.ResponseWriter, r *http.Request) { proxyHandler(w, r) }\n'
-      )
-      await expectProxyGoError(
-        next,
-        isNextDev,
-        'proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)'
-      )
-    } finally {
-      await next.patchFile('src/proxy.go', proxy)
-      await next.patchFile('src/proxy-handler.go', helper)
-    }
-  })
-
-  // @force-gate !deploy
-  it('rejects src/pages routes with src/proxy.go', async () => {
-    await next.stop()
-    await next.patchFile(
-      'src/pages/legacy.tsx',
-      'export default function Page() { return null }'
-    )
-    try {
-      await expectProxyGoError(next, isNextDev, pagesRouterError)
-    } finally {
-      await next.deleteFile('src/pages/legacy.tsx')
-    }
-  })
-
-  // @force-gate !deploy
-  it('serves route.go alongside the Pages Router without proxy.go', async () => {
-    await next.stop()
-    const proxy = await next.readFile('src/proxy.go')
-    await next.deleteFile('src/proxy.go')
-    await next.patchFile(
-      'src/pages/legacy.tsx',
-      'export default function Page() { return <p>legacy page</p> }'
-    )
-    try {
-      const { ok, output } = await startOrBuild(next, isNextDev, async () => {
-        const native = await next.fetch('/native-proxy/native')
-        const legacy = await next.fetch('/legacy')
-        return (
-          native.status === 200 &&
-          (await native.text()) === 'native handler: ' &&
-          (await legacy.text()).includes('legacy page')
-        )
-      })
-      expect(output).not.toContain('Unable to compile')
-      expect(ok).toBe(true)
-      if (!isNextDev) {
-        await next.start({ skipBuild: true })
-        const native = await next.fetch('/native-proxy/native')
-        expect(await native.text()).toBe('native handler: ')
-        expect(await (await next.fetch('/legacy')).text()).toContain(
-          'legacy page'
-        )
-        await next.stop()
-      }
-    } finally {
-      await next.deleteFile('src/pages/legacy.tsx')
-      await next.patchFile('src/proxy.go', proxy)
-    }
   })
 })

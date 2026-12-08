@@ -5,7 +5,11 @@ export async function execute(
   next: NextInstance,
   envKey: string,
   id: string,
-  includeRuntimeEntrypoints = false
+  includeRuntimeEntrypoints = false,
+  readData = async (pathname: string) => {
+    const browser = await next.browser(pathname)
+    return browser.elementById('data').text()
+  }
 ) {
   await next.stop()
   if (envKey !== 'default') {
@@ -41,14 +45,12 @@ export async function execute(
       )
       expect(match).toBeArray()
       keyPrerender = match[0]
-      const browser = await next.browser(`/prerender`)
-      dataPrerender = await browser.elementById('data').text()
+      dataPrerender = await readData('/prerender')
     }
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/import-use-client`)
-      dataImportUseClient = await browser.elementById('data').text()
+      dataImportUseClient = await readData('/import-use-client')
       // Client references are only known during serialization, so they aren't part of the coarse
       // cache key; instead the coarse key holds a redirect entry and the real entry lives at a
       // "specific" key = coarse key + a hash suffix derived from the accessed client references'
@@ -78,8 +80,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/import-use-client-nested`)
-      dataImportUseClientNested = await browser.elementById('data').text()
+      dataImportUseClientNested = await readData('/import-use-client-nested')
       const matches = [
         ...logs().matchAll(
           /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/import-use-client-nested\/layout","_N_T_\/import-use-client-nested\/page","_N_T_\/import-use-client-nested"\]\]$/gm
@@ -103,8 +104,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/nested`)
-      dataNested = await browser.elementById('data').text()
+      dataNested = await readData('/nested')
       expect(dataNested).not.toBeEmpty()
       const match = logs().match(
         /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/nested\/layout","_N_T_\/nested\/page","_N_T_\/nested"\]\]$/m
@@ -115,8 +115,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/argument-use-cache`)
-      dataArgumentUseCache = await browser.elementById('data').text()
+      dataArgumentUseCache = await readData('/argument-use-cache')
       expect(dataArgumentUseCache).not.toBeEmpty()
       const match = logs().match(
         /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/argument-use-cache\/layout","_N_T_\/argument-use-cache\/page","_N_T_\/argument-use-cache"\]\]$/m
@@ -127,8 +126,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/argument-use-client`)
-      dataArgumentUseClient = await browser.elementById('data').text()
+      dataArgumentUseClient = await readData('/argument-use-client')
       expect(dataArgumentUseClient).not.toBeEmpty()
       const match = logs().match(
         /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/argument-use-client\/layout","_N_T_\/argument-use-client\/page","_N_T_\/argument-use-client"\]\]$/m
@@ -139,8 +137,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/argument-use-server`)
-      dataArgumentUseServer = await browser.elementById('data').text()
+      dataArgumentUseServer = await readData('/argument-use-server')
       expect(dataArgumentUseServer).not.toBeEmpty()
       const match = logs().match(
         /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/argument-use-server\/layout","_N_T_\/argument-use-server\/page","_N_T_\/argument-use-server"\]\]$/m
@@ -151,8 +148,7 @@ export async function execute(
 
     {
       const logs = next.getCliOutputFromHere()
-      const browser = await next.browser(`/`)
-      dataRoot = await browser.elementById('data').text()
+      dataRoot = await readData('/')
       expect(dataRoot).not.toBeEmpty()
       const match = logs().match(
         /^CustomCacheHandler::get .* \[\["_N_T_\/layout","_N_T_\/\(site\)\/layout","_N_T_\/\(site\)\/page","_N_T_\/","_N_T_\/index"\]\]$/m
@@ -261,6 +257,72 @@ export async function execute(
   }
 }
 
+export function describeDeploymentCacheIsolation(
+  files: string,
+  envKey: 'NEXT_DEPLOYMENT_ID' | 'BUILD_ID' | 'default'
+) {
+  describe(`use-cache-cross-deployment with ${envKey}`, () => {
+    const { next } = nextTestSetup({
+      files,
+      disableAutoSkewProtection: true,
+      skipStart: true,
+    })
+
+    // In the future, this assertion can be relaxed to only prevent sharing if the implementation
+    // changed.
+    it('should not have the same cache key across deployments', async () => {
+      const key1 = await execute(next, envKey, 'dpl-id-1')
+      const key2 = await execute(next, envKey, 'dpl-id-2')
+      // Second run should not use the same key
+      expect(key1.keyRoot).not.toBe(key2.keyRoot)
+      expect(key1.dataRoot).not.toBe(key2.dataRoot)
+
+      expect(key1.keyPrerender).not.toBe(key2.keyPrerender)
+      expect(key1.dataPrerender).not.toBe(key2.dataPrerender)
+
+      expect(key1.keyImportUseClient).not.toBe(key2.keyImportUseClient)
+      expect(key1.dataImportUseClient).not.toBe(key2.dataImportUseClient)
+
+      expect(key1.keyImportUseClientImage).not.toBe(
+        key2.keyImportUseClientImage
+      )
+      expect(key1.dataImportUseClientImage).not.toBe(
+        key2.dataImportUseClientImage
+      )
+
+      expect(key1.keyImportUseClientNested).not.toBe(
+        key2.keyImportUseClientNested
+      )
+      expect(key1.dataImportUseClientNested).not.toBe(
+        key2.dataImportUseClientNested
+      )
+
+      expect(key1.keyRoute).not.toBe(key2.keyRoute)
+      expect(key1.dataRoute).not.toBe(key2.dataRoute)
+    })
+
+    it('should share a durable cache entry between an App Page and an API route', async () => {
+      await next.stop()
+      await next.start()
+
+      try {
+        const page = await next.render$('/page-api')
+        const pageValue = page('#page-api-data').text()
+        expect(pageValue).not.toBeEmpty()
+
+        const response = await next.fetch('/page-api/api')
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe(pageValue)
+
+        const secondPage = await next.render$('/page-api')
+        expect(secondPage('#page-api-data').text()).toBe(pageValue)
+      } finally {
+        await next.stop()
+      }
+    })
+  })
+}
+
 export function setupDurableCacheFixture(files: string) {
   return nextTestSetup({
     files,
@@ -270,8 +332,11 @@ export function setupDurableCacheFixture(files: string) {
   })
 }
 
-export async function seedDurableCache(next: NextInstance) {
+export async function seedDurableCache(
+  next: NextInstance,
+  readData?: (pathname: string) => Promise<string>
+) {
   await next.stop()
   await next.deleteFile('handler-remote-data.json')
-  return execute(next, 'NEXT_DEPLOYMENT_ID', 'dpl-id-1', true)
+  return execute(next, 'NEXT_DEPLOYMENT_ID', 'dpl-id-1', true, readData)
 }

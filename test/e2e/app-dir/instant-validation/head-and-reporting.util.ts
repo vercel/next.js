@@ -573,8 +573,15 @@ export function registerValidationOptOutTests(
   })
 }
 
+type NonAppShellValidationGroup =
+  | 'all'
+  | 'routes'
+  | 'short-stale-cache'
+  | 'short-expire-cache'
+
 export function registerNonAppShellValidationTests(
-  ctx: InstantValidationCaseContext
+  ctx: InstantValidationCaseContext,
+  group: NonAppShellValidationGroup
 ) {
   const {
     isNextDev,
@@ -586,7 +593,7 @@ export function registerNonAppShellValidationTests(
     prerender,
   } = ctx
 
-  describe('non-app shell validation', () => {
+  function registerRoutes() {
     it('valid - unguarded static params', async () => {
       if (isNextDev) {
         const browser = await navigateTo(
@@ -626,8 +633,24 @@ export function registerNonAppShellValidationTests(
         expectNoBuildValidationErrors(result)
       }
     })
+  }
+
+  describe('non-app shell validation', () => {
+    if (group === 'all' || group === 'routes') {
+      registerRoutes()
+    }
+    if (group === 'routes') return
 
     describe('excluded caches', () => {
+      if (group === 'all' || group === 'short-stale-cache') {
+        registerShortStaleCache()
+      }
+      if (group === 'all' || group === 'short-expire-cache') {
+        registerShortExpireCache()
+      }
+    })
+
+    function registerShortStaleCache() {
       describe('valid - unguarded cache with a shorter-than-shell staleTime', () => {
         // Caches with `stale < MIN_SHELL_STALE` are allowed in static prerenders.
         // Without Partial Prefetching, we don't use shells, so shell-related properties
@@ -654,7 +677,9 @@ export function registerNonAppShellValidationTests(
           })
         }
       })
+    }
 
+    function registerShortExpireCache() {
       describe('invalid - unguarded non-prerenderable cache with short expire', () => {
         // Caches with `expire < MIN_PRERENDERABLE_EXPIRE` are not allowed
         // in static prerenders.
@@ -758,7 +783,7 @@ export function registerNonAppShellValidationTests(
           })
         }
       })
-    })
+    }
   })
 }
 

@@ -6,11 +6,14 @@ import { outdent } from 'outdent'
 import { createSandbox } from '../../lib/development-sandbox'
 import * as Log from './next-after-app/utils/log'
 
-export function registerNextAfterTests(runtimeValue: 'nodejs' | 'edge') {
+type Runtime = 'nodejs' | 'edge'
+
+function setupNextAfterTests(runtime: Runtime, skipStart = false) {
   const { next } = nextTestSetup({
     files: join(__dirname, 'next-after-app'),
+    skipStart,
   })
-  const pathPrefix = '/' + runtimeValue
+  const pathPrefix = '/' + runtime
 
   let currentCliOutputIndex = 0
 
@@ -32,6 +35,12 @@ export function registerNextAfterTests(runtimeValue: 'nodejs' | 'edge') {
   beforeEach(() => {
     ignorePreviousLogs()
   })
+
+  return { next, pathPrefix, getLogs, resetLogIsolation }
+}
+
+export function registerNextAfterTests(runtime: Runtime) {
+  const { next, pathPrefix, getLogs } = setupNextAfterTests(runtime)
 
   it('runs in dynamic pages', async () => {
     const response = await next.fetch(pathPrefix + '/123/dynamic')
@@ -341,29 +350,41 @@ export function registerNextAfterTests(runtimeValue: 'nodejs' | 'edge') {
       await browser.eval('document.cookie = "testCookie=;path=/;max-age=-1"')
     }
   })
+}
+
+export function registerNextAfterRequestContextTests(
+  runtime: Runtime,
+  context: 'page' | 'route-handler' | 'middleware'
+) {
+  const { next, pathPrefix, getLogs, resetLogIsolation } = setupNextAfterTests(
+    runtime,
+    true
+  )
 
   describe('uses waitUntil from request context if available', () => {
-    it.each([
-      {
+    const cases = {
+      page: {
         name: 'in a page',
         path: '/provided-request-context/page',
         expectedLog: { source: '[page] /provided-request-context/page' },
       },
-      {
+      'route-handler': {
         name: 'in a route handler',
         path: '/provided-request-context/route',
         expectedLog: {
           source: '[route handler] /provided-request-context/route',
         },
       },
-      {
+      middleware: {
         name: 'in middleware',
         path: '/provided-request-context/middleware',
         expectedLog: {
           source: '[middleware] /provided-request-context/middleware',
         },
       },
-    ])('$name', async ({ path, expectedLog }) => {
+    }
+
+    it.each([cases[context]])('$name', async ({ path, expectedLog }) => {
       resetLogIsolation() // sandbox resets `next.cliOutput` to empty
       await using _sandbox = await createSandbox(
         next,

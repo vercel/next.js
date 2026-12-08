@@ -6,5 +6,5 @@ import { registerUseCacheTests } from './use-cache.util'
 describe('Cache Components Errors', () => {
   runCacheComponentsErrorsTests((ctx) => {
     registerUseCacheTests(ctx, ['request-apis', 'ignore-listed'])
-  })
+  }, 'standard')
 })

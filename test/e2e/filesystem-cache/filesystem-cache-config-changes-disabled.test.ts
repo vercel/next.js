@@ -11,5 +11,4 @@ describe('filesystem-caching with cache disabled', () => {
     testChangesWhileStopped(['loader change'])
   }
   testChangesWhileStopped(['next config change'])
-  testChangesWhileStopped(['env var change'])
 })

@@ -1,5 +1,4 @@
 import {
-  projectShouldHaveNoGitChanges,
   resolveNextTgzFilename,
   shouldBeTemplateProject,
   tryNextDev,
@@ -44,73 +43,6 @@ describe('create-next-app --app (App Router)', () => {
 
       expect(exitCode).toBe(0)
       shouldBeTemplateProject({ cwd, projectName, template: 'app', mode: 'js' })
-      await tryNextDev({
-        cwd,
-        projectName,
-      })
-    })
-  })
-
-  it('should create TypeScript project with --ts flag', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'app-ts'
-      const { exitCode } = await run(
-        [
-          projectName,
-          '--ts',
-          '--app',
-          '--eslint',
-          '--no-src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-        }
-      )
-
-      expect(exitCode).toBe(0)
-      shouldBeTemplateProject({ cwd, projectName, template: 'app', mode: 'ts' })
-      await tryNextDev({ cwd, projectName })
-      projectShouldHaveNoGitChanges({ cwd, projectName })
-    })
-  })
-
-  it('should create project inside "src" directory with --src-dir flag', async () => {
-    await useTempDir(async (cwd) => {
-      const projectName = 'app-src-dir'
-      const { exitCode } = await run(
-        [
-          projectName,
-          '--ts',
-          '--app',
-          '--eslint',
-          '--src-dir',
-          '--no-tailwind',
-          '--no-import-alias',
-          '--no-react-compiler',
-          '--no-agents-md',
-          ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
-        ],
-        nextTgzFilename,
-        {
-          cwd,
-          stdio: 'inherit',
-        }
-      )
-
-      expect(exitCode).toBe(0)
-      shouldBeTemplateProject({
-        cwd,
-        projectName,
-        template: 'app',
-        mode: 'ts',
-        srcDir: true,
-      })
       await tryNextDev({
         cwd,
         projectName,

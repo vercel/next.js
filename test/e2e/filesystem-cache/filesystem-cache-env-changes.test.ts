@@ -4,7 +4,10 @@ import { setupFilesystemCacheTest } from './filesystem-cache-helpers'
 // It likely mutates files in the isolated local fixture after setup.
 // @force-gate !deploy
 describe('filesystem-caching with cache enabled', () => {
-  const { testChangesWhileStopped } = setupFilesystemCacheTest(true)
+  const { testChangesWhileStopped } = setupFilesystemCacheTest(true, {
+    reuseWarmupServer: true,
+    buildOnlyWarmup: true,
+  })
 
   testChangesWhileStopped(['env var change'])
 })

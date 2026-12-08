@@ -6,5 +6,7 @@ import { setupI18nFixture } from '../i18n-support-test-utils'
 describe('i18n Support', () => {
   const { ctx, start } = setupI18nFixture()
   beforeAll(start)
-  runLocaleTests(ctx)
+  // Share the production build across all locale tests. In dev the
+  // independent groups run in separate files.
+  runLocaleTests(ctx, ctx.isDev ? 'locale-selection' : undefined)
 })

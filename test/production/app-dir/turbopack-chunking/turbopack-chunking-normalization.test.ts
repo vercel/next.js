@@ -27,60 +27,6 @@ import { setupChunkingTest } from './turbopack-chunking.util'
       expect(clientChunks.length).toBeGreaterThan(0)
     })
 
-    it.each([100_000, 0])(
-      'normalizes configured server size thresholds with maxMergeServerChunkSize=%s',
-      async (maxMergeServerChunkSize) => {
-        const { cliOutput, serverChunks } = await buildWith({
-          minServerChunkSize: 10_000,
-          maxMergeServerChunkSize,
-          maxServerChunkSize: 20_000,
-        })
-        expect(cliOutput).toContain(
-          'Inconsistent chunk size limits for server chunks were adjusted'
-        )
-        expect(cliOutput).toContain(
-          '`experimental.turbopackChunking.maxServerChunkSize` (20000) was increased to 30000'
-        )
-        expect(cliOutput).toContain(
-          '3 times `experimental.turbopackChunking.minServerChunkSize` of 10000'
-        )
-        expect(cliOutput).toContain(
-          `\`experimental.turbopackChunking.maxMergeServerChunkSize\` (${maxMergeServerChunkSize || 'unlimited'}) was decreased to 30000`
-        )
-        expect(cliOutput).not.toContain(
-          'Inconsistent chunk size limits for client chunks'
-        )
-        expect(serverChunks.length).toBeGreaterThan(0)
-      }
-    )
-
-    it.each([
-      ['unset', undefined, undefined],
-      ['explicit original defaults', 1_000_000, 10_000_000],
-      ['disabled', 0, 0],
-    ])(
-      'scales only unset maxima for minified builds (%s)',
-      async (_, maxChunkSize, maxServerChunkSize) => {
-        const cliOutput = await build({
-          minChunkSize: 0,
-          maxMergeChunkSize: 1_000_000,
-          maxMergeServerChunkSize: 10_000_000,
-          maxChunkSize,
-          maxServerChunkSize,
-        })
-        if (maxChunkSize === undefined) {
-          expect(cliOutput).toContain(
-            '`experimental.turbopackChunking.maxMergeChunkSize` (1000000) was decreased to 400000'
-          )
-          expect(cliOutput).toContain(
-            '`experimental.turbopackChunking.maxMergeServerChunkSize` (10000000) was decreased to 4000000'
-          )
-        } else {
-          expect(cliOutput).not.toContain('Inconsistent chunk size limits')
-        }
-      }
-    )
-
     it('normalizes explicit maxima against minified default minimums', async () => {
       const cliOutput = await build({
         maxChunkSize: 50_000,

@@ -101,9 +101,13 @@ export async function expectExplicitMethods(
   expect(await missing.text()).toBe('')
 }
 
-export function setupNativeGoRouteTest(fixtureDir: string) {
+export function setupNativeGoRouteTest(
+  fixtureDir: string,
+  { skipStart }: { skipStart?: boolean } = {}
+) {
   const { next, isNextStart, isNextDeploy } = nextTestSetup({
     files: fixtureDir,
+    skipStart,
     env: {
       // Node's route-table watcher also needs polling in this fixture.
       WATCHPACK_POLLING: '50',

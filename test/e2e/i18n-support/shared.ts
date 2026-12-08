@@ -2365,7 +2365,27 @@ export function runRoutingTests(ctx) {
   })
 }
 
-export function runLocaleTests(ctx) {
+const localeTestGroups = {
+  'link-navigation': runLocaleLinkNavigationTests,
+  'locale-selection': runLocaleSelectionTests,
+  'page-generation': runLocalePageGenerationTests,
+  'fallback-404': runLocaleFallback404Tests,
+  'blocking-fallback-404': runLocaleBlockingFallback404Tests,
+  'page-rendering': runLocalePageRenderingTests,
+}
+
+export function runLocaleTests(ctx, group?: keyof typeof localeTestGroups) {
+  if (group) {
+    localeTestGroups[group](ctx)
+    return
+  }
+
+  for (const register of Object.values(localeTestGroups)) {
+    register(ctx)
+  }
+}
+
+function runLocaleLinkNavigationTests(ctx) {
   it('should navigate with locale prop correctly', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/links?nextLocale=fr`)
     await addDefaultLocaleCookie(browser)
@@ -2808,7 +2828,9 @@ export function runLocaleTests(ctx) {
       expect(await browser.elementByCss('#router-pathname').text()).toBe('/')
     }
   })
+}
 
+function runLocaleSelectionTests(ctx) {
   if (!ctx.isDev) {
     it('should handle fallback correctly after generating', async () => {
       const browser = await ctx.browser(
@@ -3072,7 +3094,9 @@ export function runLocaleTests(ctx) {
       expect(JSON.parse($('#router-locales').text())).toEqual(locales)
     }
   })
+}
 
+function runLocalePageGenerationTests(ctx) {
   it('should generate fallbacks with all locales', async () => {
     for (const locale of nonDomainLocales) {
       const html = await renderViaHTTP(
@@ -3225,7 +3249,9 @@ export function runLocaleTests(ctx) {
     expect(props.locale).toBe('en')
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocaleFallback404Tests(ctx) {
   it('should render 404 for fallback page that returned 404 on client transition', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/en`, {
       retryWaitHydration: true,
@@ -3287,7 +3313,9 @@ export function runLocaleTests(ctx) {
     }
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocaleBlockingFallback404Tests(ctx) {
   it('should render 404 for blocking fallback page that returned 404 on client transition', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/en`, {
       retryWaitHydration: true,
@@ -3349,7 +3377,9 @@ export function runLocaleTests(ctx) {
     }
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocalePageRenderingTests(ctx) {
   it('should not remove locale prefix for default locale', async () => {
     const res = await fetchViaHTTP(
       ctx.appPort,

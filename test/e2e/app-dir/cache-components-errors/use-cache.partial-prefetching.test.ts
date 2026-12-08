@@ -8,5 +8,5 @@ process.env.__NEXT_PARTIAL_PREFETCHING = 'true'
 describe('Cache Components Errors', () => {
   runCacheComponentsErrorsTests((ctx) => {
     registerUseCacheTests(ctx, ['request-apis', 'cache-lifetimes'])
-  })
+  }, 'standard')
 })

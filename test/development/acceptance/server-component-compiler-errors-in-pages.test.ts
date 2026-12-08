@@ -2,28 +2,9 @@
 import { nextTestSetup } from 'e2e-utils'
 import { createSandbox } from 'development-sandbox'
 import { outdent } from 'outdent'
+import { initialFiles } from './server-component-compiler-errors-in-pages.utils'
 
 const isRspack = process.env.NEXT_RSPACK !== undefined
-
-const initialFiles = new Map([
-  ['app/_.js', ''], // app dir need to exists, otherwise the SWC RSC checks will not run
-  [
-    'pages/index.js',
-    outdent`
-      import Comp from '../components/Comp'
-
-      export default function Page() { return <Comp /> }
-    `,
-  ],
-  [
-    'components/Comp.js',
-    outdent`
-      export default function Comp() {
-        return <p>Hello world</p>
-      }
-    `,
-  ],
-])
 
 describe('Error Overlay for server components compiler errors in pages', () => {
   const { next } = nextTestSetup({
@@ -382,34 +363,6 @@ describe('Error Overlay for server components compiler errors in pages', () => {
   })
 
   describe("importing 'next/cache' APIs in pages", () => {
-    test.each([
-      'revalidatePath',
-      'revalidateTag',
-      'cacheLife',
-      'cacheTag',
-      'revalidatePath',
-      'revalidateTag',
-    ])('%s is not allowed', async (api) => {
-      await using sandbox = await createSandbox(next, initialFiles)
-      const { session } = sandbox
-
-      await next.patchFile(
-        'components/Comp.js',
-        outdent`
-          import { ${api} } from 'next/cache'
-
-          export default function Page() {
-            return 'hello world'
-          }
-        `
-      )
-
-      await session.waitForRedbox()
-      await expect(session.getRedboxSource()).resolves.toMatch(
-        `You're importing a module that depends on "${api}". This API is only available in Server Components in the App Router, but you are using it in the Pages Router.`
-      )
-    })
-
     test.each([
       'unstable_cache', // useless in client, but doesn't technically error
       'unstable_noStore', // no-op in client, but allowed for legacy reasons

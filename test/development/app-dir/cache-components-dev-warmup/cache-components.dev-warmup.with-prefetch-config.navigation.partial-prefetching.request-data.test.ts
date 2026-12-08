@@ -5,5 +5,5 @@ process.env.__NEXT_PARTIAL_PREFETCHING = 'true'
 runDevWarmupTests({
   hasRuntimePrefetch: true,
   isInitialLoad: false,
-  testGroup: 'request-data',
+  testGroups: ['request-apis', 'partial-params'],
 })

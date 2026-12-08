@@ -1,5 +1,4 @@
 import { nextTestSetup } from 'e2e-utils'
-import { waitFor } from 'next-test-utils'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
 import { UNEXPECTED_CACHE_MISS_MESSAGE } from 'next/src/server/use-cache/use-cache-errors'
@@ -448,8 +447,9 @@ describe('runtime prefetching', () => {
     })
 
     it('includes cookies, but not dynamic content', async () => {
+      const cookiePath = `/${prefix}/cookies`
       let page: Playwright.Page
-      const browser = await next.browser('/', {
+      const browser = await next.browser('/cookie-hub', {
         beforePageLoad(p: Playwright.Page) {
           page = p
         },
@@ -464,7 +464,7 @@ describe('runtime prefetching', () => {
       // Reveal the link to trigger a runtime prefetch for the initial cookie value
       await act(async () => {
         const linkToggle = await browser.elementByCss(
-          `input[data-link-accordion="/${prefix}/cookies"]`
+          `input[data-link-accordion="${cookiePath}"]`
         )
         await linkToggle.click()
       }, [
@@ -490,7 +490,7 @@ describe('runtime prefetching', () => {
       await act(async () => {
         await act(
           async () => {
-            await browser.elementByCss(`a[href="/${prefix}/cookies"]`).click()
+            await browser.elementByCss(`a[href="${cookiePath}"]`).click()
           },
           {
             // Temporarily block the navigation request.
@@ -515,20 +515,43 @@ describe('runtime prefetching', () => {
       // This should cause the client cache to be dropped,
       // so the page should get prefetched again when the link becomes visible
       await browser.elementByCss('input[name="cookie"]').type('updatedValue')
-      await browser.elementByCss('[type="submit"]').click()
+      await act(async () => {
+        await browser.elementByCss('[type="submit"]').click()
+      })
+      await page
+        .locator('#cookie-value', { hasText: 'Cookie: updatedValue' })
+        .waitFor()
 
-      // Go back to the previous page
-      await browser.back()
+      // Navigate to a fresh hub so the cookie link starts hidden.
+      await act(async () => {
+        await browser.elementByCss('header a[href="/"]').click()
+      })
 
-      // wait a tick before navigating
-      // TODO: Why does this need to be so long when deployed? What other signal do we have that we can wait on?
-      await waitFor(2000)
+      await act(async () => {
+        const linkToggle = await browser.elementByCss(
+          `input[data-link-accordion="${cookiePath}"]`
+        )
+        // Revalidation can defer prefetching. Wait for the request to start
+        // before letting act settle the refreshed prefetch responses.
+        await Promise.all([
+          page.waitForRequest(
+            (request) =>
+              request.method() === 'GET' &&
+              new URL(request.url()).pathname === cookiePath
+          ),
+          linkToggle.click(),
+        ])
+      }, [
+        { includes: 'Cookie: updatedValue', kind: 'runtime' },
+        { includes: 'Cookie: updatedValue', kind: 'runtime' },
+        { includes: 'Dynamic content', block: 'reject' },
+      ])
 
       // Navigate to the page
       await act(async () => {
         await act(
           async () => {
-            await browser.elementByCss(`a[href="/${prefix}/cookies"]`).click()
+            await browser.elementByCss(`a[href="${cookiePath}"]`).click()
           },
           {
             includes: 'Dynamic content',

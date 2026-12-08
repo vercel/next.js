@@ -6,6 +6,6 @@ import { registerNonAppShellValidationTests } from './head-and-reporting.util'
 // @force-gate !partialPrefetchingGlobal
 describe('instant validation', () => {
   runInstantValidationTests((ctx) => {
-    registerNonAppShellValidationTests(ctx)
+    registerNonAppShellValidationTests(ctx, ctx.isNextDev ? 'routes' : 'all')
   })
 })

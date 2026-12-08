@@ -27,7 +27,7 @@ const registerTests = {
   'metadata-and-deduplication': registerMetadataAndDeduplicationTests,
 }
 
-export function runUseCacheTests(group?: keyof typeof registerTests) {
+export function runUseCacheTests(group: keyof typeof registerTests) {
   const withCacheComponents = process.env.__NEXT_CACHE_COMPONENTS === 'true'
   const ctx = nextTestSetup({
     files: join(__dirname, 'use-cache'),
@@ -47,11 +47,7 @@ export function runUseCacheTests(group?: keyof typeof registerTests) {
     )
   })
 
-  for (const register of group
-    ? [registerTests[group]]
-    : Object.values(registerTests)) {
-    register(ctx, withCacheComponents)
-  }
+  registerTests[group](ctx, withCacheComponents)
 }
 
 function registerCacheAndRevalidationTests(

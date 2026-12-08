@@ -798,8 +798,6 @@ export function registerSuspenseBoundariesFallbackTests(
   const {
     isNextDev,
     navigateTo,
-    warmCachesAndNavigateTo,
-    restartDevServerToEnsureColdCaches,
     expectNoDevValidationErrors,
     getInstantInsight,
     prerender,
@@ -957,6 +955,19 @@ export function registerSuspenseBoundariesFallbackTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesExcludedCacheTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    warmCachesAndNavigateTo,
+    restartDevServerToEnsureColdCaches,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('excluded caches', () => {
     // Non-prefetchable caches (`stale < MIN_PREFETCHABLE_STALE`) are not allowed
@@ -1065,6 +1076,18 @@ export function registerSuspenseBoundariesFallbackTests(
       }
     })
   })
+}
+
+export function registerSuspenseBoundariesLoadingTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   it('valid - no suspense needed around dynamic in page if loading.js is present', async () => {
     if (isNextDev) {

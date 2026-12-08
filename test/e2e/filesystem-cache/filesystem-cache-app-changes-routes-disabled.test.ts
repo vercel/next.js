@@ -6,6 +6,5 @@ import { setupFilesystemCacheTest } from './filesystem-cache-helpers'
 describe('filesystem-caching with cache disabled', () => {
   const { testChangesWhileStopped } = setupFilesystemCacheTest(false)
 
-  testChangesWhileStopped(['Pages change'])
   testChangesWhileStopped(['rename app page'])
 })

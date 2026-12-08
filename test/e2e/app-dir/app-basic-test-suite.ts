@@ -15,34 +15,52 @@ import {
 
 type AppDirFixture = ReturnType<typeof nextTestSetup>
 
-export function runAppDirTests(group: 'routing' | 'rendering') {
+type RenderingTestGroup =
+  | 'components'
+  | 'loading'
+  | 'navigation'
+  | 'data'
+  | 'scripts'
+
+function setupAppDirFixture(): AppDirFixture {
+  return nextTestSetup({
+    files: path.join(__dirname, 'app'),
+    buildCommand: process.env.NEXT_EXPERIMENTAL_COMPILE
+      ? 'pnpm compile-mode'
+      : undefined,
+    packageJson: {
+      scripts: {
+        'compile-mode': process.env.NEXT_EXPERIMENTAL_COMPILE
+          ? `next build --experimental-build-mode=compile && next build --experimental-build-mode=generate-env`
+          : undefined,
+      },
+    },
+    dependencies: {
+      nanoid: '4.0.1',
+    },
+    env: {
+      NEXT_PUBLIC_TEST_ID: Date.now() + '',
+    },
+  })
+}
+
+export function runAppDirTests(
+  group: 'routing' | 'rendering',
+  localRenderingGroup?: RenderingTestGroup
+) {
   describe('app dir - basic', () => {
-    const app = nextTestSetup({
-      files: path.join(__dirname, 'app'),
-      buildCommand: process.env.NEXT_EXPERIMENTAL_COMPILE
-        ? 'pnpm compile-mode'
-        : undefined,
-      packageJson: {
-        scripts: {
-          'compile-mode': process.env.NEXT_EXPERIMENTAL_COMPILE
-            ? `next build --experimental-build-mode=compile && next build --experimental-build-mode=generate-env`
-            : undefined,
-        },
-      },
-      dependencies: {
-        nanoid: '4.0.1',
-      },
-      env: {
-        NEXT_PUBLIC_TEST_ID: Date.now() + '',
-      },
-    })
+    const app = setupAppDirFixture()
 
     if (group === 'routing') {
       runRoutingTests(app)
     } else {
-      runRenderingTests(app)
+      runRenderingTests(app, app.isNextDeploy ? undefined : localRenderingGroup)
     }
   })
+}
+
+export function registerAppDirRenderingTests(group: RenderingTestGroup) {
+  runRenderingTests(setupAppDirFixture(), group)
 }
 
 function runRoutingTests({
@@ -948,302 +966,335 @@ function runRoutingTests({
   })
 }
 
-function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
-  describe('server components', () => {
-    // TODO-APP: why is this not servable but /dashboard+rootonly/hello.server.js
-    // should be? Seems like they both either should be servable or not
-    it('should not serve .server.js as a path', async () => {
-      // Without .server.js should serve
-      const html = await next.render('/should-not-serve-server')
-      expect(html).toContain('hello from app/should-not-serve-server')
+function runRenderingTests(app: AppDirFixture, group?: RenderingTestGroup) {
+  const includes = (value: RenderingTestGroup) =>
+    group === undefined || group === value
 
-      // Should not serve `.server`
-      const res = await next.fetch('/should-not-serve-server.server')
+  if (includes('components') || includes('loading') || includes('navigation')) {
+    describe('server components', () => {
+      if (includes('components')) runServerComponentTests(app)
+      if (includes('loading')) runLoadingTests(app)
+      if (includes('navigation')) runServerNavigationTests(app)
+    })
+  }
+
+  if (includes('navigation')) runHmrTests(app)
+  if (includes('components')) runSearchParamsTests(app)
+  if (includes('navigation')) runTemplateTests(app)
+
+  if (includes('data') || includes('navigation')) {
+    describe('known bugs', () => {
+      if (includes('data')) runReactDataTests(app)
+      if (includes('navigation')) runKnownNavigationTests(app)
+    })
+  }
+
+  if (includes('scripts')) runScriptTests(app)
+  if (includes('data')) runLargeDataTests(app)
+  if (includes('scripts')) runBootstrapTests(app)
+
+  // Keep the compile-mode restart after the other rendering tests.
+  if (group === undefined) runCompileModeTests(app)
+}
+
+function runServerComponentTests({ next }: AppDirFixture) {
+  // TODO-APP: why is this not servable but /dashboard+rootonly/hello.server.js
+  // should be? Seems like they both either should be servable or not
+  it('should not serve .server.js as a path', async () => {
+    // Without .server.js should serve
+    const html = await next.render('/should-not-serve-server')
+    expect(html).toContain('hello from app/should-not-serve-server')
+
+    // Should not serve `.server`
+    const res = await next.fetch('/should-not-serve-server.server')
+    expect(res.status).toBe(404)
+    expect(await res.text()).toContain('This page could not be found')
+
+    // Should not serve `.server.js`
+    const res2 = await next.fetch('/should-not-serve-server.server.js')
+    expect(res2.status).toBe(404)
+    expect(await res2.text()).toContain('This page could not be found')
+  })
+
+  it('should not serve .client.js as a path', async () => {
+    // Without .client.js should serve
+    const html = await next.render('/should-not-serve-client')
+    expect(html).toContain('hello from app/should-not-serve-client')
+
+    // Should not serve `.client`
+    const res = await next.fetch('/should-not-serve-client.client')
+    expect(res.status).toBe(404)
+    expect(await res.text()).toContain('This page could not be found')
+
+    // Should not serve `.client.js`
+    const res2 = await next.fetch('/should-not-serve-client.client.js')
+    expect(res2.status).toBe(404)
+    expect(await res2.text()).toContain('This page could not be found')
+  })
+
+  it('should serve shared component', async () => {
+    // Without .client.js should serve
+    const html = await next.render('/shared-component-route')
+    expect(html).toContain('hello from app/shared-component-route')
+  })
+
+  describe('dynamic routes', () => {
+    it('should only pass params that apply to the layout', async () => {
+      const $ = await next.render$('/dynamic/books/hello-world')
+
+      expect($('#dynamic-layout-params').text()).toBe('{}')
+      expect($('#category-layout-params').text()).toBe('{"category":"books"}')
+      expect($('#id-layout-params').text()).toBe(
+        '{"category":"books","id":"hello-world"}'
+      )
+      expect($('#id-page-params').text()).toBe(
+        '{"category":"books","id":"hello-world"}'
+      )
+    })
+  })
+
+  describe('catch-all routes', () => {
+    it('should handle optional segments', async () => {
+      const params = ['this', 'is', 'a', 'test']
+      const route = params.join('/')
+      const $ = await next.render$(`/catch-all-optional/${route}`)
+      expect($('#text').attr('data-params')).toBe(route)
+    })
+
+    it('should handle optional segments root', async () => {
+      const $ = await next.render$(`/catch-all-optional`)
+      expect($('#text').attr('data-params')).toBe('')
+    })
+
+    it('should handle optional catch-all segments link', async () => {
+      const browser = await next.browser('/catch-all-link')
+      expect(
+        await browser
+          .elementByCss('#to-catch-all-optional')
+          .click()
+          .waitForElementByCss('#text')
+          .text()
+      ).toBe(`hello from /catch-all-optional/this/is/a/test`)
+    })
+
+    it('should handle required segments', async () => {
+      const params = ['this', 'is', 'a', 'test']
+      const route = params.join('/')
+      const $ = await next.render$(`/catch-all/${route}`)
+      expect($('#text').attr('data-params')).toBe(route)
+      expect($('#not-a-page').text()).toBe('Not a page')
+
+      // Components under catch-all should not be treated as route that errors during build.
+      // They should be rendered properly when imported in page route.
+      expect($('#widget').text()).toBe('widget')
+    })
+
+    it('should handle required segments root as not found', async () => {
+      const res = await next.fetch(`/catch-all`)
       expect(res.status).toBe(404)
       expect(await res.text()).toContain('This page could not be found')
-
-      // Should not serve `.server.js`
-      const res2 = await next.fetch('/should-not-serve-server.server.js')
-      expect(res2.status).toBe(404)
-      expect(await res2.text()).toContain('This page could not be found')
     })
 
-    it('should not serve .client.js as a path', async () => {
-      // Without .client.js should serve
-      const html = await next.render('/should-not-serve-client')
-      expect(html).toContain('hello from app/should-not-serve-client')
-
-      // Should not serve `.client`
-      const res = await next.fetch('/should-not-serve-client.client')
-      expect(res.status).toBe(404)
-      expect(await res.text()).toContain('This page could not be found')
-
-      // Should not serve `.client.js`
-      const res2 = await next.fetch('/should-not-serve-client.client.js')
-      expect(res2.status).toBe(404)
-      expect(await res2.text()).toContain('This page could not be found')
+    it('should handle catch-all segments link', async () => {
+      const browser = await next.browser('/catch-all-link')
+      expect(
+        await browser
+          .elementByCss('#to-catch-all')
+          .click()
+          .waitForElementByCss('#text')
+          .text()
+      ).toBe(`hello from /catch-all/this/is/a/test`)
     })
+  })
 
-    it('should serve shared component', async () => {
-      // Without .client.js should serve
-      const html = await next.render('/shared-component-route')
-      expect(html).toContain('hello from app/shared-component-route')
-    })
-
-    describe('dynamic routes', () => {
-      it('should only pass params that apply to the layout', async () => {
-        const $ = await next.render$('/dynamic/books/hello-world')
-
-        expect($('#dynamic-layout-params').text()).toBe('{}')
-        expect($('#category-layout-params').text()).toBe('{"category":"books"}')
-        expect($('#id-layout-params').text()).toBe(
-          '{"category":"books","id":"hello-world"}'
-        )
-        expect($('#id-page-params').text()).toBe(
-          '{"category":"books","id":"hello-world"}'
-        )
-      })
-    })
-
-    describe('catch-all routes', () => {
-      it('should handle optional segments', async () => {
-        const params = ['this', 'is', 'a', 'test']
-        const route = params.join('/')
-        const $ = await next.render$(`/catch-all-optional/${route}`)
-        expect($('#text').attr('data-params')).toBe(route)
-      })
-
-      it('should handle optional segments root', async () => {
-        const $ = await next.render$(`/catch-all-optional`)
-        expect($('#text').attr('data-params')).toBe('')
-      })
-
-      it('should handle optional catch-all segments link', async () => {
-        const browser = await next.browser('/catch-all-link')
-        expect(
-          await browser
-            .elementByCss('#to-catch-all-optional')
-            .click()
-            .waitForElementByCss('#text')
-            .text()
-        ).toBe(`hello from /catch-all-optional/this/is/a/test`)
-      })
-
-      it('should handle required segments', async () => {
-        const params = ['this', 'is', 'a', 'test']
-        const route = params.join('/')
-        const $ = await next.render$(`/catch-all/${route}`)
-        expect($('#text').attr('data-params')).toBe(route)
-        expect($('#not-a-page').text()).toBe('Not a page')
-
-        // Components under catch-all should not be treated as route that errors during build.
-        // They should be rendered properly when imported in page route.
-        expect($('#widget').text()).toBe('widget')
-      })
-
-      it('should handle required segments root as not found', async () => {
-        const res = await next.fetch(`/catch-all`)
-        expect(res.status).toBe(404)
-        expect(await res.text()).toContain('This page could not be found')
-      })
-
-      it('should handle catch-all segments link', async () => {
-        const browser = await next.browser('/catch-all-link')
-        expect(
-          await browser
-            .elementByCss('#to-catch-all')
-            .click()
-            .waitForElementByCss('#text')
-            .text()
-        ).toBe(`hello from /catch-all/this/is/a/test`)
-      })
-    })
-
-    describe('should serve client component', () => {
-      it('should serve server-side', async () => {
-        const $ = await next.render$('/client-component-route')
-        expect($('p').text()).toBe(
-          'hello from app/client-component-route. count: 0'
-        )
-      })
-
-      // TODO-APP: investigate hydration not kicking in on some runs
-      it('should serve client-side', async () => {
-        const browser = await next.browser('/client-component-route')
-
-        // After hydration count should be 1
-        expect(await browser.elementByCss('p').text()).toBe(
-          'hello from app/client-component-route. count: 1'
-        )
-      })
-    })
-
-    describe('should include client component layout with server component route', () => {
-      it('should include it server-side', async () => {
-        const $ = await next.render$('/client-nested')
-        // Should not be nested in dashboard
-        expect($('h1').text()).toBe('Client Nested. Count: 0')
-        // Should include the page text
-        expect($('p').text()).toBe('hello from app/client-nested')
-      })
-
-      it('should include it client-side', async () => {
-        const browser = await next.browser('/client-nested')
-
-        // After hydration count should be 1
-        expect(await browser.elementByCss('h1').text()).toBe(
-          'Client Nested. Count: 1'
-        )
-
-        // After hydration count should be 1
-        expect(await browser.elementByCss('p').text()).toBe(
-          'hello from app/client-nested'
-        )
-      })
-    })
-
-    describe('Loading', () => {
-      it('should render loading.js in initial html for slow page', async () => {
-        const $ = await next.render$('/slow-page-with-loading')
-
-        expect($('#loading').text()).toBe('Loading...')
-      })
-
-      it('should render loading.js in browser for slow page', async () => {
-        const browser = await next.browser('/slow-page-with-loading', {
-          waitHydration: false,
-        })
-        // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
-        // expect(await browser.elementByCss('#loading').text()).toBe('Loading...')
-
-        expect(await browser.elementByCss('#slow-page-message').text()).toBe(
-          'hello from slow page'
-        )
-      })
-
-      it('should render loading.js in initial html for slow layout', async () => {
-        const $ = await next.render$('/slow-layout-with-loading/slow')
-
-        expect($('#loading').text()).toBe('Loading...')
-      })
-
-      it('should render loading.js in browser for slow layout', async () => {
-        const browser = await next.browser('/slow-layout-with-loading/slow', {
-          waitHydration: false,
-        })
-        // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
-        // expect(await browser.elementByCss('#loading').text()).toBe('Loading...')
-
-        expect(await browser.elementByCss('#slow-layout-message').text()).toBe(
-          'hello from slow layout'
-        )
-
-        expect(await browser.elementByCss('#page-message').text()).toBe(
-          'Hello World'
-        )
-      })
-
-      it('should render loading.js in initial html for slow layout and page', async () => {
-        const $ = await next.render$('/slow-layout-and-page-with-loading/slow')
-
-        expect($('#loading-layout').text()).toBe('Loading layout...')
-        expect($('#loading-page').text()).toBe('Loading page...')
-      })
-
-      it('should render loading.js in browser for slow layout and page', async () => {
-        const browser = await next.browser(
-          '/slow-layout-and-page-with-loading/slow',
-          {
-            waitHydration: false,
-          }
-        )
-        // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
-        // expect(await browser.elementByCss('#loading-layout').text()).toBe('Loading...')
-        // expect(await browser.elementByCss('#loading-page').text()).toBe('Loading...')
-
-        expect(await browser.elementByCss('#slow-layout-message').text()).toBe(
-          'hello from slow layout'
-        )
-
-        expect(await browser.elementByCss('#slow-page-message').text()).toBe(
-          'hello from slow page'
-        )
-      })
-    })
-
-    describe('middleware', () => {
-      it.each(['rewrite', 'redirect'])(
-        `should strip internal query parameters from requests to middleware for %s`,
-        async (method) => {
-          const browser = await next.browser('/internal')
-
-          // Wait for and click the navigation element, this should trigger
-          // the flight request that'll be caught by the middleware. If the
-          // middleware sees any flight data on the request it'll redirect to
-          // a page with an element of #failure, otherwise, we'll see the
-          // element for #success.
-          await browser
-            .waitForElementByCss(`#navigate-${method}`)
-            .elementById(`navigate-${method}`)
-            .click()
-          await check(
-            async () => await browser.elementByCss('#success').text(),
-            /Success/
-          )
-        }
+  describe('should serve client component', () => {
+    it('should serve server-side', async () => {
+      const $ = await next.render$('/client-component-route')
+      expect($('p').text()).toBe(
+        'hello from app/client-component-route. count: 0'
       )
     })
 
-    describe('next/router', () => {
-      it('should support router.back and router.forward', async () => {
-        const browser = await next.browser('/back-forward/1')
+    // TODO-APP: investigate hydration not kicking in on some runs
+    it('should serve client-side', async () => {
+      const browser = await next.browser('/client-component-route')
 
-        const firstMessage = 'Hello from 1'
-        const secondMessage = 'Hello from 2'
+      // After hydration count should be 1
+      expect(await browser.elementByCss('p').text()).toBe(
+        'hello from app/client-component-route. count: 1'
+      )
+    })
+  })
 
-        expect(await browser.elementByCss('#message-1').text()).toBe(
-          firstMessage
-        )
-
-        try {
-          const message2 = await browser
-            .waitForElementByCss('#to-other-page')
-            .click()
-            .waitForElementByCss('#message-2')
-            .text()
-          expect(message2).toBe(secondMessage)
-
-          const message1 = await browser
-            .waitForElementByCss('#back-button')
-            .click()
-            .waitForElementByCss('#message-1')
-            .text()
-          expect(message1).toBe(firstMessage)
-
-          const message2Again = await browser
-            .waitForElementByCss('#forward-button')
-            .click()
-            .waitForElementByCss('#message-2')
-            .text()
-          expect(message2Again).toBe(secondMessage)
-        } finally {
-          await browser.close()
-        }
-      })
+  describe('should include client component layout with server component route', () => {
+    it('should include it server-side', async () => {
+      const $ = await next.render$('/client-nested')
+      // Should not be nested in dashboard
+      expect($('h1').text()).toBe('Client Nested. Count: 0')
+      // Should include the page text
+      expect($('p').text()).toBe('hello from app/client-nested')
     })
 
-    describe('client components', () => {
-      if (!isNextDeploy) {
-        it('should have consistent query and params handling', async () => {
-          const $ = await next.render$('/param-and-query/params?slug=query')
-          const el = $('#params-and-query')
-          expect(el.attr('data-params')).toBe('params')
-          expect(el.attr('data-query')).toBe('query')
-        })
+    it('should include it client-side', async () => {
+      const browser = await next.browser('/client-nested')
+
+      // After hydration count should be 1
+      expect(await browser.elementByCss('h1').text()).toBe(
+        'Client Nested. Count: 1'
+      )
+
+      // After hydration count should be 1
+      expect(await browser.elementByCss('p').text()).toBe(
+        'hello from app/client-nested'
+      )
+    })
+  })
+}
+
+function runLoadingTests({ next }: AppDirFixture) {
+  describe('Loading', () => {
+    it('should render loading.js in initial html for slow page', async () => {
+      const $ = await next.render$('/slow-page-with-loading')
+
+      expect($('#loading').text()).toBe('Loading...')
+    })
+
+    it('should render loading.js in browser for slow page', async () => {
+      const browser = await next.browser('/slow-page-with-loading', {
+        waitHydration: false,
+      })
+      // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
+      // expect(await browser.elementByCss('#loading').text()).toBe('Loading...')
+
+      expect(await browser.elementByCss('#slow-page-message').text()).toBe(
+        'hello from slow page'
+      )
+    })
+
+    it('should render loading.js in initial html for slow layout', async () => {
+      const $ = await next.render$('/slow-layout-with-loading/slow')
+
+      expect($('#loading').text()).toBe('Loading...')
+    })
+
+    it('should render loading.js in browser for slow layout', async () => {
+      const browser = await next.browser('/slow-layout-with-loading/slow', {
+        waitHydration: false,
+      })
+      // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
+      // expect(await browser.elementByCss('#loading').text()).toBe('Loading...')
+
+      expect(await browser.elementByCss('#slow-layout-message').text()).toBe(
+        'hello from slow layout'
+      )
+
+      expect(await browser.elementByCss('#page-message').text()).toBe(
+        'Hello World'
+      )
+    })
+
+    it('should render loading.js in initial html for slow layout and page', async () => {
+      const $ = await next.render$('/slow-layout-and-page-with-loading/slow')
+
+      expect($('#loading-layout').text()).toBe('Loading layout...')
+      expect($('#loading-page').text()).toBe('Loading page...')
+    })
+
+    it('should render loading.js in browser for slow layout and page', async () => {
+      const browser = await next.browser(
+        '/slow-layout-and-page-with-loading/slow',
+        {
+          waitHydration: false,
+        }
+      )
+      // TODO-APP: `await next.browser()` causes waiting for the full page to complete streaming. At that point "Loading..." is replaced by the actual content
+      // expect(await browser.elementByCss('#loading-layout').text()).toBe('Loading...')
+      // expect(await browser.elementByCss('#loading-page').text()).toBe('Loading...')
+
+      expect(await browser.elementByCss('#slow-layout-message').text()).toBe(
+        'hello from slow layout'
+      )
+
+      expect(await browser.elementByCss('#slow-page-message').text()).toBe(
+        'hello from slow page'
+      )
+    })
+  })
+}
+
+function runServerNavigationTests({ next, isNextDeploy }: AppDirFixture) {
+  describe('middleware', () => {
+    it.each(['rewrite', 'redirect'])(
+      `should strip internal query parameters from requests to middleware for %s`,
+      async (method) => {
+        const browser = await next.browser('/internal')
+
+        // Wait for and click the navigation element, this should trigger
+        // the flight request that'll be caught by the middleware. If the
+        // middleware sees any flight data on the request it'll redirect to
+        // a page with an element of #failure, otherwise, we'll see the
+        // element for #success.
+        await browser
+          .waitForElementByCss(`#navigate-${method}`)
+          .elementById(`navigate-${method}`)
+          .click()
+        await check(
+          async () => await browser.elementByCss('#success').text(),
+          /Success/
+        )
+      }
+    )
+  })
+
+  describe('next/router', () => {
+    it('should support router.back and router.forward', async () => {
+      const browser = await next.browser('/back-forward/1')
+
+      const firstMessage = 'Hello from 1'
+      const secondMessage = 'Hello from 2'
+
+      expect(await browser.elementByCss('#message-1').text()).toBe(firstMessage)
+
+      try {
+        const message2 = await browser
+          .waitForElementByCss('#to-other-page')
+          .click()
+          .waitForElementByCss('#message-2')
+          .text()
+        expect(message2).toBe(secondMessage)
+
+        const message1 = await browser
+          .waitForElementByCss('#back-button')
+          .click()
+          .waitForElementByCss('#message-1')
+          .text()
+        expect(message1).toBe(firstMessage)
+
+        const message2Again = await browser
+          .waitForElementByCss('#forward-button')
+          .click()
+          .waitForElementByCss('#message-2')
+          .text()
+        expect(message2Again).toBe(secondMessage)
+      } finally {
+        await browser.close()
       }
     })
   })
 
+  describe('client components', () => {
+    if (!isNextDeploy) {
+      it('should have consistent query and params handling', async () => {
+        const $ = await next.render$('/param-and-query/params?slug=query')
+        const el = $('#params-and-query')
+        expect(el.attr('data-params')).toBe('params')
+        expect(el.attr('data-query')).toBe('query')
+      })
+    }
+  })
+}
+
+function runHmrTests({ next, isNextDev }: AppDirFixture) {
   if (isNextDev) {
     describe('HMR', () => {
       it('should HMR correctly for server component', async () => {
@@ -1376,7 +1427,9 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       })
     })
   }
+}
 
+function runSearchParamsTests({ next }: AppDirFixture) {
   describe('searchParams prop', () => {
     describe('client component', () => {
       it('should have the correct search params', async () => {
@@ -1442,7 +1495,9 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       })
     })
   })
+}
 
+function runTemplateTests({ next, isNextDev }: AppDirFixture) {
   describe('template component', () => {
     it('should render the template that holds state in a client component and reset on navigation', async () => {
       const browser = await next.browser('/template/clientcomponent')
@@ -1502,180 +1557,203 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       }
     )
   })
+}
 
-  describe('known bugs', () => {
-    describe('should support React cache', () => {
-      it('server component', async () => {
-        const browser = await next.browser('/react-cache/server-component')
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        expect(val1).toBe(val2)
-      })
-
-      it('server component client-navigation', async () => {
-        const browser = await next.browser('/react-cache')
-
-        await browser
-          .elementByCss('#to-server-component')
-          .click()
-          .waitForElementByCss('#value-1', 10000)
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        expect(val1).toBe(val2)
-      })
-
-      it('client component', async () => {
-        const browser = await next.browser('/react-cache/client-component')
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        // React.cache is not supported in client components.
-        expect(val1).not.toBe(val2)
-      })
-
-      it('client component client-navigation', async () => {
-        const browser = await next.browser('/react-cache')
-
-        await browser
-          .elementByCss('#to-client-component')
-          .click()
-          .waitForElementByCss('#value-1', 10000)
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        // React.cache is not supported in client components.
-        expect(val1).not.toBe(val2)
-      })
-
-      it('middleware overriding headers', async () => {
-        const browser = await next.browser('/searchparams-normalization-bug')
-        await browser.eval(`window.didFullPageTransition = 'no'`)
-        expect(await browser.elementByCss('#header-empty').text()).toBe(
-          'Header value: empty'
-        )
-        expect(
-          await browser
-            .elementByCss('#button-a')
-            .click()
-            .waitForElementByCss('#header-a')
-            .text()
-        ).toBe('Header value: a')
-        expect(
-          await browser
-            .elementByCss('#button-b')
-            .click()
-            .waitForElementByCss('#header-b')
-            .text()
-        ).toBe('Header value: b')
-        expect(
-          await browser
-            .elementByCss('#button-c')
-            .click()
-            .waitForElementByCss('#header-c')
-            .text()
-        ).toBe('Header value: c')
-        expect(await browser.eval(`window.didFullPageTransition`)).toBe('no')
-      })
+function runReactDataTests({ next, isNextDev }: AppDirFixture) {
+  describe('should support React cache', () => {
+    it('server component', async () => {
+      const browser = await next.browser('/react-cache/server-component')
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      expect(val1).toBe(val2)
     })
 
-    describe('should support React fetch instrumentation', () => {
-      it('server component', async () => {
-        // trigger compilation of 404 here first.
-        // Any other page being compiled between refresh of a page would get us fresh modules i.e. not catch previous regressions where we restored the wrong fetch.
-        await next.browser('/_not-found')
-        const browser = await next.browser('/react-fetch/server-component')
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        expect(val1).toBe(val2)
+    it('server component client-navigation', async () => {
+      const browser = await next.browser('/react-cache')
 
-        await browser.refresh()
-
-        const val1AfterRefresh = await browser.elementByCss('#value-1').text()
-        const val2AfterRefresh = await browser.elementByCss('#value-2').text()
-        expect(val1AfterRefresh).toBe(val2AfterRefresh)
-      })
-
-      it('server component client-navigation', async () => {
-        const browser = await next.browser('/react-fetch')
-
-        await browser
-          .elementByCss('#to-server-component')
-          .click()
-          .waitForElementByCss('#value-1', 10000)
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-
-        // TODO: enable when fetch cache is enabled in dev
-        if (!isNextDev) {
-          expect(val1).toBe(val2)
-        }
-      })
-
-      // TODO-APP: React doesn't have fetch deduping for client components yet.
-      it.skip('client component', async () => {
-        const browser = await next.browser('/react-fetch/client-component')
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        expect(val1).toBe(val2)
-      })
-
-      // TODO-APP: React doesn't have fetch deduping for client components yet.
-      it.skip('client component client-navigation', async () => {
-        const browser = await next.browser('/react-fetch')
-
-        await browser
-          .elementByCss('#to-client-component')
-          .click()
-          .waitForElementByCss('#value-1', 10000)
-        const val1 = await browser.elementByCss('#value-1').text()
-        const val2 = await browser.elementByCss('#value-2').text()
-        expect(val1).toBe(val2)
-      })
+      await browser
+        .elementByCss('#to-server-component')
+        .click()
+        .waitForElementByCss('#value-1', 10000)
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      expect(val1).toBe(val2)
     })
-    it('should not share flight data between requests', async () => {
-      const fetches = await Promise.all(
-        [...new Array(5)].map(() => next.render('/loading-bug/electronics'))
+
+    it('client component', async () => {
+      const browser = await next.browser('/react-cache/client-component')
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      // React.cache is not supported in client components.
+      expect(val1).not.toBe(val2)
+    })
+
+    it('client component client-navigation', async () => {
+      const browser = await next.browser('/react-cache')
+
+      await browser
+        .elementByCss('#to-client-component')
+        .click()
+        .waitForElementByCss('#value-1', 10000)
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      // React.cache is not supported in client components.
+      expect(val1).not.toBe(val2)
+    })
+
+    it('middleware overriding headers', async () => {
+      const browser = await next.browser('/searchparams-normalization-bug')
+      await browser.eval(`window.didFullPageTransition = 'no'`)
+      expect(await browser.elementByCss('#header-empty').text()).toBe(
+        'Header value: empty'
       )
+      expect(
+        await browser
+          .elementByCss('#button-a')
+          .click()
+          .waitForElementByCss('#header-a')
+          .text()
+      ).toBe('Header value: a')
+      expect(
+        await browser
+          .elementByCss('#button-b')
+          .click()
+          .waitForElementByCss('#header-b')
+          .text()
+      ).toBe('Header value: b')
+      expect(
+        await browser
+          .elementByCss('#button-c')
+          .click()
+          .waitForElementByCss('#header-c')
+          .text()
+      ).toBe('Header value: c')
+      expect(await browser.eval(`window.didFullPageTransition`)).toBe('no')
+    })
+  })
 
-      for (const text of fetches) {
-        const $ = cheerio.load(text)
-        expect($('#category-id').text()).toBe('electronicsabc')
+  describe('should support React fetch instrumentation', () => {
+    it('server component', async () => {
+      // trigger compilation of 404 here first.
+      // Any other page being compiled between refresh of a page would get us fresh modules i.e. not catch previous regressions where we restored the wrong fetch.
+      await next.browser('/_not-found')
+      const browser = await next.browser('/react-fetch/server-component')
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      expect(val1).toBe(val2)
+
+      await browser.refresh()
+
+      const val1AfterRefresh = await browser.elementByCss('#value-1').text()
+      const val2AfterRefresh = await browser.elementByCss('#value-2').text()
+      expect(val1AfterRefresh).toBe(val2AfterRefresh)
+    })
+
+    it('server component client-navigation', async () => {
+      const browser = await next.browser('/react-fetch')
+
+      await browser
+        .elementByCss('#to-server-component')
+        .click()
+        .waitForElementByCss('#value-1', 10000)
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+
+      // TODO: enable when fetch cache is enabled in dev
+      if (!isNextDev) {
+        expect(val1).toBe(val2)
       }
     })
-    it('should handle router.refresh without resetting state', async () => {
-      const browser = await next.browser(
-        '/navigation/refresh/navigate-then-refresh-bug'
-      )
+
+    // TODO-APP: React doesn't have fetch deduping for client components yet.
+    it.skip('client component', async () => {
+      const browser = await next.browser('/react-fetch/client-component')
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      expect(val1).toBe(val2)
+    })
+
+    // TODO-APP: React doesn't have fetch deduping for client components yet.
+    it.skip('client component client-navigation', async () => {
+      const browser = await next.browser('/react-fetch')
+
       await browser
-        .elementByCss('#to-route')
-        // Navigate to the page
+        .elementByCss('#to-client-component')
         .click()
-        // Wait for new page to be loaded
-        .waitForElementByCss('#refresh-page')
-        // Click the refresh button to trigger a refresh
-        .click()
+        .waitForElementByCss('#value-1', 10000)
+      const val1 = await browser.elementByCss('#value-1').text()
+      const val2 = await browser.elementByCss('#value-2').text()
+      expect(val1).toBe(val2)
+    })
+  })
+}
 
-      // Wait for element that is shown when refreshed and verify text
-      expect(await browser.waitForElementByCss('#refreshed').text()).toBe(
-        'Refreshed page successfully!'
+function runKnownNavigationTests({ next }: AppDirFixture) {
+  it('should not share flight data between requests', async () => {
+    const fetches = await Promise.all(
+      [...new Array(5)].map(() => next.render('/loading-bug/electronics'))
+    )
+
+    for (const text of fetches) {
+      const $ = cheerio.load(text)
+      expect($('#category-id').text()).toBe('electronicsabc')
+    }
+  })
+  it('should handle router.refresh without resetting state', async () => {
+    const browser = await next.browser(
+      '/navigation/refresh/navigate-then-refresh-bug'
+    )
+    await browser
+      .elementByCss('#to-route')
+      // Navigate to the page
+      .click()
+      // Wait for new page to be loaded
+      .waitForElementByCss('#refresh-page')
+      // Click the refresh button to trigger a refresh
+      .click()
+
+    // Wait for element that is shown when refreshed and verify text
+    expect(await browser.waitForElementByCss('#refreshed').text()).toBe(
+      'Refreshed page successfully!'
+    )
+
+    expect(
+      await browser.eval(
+        `window.getComputedStyle(document.querySelector('h1')).backgroundColor`
       )
+    ).toBe('rgb(34, 139, 34)')
+  })
+  it('should handle as on next/link', async () => {
+    const browser = await next.browser('/link-with-as')
+    expect(
+      await browser
+        .elementByCss('#link-to-info-123')
+        .click()
+        .waitForElementByCss('#message')
+        .text()
+    ).toBe(`hello from app/dashboard/deployments/info/[id]. ID is: 123`)
+  })
+  it('should handle next/link back to initially loaded page', async () => {
+    const browser = await next.browser('/linking/about')
+    expect(
+      await browser
+        .elementByCss('a[href="/linking"]')
+        .click()
+        .waitForElementByCss('#home-page')
+        .text()
+    ).toBe(`Home page`)
 
-      expect(
-        await browser.eval(
-          `window.getComputedStyle(document.querySelector('h1')).backgroundColor`
-        )
-      ).toBe('rgb(34, 139, 34)')
-    })
-    it('should handle as on next/link', async () => {
-      const browser = await next.browser('/link-with-as')
-      expect(
-        await browser
-          .elementByCss('#link-to-info-123')
-          .click()
-          .waitForElementByCss('#message')
-          .text()
-      ).toBe(`hello from app/dashboard/deployments/info/[id]. ID is: 123`)
-    })
-    it('should handle next/link back to initially loaded page', async () => {
-      const browser = await next.browser('/linking/about')
+    expect(
+      await browser
+        .elementByCss('a[href="/linking/about"]')
+        .click()
+        .waitForElementByCss('#about-page')
+        .text()
+    ).toBe(`About page`)
+  })
+  it('should not do additional pushState when already on the page', async () => {
+    const browser = await next.browser('/linking/about')
+    const goToLinkingPage = async () => {
       expect(
         await browser
           .elementByCss('a[href="/linking"]')
@@ -1683,40 +1761,22 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
           .waitForElementByCss('#home-page')
           .text()
       ).toBe(`Home page`)
+    }
 
-      expect(
-        await browser
-          .elementByCss('a[href="/linking/about"]')
-          .click()
-          .waitForElementByCss('#about-page')
-          .text()
-      ).toBe(`About page`)
-    })
-    it('should not do additional pushState when already on the page', async () => {
-      const browser = await next.browser('/linking/about')
-      const goToLinkingPage = async () => {
-        expect(
-          await browser
-            .elementByCss('a[href="/linking"]')
-            .click()
-            .waitForElementByCss('#home-page')
-            .text()
-        ).toBe(`Home page`)
-      }
+    await goToLinkingPage()
+    await waitFor(1000)
+    await goToLinkingPage()
+    await waitFor(1000)
+    await goToLinkingPage()
+    await waitFor(1000)
 
-      await goToLinkingPage()
-      await waitFor(1000)
-      await goToLinkingPage()
-      await waitFor(1000)
-      await goToLinkingPage()
-      await waitFor(1000)
-
-      expect(
-        await browser.back().waitForElementByCss('#about-page', 2000).text()
-      ).toBe(`About page`)
-    })
+    expect(
+      await browser.back().waitForElementByCss('#about-page', 2000).text()
+    ).toBe(`About page`)
   })
+}
 
+function runScriptTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
   describe('next/script', () => {
     if (!isNextDeploy) {
       it('should support next/script and render in correct order', async () => {
@@ -1864,7 +1924,9 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       })
     })
   })
+}
 
+function runLargeDataTests({ next }: AppDirFixture) {
   describe('data fetch with response over 16KB with chunked encoding', () => {
     it('should load page when fetching a large amount of data', async () => {
       const browser = await next.browser('/very-large-data-fetch')
@@ -1874,7 +1936,9 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       expect(await browser.elementByCss('p').text()).toBe('item count 128000')
     })
   })
+}
 
+function runBootstrapTests({ next, isNextDev }: AppDirFixture) {
   describe('bootstrap scripts', () => {
     it('should only bootstrap with one script, prinitializing the rest', async () => {
       const html = await next.render('/bootstrap')
@@ -1904,7 +1968,9 @@ function runRenderingTests({ next, isNextDev, isNextDeploy }: AppDirFixture) {
       })
     })
   })
+}
 
+function runCompileModeTests({ next }: AppDirFixture) {
   // this one comes at the end to not change behavior from above
   // assertions with compile mode specifically
   // consider breaking out into separate fixture if we expand this any more

@@ -10,12 +10,17 @@
 // 3. Resolves explicit test file/directory targets and invokes `run-tests.js`.
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs as parseNodeArgs } from 'node:util'
-import { computeStarterInputsHash, STARTER_MANIFEST } from './prewarm-e2e.mjs'
+import {
+  computeStarterInputsHash,
+  STARTER_INPUT_FILES,
+  STARTER_MANIFEST,
+} from './prewarm-e2e.mjs'
 
 const cjsRequire = createRequire(import.meta.url)
 const { nextjsReactPeerVersion } = cjsRequire(
@@ -211,6 +216,48 @@ export function buildEnv(opts, mode = opts.modes[0], baseEnv = process.env) {
   return env
 }
 
+function matchesStarterInputs(repoRoot, expectedHash, stormRun) {
+  const currentHash = computeStarterInputsHash(repoRoot)
+  if (!currentHash || currentHash === expectedHash || !stormRun) {
+    return currentHash === expectedHash
+  }
+
+  // Starter manifests fingerprint run-tests.js in its entirety. Storm makes
+  // the snapshot source the sandbox checkout's root commit, so use that
+  // version of the runner to check the existing hash. File scheduling edits
+  // can then reuse the starter, while every install input is still hashed
+  // from the current checkout.
+  const base = spawnSync('git', ['rev-list', '--max-parents=0', 'HEAD'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  if (base.status !== 0 || !/^[a-f0-9]+$/.test(base.stdout.trim())) {
+    return false
+  }
+  const runner = spawnSync(
+    'git',
+    ['show', `${base.stdout.trim()}:run-tests.js`],
+    { cwd: repoRoot }
+  )
+  if (runner.status !== 0) {
+    return false
+  }
+
+  const hash = createHash('sha256')
+  try {
+    for (const file of STARTER_INPUT_FILES) {
+      const content =
+        file === 'run-tests.js'
+          ? runner.stdout
+          : fs.readFileSync(path.join(repoRoot, file))
+      hash.update(file).update('\0').update(content).update('\0')
+    }
+  } catch {
+    return false
+  }
+  return hash.digest('hex') === expectedHash
+}
+
 export function applyPrewarmedStarter(
   opts,
   env,
@@ -252,8 +299,7 @@ export function applyPrewarmedStarter(
     return false
   }
 
-  const currentInputsHash = computeStarterInputsHash(repoRoot)
-  if (!currentInputsHash || currentInputsHash !== manifest.inputsHash) {
+  if (!matchesStarterInputs(repoRoot, manifest.inputsHash, env.STORM_RUN)) {
     return false
   }
 
