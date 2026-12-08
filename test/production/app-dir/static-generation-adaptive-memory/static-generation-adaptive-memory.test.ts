@@ -149,18 +149,14 @@ describe('static-generation-adaptive static export', () => {
   })
 
   it('only forks the worker that copies pages in the fresh export pool', async () => {
-    // Static export requires Cache Components off. The Cache Components CI
-    // shard also enables Cached Navigations, which depends on it.
+    // Static export requires Cache Components off, including on the CI shard
+    // that enables them by default.
     await next.patchFile(
       'next.config.ts',
       `export default {
         cacheComponents: false,
         output: 'export',
-        experimental: {
-          cachedNavigations: false,
-          cpus: 8,
-          staticGenerationAdaptive: true,
-        },
+        experimental: { cpus: 8, staticGenerationAdaptive: true },
       }`
     )
     await next.patchFile(
