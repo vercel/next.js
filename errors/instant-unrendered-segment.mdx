@@ -109,7 +109,7 @@ Learn more: [Parallel Routes](/docs/app/api-reference/file-conventions/parallel-
 
 #### Move auth or guard checks into the page
 
-A common cause is a layout that conditionally returns a sign-in screen (or redirects) instead of rendering `{children}`. Layouts and pages render separately, so put the guard at the page (or slot) level rather than in the layout. The layout always renders `{children}`. Each page decides whether to render its content or redirect.
+If a layout shows a sign-in screen or redirects before rendering `{children}`, move the check into the page or slot so the layout can render `{children}`. For a request-time session check, render an async component inside `<Suspense>` and perform the check there. Keep protected content inside that component.
 
 ```jsx filename="app/dashboard/layout.js"
 export default function DashboardLayout({ children }) {
@@ -123,10 +123,23 @@ export default function DashboardLayout({ children }) {
 ```
 
 ```jsx filename="app/dashboard/page.js"
+import { Suspense } from 'react'
 import { redirect } from 'next/navigation'
 import { getSession } from '@/lib/session'
+import Dashboard from './dashboard'
 
-export default async function DashboardPage() {
+export default function DashboardPage() {
+  return (
+    <>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Checking your session…</p>}>
+        <AuthenticatedDashboard />
+      </Suspense>
+    </>
+  )
+}
+
+async function AuthenticatedDashboard() {
   const session = await getSession()
   if (!session) redirect('/login')
   return <Dashboard session={session} />
