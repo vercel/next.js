@@ -300,7 +300,9 @@ mod tests {
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
     use turbo_tasks_fs::{DiskFileSystem, FileSystem};
 
-    use super::{WebpackLoaderBuiltinCondition, webpack_loader_options};
+    use super::{
+        WebpackLoaderBuiltinCondition, client_emitted_files_location, webpack_loader_options,
+    };
     use crate::next_config::NextConfig;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -340,21 +342,34 @@ mod tests {
                     WebpackLoaderBuiltinCondition::Foreign,
                 ]);
 
-                let browser =
-                    webpack_loader_options(project_path.clone(), next_config, browser_conditions)
-                        .await?
-                        .expect("browser webpack loader options")
-                        .await?;
-                let node =
-                    webpack_loader_options(project_path.clone(), next_config, node_conditions)
-                        .await?
-                        .expect("node webpack loader options")
-                        .await?;
-                let foreign_node =
-                    webpack_loader_options(project_path, next_config, foreign_node_conditions)
-                        .await?
-                        .expect("foreign node webpack loader options")
-                        .await?;
+                let emitted_files_location = client_emitted_files_location(project_path.clone());
+                let browser = webpack_loader_options(
+                    project_path.clone(),
+                    next_config,
+                    browser_conditions,
+                    emitted_files_location,
+                )
+                .await?
+                .expect("browser webpack loader options")
+                .await?;
+                let node = webpack_loader_options(
+                    project_path.clone(),
+                    next_config,
+                    node_conditions,
+                    emitted_files_location,
+                )
+                .await?
+                .expect("node webpack loader options")
+                .await?;
+                let foreign_node = webpack_loader_options(
+                    project_path,
+                    next_config,
+                    foreign_node_conditions,
+                    emitted_files_location,
+                )
+                .await?
+                .expect("foreign node webpack loader options")
+                .await?;
 
                 assert_eq!(browser.loader_runner_package, node.loader_runner_package);
                 assert_eq!(
