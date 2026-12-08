@@ -315,7 +315,7 @@ struct TaskStorageSchema {
         filter_transient,
         shrink_on_completion,
         drop_on_completion_if_immutable,
-        codec = "crate::backend::edge_codec::cell_ref_set"
+        bincode_codec = "crate::backend::edge_codec::cell_ref_set"
     )]
     cell_dependencies: EdgeSet<CellRef, 3>,
 
@@ -374,7 +374,7 @@ struct TaskStorageSchema {
         category = "data",
         filter_transient,
         drop_on_completion_if_immutable,
-        codec = "crate::backend::edge_codec::cell_ref_set"
+        bincode_codec = "crate::backend::edge_codec::cell_ref_set"
     )]
     cell_dependents: EdgeSet<CellRef, 3>,
 
