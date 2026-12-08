@@ -130,8 +130,6 @@ With the spans as data, a script can flag a possible waterfall (two reads back t
 
 </details>
 
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
-
 <Image
   alt="The Server Components track shows getUser, getTeams, and getNotifications waiting in sequence."
   srcLight="/docs/light/react-performance-tracks-waterfall-before.png"
@@ -165,8 +163,6 @@ See [Parallel data fetching](/docs/app/getting-started/fetching-data#parallel-da
 > **Good to know:** `Promise.all` rejects as a unit: one failed read fails the whole page, the same all-or-nothing risk as the sequential version. Use [`Promise.allSettled`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled) when each read should resolve or fail on its own. A rejected `Promise.all` also does not cancel the other reads, which keep running, so abort them with an [`AbortController`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) if a failure leaves the page unusable.
 
 Record again. The waterfall is gone: the reads now start together instead of one after another, so the group finishes in the time of its slowest member. The shell now finishes at `getUser` plus the slower of the two overlapping reads, not the sum of all three.
-
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
 <Image
   alt="The Server Components track shows getUser followed by the longer getTeams wait. The separate getNotifications wait is gone."
@@ -217,8 +213,6 @@ Open the **Suspense** view in React Developer Tools and reload this page. Use th
 To see how long the fallback stayed on screen, record the page load with **Screenshots** enabled in the Performance panel. Compare the filmstrip with the **Server Components** track to see which reads were still pending when the content appeared.
 
 To find a boundary from the terminal, [list Suspense boundaries with `agent-browser react suspense --json`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries). Use the trace to check when the fallback was replaced.
-
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
 <Image
   alt="React Developer Tools shows one dashboard content boundary and its reveal sequence."
@@ -321,8 +315,6 @@ Both `RandomRoll` reads start together. On the **Server Components** track they 
 
 </details>
 
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
-
 <Image
   alt="The Suspense view shows two boundaries labeled DashboardPage and one labeled ActivityFeed, with playback controls below."
   srcLight="/docs/light/react-performance-tracks-suspense-after-detail.png"
@@ -421,8 +413,6 @@ export function Results({ issues, query }: { issues: Issue[]; query: string }) {
 
 Record while typing and look at the **main thread** in the Performance panel. Each keystroke produces a long task: a wide block, flagged with the red long-task corner, that runs from the input event until the next paint. The character you typed appears only after the block finishes. This is what a poor [Interaction to Next Paint (INP)](https://web.dev/articles/inp) score measures.
 
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
-
 <Image
   alt="Chrome’s Interactions and Main tracks show the input event inside a long task."
   srcLight="/docs/light/react-performance-tracks-keystroke-before.png"
@@ -483,8 +473,6 @@ On its own, `useDeferredValue` is not enough here. Typing updates `query`, which
 > **Good to know:** [React Compiler](https://react.dev/learn/react-compiler) adds this memoization for you. With it enabled you can drop the manual `memo` and `useMemo` and keep only `useDeferredValue`, which the compiler does not insert.
 
 Record the same keystroke again. The keystroke task is shorter, and the filtering runs afterward as a separate, lower-priority task on the main thread.
-
-{/* TODO: Replace these temporary paths with the final light and dark Blob assets. */}
 
 <Image
   alt="Chrome’s Interactions and Main tracks show a short input event followed by a separate task."
