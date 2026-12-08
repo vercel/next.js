@@ -7,6 +7,6 @@ import { TURBO_MODES } from './css-order.util'
 describe.each(TURBO_MODES.slice(2))(
   'css-order sideEffects %s',
   (_label, value) => {
-    runCssOrderSideEffectsTests(value)
+    runCssOrderSideEffectsTests(value, it)
   }
 )

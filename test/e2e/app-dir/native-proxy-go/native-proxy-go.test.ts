@@ -1,4 +1,4 @@
-import { nextTestSetup, type NextInstance } from 'e2e-utils'
+import { isNextStart, nextTestSetup, type NextInstance } from 'e2e-utils'
 import { fetchViaRawHttp, retry } from 'next-test-utils'
 import { join } from 'path'
 import cheerio from 'cheerio'
@@ -8,7 +8,26 @@ import { withAdapterProxy } from '../native-proxy-go.util'
 // Vercel provisions Go only when the adapter is enabled.
 // @force-gate turbopack && (!vercel || adapter)
 describe('native-proxy-go', () => {
-  const { next, isNextStart } = nextTestSetup({ files: __dirname })
+  const { next } = nextTestSetup({ files: __dirname, skipStart: isNextStart })
+
+  if (isNextStart) {
+    beforeAll(async () => {
+      try {
+        await next.start()
+      } catch (error) {
+        // Retry fixture startup once when the Go compiler invalidates its
+        // inputs during compilation.
+        if (
+          !next.cliOutput.includes(
+            'Go route inputs changed during compilation;'
+          )
+        ) {
+          throw error
+        }
+        await next.start()
+      }
+    })
+  }
 
   // In development, the first request waits for a cold Go build of the
   // standard library and proxy.go. The flake job runs this suite three times

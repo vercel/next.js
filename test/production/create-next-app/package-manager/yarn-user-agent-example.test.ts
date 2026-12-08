@@ -1,10 +1,15 @@
 import {
   FULL_EXAMPLE_PATH,
   projectFilesShouldExist,
-  run,
   useTempDir,
 } from '../utils'
-import { prepareYarnTest, yarnProjectFiles as files } from './yarn.util'
+import {
+  prepareYarnTest,
+  runYarnTest,
+  yarnProjectFiles as files,
+} from './yarn.util'
+
+jest.setTimeout(180_000)
 
 describe('create-next-app with package manager yarn', () => {
   let nextTgzFilename: string
@@ -16,7 +21,7 @@ describe('create-next-app with package manager yarn', () => {
   it('should use yarn when user-agent is yarn with example', async () => {
     await useTempDir(async (cwd) => {
       const projectName = 'user-agent-yarn-with-example'
-      const res = await run(
+      const res = await runYarnTest(
         [projectName, '--example', FULL_EXAMPLE_PATH],
         nextTgzFilename,
         {

@@ -6,6 +6,9 @@ import { runCssOrderSideEffectsTests } from './css-order-side-effects.util'
 describe.each(CSS_ORDER_MODES.slice(0, 1))(
   'css-order sideEffects %s',
   (_label, value) => {
-    runCssOrderSideEffectsTests(value)
+    runCssOrderSideEffectsTests(value, (name, body) => {
+      // @gate turbopack
+      it(name, body)
+    })
   }
 )

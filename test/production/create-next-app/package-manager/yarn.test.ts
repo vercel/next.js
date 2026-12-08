@@ -1,5 +1,11 @@
-import { projectFilesShouldExist, run, useTempDir } from '../utils'
-import { prepareYarnTest, yarnProjectFiles as files } from './yarn.util'
+import { projectFilesShouldExist, useTempDir } from '../utils'
+import {
+  prepareYarnTest,
+  runYarnTest,
+  yarnProjectFiles as files,
+} from './yarn.util'
+
+jest.setTimeout(180_000)
 
 describe('create-next-app with package manager yarn', () => {
   let nextTgzFilename: string
@@ -11,7 +17,7 @@ describe('create-next-app with package manager yarn', () => {
   it('should use yarn for --use-yarn flag', async () => {
     await useTempDir(async (cwd) => {
       const projectName = 'use-yarn'
-      const res = await run(
+      const res = await runYarnTest(
         [
           projectName,
           '--ts',

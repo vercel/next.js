@@ -6,7 +6,10 @@ import {
   type SideEffectsPage,
 } from './css-order.util'
 
-export function runCssOrderSideEffectsTests(value: CssChunkingValue) {
+export function runCssOrderSideEffectsTests(
+  value: CssChunkingValue,
+  registerTurbopackTest: (name: string, body: () => Promise<void>) => void
+) {
   const { next } = nextTestSetup(options(value))
   const testPage = (page: SideEffectsPage) => async () => {
     const browser = await next.browser(page.url)
@@ -27,7 +30,9 @@ export function runCssOrderSideEffectsTests(value: CssChunkingValue) {
   // App Router server-component-with-client-child cases. Gate only those known divergences;
   // the other package sideEffects scenarios share expectations across both bundlers.
   for (const page of SIDE_EFFECTS_PAGES.filter((page) => page.turbopackOnly)) {
-    // @gate turbopack
-    it(`should load correct styles for ${page.name}`, testPage(page))
+    registerTurbopackTest(
+      `should load correct styles for ${page.name}`,
+      testPage(page)
+    )
   }
 }

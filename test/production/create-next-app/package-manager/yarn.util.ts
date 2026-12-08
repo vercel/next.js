@@ -1,4 +1,5 @@
-import { command, DEFAULT_FILES, resolveNextTgzFilename } from '../utils'
+import { join } from 'node:path'
+import { command, DEFAULT_FILES, resolveNextTgzFilename, run } from '../utils'
 
 export const yarnProjectFiles = [...DEFAULT_FILES, 'yarn.lock']
 
@@ -11,4 +12,19 @@ export async function prepareYarnTest() {
     .catch(() => command('npm', ['i', '-g', 'yarn']))
 
   return nextTgzFilename
+}
+
+export function runYarnTest(
+  args: string[],
+  nextTgzFilename: string,
+  options: { cwd: string; env?: Record<string, string> }
+) {
+  return run(args, nextTgzFilename, {
+    ...options,
+    env: {
+      ...options.env,
+      // Yarn Classic's global tarball cache is shared by concurrent installs.
+      YARN_CACHE_FOLDER: join(options.cwd, '.yarn-cache'),
+    },
+  })
 }
