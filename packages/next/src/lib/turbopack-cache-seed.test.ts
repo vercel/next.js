@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import * as Log from '../build/output/log'
-import { getGitWorktreeInfo } from './git-worktree'
+import { getGitWorktreeInfo, isSameDirectory } from './git-worktree'
 import { seedTurbopackCacheIfNeeded } from './turbopack-cache-seed'
 
 const VERSION = 'v-test'
@@ -273,6 +273,59 @@ describe('turbopack cache seeding from git worktrees', () => {
         seed(wt)
         expect(readSeeded(wt)).toBe('SIBLING_CACHE')
       })
+    })
+  })
+
+  describe('path aliases', () => {
+    // A different spelling of `dir` that refers to the same directory: a
+    // symlink on POSIX, or the 8.3 short path on Windows (only when the
+    // runner's tmpdir has one, which GitHub's Windows runners do).
+    function aliasOf(dir: string): string | undefined {
+      if (process.platform === 'win32') {
+        const short = fs.realpathSync(os.tmpdir())
+        const long = fs.realpathSync.native(os.tmpdir())
+        if (short === long || !dir.startsWith(long)) return undefined
+        return short + dir.slice(long.length)
+      }
+      const link = path.join(root, `alias-${path.basename(dir)}`)
+      fs.symlinkSync(dir, link, 'dir')
+      return link
+    }
+
+    it('treats aliases of the same directory as the same', () => {
+      const wt = path.join(root, 'wt')
+      git(main, 'worktree', 'add', '-q', wt)
+      expect(isSameDirectory(wt, wt)).toBe(true)
+      expect(isSameDirectory(wt, main)).toBe(false)
+      expect(isSameDirectory(wt, path.join(root, 'missing'))).toBe(false)
+      const alias = aliasOf(wt)
+      if (alias) {
+        expect(alias).not.toBe(wt)
+        expect(isSameDirectory(alias, wt)).toBe(true)
+      }
+    })
+
+    it('seeds a worktree reached through an alias from the main checkout', () => {
+      const wt = path.join(root, 'wt')
+      git(main, 'worktree', 'add', '-q', wt)
+      const alias = aliasOf(wt) ?? wt
+      expect(getGitWorktreeInfo(alias)).toMatchObject({
+        worktreeRoot: alias,
+        mainRepoRoot: main,
+        isChild: false,
+      })
+      seed(alias)
+      expect(readSeeded(wt)).toBe('MAIN_CACHE')
+    })
+
+    it('computes isChild by path segments, not string prefix', () => {
+      // `main-wt` starts with the string `main` but isn't inside it.
+      const sibling = path.join(root, 'main-wt')
+      git(main, 'worktree', 'add', '-q', sibling)
+      expect(getGitWorktreeInfo(sibling)).toMatchObject({ isChild: false })
+      const nested = path.join(main, 'nested-wt')
+      git(main, 'worktree', 'add', '-q', nested)
+      expect(getGitWorktreeInfo(nested)).toMatchObject({ isChild: true })
     })
   })
 
