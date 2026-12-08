@@ -37,6 +37,11 @@ async function addDefaultLocaleCookie(browser) {
 }
 
 export function runTests(ctx) {
+  runRoutingTests(ctx)
+  runLocaleTests(ctx)
+}
+
+export function runRoutingTests(ctx) {
   if (ctx.basePath) {
     it('should handle basePath like pathname', async () => {
       const { basePath } = ctx
@@ -2358,7 +2363,9 @@ export function runTests(ctx) {
       expect(json.external).toBe(true)
     }
   })
+}
 
+export function runLocaleTests(ctx) {
   it('should navigate with locale prop correctly', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/links?nextLocale=fr`)
     await addDefaultLocaleCookie(browser)

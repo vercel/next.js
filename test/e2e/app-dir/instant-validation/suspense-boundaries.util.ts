@@ -12,13 +12,9 @@ export function registerSuspenseBoundariesTests(
 ) {
   const {
     isNextDev,
-    isClientNav,
     navigateTo,
-    warmCachesAndNavigateTo,
-    restartDevServerToEnsureColdCaches,
     expectNoDevValidationErrors,
     getInstantInsight,
-    getCliOutputSinceMark,
     prerender,
   } = ctx
 
@@ -364,6 +360,19 @@ export function registerSuspenseBoundariesTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesUrlDataTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    isClientNav,
+    navigateTo,
+    getInstantInsight,
+    getCliOutputSinceMark,
+    prerender,
+  } = ctx
 
   it('invalid - static prefetch - missing suspense around params', async () => {
     // In build mode, providing params in the sample makes them resolve
@@ -781,6 +790,20 @@ export function registerSuspenseBoundariesTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesFallbackTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    warmCachesAndNavigateTo,
+    restartDevServerToEnsureColdCaches,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   it('valid - target segment not visible in all navigations', async () => {
     if (isNextDev) {

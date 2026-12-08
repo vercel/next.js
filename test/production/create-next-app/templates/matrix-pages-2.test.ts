@@ -1,3 +1,3 @@
 import { runMatrixTests } from './matrix.util'
 
-runMatrixTests({ pagesOrApp: 'pages', shard: 2, totalShards: 6 })
+runMatrixTests({ pagesOrApp: 'pages', shard: 2, totalShards: 8 })

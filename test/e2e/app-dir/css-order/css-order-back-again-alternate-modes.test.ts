@@ -6,6 +6,6 @@ import {
 // TODO(deploy-test-completion): No deploy-specific incompatibility is
 // documented.
 // @force-gate !deploy
-describe.each(BACK_AGAIN_MODES.slice(1))('css-order %s', (label, value) => {
+describe.each(BACK_AGAIN_MODES.slice(1, 2))('css-order %s', (label, value) => {
   runCssOrderBackAgainTests(label, value)
 })

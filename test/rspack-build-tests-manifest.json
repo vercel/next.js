@@ -3745,42 +3745,6 @@
   },
   "test/e2e/app-dir/css-order/css-order.test.ts": {
     "passed": [
-      "css-order loose should load correct styles navigating first -> first-client",
-      "css-order loose should load correct styles navigating first -> second",
-      "css-order loose should load correct styles navigating first -> second-client",
-      "css-order loose should load correct styles navigating first -> third",
-      "css-order loose should load correct styles navigating first-client -> first",
-      "css-order loose should load correct styles navigating first-client -> second",
-      "css-order loose should load correct styles navigating first-client -> second-client",
-      "css-order loose should load correct styles navigating first-client -> third",
-      "css-order loose should load correct styles navigating interleaved-a -> interleaved-b",
-      "css-order loose should load correct styles navigating interleaved-b -> interleaved-a",
-      "css-order loose should load correct styles navigating pages-first -> pages-second",
-      "css-order loose should load correct styles navigating pages-first -> pages-third",
-      "css-order loose should load correct styles navigating pages-interleaved-a -> pages-interleaved-b",
-      "css-order loose should load correct styles navigating pages-interleaved-b -> pages-interleaved-a",
-      "css-order loose should load correct styles navigating pages-partial-reversed-a -> pages-partial-reversed-b",
-      "css-order loose should load correct styles navigating pages-partial-reversed-b -> pages-partial-reversed-a",
-      "css-order loose should load correct styles navigating pages-reversed-a -> pages-reversed-b",
-      "css-order loose should load correct styles navigating pages-reversed-b -> pages-reversed-a",
-      "css-order loose should load correct styles navigating pages-second -> pages-first",
-      "css-order loose should load correct styles navigating pages-second -> pages-third",
-      "css-order loose should load correct styles navigating pages-third -> pages-first",
-      "css-order loose should load correct styles navigating pages-third -> pages-second",
-      "css-order loose should load correct styles navigating sandwich-a -> sandwich-b",
-      "css-order loose should load correct styles navigating sandwich-b -> sandwich-a",
-      "css-order loose should load correct styles navigating second -> first",
-      "css-order loose should load correct styles navigating second -> first-client",
-      "css-order loose should load correct styles navigating second -> second-client",
-      "css-order loose should load correct styles navigating second -> third",
-      "css-order loose should load correct styles navigating second-client -> first",
-      "css-order loose should load correct styles navigating second-client -> first-client",
-      "css-order loose should load correct styles navigating second-client -> second",
-      "css-order loose should load correct styles navigating second-client -> third",
-      "css-order loose should load correct styles navigating third -> first",
-      "css-order loose should load correct styles navigating third -> first-client",
-      "css-order loose should load correct styles navigating third -> second",
-      "css-order loose should load correct styles navigating third -> second-client",
       "css-order strict should load correct styles navigating first -> first-client",
       "css-order strict should load correct styles navigating first -> second",
       "css-order strict should load correct styles navigating first -> second-client",
@@ -3820,10 +3784,55 @@
     ],
     "failed": [],
     "pending": [
-      "css-order loose should load correct styles navigating big-interleaved-a -> big-interleaved-b",
-      "css-order loose should load correct styles navigating big-interleaved-b -> big-interleaved-a",
       "css-order strict should load correct styles navigating big-interleaved-a -> big-interleaved-b",
       "css-order strict should load correct styles navigating big-interleaved-b -> big-interleaved-a"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/css-order/css-order-alternate-modes.test.ts": {
+    "passed": [
+      "css-order loose should load correct styles navigating first -> first-client",
+      "css-order loose should load correct styles navigating first -> second",
+      "css-order loose should load correct styles navigating first -> second-client",
+      "css-order loose should load correct styles navigating first -> third",
+      "css-order loose should load correct styles navigating first-client -> first",
+      "css-order loose should load correct styles navigating first-client -> second",
+      "css-order loose should load correct styles navigating first-client -> second-client",
+      "css-order loose should load correct styles navigating first-client -> third",
+      "css-order loose should load correct styles navigating interleaved-a -> interleaved-b",
+      "css-order loose should load correct styles navigating interleaved-b -> interleaved-a",
+      "css-order loose should load correct styles navigating pages-first -> pages-second",
+      "css-order loose should load correct styles navigating pages-first -> pages-third",
+      "css-order loose should load correct styles navigating pages-interleaved-a -> pages-interleaved-b",
+      "css-order loose should load correct styles navigating pages-interleaved-b -> pages-interleaved-a",
+      "css-order loose should load correct styles navigating pages-partial-reversed-a -> pages-partial-reversed-b",
+      "css-order loose should load correct styles navigating pages-partial-reversed-b -> pages-partial-reversed-a",
+      "css-order loose should load correct styles navigating pages-reversed-a -> pages-reversed-b",
+      "css-order loose should load correct styles navigating pages-reversed-b -> pages-reversed-a",
+      "css-order loose should load correct styles navigating pages-second -> pages-first",
+      "css-order loose should load correct styles navigating pages-second -> pages-third",
+      "css-order loose should load correct styles navigating pages-third -> pages-first",
+      "css-order loose should load correct styles navigating pages-third -> pages-second",
+      "css-order loose should load correct styles navigating sandwich-a -> sandwich-b",
+      "css-order loose should load correct styles navigating sandwich-b -> sandwich-a",
+      "css-order loose should load correct styles navigating second -> first",
+      "css-order loose should load correct styles navigating second -> first-client",
+      "css-order loose should load correct styles navigating second -> second-client",
+      "css-order loose should load correct styles navigating second -> third",
+      "css-order loose should load correct styles navigating second-client -> first",
+      "css-order loose should load correct styles navigating second-client -> first-client",
+      "css-order loose should load correct styles navigating second-client -> second",
+      "css-order loose should load correct styles navigating second-client -> third",
+      "css-order loose should load correct styles navigating third -> first",
+      "css-order loose should load correct styles navigating third -> first-client",
+      "css-order loose should load correct styles navigating third -> second",
+      "css-order loose should load correct styles navigating third -> second-client"
+    ],
+    "failed": [],
+    "pending": [
+      "css-order loose should load correct styles navigating big-interleaved-a -> big-interleaved-b",
+      "css-order loose should load correct styles navigating big-interleaved-b -> big-interleaved-a"
     ],
     "flakey": [],
     "runtimeError": false
@@ -4983,42 +4992,66 @@
   },
   "test/e2e/app-dir/instant-navigation-testing-api/instant-navigation-testing-api.test.ts": {
     "passed": [
-      "instant-navigation-testing-api - blocking routes (dev only) skips blocking route tests outside dev (route cannot be production-built)",
-      "instant-navigation-testing-api - partial prefetching (App Shells) allows matching concrete params when the link uses prefetch={true}",
-      "instant-navigation-testing-api - partial prefetching (App Shells) restricts navigation to the shell even when a concrete-param entry is warm",
-      "instant-navigation-testing-api - root params includes root param in instant shell",
-      "instant-navigation-testing-api - without Cache Components does not enable instant navigation",
-      "instant-navigation-testing-api allows concurrent instant scopes across separate browser contexts",
-      "instant-navigation-testing-api blocks out-of-band client fetch during instant scope (MPA)",
-      "instant-navigation-testing-api blocks out-of-band client fetch during instant scope (SPA)",
-      "instant-navigation-testing-api clears cookie after instant scope exits",
-      "instant-navigation-testing-api clears cookie even when callback throws",
-      "instant-navigation-testing-api cookies in the instant shell does not include cookie values in instant shell during page load",
-      "instant-navigation-testing-api cookies in the instant shell excludes a cookie read after a param access from the instant shell during client navigation",
-      "instant-navigation-testing-api does include dynamic route params in the instant shell when runtime prefetching is enabled",
-      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell does not leak runtime data from a hover prefetch",
-      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell during client navigation",
-      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell during page load",
       "instant-navigation-testing-api keeps the committed layout and defers a deeper blocking segment under instant()",
-      "instant-navigation-testing-api recovers from a stale instant cookie left by a prior scope",
-      "instant-navigation-testing-api recovers on reload for a blocking route under the instant lock",
       "instant-navigation-testing-api reload followed by MPA navigation, both block dynamic data",
       "instant-navigation-testing-api renders full prefetch content instantly when prefetch={true}",
       "instant-navigation-testing-api renders prefetched loading shell instantly during navigation",
       "instant-navigation-testing-api renders runtime-prefetched content instantly during navigation",
       "instant-navigation-testing-api renders shell on MPA navigation via plain anchor",
       "instant-navigation-testing-api renders shell on page reload",
+      "instant-navigation-testing-api successive MPA navigations within instant scope"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-navigation-testing-api/instant-navigation-testing-api-fixtures.test.ts": {
+    "passed": [
+      "instant-navigation-testing-api - blocking routes (dev only) skips blocking route tests outside dev (route cannot be production-built)",
+      "instant-navigation-testing-api - partial prefetching (App Shells) allows matching concrete params when the link uses prefetch={true}",
+      "instant-navigation-testing-api - partial prefetching (App Shells) restricts navigation to the shell even when a concrete-param entry is warm",
+      "instant-navigation-testing-api - root params includes root param in instant shell",
+      "instant-navigation-testing-api - without Cache Components does not enable instant navigation"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-navigation-testing-api/instant-navigation-testing-api-scope.test.ts": {
+    "passed": [
+      "instant-navigation-testing-api allows concurrent instant scopes across separate browser contexts",
+      "instant-navigation-testing-api blocks out-of-band client fetch during instant scope (MPA)",
+      "instant-navigation-testing-api blocks out-of-band client fetch during instant scope (SPA)",
+      "instant-navigation-testing-api clears cookie after instant scope exits",
+      "instant-navigation-testing-api clears cookie even when callback throws",
+      "instant-navigation-testing-api recovers from a stale instant cookie left by a prior scope",
+      "instant-navigation-testing-api recovers on reload for a blocking route under the instant lock",
+      "instant-navigation-testing-api sets cookie before first navigation when using baseURL",
+      "instant-navigation-testing-api subsequent navigations after instant scope are not locked",
+      "instant-navigation-testing-api throws descriptive error on fresh page without baseURL",
+      "instant-navigation-testing-api throws when attempting to nest instant scopes"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-navigation-testing-api/instant-navigation-testing-api-params.test.ts": {
+    "passed": [
+      "instant-navigation-testing-api cookies in the instant shell does not include cookie values in instant shell during page load",
+      "instant-navigation-testing-api cookies in the instant shell excludes a cookie read after a param access from the instant shell during client navigation",
+      "instant-navigation-testing-api does include dynamic route params in the instant shell when runtime prefetching is enabled",
+      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell does not leak runtime data from a hover prefetch",
+      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell during client navigation",
+      "instant-navigation-testing-api dynamic route params without generateStaticParams are excluded from instant shell during page load",
       "instant-navigation-testing-api resolves the covered param from the static shell and the uncovered param from the runtime prefetch in a mixed route",
       "instant-navigation-testing-api search params are excluded from instant shell does not include search param values in instant shell during client navigation",
       "instant-navigation-testing-api search params are excluded from instant shell does not include search param values in instant shell during page load",
-      "instant-navigation-testing-api sets cookie before first navigation when using baseURL",
       "instant-navigation-testing-api shows only the static param in the instant shell on a normal navigation to a mixed route",
       "instant-navigation-testing-api statically generated params are included in instant shell includes statically generated param values in instant shell during client navigation",
-      "instant-navigation-testing-api statically generated params are included in instant shell includes statically generated param values in instant shell during page load",
-      "instant-navigation-testing-api subsequent navigations after instant scope are not locked",
-      "instant-navigation-testing-api successive MPA navigations within instant scope",
-      "instant-navigation-testing-api throws descriptive error on fresh page without baseURL",
-      "instant-navigation-testing-api throws when attempting to nest instant scopes"
+      "instant-navigation-testing-api statically generated params are included in instant shell includes statically generated param values in instant shell during page load"
     ],
     "failed": [],
     "pending": [
@@ -5034,7 +5067,21 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/instant-validation-build/instant-validation-build-routing-and-cache.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant-validation-build TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/app-dir/instant-validation-build/instant-validation-build.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant-validation-build TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation-build/instant-validation-build-routing-and-cache.test.ts": {
     "passed": [],
     "failed": [],
     "pending": ["instant-validation-build TODO: snapshot tests for webpack"],
@@ -5161,7 +5208,42 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/instant-validation/validation-opt-out.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/blocking-await-reporting.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/app-dir/instant-validation/head-and-reporting.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/validation-opt-out.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/non-app-shell-validation.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/blocking-await-reporting.test.ts": {
     "passed": [],
     "failed": [],
     "pending": ["instant validation TODO: snapshot tests for webpack"],
@@ -5207,7 +5289,35 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/e2e/app-dir/instant-validation/suspense-boundaries-url-data.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/suspense-boundaries-fallbacks.partial-prefetching.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/e2e/app-dir/instant-validation/suspense-boundaries.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/suspense-boundaries-url-data.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": ["instant validation TODO: snapshot tests for webpack"],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/instant-validation/suspense-boundaries-fallbacks.test.ts": {
     "passed": [],
     "failed": [],
     "pending": ["instant validation TODO: snapshot tests for webpack"],
@@ -5458,10 +5568,26 @@
   "test/e2e/app-dir/logging/fetch-logging.test.ts": {
     "passed": [
       "app-dir - fetch logging placeholder to satisfy at least one test when isNextDev is false",
+      "app-dir - logging with fetches verbose logging should only log requests in development mode"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/logging/fetch-logging-edge.test.ts": {
+    "passed": [
       "app-dir - logging with default logging should not log fetch requests at all",
-      "app-dir - logging with fetches default logging should only log requests in development mode",
-      "app-dir - logging with fetches verbose logging should only log requests in development mode",
       "app-dir - logging with verbose logging for edge runtime should only log requests in development mode"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/logging/fetch-logging-short-urls.test.ts": {
+    "passed": [
+      "app-dir - logging with fetches default logging should only log requests in development mode"
     ],
     "failed": [],
     "pending": [],
@@ -6239,22 +6365,6 @@
   },
   "test/e2e/app-dir/navigation/navigation.test.ts": {
     "passed": [
-      "app dir - navigation SEO should contain default meta tags in error page",
-      "app dir - navigation SEO should emit noindex meta tag for not found page when streaming",
-      "app dir - navigation SEO should emit refresh meta tag (permanent) for redirect page when streaming",
-      "app dir - navigation SEO should emit refresh meta tag for redirect page when streaming",
-      "app dir - navigation SEO should not log 404 errors in ipc server",
-      "app dir - navigation browser back after a push followed by a refresh should load the previous page",
-      "app dir - navigation browser back to a revalidated page should load the page",
-      "app dir - navigation cross-pathname Link then same-pathname hash change should replace (not concatenate) the hash when <Link> triggers the same-pathname hash change",
-      "app dir - navigation external push should push external url without affecting hooks",
-      "app dir - navigation hash should not scroll to hash when scroll={false} is set",
-      "app dir - navigation hash should scroll to the specified hash",
-      "app dir - navigation hash-link-back-to-same-page should scroll to the specified hash",
-      "app dir - navigation hash-with-scroll-offset should scroll to the specified hash",
-      "app dir - navigation middleware redirect should change browser location when router.refresh() gets a redirect response",
-      "app dir - navigation navigating to a page with async metadata shows a fallback when prefetch completed",
-      "app dir - navigation navigating to a page with async metadata shows a fallback when prefetch was pending",
       "app dir - navigation navigating to dynamic params & changing the casing should load the page correctly",
       "app dir - navigation navigation between pages and app should not contain _rsc query while navigating from app to pages",
       "app dir - navigation navigation between pages and app should not contain _rsc query while navigating from pages to app",
@@ -6263,16 +6373,35 @@
       "app dir - navigation navigations when attaching a Proxy to `window.Promise` should navigate without issue",
       "app dir - navigation nested navigation should load chunks correctly without double encoding of url",
       "app dir - navigation nested navigation should navigate to nested pages",
-      "app dir - navigation not-found should trigger not-found client-side",
-      "app dir - navigation not-found should trigger not-found in a client component",
-      "app dir - navigation not-found should trigger not-found in a server component",
-      "app dir - navigation not-found should trigger not-found while streaming",
       "app dir - navigation query string should handle unicode search params",
       "app dir - navigation query string should not reset shallow url updates on prefetch",
       "app dir - navigation query string should set query correctly",
       "app dir - navigation query string should set query with semicolon correctly",
       "app dir - navigation query string useParams identity between renders should be stable in app",
       "app dir - navigation query string useParams identity between renders should be stable in pages",
+      "app dir - navigation useRouter identity between navigations should preserve identity when navigating between different pages",
+      "app dir - navigation useRouter identity between navigations should preserve identity when navigating to the same page"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/navigation/navigation-redirects-and-errors.test.ts": {
+    "passed": [
+      "app dir - navigation SEO should contain default meta tags in error page",
+      "app dir - navigation SEO should emit noindex meta tag for not found page when streaming",
+      "app dir - navigation SEO should emit refresh meta tag (permanent) for redirect page when streaming",
+      "app dir - navigation SEO should emit refresh meta tag for redirect page when streaming",
+      "app dir - navigation SEO should not log 404 errors in ipc server",
+      "app dir - navigation external push should push external url without affecting hooks",
+      "app dir - navigation middleware redirect should change browser location when router.refresh() gets a redirect response",
+      "app dir - navigation navigating to a page with async metadata shows a fallback when prefetch completed",
+      "app dir - navigation navigating to a page with async metadata shows a fallback when prefetch was pending",
+      "app dir - navigation not-found should trigger not-found client-side",
+      "app dir - navigation not-found should trigger not-found in a client component",
+      "app dir - navigation not-found should trigger not-found in a server component",
+      "app dir - navigation not-found should trigger not-found while streaming",
       "app dir - navigation redirect components should only trigger the redirect once (/redirect/servercomponent)",
       "app dir - navigation redirect components should only trigger the redirect once (redirect/redirect-with-loading)",
       "app dir - navigation redirect components should redirect client-side",
@@ -6283,15 +6412,28 @@
       "app dir - navigation redirect middleware redirects should redirect from middleware",
       "app dir - navigation redirect middleware redirects should redirect from middleware with link navigation",
       "app dir - navigation redirect next.config.js redirects should redirect from next.config.js",
-      "app dir - navigation redirect next.config.js redirects should redirect from next.config.js with link navigation",
+      "app dir - navigation redirect next.config.js redirects should redirect from next.config.js with link navigation"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/navigation/navigation-hash-and-history.test.ts": {
+    "passed": [
+      "app dir - navigation browser back after a push followed by a refresh should load the previous page",
+      "app dir - navigation browser back to a revalidated page should load the page",
+      "app dir - navigation cross-pathname Link then same-pathname hash change should replace (not concatenate) the hash when <Link> triggers the same-pathname hash change",
+      "app dir - navigation hash should not scroll to hash when scroll={false} is set",
+      "app dir - navigation hash should scroll to the specified hash",
+      "app dir - navigation hash-link-back-to-same-page should scroll to the specified hash",
+      "app dir - navigation hash-with-scroll-offset should scroll to the specified hash",
       "app dir - navigation relative hashes and queries should work with a hash-only `router.push(...)`",
       "app dir - navigation relative hashes and queries should work with a hash-only href",
       "app dir - navigation relative hashes and queries should work with a query-only href",
       "app dir - navigation relative hashes and queries should work with both relative hashes and queries",
       "app dir - navigation replace during a push that has not committed should supersede the pending push",
-      "app dir - navigation scroll restoration should restore original scroll position when navigating back",
-      "app dir - navigation useRouter identity between navigations should preserve identity when navigating between different pages",
-      "app dir - navigation useRouter identity between navigations should preserve identity when navigating to the same page"
+      "app dir - navigation scroll restoration should restore original scroll position when navigating back"
     ],
     "failed": [],
     "pending": [],
@@ -6386,23 +6528,6 @@
   },
   "test/e2e/app-dir/next-after-app/index.test.ts": {
     "passed": [
-      "after() in edge runtime does not allow modifying cookies in a callback",
-      "after() in edge runtime interrupted RSC renders runs callbacks if a request is aborted before the page finishes streaming",
-      "after() in edge runtime interrupted RSC renders runs callbacks if a user error was thrown in the RSC render",
-      "after() in edge runtime interrupted RSC renders runs callbacks if notFound() was called",
-      "after() in edge runtime interrupted RSC renders runs callbacks if redirect() was called",
-      "after() in edge runtime interrupted RSC renders runs callbacks if the browser disconnects before the page finishes streaming",
-      "after() in edge runtime only runs callbacks after the response is fully sent",
-      "after() in edge runtime runs callbacks from nested after calls",
-      "after() in edge runtime runs callbacks from nested after calls that happened within a slow promise",
-      "after() in edge runtime runs in dynamic pages",
-      "after() in edge runtime runs in dynamic route handlers",
-      "after() in edge runtime runs in generateMetadata()",
-      "after() in edge runtime runs in middleware",
-      "after() in edge runtime runs in server actions",
-      "after() in edge runtime uses waitUntil from request context if available in a page",
-      "after() in edge runtime uses waitUntil from request context if available in a route handler",
-      "after() in edge runtime uses waitUntil from request context if available in middleware",
       "after() in nodejs runtime does not allow modifying cookies in a callback",
       "after() in nodejs runtime interrupted RSC renders runs callbacks if a request is aborted before the page finishes streaming",
       "after() in nodejs runtime interrupted RSC renders runs callbacks if a user error was thrown in the RSC render",
@@ -6420,6 +6545,31 @@
       "after() in nodejs runtime uses waitUntil from request context if available in a page",
       "after() in nodejs runtime uses waitUntil from request context if available in a route handler",
       "after() in nodejs runtime uses waitUntil from request context if available in middleware"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/next-after-app/edge.test.ts": {
+    "passed": [
+      "after() in edge runtime does not allow modifying cookies in a callback",
+      "after() in edge runtime interrupted RSC renders runs callbacks if a request is aborted before the page finishes streaming",
+      "after() in edge runtime interrupted RSC renders runs callbacks if a user error was thrown in the RSC render",
+      "after() in edge runtime interrupted RSC renders runs callbacks if notFound() was called",
+      "after() in edge runtime interrupted RSC renders runs callbacks if redirect() was called",
+      "after() in edge runtime interrupted RSC renders runs callbacks if the browser disconnects before the page finishes streaming",
+      "after() in edge runtime only runs callbacks after the response is fully sent",
+      "after() in edge runtime runs callbacks from nested after calls",
+      "after() in edge runtime runs callbacks from nested after calls that happened within a slow promise",
+      "after() in edge runtime runs in dynamic pages",
+      "after() in edge runtime runs in dynamic route handlers",
+      "after() in edge runtime runs in generateMetadata()",
+      "after() in edge runtime runs in middleware",
+      "after() in edge runtime runs in server actions",
+      "after() in edge runtime uses waitUntil from request context if available in a page",
+      "after() in edge runtime uses waitUntil from request context if available in a route handler",
+      "after() in edge runtime uses waitUntil from request context if available in middleware"
     ],
     "failed": [],
     "pending": [],
@@ -7519,24 +7669,6 @@
   },
   "test/e2e/app-dir/otel-middleware-trace/otel-middleware-trace.test.ts": {
     "passed": [
-      "otel-middleware-trace - custom server with middleware (edge runtime) forwards trace headers to the render with an incoming tracestate",
-      "otel-middleware-trace - custom server with middleware (edge runtime) respects a traceparent explicitly set by middleware over the host span",
-      "otel-middleware-trace - custom server with middleware (edge runtime) traces a page rendered after NextResponse.next() in the host span trace",
-      "otel-middleware-trace - custom server with proxy (nodejs runtime) forwards trace headers to the render with an incoming tracestate",
-      "otel-middleware-trace - custom server with proxy (nodejs runtime) respects a traceparent explicitly set by middleware over the host span",
-      "otel-middleware-trace - custom server with proxy (nodejs runtime) traces a page rendered after NextResponse.next() in the host span trace",
-      "otel-middleware-trace - middleware (edge runtime) respects a traceparent explicitly set by middleware",
-      "otel-middleware-trace - middleware (edge runtime) still applies request header overrides set by middleware",
-      "otel-middleware-trace - middleware (edge runtime) traces /page with an incoming traceparent",
-      "otel-middleware-trace - middleware (edge runtime) traces /rewrite with an incoming traceparent",
-      "otel-middleware-trace - middleware (edge runtime) traces /route-handler with an incoming traceparent",
-      "otel-middleware-trace - middleware (edge runtime) traces a direct middleware response",
-      "otel-middleware-trace - middleware (edge runtime) traces a middleware redirect",
-      "otel-middleware-trace - middleware (edge runtime) traces a page rendered after NextResponse.next()",
-      "otel-middleware-trace - middleware (edge runtime) traces a request the middleware does not match",
-      "otel-middleware-trace - middleware (edge runtime) traces a rewritten page",
-      "otel-middleware-trace - middleware (edge runtime) traces a route handler executed after NextResponse.next()",
-      "otel-middleware-trace - middleware (edge runtime) traces instrumentation registration in the triggering request",
       "otel-middleware-trace - proxy (nodejs runtime) respects a traceparent explicitly set by middleware",
       "otel-middleware-trace - proxy (nodejs runtime) still applies request header overrides set by middleware",
       "otel-middleware-trace - proxy (nodejs runtime) traces /page with an incoming traceparent",
@@ -7549,6 +7681,48 @@
       "otel-middleware-trace - proxy (nodejs runtime) traces a rewritten page",
       "otel-middleware-trace - proxy (nodejs runtime) traces a route handler executed after NextResponse.next()",
       "otel-middleware-trace - proxy (nodejs runtime) traces instrumentation registration in the triggering request"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/otel-middleware-trace/otel-middleware-trace-custom-server-edge.test.ts": {
+    "passed": [
+      "otel-middleware-trace - custom server with middleware (edge runtime) forwards trace headers to the render with an incoming tracestate",
+      "otel-middleware-trace - custom server with middleware (edge runtime) respects a traceparent explicitly set by middleware over the host span",
+      "otel-middleware-trace - custom server with middleware (edge runtime) traces a page rendered after NextResponse.next() in the host span trace"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/otel-middleware-trace/otel-middleware-trace-custom-server-proxy.test.ts": {
+    "passed": [
+      "otel-middleware-trace - custom server with proxy (nodejs runtime) forwards trace headers to the render with an incoming tracestate",
+      "otel-middleware-trace - custom server with proxy (nodejs runtime) respects a traceparent explicitly set by middleware over the host span",
+      "otel-middleware-trace - custom server with proxy (nodejs runtime) traces a page rendered after NextResponse.next() in the host span trace"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/otel-middleware-trace/otel-middleware-trace-edge.test.ts": {
+    "passed": [
+      "otel-middleware-trace - middleware (edge runtime) respects a traceparent explicitly set by middleware",
+      "otel-middleware-trace - middleware (edge runtime) still applies request header overrides set by middleware",
+      "otel-middleware-trace - middleware (edge runtime) traces /page with an incoming traceparent",
+      "otel-middleware-trace - middleware (edge runtime) traces /rewrite with an incoming traceparent",
+      "otel-middleware-trace - middleware (edge runtime) traces /route-handler with an incoming traceparent",
+      "otel-middleware-trace - middleware (edge runtime) traces a direct middleware response",
+      "otel-middleware-trace - middleware (edge runtime) traces a middleware redirect",
+      "otel-middleware-trace - middleware (edge runtime) traces a page rendered after NextResponse.next()",
+      "otel-middleware-trace - middleware (edge runtime) traces a request the middleware does not match",
+      "otel-middleware-trace - middleware (edge runtime) traces a rewritten page",
+      "otel-middleware-trace - middleware (edge runtime) traces a route handler executed after NextResponse.next()",
+      "otel-middleware-trace - middleware (edge runtime) traces instrumentation registration in the triggering request"
     ],
     "failed": [],
     "pending": [],
@@ -10602,21 +10776,37 @@
   },
   "test/e2e/app-dir/segment-cache/vary-params-base-dynamic/vary-params-base-dynamic.test.ts": {
     "passed": [
+      "segment cache - vary params base dynamic keeps dynamic segment params valid before and after time-based revalidation",
+      "segment cache - vary params base dynamic keeps params valid for production route shape /[team]/[project]/settings/domains after tag-layout-expireNow",
+      "segment cache - vary params base dynamic keeps params valid for production route shape /[team]/[project]/settings/domains after tag-layout-legacy"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/segment-cache/vary-params-base-dynamic/vary-params-base-dynamic-api-revalidation.test.ts": {
+    "passed": [
       "segment cache - vary params base dynamic keeps dynamic segment params valid after path-root-layout with in-view Link back/forward navigations",
       "segment cache - vary params base dynamic keeps dynamic segment params valid after path-team-layout with in-view Link back/forward navigations",
       "segment cache - vary params base dynamic keeps dynamic segment params valid after path-team-page with in-view Link back/forward navigations",
       "segment cache - vary params base dynamic keeps dynamic segment params valid after tag-layout-expireNow with in-view Link back/forward navigations",
       "segment cache - vary params base dynamic keeps dynamic segment params valid after tag-layout-legacy with in-view Link back/forward navigations",
-      "segment cache - vary params base dynamic keeps dynamic segment params valid after tag-layout-max with in-view Link back/forward navigations",
-      "segment cache - vary params base dynamic keeps dynamic segment params valid before and after time-based revalidation",
+      "segment cache - vary params base dynamic keeps dynamic segment params valid after tag-layout-max with in-view Link back/forward navigations"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/segment-cache/vary-params-base-dynamic/vary-params-base-dynamic-browser-revalidation.test.ts": {
+    "passed": [
       "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses server-action-tag-layout-expireNow",
       "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses server-action-tag-layout-legacy",
       "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses server-action-tag-layout-max",
       "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses tag-layout-expireNow",
       "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses tag-layout-legacy",
-      "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses tag-layout-max",
-      "segment cache - vary params base dynamic keeps params valid for production route shape /[team]/[project]/settings/domains after tag-layout-expireNow",
-      "segment cache - vary params base dynamic keeps params valid for production route shape /[team]/[project]/settings/domains after tag-layout-legacy"
+      "segment cache - vary params base dynamic keeps dynamic segment params valid when browser-triggered revalidation uses tag-layout-max"
     ],
     "failed": [],
     "pending": [],
@@ -11139,18 +11329,42 @@
   },
   "test/e2e/app-dir/typed-routes-validator/typed-routes-validator.test.ts": {
     "passed": [
+      "typed-routes-validator should generate route validation correctly",
+      "typed-routes-validator should have passing tsc after the server generated types"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/typed-routes-validator/typed-routes-validator-layouts-and-api.test.ts": {
+    "passed": [
       "typed-routes-validator should fail type checking with invalid API route exports",
       "typed-routes-validator should fail type checking with invalid layout exports",
+      "typed-routes-validator should pass type checking with valid API route exports",
+      "typed-routes-validator should pass type checking with valid layout exports"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/typed-routes-validator/typed-routes-validator-pages.test.ts": {
+    "passed": [
       "typed-routes-validator should fail type checking with invalid page exports",
       "typed-routes-validator should fail type checking with invalid page props",
+      "typed-routes-validator should pass type checking with valid page exports",
+      "typed-routes-validator should pass type checking with valid page props"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/typed-routes-validator/typed-routes-validator-route-handlers.test.ts": {
+    "passed": [
       "typed-routes-validator should fail type checking with invalid route handler params",
       "typed-routes-validator should fail type checking with invalid route handler return type",
-      "typed-routes-validator should generate route validation correctly",
-      "typed-routes-validator should have passing tsc after the server generated types",
-      "typed-routes-validator should pass type checking with valid API route exports",
-      "typed-routes-validator should pass type checking with valid layout exports",
-      "typed-routes-validator should pass type checking with valid page exports",
-      "typed-routes-validator should pass type checking with valid page props",
       "typed-routes-validator should pass type checking with valid route handler exports"
     ],
     "failed": [],
@@ -11571,8 +11785,41 @@
   },
   "test/e2e/app-dir/use-cache/use-cache.partial-prefetching.test.ts": {
     "passed": [
+      "use-cache should cache complex args",
+      "use-cache should cache results",
+      "use-cache should cache results custom handler",
+      "use-cache should cache results for cached functions imported from client components",
+      "use-cache should cache results for cached functions passed to client components",
+      "use-cache should cache results in route handlers",
+      "use-cache should dedupe cached data in the RSC payload",
+      "use-cache should dedupe with react cache inside \"use cache\"",
+      "use-cache should match the expected revalidate and expire configs on the prerender manifest",
+      "use-cache should match the expected stale config in the page header",
+      "use-cache should not have hydration errors when resuming a partial shell with non-prerenderable caches",
+      "use-cache should not use stale caches in server actions that have revalidated",
+      "use-cache should omit non-prefetchable caches from prerendered shells",
+      "use-cache should omit non-prerenderable caches from prerendered shells",
+      "use-cache should prerender fully cacheable pages as static HTML",
+      "use-cache should propagate unstable_cache tags correctly",
+      "use-cache should reach a \"use cache\" rendered after a stale unstable_cache",
+      "use-cache should refresh a stale cache before storing it in an outer cache",
+      "use-cache should return the same object reference for multiple invocations",
+      "use-cache should revalidate before redirecting in a route handler",
+      "use-cache should revalidate caches after redirect",
+      "use-cache should revalidate caches during on-demand revalidation",
+      "use-cache should revalidate caches nested in unstable_cache",
+      "use-cache should send an SWR cache-control header based on the revalidate and expire values",
+      "use-cache should update after revalidateTag correctly",
+      "use-cache should warn that the `experimental.useCache` config option is deprecated"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/use-cache/use-cache-metadata-and-deduplication.partial-prefetching.test.ts": {
+    "passed": [
       "use-cache caches a higher-order component in a \"use cache\" module",
-      "use-cache can reference server actions in \"use cache\" functions",
       "use-cache can resume a cached generateMetadata function",
       "use-cache can resume a cached generateMetadata function that does not read params",
       "use-cache can resume a cached generateViewport function",
@@ -11583,58 +11830,41 @@
       "use-cache makes a cached generateMetadata function that implicitly depends on params dynamic during prerendering",
       "use-cache makes a cached generateMetadata function that reads params dynamic during prerendering",
       "use-cache makes a cached generateViewport function that reads params dynamic during prerendering",
-      "use-cache renders the not-found page when `notFound()` is used",
       "use-cache serves a stale cache entry on reload in dev and warms a fresh one in the background",
       "use-cache shares caches between the page/layout and generateMetadata",
-      "use-cache should NOT update immediately after revalidateTag with profile (stale-while-revalidate)",
       "use-cache should allow nested short-lived caches after connection()",
-      "use-cache should be able to revalidate a page using revalidateTag",
-      "use-cache should cache complex args",
-      "use-cache should cache fetch without no-store",
-      "use-cache should cache results",
-      "use-cache should cache results custom handler",
-      "use-cache should cache results for cached functions imported from client components",
-      "use-cache should cache results for cached functions passed to client components",
-      "use-cache should cache results in route handlers",
       "use-cache should dedupe a streaming cache across concurrent requests",
-      "use-cache should dedupe cached data in the RSC payload",
       "use-cache should dedupe caches for sequential calls within a single request",
       "use-cache should dedupe private caches for concurrent calls within a single request",
       "use-cache should dedupe private caches for sequential calls within a single request",
       "use-cache should dedupe sequential calls in a server action and its subsequent render",
       "use-cache should dedupe shared inner caches across different outer caches",
-      "use-cache should dedupe with react cache inside \"use cache\"",
+      "use-cache should resolve different children correctly when deduping",
+      "use-cache should stream the result of a deduped invocation"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/app-dir/use-cache/use-cache-actions-and-fetch.partial-prefetching.test.ts": {
+    "passed": [
+      "use-cache can reference server actions in \"use cache\" functions",
+      "use-cache renders the not-found page when `notFound()` is used",
+      "use-cache should NOT update immediately after revalidateTag with profile (stale-while-revalidate)",
+      "use-cache should be able to revalidate a page using revalidateTag",
+      "use-cache should cache fetch without no-store",
       "use-cache should exclude inner caches and omitted caches from the resume data cache (RDC)",
-      "use-cache should match the expected revalidate and expire configs on the prerender manifest",
-      "use-cache should match the expected stale config in the page header",
-      "use-cache should not have hydration errors when resuming a partial shell with non-prerenderable caches",
       "use-cache should not read nor write cached data when draft mode is enabled js disabled, with cookies",
       "use-cache should not read nor write cached data when draft mode is enabled js disabled, without cookies",
       "use-cache should not read nor write cached data when draft mode is enabled js enabled, with cookies",
       "use-cache should not read nor write cached data when draft mode is enabled js enabled, without cookies",
       "use-cache should not store a fetch response with no-store in the incremental cache handler during build",
-      "use-cache should not use stale caches in server actions that have revalidated",
-      "use-cache should omit non-prefetchable caches from prerendered shells",
-      "use-cache should omit non-prerenderable caches from prerendered shells",
       "use-cache should override fetch with cookies/auth in use cache properly",
       "use-cache should override fetch with no-store in use cache properly",
-      "use-cache should prerender fully cacheable pages as static HTML",
-      "use-cache should propagate unstable_cache tags correctly",
-      "use-cache should reach a \"use cache\" rendered after a stale unstable_cache",
-      "use-cache should refresh a stale cache before storing it in an outer cache",
-      "use-cache should resolve different children correctly when deduping",
       "use-cache should return successful responses for repeated FormData actions after revalidateTag with profile",
-      "use-cache should return the same object reference for multiple invocations",
-      "use-cache should revalidate before redirecting in a route handler",
-      "use-cache should revalidate caches after redirect",
-      "use-cache should revalidate caches during on-demand revalidation",
-      "use-cache should revalidate caches nested in unstable_cache",
-      "use-cache should send an SWR cache-control header based on the revalidate and expire values",
       "use-cache should store a fetch response without no-store in the incremental cache handler during build",
-      "use-cache should stream the result of a deduped invocation",
-      "use-cache should update after revalidateTag correctly",
       "use-cache should use revalidate config in fetch",
-      "use-cache should warn that the `experimental.useCache` config option is deprecated",
       "use-cache usage in node_modules should cache results when using a directive with a handler",
       "use-cache usage in node_modules should cache results when using a directive without a handler",
       "use-cache works with \"use cache\" in method props",
@@ -14495,9 +14725,17 @@
     "passed": [],
     "failed": [],
     "pending": [
-      "filesystem-caching with cache enabled should allow to change files while stopped (env var change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (loader change)",
       "filesystem-caching with cache enabled should allow to change files while stopped (next config change)"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/filesystem-cache/filesystem-cache-env-changes.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "filesystem-caching with cache enabled should allow to change files while stopped (env var change)"
     ],
     "flakey": [],
     "runtimeError": false
@@ -15325,8 +15563,6 @@
       "i18n Support error configs should show proper error for duplicate defaultLocales",
       "i18n Support error configs should show proper error for duplicate locales",
       "i18n Support error configs should show proper error for invalid locale domain",
-      "i18n Support should 404 for GSP pages that returned notFound",
-      "i18n Support should 404 for GSP that returned notFound on client-transition",
       "i18n Support should 404 for locale prefixed public folder files",
       "i18n Support should 404 for locale prefixed static assets correctly",
       "i18n Support should add i18n config to routes-manifest",
@@ -15334,64 +15570,25 @@
       "i18n Support should apply redirects correctly",
       "i18n Support should apply rewrites correctly",
       "i18n Support should apply trailingSlash redirect correctly",
-      "i18n Support should generate auto-export page with all locales",
-      "i18n Support should generate fallbacks with all locales",
-      "i18n Support should generate non-dynamic GSP page with all locales",
-      "i18n Support should handle fallback correctly after generating",
-      "i18n Support should handle locales with domain for domain example.com should handle locale do-BE",
-      "i18n Support should handle locales with domain for domain example.com should handle locale go-BE",
-      "i18n Support should handle locales with domain for domain example.do should handle locale do-BE",
-      "i18n Support should handle locales with domain for domain example.do should handle locale go-BE",
       "i18n Support should handle navigating back to different casing of locale",
       "i18n Support should have correct initial query values for fallback",
       "i18n Support should have correct values for non-prefixed path",
       "i18n Support should have domainLocales available on useRouter",
       "i18n Support should have locale-prefixed pages-manifest entries for default 500",
       "i18n Support should have pre-rendered /500 correctly",
-      "i18n Support should load dynamic getServerSideProps page correctly SSR",
-      "i18n Support should load getServerSideProps page correctly SSR",
-      "i18n Support should load getServerSideProps page correctly SSR (default locale no prefix)",
-      "i18n Support should load getStaticProps fallback non-prerender page another locale correctly",
-      "i18n Support should load getStaticProps fallback non-prerender page correctly",
-      "i18n Support should load getStaticProps fallback non-prerender page correctly (default locale no prefix",
-      "i18n Support should load getStaticProps fallback prerender page correctly SSR",
-      "i18n Support should load getStaticProps fallback prerender page correctly SSR (default locale no prefix)",
-      "i18n Support should load getStaticProps non-fallback correctly",
-      "i18n Support should load getStaticProps non-fallback correctly another locale",
-      "i18n Support should load getStaticProps non-fallback correctly another locale via cookie",
-      "i18n Support should load getStaticProps page correctly SSR",
-      "i18n Support should load getStaticProps page correctly SSR (default locale no prefix)",
-      "i18n Support should navigate client side for default locale with no prefix",
       "i18n Support should navigate through history with query correctly",
-      "i18n Support should navigate to another page and back correctly with locale",
       "i18n Support should navigate to auto-export dynamic page",
-      "i18n Support should navigate to getStaticProps page and back correctly with locale",
       "i18n Support should navigate to page with same name as development buildId",
-      "i18n Support should navigate with locale false correctly",
-      "i18n Support should navigate with locale false correctly GSP",
-      "i18n Support should navigate with locale prop correctly",
-      "i18n Support should navigate with locale prop correctly GSP",
       "i18n Support should not add duplicate locale key when navigating back to root path with hash",
       "i18n Support should not add duplicate locale key when navigating back to root path with query params",
       "i18n Support should not contain backslashes in pages-manifest",
       "i18n Support should not error with similar named cookie to locale cookie",
       "i18n Support should not have hydration mis-match from hash",
       "i18n Support should not have non-locale-prefixed HTML files for auto-static pages",
-      "i18n Support should not output GSP pages that returned notFound",
-      "i18n Support should not redirect to accept-lang preferred locale with locale cookie",
-      "i18n Support should not remove locale prefix for default locale",
-      "i18n Support should not strip locale prefix for default locale with locale domains",
       "i18n Support should output correct prerender-manifest",
       "i18n Support should preload all locales data correctly",
       "i18n Support should prerender with the correct href for locale domain",
-      "i18n Support should provide defaultLocale correctly for locale domain",
       "i18n Support should redirect external domain correctly",
-      "i18n Support should redirect to correct locale domain",
-      "i18n Support should redirect to locale prefixed route for /",
-      "i18n Support should render 404 for blocking fallback page that returned 404",
-      "i18n Support should render 404 for blocking fallback page that returned 404 on client transition",
-      "i18n Support should render 404 for fallback page that returned 404",
-      "i18n Support should render 404 for fallback page that returned 404 on client transition",
       "i18n Support should render the correct href with locale domains but not on a locale domain",
       "i18n Support should resolve auto-export dynamic route correctly",
       "i18n Support should resolve href correctly when dynamic route matches locale prefixed",
@@ -15407,17 +15604,77 @@
       "i18n Support should rewrite to API route correctly for nl-BE locale",
       "i18n Support should rewrite to API route correctly for nl-NL locale",
       "i18n Support should serve public file on locale domain",
-      "i18n Support should transition on client properly for page that starts with locale",
-      "i18n Support should update asPath on the client correctly",
-      "i18n Support should use correct default locale for locale domains",
-      "i18n Support should use default locale for / without accept-language",
       "i18n Support should use default locale when no locale is in href with locale false",
       "i18n Support should visit API route directly correctly",
       "i18n Support should visit dynamic API route directly correctly",
       "i18n Support with localeDetection disabled should have localeDetection in routes-manifest",
       "i18n Support with localeDetection disabled should ignore the invalid accept-language header",
       "i18n Support with localeDetection disabled should not detect locale from accept-language",
-      "i18n Support with localeDetection disabled should set locale from detected path",
+      "i18n Support with localeDetection disabled should set locale from detected path"
+    ],
+    "failed": [],
+    "pending": [
+      "i18n Support should redirect to locale domain correctly client-side",
+      "i18n Support should render the correct href for locale domain"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/i18n-support/i18n-support-locales.test.ts": {
+    "passed": [
+      "i18n Support should 404 for GSP pages that returned notFound",
+      "i18n Support should 404 for GSP that returned notFound on client-transition",
+      "i18n Support should generate auto-export page with all locales",
+      "i18n Support should generate fallbacks with all locales",
+      "i18n Support should generate non-dynamic GSP page with all locales",
+      "i18n Support should handle fallback correctly after generating",
+      "i18n Support should handle locales with domain for domain example.com should handle locale do-BE",
+      "i18n Support should handle locales with domain for domain example.com should handle locale go-BE",
+      "i18n Support should handle locales with domain for domain example.do should handle locale do-BE",
+      "i18n Support should handle locales with domain for domain example.do should handle locale go-BE",
+      "i18n Support should load dynamic getServerSideProps page correctly SSR",
+      "i18n Support should load getServerSideProps page correctly SSR",
+      "i18n Support should load getServerSideProps page correctly SSR (default locale no prefix)",
+      "i18n Support should load getStaticProps fallback non-prerender page another locale correctly",
+      "i18n Support should load getStaticProps fallback non-prerender page correctly",
+      "i18n Support should load getStaticProps fallback non-prerender page correctly (default locale no prefix",
+      "i18n Support should load getStaticProps fallback prerender page correctly SSR",
+      "i18n Support should load getStaticProps fallback prerender page correctly SSR (default locale no prefix)",
+      "i18n Support should load getStaticProps non-fallback correctly",
+      "i18n Support should load getStaticProps non-fallback correctly another locale",
+      "i18n Support should load getStaticProps non-fallback correctly another locale via cookie",
+      "i18n Support should load getStaticProps page correctly SSR",
+      "i18n Support should load getStaticProps page correctly SSR (default locale no prefix)",
+      "i18n Support should navigate client side for default locale with no prefix",
+      "i18n Support should navigate to another page and back correctly with locale",
+      "i18n Support should navigate to getStaticProps page and back correctly with locale",
+      "i18n Support should navigate with locale false correctly",
+      "i18n Support should navigate with locale false correctly GSP",
+      "i18n Support should navigate with locale prop correctly",
+      "i18n Support should navigate with locale prop correctly GSP",
+      "i18n Support should not output GSP pages that returned notFound",
+      "i18n Support should not redirect to accept-lang preferred locale with locale cookie",
+      "i18n Support should not remove locale prefix for default locale",
+      "i18n Support should not strip locale prefix for default locale with locale domains",
+      "i18n Support should provide defaultLocale correctly for locale domain",
+      "i18n Support should redirect to correct locale domain",
+      "i18n Support should redirect to locale prefixed route for /",
+      "i18n Support should render 404 for blocking fallback page that returned 404",
+      "i18n Support should render 404 for blocking fallback page that returned 404 on client transition",
+      "i18n Support should render 404 for fallback page that returned 404",
+      "i18n Support should render 404 for fallback page that returned 404 on client transition",
+      "i18n Support should transition on client properly for page that starts with locale",
+      "i18n Support should update asPath on the client correctly",
+      "i18n Support should use correct default locale for locale domains",
+      "i18n Support should use default locale for / without accept-language"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/i18n-support/i18n-support-trailing-slash.test.ts": {
+    "passed": [
       "i18n Support with trailingSlash: false should redirect correctly",
       "i18n Support with trailingSlash: true should have correct locale domain hrefs",
       "i18n Support with trailingSlash: true should navigate between pages correctly",
@@ -15427,10 +15684,7 @@
       "i18n Support with trailingSlash: true should serve pages correctly with locale prefix"
     ],
     "failed": [],
-    "pending": [
-      "i18n Support should redirect to locale domain correctly client-side",
-      "i18n Support should render the correct href for locale domain"
-    ],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },
@@ -16736,13 +16990,29 @@
     "passed": [
       "Instrumentation Client Hook App Router App Router should execute instrumentation-client from app router before hydration",
       "Instrumentation Client Hook Pages Router Pages Router should execute instrumentation-client from pages router before hydration",
-      "Instrumentation Client Hook With src folder With src folder should execute instrumentation-client from with src folder before hydration",
+      "Instrumentation Client Hook With src folder With src folder should execute instrumentation-client from with src folder before hydration"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/instrumentation-client-hook/instrumentation-client-hook-inject.test.ts": {
+    "passed": [
       "Instrumentation Client Hook instrumentationClientInject default isolates hook errors between injected modules",
       "Instrumentation Client Hook instrumentationClientInject default runs each injected module before the user instrumentation-client and before hydration, in array order",
       "Instrumentation Client Hook instrumentationClientInject default surfaces onRouterTransitionStart from every injected module",
       "Instrumentation Client Hook instrumentationClientInject with type:module isolates hook errors between injected modules",
       "Instrumentation Client Hook instrumentationClientInject with type:module runs each injected module before the user instrumentation-client and before hydration, in array order",
-      "Instrumentation Client Hook instrumentationClientInject with type:module surfaces onRouterTransitionStart from every injected module",
+      "Instrumentation Client Hook instrumentationClientInject with type:module surfaces onRouterTransitionStart from every injected module"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/instrumentation-client-hook/instrumentation-client-hook-router.test.ts": {
+    "passed": [
       "Instrumentation Client Hook onRouterTransitionStart onRouterTransitionStart fires at the start of a back/forward navigation",
       "Instrumentation Client Hook onRouterTransitionStart onRouterTransitionStart fires at the start of a navigation",
       "Instrumentation Client Hook onRouterTransitionStart preserves the legacy two-argument start hook without the experimental flag",
@@ -16771,16 +17041,32 @@
   "test/e2e/instrumentation-hook/instrumentation-hook.test.ts": {
     "passed": [
       "Instrumentation Hook general should not overlap with a instrumentation page",
-      "Instrumentation Hook with-async-edge-page with-async-edge-page should run the instrumentation hook",
-      "Instrumentation Hook with-async-node-app-route with-async-node-app-route should run the instrumentation hook before the app-route handler",
-      "Instrumentation Hook with-async-node-page with-async-node-page should run the instrumentation hook",
-      "Instrumentation Hook with-edge-api with-edge-api should run the instrumentation hook",
-      "Instrumentation Hook with-edge-page with-edge-page should run the instrumentation hook",
       "Instrumentation Hook with-esm-import with-esm-import should run the instrumentation hook",
       "Instrumentation Hook with-middleware with-middleware should run the instrumentation hook",
-      "Instrumentation Hook with-node-api with-node-api should run the instrumentation hook",
-      "Instrumentation Hook with-node-middleware with-node-middleware should run the instrumentation hook",
+      "Instrumentation Hook with-node-middleware with-node-middleware should run the instrumentation hook"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/instrumentation-hook/instrumentation-hook-pages.test.ts": {
+    "passed": [
+      "Instrumentation Hook with-async-edge-page with-async-edge-page should run the instrumentation hook",
+      "Instrumentation Hook with-async-node-page with-async-node-page should run the instrumentation hook",
+      "Instrumentation Hook with-edge-page with-edge-page should run the instrumentation hook",
       "Instrumentation Hook with-node-page with-node-page should run the instrumentation hook"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/instrumentation-hook/instrumentation-hook-routes.test.ts": {
+    "passed": [
+      "Instrumentation Hook with-async-node-app-route with-async-node-app-route should run the instrumentation hook before the app-route handler",
+      "Instrumentation Hook with-edge-api with-edge-api should run the instrumentation hook",
+      "Instrumentation Hook with-node-api with-node-api should run the instrumentation hook"
     ],
     "failed": [],
     "pending": [],
@@ -17484,6 +17770,18 @@
       "using a single matcher does not add the header for an unmatched path",
       "using a single matcher does not add the header for root data request",
       "using a single matcher does not add the header for root request",
+      "using root matcher adds the header for a matched data path (with header)",
+      "using root matcher adds the header for a matched data path (without header)",
+      "using root matcher adds the header to the /",
+      "using root matcher adds the header to the /index"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/middleware-matcher/i18n-root.test.ts": {
+    "passed": [
       "using a single matcher with i18n adds the header for a matched path",
       "using a single matcher with i18n adds the header for a mathed root path with /index",
       "using a single matcher with i18n adds the headers for a matched data path",
@@ -17499,7 +17797,15 @@
       "using a single matcher with i18n and trailingSlash adds the header for a mathed root path with /index",
       "using a single matcher with i18n and trailingSlash adds the headers for a matched data path",
       "using a single matcher with i18n and trailingSlash does not add the header for an unmatched path",
-      "using a single matcher with i18n does not add the header for an unmatched path",
+      "using a single matcher with i18n does not add the header for an unmatched path"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/middleware-matcher/i18n-non-root.test.ts": {
+    "passed": [
       "using a single matcher with i18n for a non-root route adds the header for matched data paths, including the default locale without a prefix",
       "using a single matcher with i18n for a non-root route adds the header for matched paths",
       "using a single matcher with i18n for a non-root route and a single locale adds the header for matched data paths, including the default locale without a prefix",
@@ -17511,11 +17817,7 @@
       "using a single matcher with i18n for a non-root route and trailingSlash does not add the header for an unmatched path",
       "using a single matcher with i18n for a non-root route and trailingSlash produces the expected middleware manifest",
       "using a single matcher with i18n for a non-root route does not add the header for an unmatched path",
-      "using a single matcher with i18n for a non-root route produces the expected middleware manifest",
-      "using root matcher adds the header for a matched data path (with header)",
-      "using root matcher adds the header for a matched data path (without header)",
-      "using root matcher adds the header to the /",
-      "using root matcher adds the header to the /index"
+      "using a single matcher with i18n for a non-root route produces the expected middleware manifest"
     ],
     "failed": [],
     "pending": [],
@@ -18336,6 +18638,25 @@
   },
   "test/e2e/next-image-new/app-dir/app-dir.test.ts": {
     "passed": [
+      "Image Component App Dir Tests should call callback ref cleanups when unmounting",
+      "Image Component App Dir Tests should callback native onError even when error before hydration",
+      "Image Component App Dir Tests should callback native onError when error occurred while loading image",
+      "Image Component App Dir Tests should callback native onLoad with sythetic event",
+      "Image Component App Dir Tests should callback onLoadingComplete when image is fully loaded",
+      "Image Component App Dir Tests should load the images",
+      "Image Component App Dir Tests should not pass through user-provided srcset (causing a flash)",
+      "Image Component App Dir Tests should preload priority images",
+      "Image Component App Dir Tests should update the image on src change",
+      "Image Component App Dir Tests should work with image with blob src",
+      "Image Component App Dir Tests should work with preload prop"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-new/app-dir/app-dir-rendering.test.ts": {
+    "passed": [
       "Image Component App Dir Tests Fill-mode tests should add 100% width and height to fill images",
       "Image Component App Dir Tests Fill-mode tests should add position styles to fill images",
       "Image Component App Dir Tests Fill-mode tests should add position:absolute to fill images",
@@ -18344,11 +18665,6 @@
       "Image Component App Dir Tests should apply style inheritance for img elements but not wrapper elements",
       "Image Component App Dir Tests should be valid HTML",
       "Image Component App Dir Tests should build correct images-manifest.json",
-      "Image Component App Dir Tests should call callback ref cleanups when unmounting",
-      "Image Component App Dir Tests should callback native onError even when error before hydration",
-      "Image Component App Dir Tests should callback native onError when error occurred while loading image",
-      "Image Component App Dir Tests should callback native onLoad with sythetic event",
-      "Image Component App Dir Tests should callback onLoadingComplete when image is fully loaded",
       "Image Component App Dir Tests should correctly ignore prose styles",
       "Image Component App Dir Tests should correctly rotate image",
       "Image Component App Dir Tests should emit image for next/dynamic with non ssr case",
@@ -18356,26 +18672,28 @@
       "Image Component App Dir Tests should have blurry placeholder when enabled",
       "Image Component App Dir Tests should have data url placeholder when enabled",
       "Image Component App Dir Tests should lazy load with placeholder=blur",
-      "Image Component App Dir Tests should load the images",
-      "Image Component App Dir Tests should not create an image folder in server/chunks",
-      "Image Component App Dir Tests should not pass through user-provided srcset (causing a flash)",
-      "Image Component App Dir Tests should preload priority images",
       "Image Component App Dir Tests should remove blurry placeholder after image loads",
       "Image Component App Dir Tests should remove data url placeholder after image loads",
-      "Image Component App Dir Tests should render as unoptimized with empty string src prop",
-      "Image Component App Dir Tests should render as unoptimized with missing src prop",
       "Image Component App Dir Tests should render correct objectFit when blurDataURL and fill",
       "Image Component App Dir Tests should render correct objectFit when data url placeholder and fill",
       "Image Component App Dir Tests should render no wrappers or sizers",
       "Image Component App Dir Tests should render picture via getImageProps",
-      "Image Component App Dir Tests should update the image on src change",
       "Image Component App Dir Tests should warn when legacy prop layout=fill",
       "Image Component App Dir Tests should warn when legacy prop layout=responsive",
       "Image Component App Dir Tests should work when using flexbox",
       "Image Component App Dir Tests should work when using overrideSrc prop",
-      "Image Component App Dir Tests should work with image with blob src",
-      "Image Component App Dir Tests should work with preload prop",
       "Image Component App Dir Tests should work with sizes and automatically use responsive srcset"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/next-image-new/app-dir/app-dir-diagnostics.test.ts": {
+    "passed": [
+      "Image Component App Dir Tests should not create an image folder in server/chunks",
+      "Image Component App Dir Tests should render as unoptimized with empty string src prop",
+      "Image Component App Dir Tests should render as unoptimized with missing src prop"
     ],
     "failed": [],
     "pending": [],
@@ -21677,7 +21995,15 @@
       "NEXT_HASH_SALT same salt produces identical image filenames",
       "NEXT_HASH_SALT should produce chunk files",
       "NEXT_HASH_SALT should produce css files",
-      "NEXT_HASH_SALT should produce image files",
+      "NEXT_HASH_SALT should produce image files"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/app-dir/hash-salt/output-hash-salt.test.ts": {
+    "passed": [
       "outputHashSalt adapter experimental config salt changes filenames compared to no salt",
       "outputHashSalt config salt changes filenames compared to no salt",
       "outputHashSalt config-and-adapter-env salt differs",
@@ -22647,7 +22973,15 @@
     "failed": [],
     "pending": [
       "experimental.turbopackChunking changes the client chunk output based on the size thresholds",
-      "experimental.turbopackChunking emits additional component chunks when generateComponentChunks is enabled",
+      "experimental.turbopackChunking emits additional component chunks when generateComponentChunks is enabled"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/app-dir/turbopack-chunking/turbopack-chunking-navigation.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
       "experimental.turbopackChunking renders and navigates correctly with custom chunking"
     ],
     "flakey": [],
@@ -23328,12 +23662,28 @@
     "passed": [
       "create-next-app --example should create if --example value is default",
       "create-next-app --example should create on valid Next.js example name",
-      "create-next-app --example should create with GitHub URL",
-      "create-next-app --example should create with GitHub URL and --example-path",
-      "create-next-app --example should create with GitHub URL trailing slash",
       "create-next-app --example should fall back to default template if failed to download",
       "create-next-app --example should not create if --example flag value is absent",
-      "create-next-app --example should not create if --example flag value is invalid",
+      "create-next-app --example should not create if --example flag value is invalid"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/examples-github-url.test.ts": {
+    "passed": [
+      "create-next-app --example should create with GitHub URL",
+      "create-next-app --example should create with GitHub URL trailing slash"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/examples-path.test.ts": {
+    "passed": [
+      "create-next-app --example should create with GitHub URL and --example-path",
       "create-next-app --example should use --example-path over the GitHub URL"
     ],
     "failed": [],
@@ -23605,8 +23955,16 @@
   },
   "test/production/create-next-app/templates/matrix-pages-5.test.ts": {
     "passed": [
-      "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind",
       "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-pages-8.test.ts": {
+    "passed": [
+      "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --no-tailwind"
     ],
     "failed": [],
     "pending": [],
@@ -23615,8 +23973,16 @@
   },
   "test/production/create-next-app/templates/matrix-pages-6.test.ts": {
     "passed": [
-      "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind",
       "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --src-dir --react-compiler --no-agents-md --no-tailwind"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/create-next-app/templates/matrix-pages-7.test.ts": {
+    "passed": [
+      "CNA options matrix - pages --no-app --ts --import-alias=@/* --eslint --no-src-dir --no-react-compiler --no-agents-md --tailwind"
     ],
     "failed": [],
     "pending": [],
@@ -23723,11 +24089,29 @@
     "passed": [
       "CSS Property Ordering with lightningcss should have the border width (property ordering)",
       "CSS Property Ordering without lightningcss should have the border width (property ordering)",
-      "CSS Support CSS Compilation and Prefixing without lightningcss should've compiled and prefixed",
+      "CSS Support CSS Compilation and Prefixing without lightningcss should've compiled and prefixed"
+    ],
+    "failed": [
+      "CSS Support CSS Compilation and Prefixing with lightningcss should've compiled and prefixed"
+    ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/css-features/css-compilation-package-imports.test.ts": {
+    "passed": [
       "CSS Support Good CSS Import from node_modules with lightningcss should've emitted a single CSS file",
       "CSS Support Good CSS Import from node_modules without lightningcss should've emitted a single CSS file",
       "CSS Support Good Nested CSS Import from node_modules with lightningcss should've emitted a single CSS file",
-      "CSS Support Good Nested CSS Import from node_modules without lightningcss should've emitted a single CSS file",
+      "CSS Support Good Nested CSS Import from node_modules without lightningcss should've emitted a single CSS file"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/production/css-features/css-compilation-rendering.test.ts": {
+    "passed": [
       "CSS Support Has CSS in computed styles in Production with lightningcss should have CSS for page",
       "CSS Support Has CSS in computed styles in Production with lightningcss should've preloaded the CSS file and injected it in <head>",
       "CSS Support Has CSS in computed styles in Production without lightningcss should have CSS for page",
@@ -23735,9 +24119,7 @@
       "CSS Support React Lifecyce Order (production) with lightningcss should have the correct color on mount after navigation",
       "CSS Support React Lifecyce Order (production) without lightningcss should have the correct color on mount after navigation"
     ],
-    "failed": [
-      "CSS Support CSS Compilation and Prefixing with lightningcss should've compiled and prefixed"
-    ],
+    "failed": [],
     "pending": [],
     "flakey": [],
     "runtimeError": false

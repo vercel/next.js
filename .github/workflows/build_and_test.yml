@@ -1320,7 +1320,7 @@ jobs:
               test/production/app-dir/switchyard-go/switchyard-go-direct.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go-adapter.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go-adapter-validation.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-compiler.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-compiler-build.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go-diagnostics.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go-lifecycle.test.ts \
               test/e2e/app-dir/native-route-go/native-route-go.test.ts
