@@ -211,14 +211,36 @@ function boundaryOf(
           .filter(Boolean)
           .join(' ') || undefined
   if (!boundary) return null
+  // The first line that is a frame: some browsers start the stack with the
+  // error's message and some do not.
   const frame = fiber._debugStack?.stack
     ?.split('\n')
-    .slice(1)
-    .find((line) => !NOT_A_CALL_SITE.test(line))
+    .find((line) => parseFrame(line) && !NOT_A_CALL_SITE.test(line))
   return {
     boundary,
     ...(frame && component !== 'LoadingBoundary' ? { frame } : null),
   }
+}
+
+/**
+ * One line of a stack as a frame: `at name (file:1:2)` or `at file:1:2` for a
+ * function with no name, and `name@file:1:2` where the browser writes it so.
+ */
+function parseFrame(
+  line: string
+): { methodName: string; file: string; line1: number; column1: number } | null {
+  const text = line.trim()
+  const match = text.startsWith('at ')
+    ? /^at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/.exec(text)
+    : /^(?:([^@]*)@)?(.+?):(\d+):(\d+)$/.exec(text)
+  return match
+    ? {
+        methodName: match[1] || '<anonymous>',
+        file: match[2],
+        line1: Number(match[3]),
+        column1: Number(match[4]),
+      }
+    : null
 }
 
 /**
@@ -228,9 +250,9 @@ function boundaryOf(
 async function sourceOf(
   frame: string | undefined
 ): Promise<string | undefined> {
-  const at = frame && /at (\S+) \((.*):(\d+):(\d+)\)/.exec(frame)
+  const at = frame ? parseFrame(frame) : null
   if (!at) return undefined
-  let file = at[2]
+  let file = at.file
   // The server maps a browser chunk by its file in the build output, not by
   // its address, as it does for the frames of an error. A base path or an
   // asset prefix can come before `/_next`.
@@ -247,10 +269,10 @@ async function sourceOf(
         frames: [
           {
             file,
-            methodName: at[1],
+            methodName: at.methodName,
             arguments: [],
-            line1: Number(at[3]),
-            column1: Number(at[4]),
+            line1: at.line1,
+            column1: at.column1,
           },
         ],
         isServer: file.startsWith('about://React/Server/'),
