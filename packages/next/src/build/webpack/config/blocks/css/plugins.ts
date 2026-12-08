@@ -60,6 +60,14 @@ const createLazyPostCssPlugin = (
   return plugin
 }
 
+// A CommonJS plugin can export a working factory and also set an unrelated
+// `default`, so only unwrap exports that are not already a factory, such as
+// the namespace object returned by require(esm).
+const requirePostCssPlugin = (pluginPath: string) => {
+  const mod = require(pluginPath)
+  return typeof mod === 'function' ? mod : interopDefault(mod)
+}
+
 async function loadPlugin(
   dir: string,
   pluginName: string,
@@ -78,13 +86,13 @@ async function loadPlugin(
   if (isIgnoredPlugin(pluginPath)) {
     return false
   } else if (options === true) {
-    return createLazyPostCssPlugin(() => interopDefault(require(pluginPath)))
+    return createLazyPostCssPlugin(() => requirePostCssPlugin(pluginPath))
   } else {
     if (typeof options === 'object' && Object.keys(options).length === 0) {
-      return createLazyPostCssPlugin(() => interopDefault(require(pluginPath)))
+      return createLazyPostCssPlugin(() => requirePostCssPlugin(pluginPath))
     }
     return createLazyPostCssPlugin(() =>
-      interopDefault(require(pluginPath))(options)
+      requirePostCssPlugin(pluginPath)(options)
     )
   }
 }

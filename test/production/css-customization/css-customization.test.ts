@@ -210,6 +210,46 @@ describe('CSS Customization', () => {
         })
       })
 
+      describe('Correct CSS Customization with CommonJS plugins that also export default', () => {
+        const { next } = nextTestSetup({
+          files: path.join(
+            __dirname,
+            'css-fixtures/custom-configuration-cjs-plugin'
+          ),
+          skipStart: true,
+          dependencies: {
+            'cjs-postcss-no-options': 'file:./cjs-postcss-no-options',
+            'cjs-postcss-with-options': 'file:./cjs-postcss-with-options',
+          },
+        })
+
+        beforeAll(async () => {
+          await next.build()
+        })
+
+        it('should compile successfully', () => {
+          expect(next.cliOutput).toMatch(/Compiled successfully/)
+        })
+
+        it(`should've applied module.exports instead of default`, async () => {
+          const cssFolder = path.join(next.testDir, '.next/static/css')
+
+          const files = await fs.readdir(cssFolder)
+          const cssFiles = files.filter((f: string) => /\.css$/.test(f))
+
+          expect(cssFiles.length).toBe(1)
+          const cssContent = await fs.readFile(
+            path.join(cssFolder, cssFiles[0]),
+            'utf8'
+          )
+          expect(
+            cssContent.replace(/\/\*.*?\*\//g, '').trim()
+          ).toMatchInlineSnapshot(
+            `".cjs-no-options{color:red}.cjs-with-options{max-width:10px}"`
+          )
+        })
+      })
+
       // Loading ESM-only plugins relies on require(esm), which is unflagged
       // only on Node.js 20.19+ / 22.12+.
       ;((process.features as { require_module?: boolean }).require_module
