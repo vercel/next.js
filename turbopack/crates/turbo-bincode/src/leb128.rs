@@ -1,5 +1,7 @@
-//! Unsigned LEB128 varints, the varint encoding of protobuf (also used by WebAssembly and DWARF):
-//! 7 bits per byte, low bits first, the high bit set on every byte but the last.
+//! Unsigned [LEB128](https://en.wikipedia.org/wiki/LEB128) varints, the
+//! [varint encoding of protobuf](https://protobuf.dev/programming-guides/encoding/#varints) (also
+//! used by WebAssembly and DWARF): 7 bits per byte, low bits first, the high bit set on every byte
+//! but the last.
 //!
 //! bincode's own varint spends one byte on values up to 250, then jumps to three bytes for a
 //! `u16` and five for a `u32`. LEB128 grows one byte per 7 bits instead, which is smaller for the
@@ -143,7 +145,7 @@ pub fn decode_usize<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
 }
 
 /// Maps an `i32` to a `u32` so that small magnitudes stay small: 0, -1, 1, -2, ... become 0, 1, 2,
-/// 3, ... (protobuf's `sint32` encoding).
+/// 3, ... (protobuf's [`sint32` encoding](https://protobuf.dev/programming-guides/encoding/#signed-ints)).
 #[inline]
 pub fn zigzag_i32(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)) as u32

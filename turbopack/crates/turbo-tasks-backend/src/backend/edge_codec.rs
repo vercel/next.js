@@ -26,12 +26,6 @@ use crate::backend::counter_map::CounterValue;
 /// 16 entries, which is 64 bytes of ids or 128 bytes of (id, count) pairs.
 const SORT_INLINE: usize = 16;
 
-/// The most entries a decoded set allocates for up front. A set's length is written before its
-/// entries, so a corrupt length would otherwise allocate for entries that aren't there before the
-/// end of the input stops the decoding. Larger sets grow as they are read, and are shrunk to fit
-/// at the end.
-const MAX_PREALLOCATED: usize = 1 << 16;
-
 /// Writes `len` sorted, distinct ids: the length, the first id, then each gap to the previous id
 /// minus one (ids are distinct, so a gap is at least one).
 fn encode_sorted_ids(
@@ -54,6 +48,10 @@ fn encode_sorted_ids(
 }
 
 /// Reads the length written by [`encode_sorted_ids`]. Rejects lengths a set can't hold.
+///
+/// Decoding allocates for the whole length up front, like the default bincode decoding of a
+/// collection. That trusts the length, which is safe because the database checksums every block
+/// it reads, so a wrong length can only come from a bug in this module, not from a corrupted file.
 fn decode_len<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
     let len = leb128::decode_usize(decoder)?;
     if len >= u32::MAX as usize {
@@ -108,12 +106,9 @@ pub mod task_id_set {
         decoder: &mut D,
     ) -> Result<EdgeSet<TaskId, INLINE>, DecodeError> {
         let len = decode_len(decoder)?;
-        // The ids are distinct, so they are pushed without a lookup.
-        let mut set = EdgeSet::with_capacity(len.min(MAX_PREALLOCATED));
+        // The ids are distinct, so they are pushed without a lookup into an exact allocation.
+        let mut set = EdgeSet::with_capacity(len);
         decode_sorted_ids(decoder, len, |id| set.push(id))?;
-        if len > MAX_PREALLOCATED {
-            set.shrink_to_fit();
-        }
         Ok(set)
     }
 }
@@ -195,8 +190,7 @@ pub mod task_id_counter_map {
         decoder: &mut D,
     ) -> Result<CounterMap<TaskId, V, INLINE>, DecodeError> {
         let len = decode_len(decoder)?;
-        let mut entries: SmallVec<[(TaskId, V); SORT_INLINE]> =
-            SmallVec::with_capacity(len.min(MAX_PREALLOCATED));
+        let mut entries: SmallVec<[(TaskId, V); SORT_INLINE]> = SmallVec::with_capacity(len);
         decode_sorted_ids(decoder, len, |id| entries.push((id, V::ONE)))?;
         let exceptions = leb128::decode_usize(decoder)?;
         let mut next = 0usize;
@@ -251,8 +245,6 @@ mod tests {
         // The largest persistent id: below the transient bit.
         roundtrip_set(&[1, 0x3fff_ffff]);
         roundtrip_set(&(1..=1000).rev().map(|i| i * 7919).collect::<Vec<_>>());
-        // More entries than are preallocated.
-        roundtrip_set(&(1..=MAX_PREALLOCATED as u32 + 10).collect::<Vec<_>>());
     }
 
     #[test]
@@ -277,8 +269,6 @@ mod tests {
         assert!(decode(&[2, 0xff, 0xff, 0xff, 0xff, 0x0f, 0]).is_err());
         // Fewer ids than the length.
         assert!(decode(&[3, 1, 1]).is_err());
-        // A huge length with nothing after it fails at the end of the input.
-        assert!(decode(&[0xff, 0xff, 0xff, 0xff, 0x0e]).is_err());
     }
 
     fn roundtrip_counters<V: EncodedCount + std::fmt::Debug + Eq>(entries: &[(u32, V)]) -> Vec<u8> {
