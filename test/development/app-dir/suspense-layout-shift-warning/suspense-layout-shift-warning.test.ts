@@ -6,16 +6,17 @@ describe('suspense-layout-shift-warning', () => {
     files: __dirname,
   })
 
-  // A warning is printed 200ms after its reveal. A marker the page logs later
-  // than that follows any warning in the output, so once the marker is there
-  // every warning the page was going to print is there too.
+  // A warning is printed 200ms after its reveal, and waits up to a second more
+  // for its source line. A marker the page logs later than that follows any
+  // warning in the output, so once the marker is there every warning the page
+  // was going to print is there too.
   const settled = async (
     browser: Awaited<ReturnType<typeof next.browser>>,
     outputIndex: number
   ) => {
     const marker = `layout-shift-settled-${outputIndex}-${Date.now()}`
     await browser.eval(
-      `setTimeout(() => console.warn(${JSON.stringify(marker)}), 500)`
+      `setTimeout(() => console.warn(${JSON.stringify(marker)}), 1500)`
     )
     await retry(() => {
       expect(next.cliOutput.slice(outputIndex)).toContain(marker)

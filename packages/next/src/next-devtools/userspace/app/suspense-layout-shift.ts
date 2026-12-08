@@ -197,12 +197,13 @@ function boundaryOf(
   const owner = fiber._debugOwner
   const component =
     owner?.name ?? owner?.type?.displayName ?? owner?.type?.name ?? undefined
-  // A route's loading file is a boundary that Next.js renders.
+  // A route's loading file is a boundary that Next.js renders, and names
+  // after the route segment for React DevTools.
   const boundary =
-    typeof name === 'string' && name
-      ? `"${name}"`
-      : component === 'LoadingBoundary'
-        ? 'the loading file of this route'
+    component === 'LoadingBoundary'
+      ? 'the loading file of this route'
+      : typeof name === 'string' && name
+        ? `"${name}"`
         : component
           ? `<${component}>`
           : undefined
@@ -228,8 +229,9 @@ async function sourceOf(
   if (!at) return undefined
   let file = at[2]
   // The server maps a browser chunk by its file in the build output, not by
-  // its address, as it does for the frames of an error.
-  const chunk = /^https?:\/\/[^/]+\/_next(\/static\/.+)$/.exec(file)
+  // its address, as it does for the frames of an error. A base path or an
+  // asset prefix can come before `/_next`.
+  const chunk = /^https?:\/\/.*?\/_next(\/static\/.+)$/.exec(file)
   const distDir = process.env.__NEXT_DIST_DIR
   if (chunk && distDir) {
     file = 'file://' + distDir.replace(/\\/g, '/').replace(/\/$/, '') + chunk[1]
@@ -416,6 +418,15 @@ export function watchSuspenseLayoutShifts(
   // are waiting to be sent, so unrelated layout shifts do not accumulate.
   const shifts: BrowserLayoutShift[] = []
   let reportTimer: ReturnType<typeof setTimeout> | undefined
+  // A warning can wait on its source line. Each is printed after the ones
+  // that were ready before it, so they keep the order of the page.
+  let printed: Promise<unknown> = Promise.resolve()
+  const print = (
+    shift: SuspenseLayoutShift | Promise<SuspenseLayoutShift>,
+    elements?: Element[]
+  ) => {
+    printed = printed.then(async () => report(await shift, elements))
+  }
   let shiftObserver: PerformanceObserver | undefined
   // Not every browser reports layout shifts, and one that does not logs a warning of its own
   // when asked to observe them. The warning then has no score.
@@ -477,7 +488,7 @@ export function watchSuspenseLayoutShifts(
     ]
     clearTimeout(group.timer)
     group.timer = setTimeout(() => {
-      report({
+      print({
         fallback,
         ...(parent ? { parent } : null),
         others: group.others,
@@ -540,8 +551,11 @@ export function watchSuspenseLayoutShifts(
         }
         // The source line needs the development server; the warning does not
         // wait on it for longer than a second.
-        void sourceOf(origin?.frame).then((boundarySource) =>
-          report(boundarySource ? { ...full, boundarySource } : full, elements)
+        print(
+          sourceOf(origin?.frame).then((boundarySource) =>
+            boundarySource ? { ...full, boundarySource } : full
+          ),
+          elements
         )
       }
       stopIfIdle()
