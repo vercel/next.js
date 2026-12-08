@@ -154,9 +154,7 @@ Choose this fix when the segment is intentionally omitted from the server render
 
 #### Opt the affected segment out
 
-Add the export to the page or layout file named in the error.
-
-If the diagnostic names a child page, setting `instant = false` on its parent layout does not opt that page out of validation. For example, if the diagnostic names `app/dashboard/page.tsx`, add the export to that file, even if `app/dashboard/layout.tsx` already exports `instant = false`.
+Add the export to the page or layout file named in the error. For example, if the error names `app/dashboard/page.tsx`, add it there, even when `app/dashboard/layout.tsx` already exports `instant = false`.
 
 ```jsx filename="app/dashboard/@modal/page.js"
 export const instant = false
@@ -170,13 +168,28 @@ Learn more: [Route segment `instant` config](/docs/app/api-reference/file-conven
 
 The `instant` export requires a Server Component module. If the dropped page uses `'use client'`, move its client UI into a separate file and render it from a Server Component page that exports `instant = false`. See the [Client Component page example](/docs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages).
 
+#### Keep child-page validation under an opted-out layout
+
+Set `instant = false` on a shared layout when entering it can wait for request-time work. Set `instant = true` on a child page to opt that page into validation explicitly.
+
+```tsx filename="app/dashboard/layout.tsx"
+export const instant = false
+```
+
+```tsx filename="app/dashboard/settings/page.tsx"
+export const instant = true
+```
+
+A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
+
 ### Trade-off
 
 The segment is exempt from instant-navigation validation. If it has issues that would block navigation (uncached data outside Suspense, runtime APIs), those issues won't be caught during development.
 
 ### Gotchas
 
-- Put the export in the **affected segment's own file** (page or layout). A layout opt-out allows navigations entering that layout to block, while navigations between child pages beneath the shared layout remain validated.
+- A layout’s `instant` export applies to the layout itself. Child pages follow their own export or the [validation default](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults).
+- For the separate [static shell check](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation), the highest explicit `instant` setting in the route tree takes precedence. A `false` on an ancestor can skip that check for a route whose page exports `true`.
 - Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` does not disable [prerendering](/docs/app/glossary#prerendering). The segment still prerenders if it can. It only disables the validation error.
 
 ## Verifying the fix
