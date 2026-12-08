@@ -182,16 +182,18 @@ type DebugFiber = {
  * Nothing when the content has not hydrated yet, or outside development.
  */
 function boundaryOf(
-  element: Element | undefined
+  ...nodes: (Node | undefined)[]
 ): { boundary: string; frame?: string } | null {
-  if (!element) return null
-  const key = Object.keys(element).find((name) =>
-    name.startsWith('__reactFiber$')
-  )
-  let fiber = key
-    ? ((element as unknown as Record<string, DebugFiber>)[key] ?? null)
-    : null
-  while (fiber && fiber.tag !== SUSPENSE_COMPONENT) fiber = fiber.return
+  let fiber: DebugFiber | null = null
+  for (const node of nodes) {
+    const key =
+      node && Object.keys(node).find((name) => name.startsWith('__reactFiber$'))
+    fiber = key
+      ? ((node as unknown as Record<string, DebugFiber>)[key] ?? null)
+      : null
+    while (fiber && fiber.tag !== SUSPENSE_COMPONENT) fiber = fiber.return
+    if (fiber) break
+  }
   if (!fiber) return null
   const name = fiber.memoizedProps?.name
   const owner = fiber._debugOwner
@@ -202,11 +204,12 @@ function boundaryOf(
   const boundary =
     component === 'LoadingBoundary'
       ? 'the loading file of this route'
-      : typeof name === 'string' && name
-        ? `"${name}"`
-        : component
-          ? `<${component}>`
-          : undefined
+      : [
+          component && `<${component}>`,
+          typeof name === 'string' && name && `"${name}"`,
+        ]
+          .filter(Boolean)
+          .join(' ') || undefined
   if (!boundary) return null
   const frame = fiber._debugStack?.stack
     ?.split('\n')
@@ -413,6 +416,7 @@ export function watchSuspenseLayoutShifts(
     candidates: Movement[]
     revealedAt: number
     revealed?: Element
+    marker: Comment
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
   // are waiting to be sent, so unrelated layout shifts do not accumulate.
@@ -524,6 +528,7 @@ export function watchSuspenseLayoutShifts(
         candidates,
         revealedAt,
         revealed: content,
+        marker,
       } of revealed) {
         if (count(shift)) continue
         const browser = findBrowserMovement(
@@ -536,7 +541,9 @@ export function watchSuspenseLayoutShifts(
           alone && browser && !browser.entry.hadRecentInput
             ? browser.entry.value
             : 0
-        const origin = boundaryOf(content)
+        // Content with no element, or that has not hydrated, is not known to
+        // React; the boundary's own marker is, once the boundary has hydrated.
+        const origin = boundaryOf(content, marker)
         const elements = [content, movement?.element].filter(
           (element): element is Element => element?.isConnected === true
         )
@@ -698,6 +705,7 @@ export function watchSuspenseLayoutShifts(
           candidates,
           revealedAt: measuredAt,
           ...(revealed ? { revealed } : null),
+          marker: start,
         })
       }
     }

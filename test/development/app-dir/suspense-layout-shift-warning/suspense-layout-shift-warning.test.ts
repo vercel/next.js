@@ -226,6 +226,10 @@ describe('suspense-layout-shift-warning', () => {
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
       'Fallback <ul.fallback> in <main> 300px → 0px. <footer#footer> moved 300px up.'
     )
+    // No content is left to ask React about, so the boundary's marker is.
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toMatch(
+      /Suspense layout shift in <Page> \(app\/content-empty\/page\.tsx:\d+\)\./
+    )
   })
 
   it('names the moved content rather than a preceding fixed or sticky element', async () => {
