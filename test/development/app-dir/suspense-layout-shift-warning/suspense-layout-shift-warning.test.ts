@@ -6,6 +6,22 @@ describe('suspense-layout-shift-warning', () => {
     files: __dirname,
   })
 
+  // A warning is printed 200ms after its reveal. A marker the page logs later
+  // than that follows any warning in the output, so once the marker is there
+  // every warning the page was going to print is there too.
+  const settled = async (
+    browser: Awaited<ReturnType<typeof next.browser>>,
+    outputIndex: number
+  ) => {
+    const marker = `layout-shift-settled-${outputIndex}-${Date.now()}`
+    await browser.eval(
+      `setTimeout(() => console.warn(${JSON.stringify(marker)}), 500)`
+    )
+    await retry(() => {
+      expect(next.cliOutput.slice(outputIndex)).toContain(marker)
+    })
+  }
+
   const warnings = (output: string) =>
     output.split('\n').filter((line) => line.includes('Suspense layout shift.'))
 
@@ -181,6 +197,19 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('names a fallback that is only text by its text', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/text')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toMatch(
+      /Fallback "Loading rows…" in <main> \d+px → 200px, replaced by <ul#rows>\./
+    )
+  })
+
   it('warns when a fallback collapses because the content renders nothing', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/content-empty')
@@ -231,8 +260,7 @@ describe('suspense-layout-shift-warning', () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/steady')
     await browser.waitForElementByCss('#rows')
-    // Give a warning the time it would need to reach the terminal.
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await settled(browser, outputIndex)
 
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
@@ -252,8 +280,7 @@ describe('suspense-layout-shift-warning', () => {
           await browser.eval(`document.querySelector('${revealed}') !== null`)
         ).toBe(true)
       })
-      // Give a warning the time it would need to reach the terminal.
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await settled(browser, outputIndex)
 
       expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
     }
@@ -264,8 +291,7 @@ describe('suspense-layout-shift-warning', () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/nested')
     await browser.waitForElementByCss('#rows')
-    // Give a warning the time it would need to reach the terminal.
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await settled(browser, outputIndex)
 
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })

@@ -196,6 +196,22 @@ function findBrowserMovement(
   }
 }
 
+/** A fallback that is only text, such as `fallback="Loading…"`, quoted. */
+function textBetween(start: Comment, end: Comment): string | null {
+  for (
+    let node = start.nextSibling;
+    node && node !== end;
+    node = node.nextSibling
+  ) {
+    const text =
+      node.nodeType === Node.TEXT_NODE ? node.textContent?.trim() : ''
+    if (text) {
+      return `"${text.length > 24 ? `${text.slice(0, 24)}…` : text}"`
+    }
+  }
+  return null
+}
+
 const top = (element: Element) => element.getBoundingClientRect().top
 
 function firstRendered(start: Comment, end: Comment): Element | null {
@@ -455,7 +471,9 @@ export function watchSuspenseLayoutShifts(
             documentTop: y + window.scrollY,
           }
         })
-        state.fallback = fallback ? describe(fallback) : NO_ELEMENT
+        state.fallback = fallback
+          ? describe(fallback)
+          : (textBetween(start, end) ?? NO_ELEMENT)
         const parent = start.parentElement
         state.parent =
           parent &&
