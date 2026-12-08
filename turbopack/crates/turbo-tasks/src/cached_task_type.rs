@@ -290,14 +290,9 @@ impl CachedTaskTypeArc {
         this: Option<RawVc>,
         arg: T,
     ) -> Self {
-        let vtables = &native_fn.arg_meta.vtables;
-        assert!(
-            vtables.type_id == TypeId::of::<T>(),
-            "task type for {} created with argument type {}, expected {}",
-            native_fn.ty.global_name,
-            type_name::<T>(),
-            vtables.type_name,
-        );
+        if native_fn.arg_meta.vtables.type_id != TypeId::of::<T>() {
+            arg_type_mismatch(native_fn, type_name::<T>());
+        }
         let header = Header {
             count: AtomicU32::new(1),
             has_this: this.is_some(),
@@ -345,6 +340,18 @@ impl CachedTaskTypeArc {
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         a.ptr == b.ptr
     }
+}
+
+/// The failure path of the argument type check in [`CachedTaskTypeArc::new`]. Kept out of line and
+/// non-generic, so the panic message formatting isn't duplicated into every instance of `new`.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn arg_type_mismatch(native_fn: &'static NativeFunction, arg_type_name: &'static str) -> ! {
+    panic!(
+        "task type for {} created with argument type {}, expected {}",
+        native_fn.ty.global_name, arg_type_name, native_fn.arg_meta.vtables.type_name,
+    );
 }
 
 impl Clone for CachedTaskTypeArc {

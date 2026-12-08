@@ -9,7 +9,7 @@ module.exports = {
       : undefined,
   cacheMaxMemorySize: process.env.CACHE_STORAGE === 'disk' ? 0 : undefined,
   i18n: { locales: ['en', 'fr'], defaultLocale: 'en' },
-  experimental: { cpus: 2, cachedNavigations: false },
+  experimental: { cpus: 2 },
   async rewrites() {
     return [{ source: '/rewritten/:id', destination: '/pages-victim/:id' }]
   },

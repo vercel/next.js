@@ -566,10 +566,10 @@ export function getUnrenderedSegmentErrorDetails(
   if (!routeMatch) return null
   const route = routeMatch[1]
 
-  // The body lists `Dropped segment:` or `Dropped segments:` followed
+  // The body lists `Affected segment:` or `Affected segments:` followed
   // by indented file paths on subsequent lines until the next blank line.
   const files: string[] = []
-  const filesBlockMatch = /\nDropped segments?:\n([^]*?)(?:\n\n|$)/.exec(
+  const filesBlockMatch = /\nAffected segments?:\n([^]*?)(?:\n\n|$)/.exec(
     message
   )
   if (filesBlockMatch) {
@@ -1393,6 +1393,11 @@ export function Errors({
             route={errorDetails.route}
             files={errorDetails.files}
           />
+          {activeError.cause && (
+            <Suspense fallback={null}>
+              <ErrorCause cause={activeError.cause} isPossibleCause />
+            </Suspense>
+          )}
           <InstantGuidance
             kind="unrendered-segment"
             variant="dynamic"
