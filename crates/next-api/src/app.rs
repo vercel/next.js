@@ -53,7 +53,10 @@ use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{
     ModuleAssetContext,
-    module_options::{ModuleOptionsContext, RuleCondition, transition_rule::TransitionRule},
+    module_options::{
+        ModuleOptionsContext, ModuleRule, ModuleRuleEffect, ModuleType, RuleCondition,
+        transition_rule::TransitionRule,
+    },
     transition::{FullContextTransition, Transition, TransitionOptions},
 };
 use turbopack_core::{
@@ -93,6 +96,7 @@ use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
     go_config::go_entry_config,
+    go_import::{GoImportModuleType, report_multiple_go_packages},
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -229,10 +233,12 @@ impl AppProject {
         FullContextTransition::new(module_context)
     }
 
+    /// With `experimental.goImports` enabled, the RSC options include the module rule that makes a
+    /// `.go` file a Go import of async functions.
     #[turbo_tasks::function]
     async fn rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.rsc_ty().owned().await?,
@@ -244,7 +250,8 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        );
+        with_go_imports(options, project).await
     }
 
     #[turbo_tasks::function]
@@ -266,10 +273,11 @@ impl AppProject {
         ))
     }
 
+    /// Like the RSC options, with the module rule for Go imports of async functions.
     #[turbo_tasks::function]
     async fn route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.route_ty().owned().await?,
@@ -281,7 +289,8 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        );
+        with_go_imports(options, project).await
     }
 
     #[turbo_tasks::function]
@@ -1073,6 +1082,29 @@ impl AppProject {
     }
 }
 
+/// With `experimental.goImports` enabled, adds the module rule that makes a `.go` file a Go
+/// import of async functions to `options`.
+async fn with_go_imports(
+    options: Vc<ModuleOptionsContext>,
+    project: Vc<Project>,
+) -> Result<Vc<ModuleOptionsContext>> {
+    if !*project.next_config().go_imports().await? {
+        return Ok(options);
+    }
+    let mut options = options.owned().await?;
+    options.module_rules.push(ModuleRule::new(
+        RuleCondition::ResourcePathEndsWith(".go".to_string()),
+        vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
+            ResolvedVc::upcast(
+                GoImportModuleType::new(project, /* async_only */ true)
+                    .to_resolved()
+                    .await?,
+            ),
+        ))],
+    ));
+    Ok(options.cell())
+}
+
 #[turbo_tasks::function]
 pub async fn app_entry_point_to_route(
     app_project: ResolvedVc<AppProject>,
@@ -1673,7 +1705,7 @@ async fn go_compiler_issue_source(
 
 /// Emit one issue per diagnostic that points to user code. Return the remaining compiler
 /// output (for example, toolchain errors or diagnostics in generated files) for the caller.
-async fn emit_go_compiler_issues(
+pub(crate) async fn emit_go_compiler_issues(
     project_root: &FileSystemPath,
     module_root: &FileSystemPath,
     message: &RcStr,
@@ -1974,7 +2006,7 @@ fn insert_go_shim<'a>(
 }
 
 /// Session for Go compilation in this project. Framework inputs are translated here.
-async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
+pub(crate) async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
     let owner = project
         .await?
         .go_sessions
@@ -3303,6 +3335,13 @@ impl AppEndpoint {
                 )
                 .to_resolved()
                 .await?;
+
+        // The graph is the whole app's under `next build`, and the route's under `next dev`.
+        if *project.next_config().go_imports().await? {
+            report_multiple_go_packages(*module_graphs.full)
+                .as_side_effect()
+                .await?;
+        }
 
         // We only need the client runtime entries for pages not for Route Handlers
         let (

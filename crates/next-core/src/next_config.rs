@@ -1253,6 +1253,7 @@ pub struct ExperimentalConfig {
     /// route.
     strict_route_matching: Option<bool>,
     go_routes: Option<bool>,
+    go_imports: Option<bool>,
     img_opt_safe_mode: Option<ImgOptSafeMode>,
     /// Experimental Rust React compiler (Turbopack only); requires `reactCompiler`.
     turbopack_rust_react_compiler: Option<bool>,
@@ -2047,6 +2048,11 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub fn go_routes(&self) -> Vc<bool> {
         Vc::cell(self.experimental.go_routes.unwrap_or_default())
+    }
+
+    #[turbo_tasks::function]
+    pub fn go_imports(&self) -> Vc<bool> {
+        Vc::cell(self.experimental.go_imports.unwrap_or_default())
     }
 
     #[turbo_tasks::function]

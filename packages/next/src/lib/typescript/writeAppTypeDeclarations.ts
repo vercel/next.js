@@ -6,6 +6,7 @@ export async function writeAppTypeDeclarations({
   baseDir,
   distDir,
   imageImportsEnabled,
+  goImportsEnabled = false,
   hasPagesDir,
   hasAppDir,
   strictRouteTypes,
@@ -14,6 +15,7 @@ export async function writeAppTypeDeclarations({
   baseDir: string
   distDir: string
   imageImportsEnabled: boolean
+  goImportsEnabled?: boolean
   hasPagesDir: boolean
   hasAppDir: boolean
   strictRouteTypes: boolean
@@ -53,6 +55,10 @@ export async function writeAppTypeDeclarations({
 
   if (imageImportsEnabled) {
     lines.push('/// <reference types="next/image-types/global" />')
+  }
+
+  if (goImportsEnabled) {
+    lines.push('/// <reference types="next/go-types/global" />')
   }
 
   if (hasAppDir && hasPagesDir) {

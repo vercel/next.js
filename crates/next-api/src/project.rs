@@ -1046,7 +1046,8 @@ impl ProjectContainer {
         let dist_dir = next_config.dist_dir().owned().await?;
         let dist_dir_root = next_config.dist_dir_root().owned().await?;
         Ok(Project {
-            go_sessions: if *next_config.go_routes().await? {
+            // route.go and Go imports share one Go session pool.
+            go_sessions: if *next_config.go_routes().await? || *next_config.go_imports().await? {
                 Some(self.go_sessions)
             } else {
                 None
