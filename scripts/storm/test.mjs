@@ -273,12 +273,20 @@ function main() {
     process.exit(2)
   }
 
-  const stormBin = path.join(REPO_ROOT, 'node_modules/.bin/storm')
-  const res = spawnSync(stormBin, invocation.finalArgs, {
+  const res = spawnSync('storm', invocation.finalArgs, {
     cwd: REPO_ROOT,
     stdio: 'inherit',
   })
 
+  if (res.error) {
+    if (res.error.code === 'ENOENT') {
+      console.error(
+        'Could not find `storm` on PATH. Install it with `bin install storm`.'
+      )
+      process.exit(127)
+    }
+    throw res.error
+  }
   if (res.signal) {
     process.kill(process.pid, res.signal)
   }
