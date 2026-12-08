@@ -608,9 +608,19 @@ function parseAndSourceMap(
 export function findThirdPartyPackageInStack(error: Error): string | null {
   // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
   return workUnitAsyncStorage.exit(() => {
-    const frames = parseStack(
-      getUnparsedStackFrames(error, computeErrorName(error))
-    )
+    const stack = error.stack
+    const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
+    // This Error is captured for attribution. Only use its frames when Next.js
+    // formatted the stack without source mapping.
+    if (
+      stack === undefined ||
+      recorded === undefined ||
+      recorded.stack !== stack
+    ) {
+      return null
+    }
+
+    const frames = parseStack(stack.slice(recorded.framesStart))
     const sourceMapCache: SourceMapCache = new Map()
     // Frames are ordered from the innermost call outward, so an app callback
     // is visited before the library that invoked it.
@@ -640,16 +650,6 @@ export function findThirdPartyPackageInStack(error: Error): string | null {
     }
     return null
   })
-}
-
-// Shared via `globalThis` for the same reason as the code frame renderer:
-// errors are created in the app-page runtime bundle, which has its own copy of
-// this module, and frames can only be attributed where source maps are enabled.
-const FIND_THIRD_PARTY_PACKAGE_IN_STACK = Symbol.for(
-  'next.server.findThirdPartyPackageInStack'
-)
-type GlobalWithFindThirdPartyPackageInStack = typeof globalThis & {
-  [FIND_THIRD_PARTY_PACKAGE_IN_STACK]?: typeof findThirdPartyPackageInStack
 }
 
 function sourceMapError(
@@ -707,9 +707,6 @@ export function patchErrorInspectNodeJS(
   const inspectSymbol = Symbol.for('nodejs.util.inspect.custom')
 
   errorConstructor.prepareStackTrace = prepareUnsourcemappedStackTrace
-  ;(globalThis as GlobalWithFindThirdPartyPackageInStack)[
-    FIND_THIRD_PARTY_PACKAGE_IN_STACK
-  ] = findThirdPartyPackageInStack
 
   // @ts-expect-error -- TODO upstream types
   errorConstructor.prototype[inspectSymbol] = function (

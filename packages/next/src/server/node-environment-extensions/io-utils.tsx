@@ -10,26 +10,13 @@ import {
   type SyncIOApiType,
 } from '../app-render/sync-io-messages'
 import { InvariantError } from '../../shared/lib/invariant-error'
-
-// Installed by `patchErrorInspectNodeJS` when source maps are enabled.
-const FIND_THIRD_PARTY_PACKAGE_IN_STACK = Symbol.for(
-  'next.server.findThirdPartyPackageInStack'
-)
-type GlobalWithFindThirdPartyPackageInStack = typeof globalThis & {
-  [FIND_THIRD_PARTY_PACKAGE_IN_STACK]?: (error: Error) => string | null
-}
+import { findThirdPartyPackageInStack } from '../patch-error-inspect'
 
 /**
  * Returns the third-party package that made the sync IO call, so the error can
  * name it even though its frames are ignore-listed.
  */
 function findThirdPartyCaller(): string | null {
-  const findThirdPartyPackageInStack = (
-    globalThis as GlobalWithFindThirdPartyPackageInStack
-  )[FIND_THIRD_PARTY_PACKAGE_IN_STACK]
-  if (findThirdPartyPackageInStack === undefined) {
-    return null
-  }
   try {
     return findThirdPartyPackageInStack(new Error())
   } catch {
