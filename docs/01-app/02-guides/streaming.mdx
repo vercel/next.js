@@ -132,6 +132,16 @@ For a boundary around the document body, an empty fallback means accepting a bla
 
 Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
 
+### When a fallback shows around static content
+
+Fully static content inside a `<Suspense>` boundary is normally part of the first paint, and the fallback is not rendered. On a page with a lot of HTML, React may instead render the fallback in place and put the boundary's content later in the same document, so the browser has something to paint before all of the HTML arrives. Prerendered pages behave the same way, because their HTML is produced by the same renderer.
+
+The fallback only becomes visible if the browser paints before it has received and parsed the content, which is more likely on a slow connection or a slow device. In that case, the visitor sees the loading state you designed for the boundary while the rest of its HTML is on the way. React then holds the content back briefly so that boundaries that are ready around the same time [are revealed together](https://react.dev/reference/react/Suspense#caveats), and the fallback stays on screen for a few hundred milliseconds.
+
+Only the HTML of a direct visit behaves this way. A client-side navigation renders from the [component payload](#the-component-payload), so static content inside a boundary appears without a fallback.
+
+To check whether a boundary was affected, view the page source and look for the `<template id="B:0">` and `<div hidden id="S:0">` markers described in [Verifying that streaming works](#verifying-that-streaming-works). See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
+
 ### Parallel streaming with sibling boundaries
 
 When multiple components perform async work (fetching data, reading from a database), wrap each one in its own `<Suspense>` boundary. Each boundary streams independently as its async work completes, in whatever order that happens, without blocking each other:
