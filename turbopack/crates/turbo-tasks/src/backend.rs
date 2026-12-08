@@ -24,9 +24,9 @@ use turbo_bincode::{TurboBincodeDecoder, TurboBincodeEncoder};
 use turbo_rcstr::RcStr;
 
 use crate::{
-    CellId, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef, SharedReference,
-    TaskId, TaskIdSet, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi, TurboTasksPanic,
-    ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
+    CellId, CellKey, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef,
+    SharedReference, TaskId, TaskIdSet, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi,
+    TurboTasksPanic, ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
     dyn_task_inputs::DynTaskInputsStorage,
     macro_helpers::NativeFunction,
     manager::{TaskPersistence, TurboTasks},
@@ -493,10 +493,11 @@ pub trait Backend: Sized + Sync + Send {
     /// `reader` on the cell `index` of `task`, which was created by a
     /// [`Vc::keyed_reader`][crate::Vc::keyed_reader] or
     /// [`Vc::lazy_reader`][crate::Vc::lazy_reader] read: it's replaced with
-    /// [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] dependencies on each of the `key_hashes`, in
-    /// a single operation. With no `key_hashes`, the dependency is removed.
+    /// [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] dependencies on each of the `keys`, in a
+    /// single operation. With no `keys`, the dependency is removed.
     ///
-    /// `key_hashes` must not contain duplicates. It can be iterated multiple times (by cloning
+    /// `keys` must be [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] keys and must not contain
+    /// duplicates. It can be iterated multiple times (by cloning
     /// the iterator), so an implementation can process them in several passes without buffering
     /// them.
     ///
@@ -511,7 +512,7 @@ pub trait Backend: Sized + Sync + Send {
         index: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()>;
 

@@ -1277,7 +1277,7 @@ impl TurboTasksBackend {
 
     /// Refines the [`CellKeyKind::Provisional`] dependency of `reader` on `cell` of `task_id`
     /// (created by a `Vc::keyed_reader()` or `Vc::lazy_reader()` read): it's replaced with
-    /// [`CellKeyKind::Hash`] dependencies on `key_hashes`. With no `key_hashes` (an unaccessed
+    /// [`CellKeyKind::Hash`] dependencies on `keys`. With no `keys` (an unaccessed
     /// `LazyReadRef`), it's removed.
     ///
     /// When the cell content is currently missing (e.g. while `update_cell` invalidates its
@@ -1297,7 +1297,7 @@ impl TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> Result<()> {
         if !self.should_track_dependencies() || reader == task_id {
@@ -1346,13 +1346,12 @@ impl TurboTasksBackend {
         //
         // Only a new forward edge needs its reverse edge, see `try_read_task_cell`. While the
         // reader is locked, its edges can't change, so the owner side can decide that from the
-        // reader side without changing it yet. This relies on `key_hashes` being distinct: the
+        // reader side without changing it yet. This relies on `keys` being distinct: the
         // forward edges are only added after the owner pass, so a duplicate key would push its
         // reverse edge twice.
         reader_task.cell_dependencies_keyed_inflate();
-        let key_hashes = key_hashes.into_iter();
-        for k in key_hashes.clone() {
-            let key = CellKey::hash(k);
+        let keys = keys.into_iter();
+        for key in keys.clone() {
             if !reader_task.outdated_cell_dependencies_keyed_contains(&(target, key))
                 && !reader_task.cell_dependencies_keyed_contains(&(target, key))
             {
@@ -1360,8 +1359,7 @@ impl TurboTasksBackend {
             }
         }
         drop(task);
-        for k in key_hashes {
-            let key = CellKey::hash(k);
+        for key in keys {
             if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key)) {
                 let _ = reader_task.add_cell_dependencies_keyed((target, key));
             }
@@ -4280,10 +4278,10 @@ impl Backend for TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()> {
-        self.refine_provisional_cell_dependency(task_id, cell, reader, id, key_hashes, turbo_tasks)
+        self.refine_provisional_cell_dependency(task_id, cell, reader, id, keys, turbo_tasks)
     }
 
     fn try_read_own_task_cell(

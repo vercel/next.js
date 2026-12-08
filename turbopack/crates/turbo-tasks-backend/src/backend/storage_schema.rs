@@ -332,7 +332,8 @@ struct TaskStorageSchema {
         category = "data",
         filter_transient,
         shrink_on_completion,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
     cell_dependencies_keyed: EdgeSet<(CellRef, CellKey), 1>,
 
@@ -386,7 +387,8 @@ struct TaskStorageSchema {
         storage = "auto_set",
         category = "data",
         filter_transient,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
     cell_dependents_keyed: EdgeSet<(CellRef, CellKey), 1>,
 

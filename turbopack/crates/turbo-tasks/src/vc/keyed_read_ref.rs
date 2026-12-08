@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 
 use crate::{
-    CellId, ReadRef, TaskId,
+    CellId, CellKey, ReadRef, TaskId,
     keyed::{KeyedAccess, KeyedEq},
     manager::{ProvisionalReadDependency, with_turbo_tasks},
     vc::{VcReadTarget, VcValueType},
@@ -46,7 +46,9 @@ where
     read_ref: ReadRef<T>,
     /// `None` if the read wasn't tracked (e.g. a read outside of a task execution).
     dependency: Option<(TaskId, CellId, ProvisionalReadDependency)>,
-    accessed_key_hashes: Mutex<FxHashSet<u64>>,
+    /// The keys accessed so far. Collected as [`CellKey`]s, so keys whose hashes [`CellKey`] folds
+    /// to the same value are deduplicated.
+    accessed_keys: Mutex<FxHashSet<CellKey>>,
 }
 
 impl<T> KeyedReadRef<T>
@@ -64,16 +66,16 @@ where
         Self {
             read_ref,
             dependency,
-            accessed_key_hashes: Mutex::new(FxHashSet::default()),
+            accessed_keys: Mutex::new(FxHashSet::default()),
         }
     }
 
     fn track<Q: Hash + ?Sized>(&self, key: &Q) {
         if self.dependency.is_some() {
             // Same hash as `Vc::get` uses.
-            self.accessed_key_hashes
+            self.accessed_keys
                 .lock()
-                .insert(FxBuildHasher.hash_one(key));
+                .insert(CellKey::hash(FxBuildHasher.hash_one(key)));
         }
     }
 
@@ -117,14 +119,14 @@ where
             return;
         }
         dependency.release_alive_ref();
-        let key_hashes = std::mem::take(self.accessed_key_hashes.get_mut());
+        let keys = std::mem::take(self.accessed_keys.get_mut());
         if let Err(error) = with_turbo_tasks(|tt| {
             tt.refine_provisional_cell_dependency(
                 task,
                 index,
                 dependency.reader,
                 dependency.id,
-                &key_hashes,
+                &keys,
             )
         }) {
             // The cell's task was garbage collected while this execution used it.
@@ -140,7 +142,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyedReadRef")
-            .field("accessed_keys", &self.accessed_key_hashes.lock().len())
+            .field("accessed_keys", &self.accessed_keys.lock().len())
             .finish_non_exhaustive()
     }
 }

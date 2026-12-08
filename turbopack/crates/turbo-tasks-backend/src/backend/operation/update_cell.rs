@@ -649,7 +649,7 @@ mod invalidate_cell_dependents_tests {
                 cell_ref().cell,
                 task(DEPENDENT),
                 0,
-                [1u64],
+                [CellKey::hash(1)],
                 &tt,
             )
             .unwrap();
