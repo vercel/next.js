@@ -8055,7 +8055,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'browser-bailout'
                     )
                   }
                 }
@@ -8102,7 +8103,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'error'
                     )
                   }
                 }

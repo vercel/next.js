@@ -24,7 +24,7 @@ kind: insight
 
 During [prerendering](/docs/app/glossary#prerendering), a segment in the route tree was dropped from rendering. With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js validates that every segment can produce an [instant navigation](/docs/app/guides/instant-navigation). When a segment is not rendered, that validation can't run and issues that would prevent instant navigation go undetected.
 
-This typically happens when a layout conditionally omits `{children}` or a parallel route slot is not rendered.
+This can happen when a layout omits `{children}` or a parallel route slot, or when it wraps them in a component that only renders in the browser.
 
 ## Ways to fix this
 
@@ -86,6 +86,8 @@ export default function DashboardLayout({ children }) {
 }
 ```
 
+If a Client Component calls `use(browser())` around `{children}`, the server renders the Suspense fallback and never reaches the child segments. Keep `{children}` outside the boundary and wrap only the component that needs browser APIs. See [Rendering components only in the browser](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) for a layout example.
+
 #### Render the parallel route slot
 
 When the dropped segment is a parallel route (e.g. `@modal`), the layout must render the slot prop. If the slot should be hidden in certain states, render it conditionally inside the slot's own page rather than omitting the prop from the layout.
@@ -138,11 +140,11 @@ The segment is always in the render tree, which means Next.js validates it on ev
 ### Gotchas
 
 - A layout that conditionally returns early without rendering `{children}` (e.g. a redirect guard) drops every segment in the subtree. Move the guard into a wrapper component inside `{children}` instead.
-- A Client Component that returns `null` during SSR also drops its children from the render tree, triggering this error. Use a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary above the Client Component so the fallback renders in place of the skipped subtree.
+- A Client Component that returns `null` on the server also drops its children from the render tree. Adding a `<Suspense>` boundary above the component doesn't restore the dropped segment. Render the segment outside the Client Component, or move the guard into the segment itself.
 
 ## Skip validation on the segment
 
-Choose this fix when the segment is intentionally not rendered in certain states (a modal that only appears on interaction, a slot gated by authentication). Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` on the dropped segment tells Next.js to skip validation for it.
+Choose this fix when the segment is intentionally omitted from the server render, such as a modal that only appears on interaction or a page under a layout that renders its children only in the browser. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` on the dropped segment tells Next.js to skip validation for it.
 
 ### Patterns
 

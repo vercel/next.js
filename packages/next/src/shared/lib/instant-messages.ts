@@ -1,6 +1,7 @@
 export function createUnrenderedSegmentError(
   route: string,
-  missingFiles: readonly string[]
+  missingFiles: readonly string[],
+  cause?: Error
 ): Error {
   let message = `Route "${route}": Could not validate that a segment in your UI has instant navigation.`
   if (missingFiles.length > 0) {
@@ -14,7 +15,7 @@ export function createUnrenderedSegmentError(
       `\n  - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation` +
       `\n\nLearn more: https://nextjs.org/docs/messages/instant-unrendered-segment`
   }
-  return new Error(message)
+  return new Error(message, cause === undefined ? undefined : { cause })
 }
 
 export function createLinkPrefetchPartialError(pathname: string): Error {
