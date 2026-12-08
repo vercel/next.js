@@ -32,7 +32,7 @@ fn encode_sorted_ids(
     ids: impl ExactSizeIterator<Item = u32>,
     encoder: &mut TurboBincodeEncoder<'_>,
 ) {
-    leb128::encode_usize(encoder, ids.len());
+    encode_count(encoder, ids.len());
     let mut prev: Option<u32> = None;
     for id in ids {
         let value = match prev {
@@ -47,17 +47,20 @@ fn encode_sorted_ids(
     }
 }
 
-/// Reads the length written by [`encode_sorted_ids`]. Rejects lengths a set can't hold.
+/// Writes a set's length, or another count of entries, as a `u32` varint. A set holds fewer than
+/// `u32::MAX` entries (an `EdgeSet` stores its length as a `u32`).
+fn encode_count(encoder: &mut TurboBincodeEncoder<'_>, count: usize) {
+    let count = u32::try_from(count).expect("edge sets hold fewer than u32::MAX entries");
+    leb128::encode_u32(encoder, count);
+}
+
+/// Reads a count written by [`encode_count`].
 ///
-/// Decoding allocates for the whole length up front, like the default bincode decoding of a
+/// Decoding allocates for a set's whole length up front, like the default bincode decoding of a
 /// collection. That trusts the length, which is safe because the database checksums every block
 /// it reads, so a wrong length can only come from a bug in this module, not from a corrupted file.
-fn decode_len<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
-    let len = leb128::decode_usize(decoder)?;
-    if len >= u32::MAX as usize {
-        return Err(DecodeError::Other("edge set too large"));
-    }
-    Ok(len)
+fn decode_count<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
+    Ok(leb128::decode_u32(decoder)? as usize)
 }
 
 /// Reads `len` ids written by [`encode_sorted_ids`] (after its length).
@@ -105,7 +108,7 @@ pub mod task_id_set {
     pub fn decode<const INLINE: usize, D: Decoder>(
         decoder: &mut D,
     ) -> Result<EdgeSet<TaskId, INLINE>, DecodeError> {
-        let len = decode_len(decoder)?;
+        let len = decode_count(decoder)?;
         // The ids are distinct, so they are pushed without a lookup into an exact allocation.
         let mut set = EdgeSet::with_capacity(len);
         decode_sorted_ids(decoder, len, |id| set.push(id))?;
@@ -174,11 +177,11 @@ pub mod task_id_counter_map {
         sorted.sort_unstable_by_key(|&(id, _)| id);
         encode_sorted_ids(sorted.iter().map(|&(id, _)| id), encoder);
         let exceptions = sorted.iter().filter(|&&(_, v)| v != V::ONE).count();
-        leb128::encode_usize(encoder, exceptions);
+        encode_count(encoder, exceptions);
         let mut next = 0;
         for (index, &(_, value)) in sorted.iter().enumerate() {
             if value != V::ONE {
-                leb128::encode_usize(encoder, index - next);
+                encode_count(encoder, index - next);
                 leb128::encode_u32(encoder, value.to_encoded());
                 next = index + 1;
             }
@@ -189,14 +192,14 @@ pub mod task_id_counter_map {
     pub fn decode<V: EncodedCount, const INLINE: usize, D: Decoder>(
         decoder: &mut D,
     ) -> Result<CounterMap<TaskId, V, INLINE>, DecodeError> {
-        let len = decode_len(decoder)?;
+        let len = decode_count(decoder)?;
         let mut entries: SmallVec<[(TaskId, V); SORT_INLINE]> = SmallVec::with_capacity(len);
         decode_sorted_ids(decoder, len, |id| entries.push((id, V::ONE)))?;
-        let exceptions = leb128::decode_usize(decoder)?;
+        let exceptions = decode_count(decoder)?;
         let mut next = 0usize;
         for _ in 0..exceptions {
             let index = next
-                .checked_add(leb128::decode_usize(decoder)?)
+                .checked_add(decode_count(decoder)?)
                 .filter(|&index| index < len)
                 .ok_or(DecodeError::Other("counter exception index out of range"))?;
             entries[index].1 = V::from_encoded(leb128::decode_u32(decoder)?)?;

@@ -131,19 +131,6 @@ leb128_width!(
     "u64"
 );
 
-/// Writes a `usize` as an unsigned LEB128 varint.
-#[inline]
-pub fn encode_usize(encoder: &mut TurboBincodeEncoder<'_>, value: usize) {
-    encode_u64(encoder, value as u64)
-}
-
-/// Reads a `usize` written by [`encode_usize`].
-#[inline]
-pub fn decode_usize<D: Decoder>(decoder: &mut D) -> Result<usize, DecodeError> {
-    usize::try_from(decode_u64(decoder)?)
-        .map_err(|_| DecodeError::Other("LEB128 varint overflows a usize"))
-}
-
 /// Maps an `i32` to a `u32` so that small magnitudes stay small: 0, -1, 1, -2, ... become 0, 1, 2,
 /// 3, ... (protobuf's [`sint32` encoding](https://protobuf.dev/programming-guides/encoding/#signed-ints)).
 #[inline]
