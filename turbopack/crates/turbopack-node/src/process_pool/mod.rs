@@ -323,8 +323,13 @@ impl NodeJsPoolProcess {
         debug: bool,
     ) -> Result<Self> {
         let guard = duration_span!("Node.js process startup", blocking = false);
-        let ipc =
-            WorkerListener::bind().context("creating local IPC listener for Node.js worker")?;
+        let bind_context = if cfg!(unix) {
+            "creating local IPC listener for Node.js worker; check that TMPDIR points to an \
+             existing, writable directory that supports Unix sockets"
+        } else {
+            "creating local IPC listener for Node.js worker"
+        };
+        let ipc = WorkerListener::bind().context(bind_context)?;
         let mut cmd = Command::new("node");
         cmd.current_dir(cwd);
         if debug {
