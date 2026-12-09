@@ -92,6 +92,10 @@ that you did not:
   selected state that adds a border or bold text, a dialog that removes the
   page scrollbar (`scrollbar-gutter: stable`).
 - **Client-side navigations:** a boundary revealed after a `<Link>` click.
+- **A reveal that moves the page without changing the boundary's height:** for
+  example a style on an ancestor that applies once the content is there, such
+  as a `:has()` rule that adds padding. Read the browser's own layout shift
+  entries for these.
 
 Report each shift with its route, width, boundary, heights before and after
 the fix, and the file changed.
