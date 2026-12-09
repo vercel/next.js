@@ -12,6 +12,12 @@ related:
     - app/guides/rendering-philosophy
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: To get the user interface right, run `next dev`, open each page you changed in a browser, and read the warnings and hints Next.js prints in the terminal and the browser console. Fix what they report before you finish.
+
+</AgentsOnly>
+
 ## What is streaming?
 
 In traditional server-side rendering, the server produces the full HTML document before sending anything. A single slow database query or API call can block the entire page. Streaming changes this by using [chunked transfer encoding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding) to send parts of the response as they become ready. The browser starts rendering HTML while the server is still generating the rest.

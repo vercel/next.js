@@ -17,6 +17,12 @@ related:
 
 This guide walks through understanding instant navigations, writing a route that navigates instantly, visualizing what's in the initial UI, and locking the behavior in with end-to-end tests.
 
+<AgentsOnly>
+
+> **For coding agents**: To get the user interface right, run `next dev`, open each page you changed in a browser, and read the warnings and hints Next.js prints in the terminal and the browser console. Fix what they report before you finish.
+
+</AgentsOnly>
+
 ## What "instant" means
 
 A navigation is **instant** when the browser can start rendering the new page the moment the user clicks, with static, cached, and fallback content showing up right away, while the server streams the remaining content into its fallbacks.
