@@ -1086,7 +1086,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.partial-prefetching.generated-params.test.ts": {
     "passed": [
@@ -1097,7 +1097,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.partial-prefetching.test.ts": {
     "passed": [
@@ -1137,7 +1137,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.partial-params.test.ts": {
     "passed": [
@@ -1147,7 +1147,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.generated-params.test.ts": {
     "passed": [
@@ -1158,7 +1158,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.with-prefetch-config.navigation.test.ts": {
     "passed": [
@@ -1192,7 +1192,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.initial-load.partial-prefetching.generated-params.test.ts": {
     "passed": [
@@ -1203,7 +1203,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.initial-load.partial-prefetching.test.ts": {
     "passed": [
@@ -1266,7 +1266,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.partial-prefetching.generated-params.test.ts": {
     "passed": [
@@ -1277,7 +1277,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.partial-prefetching.test.ts": {
     "passed": [
@@ -1311,7 +1311,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.generated-params.test.ts": {
     "passed": [
@@ -1322,7 +1322,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/cache-components-dev-warmup/cache-components.dev-warmup.without-prefetch-config.navigation.test.ts": {
     "passed": [
@@ -4060,7 +4060,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/middleware-errors/index.test.ts": {
     "passed": [
@@ -4089,7 +4089,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/middleware-overrides-node.js-api/middleware-overrides-node.js-api.test.ts": {
     "passed": [],
@@ -5313,7 +5313,7 @@
       "app-dir action handling fetch actions should handle revalidateTag + redirect"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-fetch.test.ts": {
     "passed": [
@@ -5341,7 +5341,7 @@
       "app-dir action handling fetch actions should handle revalidateTag + redirect"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-form-state-node-middleware.test.ts": {
     "passed": [
@@ -5383,7 +5383,7 @@
       "app-dir action handling should reset the form state when the action redirects to itself"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/app-action-navigation-redirects-node-middleware.test.ts": {
     "passed": [],
@@ -5400,7 +5400,7 @@
     ],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-navigation.test.ts": {
     "passed": [
@@ -5418,7 +5418,7 @@
       "app-dir action handling should reset the form state when the action redirects to itself"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/development/app-dir/app-action-navigation-redirects.test.ts": {
     "passed": [],
@@ -5435,7 +5435,7 @@
     ],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-node-middleware.test.ts": {
     "passed": [
@@ -5520,7 +5520,7 @@
     ],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-runtime.test.ts": {
     "passed": [
@@ -5544,7 +5544,7 @@
     ],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/actions/app-action-size-limit-invalid-node-middleware.test.ts": {
     "passed": [
@@ -6849,7 +6849,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/app/app-basic-rendering-data.test.ts": {
     "passed": [
@@ -6868,7 +6868,7 @@
       "app dir - basic known bugs should support React fetch instrumentation client component client-navigation"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/app/app-basic-rendering-loading.test.ts": {
     "passed": [
@@ -6882,7 +6882,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/app/app-basic-rendering-navigation.test.ts": {
     "passed": [
@@ -6905,7 +6905,7 @@
       "app dir - basic template component should render the template that is a server component and rerender on navigation"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/app/app-basic-rendering-scripts.test.ts": {
     "passed": [
@@ -6924,7 +6924,7 @@
     "failed": [],
     "pending": [],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/app-dir/app/experimental-compile-rendering.test.ts": {
     "passed": ["should skip"],
@@ -19897,7 +19897,7 @@
       "filesystem-caching with cache disabled should allow to change files while stopped (rename app page)"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/filesystem-cache/filesystem-cache-pages-changes-disabled.test.ts": {
     "passed": [],
@@ -19906,7 +19906,7 @@
       "filesystem-caching with cache disabled should allow to change files while stopped (Pages change)"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/filesystem-cache/filesystem-cache-app-changes-routes.test.ts": {
     "passed": [],
@@ -19915,7 +19915,7 @@
       "filesystem-caching with cache enabled should allow to change files while stopped (rename app page)"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/filesystem-cache/filesystem-cache-pages-changes.test.ts": {
     "passed": [],
@@ -19924,7 +19924,7 @@
       "filesystem-caching with cache enabled should allow to change files while stopped (Pages change)"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/filesystem-cache/filesystem-cache-app-changes.test.ts": {
     "passed": [],
@@ -19951,7 +19951,7 @@
       "filesystem-caching with cache disabled should allow to change files while stopped (RSC change, RCC change, Pages change, rename app page, loader change, next config change, env var change)"
     ],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/filesystem-cache/filesystem-cache-combined-changes.test.ts": {
     "passed": [],
@@ -25363,7 +25363,7 @@
     "failed": [],
     "pending": ["404 handling pages/404 pages/404 export mode no-op in dev"],
     "flakey": [],
-    "runtimeError": []
+    "runtimeError": false
   },
   "test/e2e/repeated-slashes/repeated-slashes.test.ts": {
     "passed": [

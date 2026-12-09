@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import fs from 'fs/promises'
 import type { BuildManifest } from 'next/dist/server/get-page-files'
-import { retry } from 'next-test-utils'
+import { retry, waitFor } from 'next-test-utils'
 import path from 'path'
 import type { Page, Request } from 'playwright'
 
@@ -192,6 +192,7 @@ describe('dev restart on a warm Turbopack dev cache', () => {
             )
           ).toBe(true)
         })
+        const observeUntil = performance.now() + 8_000
 
         // The HMR greeting precedes the native subscriptions. Wait for the
         // browser to subscribe to each entry list and for each initial update.
@@ -223,6 +224,17 @@ describe('dev restart on a warm Turbopack dev cache', () => {
           100
         )
 
+        // A native restart fails even if its browser frame is still in flight.
+        expect(
+          initialUpdates.filter(
+            ({ type }) => type !== 'issues' && type !== 'partial'
+          )
+        ).toEqual([])
+
+        // Observe for eight seconds after the HMR greeting, including at
+        // least 1.5 seconds after the initial updates to catch delayed reloads.
+        await waitFor(Math.max(1_500, observeUntil - performance.now()))
+
         // A looping page reloads many times per second. A healthy page only
         // has its initial document request.
         expect({ cycle, documentRequests: documentRequests.length }).toEqual({
@@ -236,12 +248,6 @@ describe('dev restart on a warm Turbopack dev cache', () => {
           cycle,
           restartFrames: 0,
         })
-        // A native restart fails even if its browser frame is still in flight.
-        expect(
-          initialUpdates.filter(
-            ({ type }) => type !== 'issues' && type !== 'partial'
-          )
-        ).toEqual([])
         // The page renders the restarted server's inlined value.
         expect(await browser.elementByCss('#counter').text()).toContain(
           `restart-${cycle}`
