@@ -69,11 +69,11 @@ pub(crate) async fn require_hook_modules(
     ))
 }
 
-/// The Pages renderer selected dynamically by `pages/module.compiled` in Turbopack production
-/// builds. A Pages API endpoint can load the compiled module through a vendored context when an
-/// external dependency imports `next/head`, but neither dynamic edge is visible in its module
-/// graph. Include the renderer as an explicit Pages trace entry so that its runtime closure is
-/// available when the endpoint initializes.
+/// The Pages renderer selected dynamically by `pages/module.compiled` in production builds (the
+/// same runtime bundle serves Turbopack and webpack). A Pages API endpoint can load the compiled
+/// module through a vendored context when an external dependency imports `next/head`, but neither
+/// dynamic edge is visible in its module graph. Include the renderer as an explicit Pages trace
+/// entry so that its runtime closure is available when the endpoint initializes.
 #[turbo_tasks::function]
 pub(crate) async fn pages_renderer_modules(
     project_path: FileSystemPath,
@@ -87,9 +87,7 @@ pub(crate) async fn pages_renderer_modules(
     Ok(Vc::cell(
         cjs_resolve(
             next_resolve_origin,
-            Request::parse_string(
-                "next/dist/compiled/next-server/pages-turbo.runtime.prod.js".into(),
-            ),
+            Request::parse_string("next/dist/compiled/next-server/pages.runtime.prod.js".into()),
             CommonJsReferenceSubType::Undefined,
             None,
             ResolveErrorMode::Error,

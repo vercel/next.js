@@ -271,7 +271,7 @@ impl Asset for ServerActionManifestAsset {
         // But they don't actually read the env vars for the imports that are used. Their code is
         // versioned anyway via the Next.js version in the cache key.
         //
-        // `module.compiled.js -> app-page-turbo.runtime.prod.js` is imported by the following
+        // `module.compiled.js -> app-page.runtime.prod.js` is imported by the following
         // modules. But none of them have values whose runtime value depends on the runtime env
         // vars.
         // - react
@@ -752,12 +752,11 @@ async fn module_hash(
 
     if cfg!(debug_assertions)
         && (ident_str
-            .contains("next/dist/compiled/next-server/app-page-turbo-experimental.runtime.dev.js")
-            || ident_str.contains(
-                "next/dist/compiled/next-server/app-page-turbo-experimental.runtime.prod.js",
-            )
-            || ident_str.contains("next/dist/compiled/next-server/app-page-turbo.runtime.dev.js")
-            || ident_str.contains("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js"))
+            .contains("next/dist/compiled/next-server/app-page-experimental.runtime.dev.js")
+            || ident_str
+                .contains("next/dist/compiled/next-server/app-page-experimental.runtime.prod.js")
+            || ident_str.contains("next/dist/compiled/next-server/app-page.runtime.dev.js")
+            || ident_str.contains("next/dist/compiled/next-server/app-page.runtime.prod.js"))
     {
         // This isn't exactly a fatal error, but it makes cross-deployment caching completely
         // ineffective.

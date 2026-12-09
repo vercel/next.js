@@ -1,17 +1,19 @@
 if (process.env.NEXT_RUNTIME === 'edge') {
   module.exports = require('next/dist/server/route-modules/pages-api/module.js')
 } else {
+  // There is one runtime bundle per mode, shared by Turbopack and webpack.
+  // It exports a factory that takes the bundler. `process.env.TURBOPACK` is
+  // inlined here by the user's bundler; the runtime bundle can't read it
+  // because `next start` doesn't set it.
   if (process.env.NODE_ENV === 'development') {
-    if (process.env.TURBOPACK) {
-      module.exports = require('next/dist/compiled/next-server/pages-api-turbo.runtime.dev.js')
-    } else {
-      module.exports = require('next/dist/compiled/next-server/pages-api.runtime.dev.js')
-    }
+    module.exports =
+      require('next/dist/compiled/next-server/pages-api.runtime.dev.js')(
+        process.env.TURBOPACK
+      )
   } else {
-    if (process.env.TURBOPACK) {
-      module.exports = require('next/dist/compiled/next-server/pages-api-turbo.runtime.prod.js')
-    } else {
-      module.exports = require('next/dist/compiled/next-server/pages-api.runtime.prod.js')
-    }
+    module.exports =
+      require('next/dist/compiled/next-server/pages-api.runtime.prod.js')(
+        process.env.TURBOPACK
+      )
   }
 }
