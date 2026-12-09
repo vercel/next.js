@@ -88,7 +88,9 @@ describe('request insight request labels', () => {
   })
 
   it('formats request IDs and agent prompts for the context menu', () => {
-    expect(getRequestInsightAgentPrompt({ requestId: 'request-1' })).toBe(
+    expect(
+      getRequestInsightAgentPrompt({ requestId: 'request-1', kind: 'request' })
+    ).toBe(
       'Inspect Request Insights request request-1 with the get_request_insights MCP tool. Focus only on its server fetches. Trace slow, failed, or uncached fetches back to the application code, fix the underlying issue, and verify the request again in Request Insights.'
     )
     expect(

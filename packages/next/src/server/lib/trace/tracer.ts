@@ -582,6 +582,7 @@ class NextTracerImpl implements NextTracer {
           localSpan,
           () => fn(localSpan),
           publicSpan.spanContext(),
+          true,
           rootSpanId
         )
       )
@@ -599,6 +600,7 @@ class NextTracerImpl implements NextTracer {
       span,
       () => fn(span),
       trace.getSpanContext(context.active()),
+      true,
       rootSpanId
     )
   }
