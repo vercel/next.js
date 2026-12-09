@@ -136,11 +136,11 @@ Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com
 
 Fully static content inside a `<Suspense>` boundary is normally part of the first paint, and the fallback is not rendered. On a page with a lot of HTML, React may instead render the fallback in place and put the boundary's content later in the same document, so the browser has something to paint before all of the HTML arrives. Prerendered pages behave the same way, because their HTML is produced by the same renderer.
 
-The fallback only becomes visible if the browser paints before it has received and parsed the content, which is more likely on a slow connection or a slow device. In that case, the visitor sees the loading state you designed for the boundary while the rest of its HTML is on the way. React then holds the content back briefly so that boundaries that are ready around the same time [are revealed together](https://react.dev/reference/react/Suspense#caveats), and the fallback stays on screen for a few hundred milliseconds.
+The fallback only becomes visible if the browser paints before it has received and parsed the content, which is more likely on a slow connection or a slow device. In that case, the visitor sees the loading state you designed for the boundary while the rest of its HTML is on the way. React then holds the content back so that boundaries that are ready around the same time [are revealed together](https://react.dev/reference/react/Suspense#caveats). It reveals content at most once every 300ms, so the fallback stays on screen for at least that long.
 
 Only the HTML of a direct visit behaves this way. A client-side navigation renders from the [component payload](#the-component-payload), so static content inside a boundary appears without a fallback.
 
-To check whether a page is affected, throttle the network in your browser's developer tools and reload it. See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
+To check a boundary around static content, throttle the network in your browser's developer tools and reload the page. If that boundary's fallback shows, React placed its content later in the document. See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
 
 ### Parallel streaming with sibling boundaries
 
