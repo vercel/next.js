@@ -632,7 +632,11 @@ pub fn project_new<'env>(
                 turbo_engine_options.turbopack_memory_eviction,
                 turbo_engine_options.gc,
             )?;
-            let turbopack_ctx = NextTurbopackContext::new(turbo_tasks.clone(), napi_callbacks);
+            let turbopack_ctx = NextTurbopackContext::new(
+                turbo_tasks.clone(),
+                napi_callbacks,
+                options.next_version.to_string(),
+            );
 
             if let Some(stats_path) = std::env::var_os("NEXT_TURBOPACK_TASK_STATISTICS") {
                 let task_stats = turbo_tasks.task_statistics().enable().clone();
