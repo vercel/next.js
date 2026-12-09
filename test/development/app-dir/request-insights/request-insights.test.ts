@@ -1903,11 +1903,15 @@ describe('request insights', () => {
         )
         return {
           label: popup?.getAttribute('aria-label') ?? '',
+          spanLabel:
+            popup?.querySelector('.request-insights-context-preview strong')
+              ?.textContent ?? '',
           text: popup?.textContent ?? '',
         }
       })
 
       expect(state.label).toMatch(/^Actions for span .+/)
+      expect(state.spanLabel).not.toBe('')
       expect(state.text).toContain('Copy span ID')
       expect(state.text).toContain('Copy agent prompt')
       return state
@@ -1963,8 +1967,9 @@ describe('request insights', () => {
         }
         return testWindow.__requestInsightsCopiedValue ?? ''
       })
-      expect(copied).toContain(selectedRequestId)
-      expect(copied).toContain(spanId)
+      expect(copied).toBe(
+        `Inspect Request Insights request ${selectedRequestId} with the get_request_insights MCP tool and focus on span ${spanId}. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
+      )
     })
 
     for (const failure of ['unavailable', 'rejected']) {
