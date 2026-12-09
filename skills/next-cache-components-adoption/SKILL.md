@@ -100,7 +100,7 @@ In preference order:
 
    Otherwise, don't install it. Use option 2 or 3 below and, in your final report, say why `next-dev-loop` wasn't used and what that path can't verify. Also skip it for a technical blocker: no network, no npm, a read-only filesystem, a stated no-new-deps policy, or a webpack-only dev script.
 
-2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use only when `next-dev-loop` is genuinely blocked. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
+2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use it when `next-dev-loop` isn't available: blocked for a technical reason, or not installed because you had no consent. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
 
 3. **Build-only.** If you can't run a dev server at all, the build is your only signal. `○ (Static)` routes with no `<Suspense>` are fully verified by the build (nothing streamed to test). `◐ (Partial Prerender)` routes are only shell-verified — flag them when you report back.
 
@@ -184,7 +184,7 @@ Within a feature, walk top-down (layouts before pages, root layout first). Remov
 
 A passing build mid-walk doesn't mean the layout is clean. Removing a layout's opt-out while its descendant pages still have theirs keeps the build passing — each page shadows the inherited validation. The layout's actual blocking reads only surface once nothing below it shadows them. Don't call a feature done at the layout boundary.
 
-Use the **with-a-browser** loop unless a browser is genuinely unreachable. The [`next-dev-loop`](#verifying-each-fix-at-runtime) skill is the source of truth for what counts as "browser available" and how to install it.
+Use the **with-a-browser** loop unless a browser is genuinely unreachable. Without `next-dev-loop`, drive a browser directly (option 2 in [verifying each fix at runtime](#verifying-each-fix-at-runtime)); missing consent to install it is not a reason to drop to build-only. The `next-dev-loop` skill is the source of truth for what counts as "browser available."
 
 ### the loop, with a browser (preferred)
 

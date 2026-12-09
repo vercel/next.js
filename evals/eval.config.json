@@ -6,7 +6,7 @@
     "publish": false
   },
   "agent-046-adopt-partial-prefetching": {
-    "skills": ["next-partial-prefetching-adoption"],
+    "skills": ["next-partial-prefetching-adoption", "next-dev-loop"],
     "publish": false,
     "timeout": 1800
   },
@@ -57,7 +57,7 @@
     "timeout": 1800
   },
   "agent-060-bundle-fix-server-leaks": {
-    "skills": ["next-bundle-optimizer"],
+    "skills": ["next-bundle-optimizer", "next-dev-loop"],
     "publish": false,
     "timeout": 2700
   },
@@ -67,19 +67,19 @@
     "timeout": 900
   },
   "agent-059-bundle-optimizer-next-dynamic": {
-    "skills": ["next-bundle-optimizer"],
+    "skills": ["next-bundle-optimizer", "next-dev-loop"],
     "browserJs": true,
     "publish": false,
     "timeout": 1800
   },
   "agent-060-bundle-optimizer-rsc-markdown": {
-    "skills": ["next-bundle-optimizer"],
+    "skills": ["next-bundle-optimizer", "next-dev-loop"],
     "browserJs": true,
     "publish": false,
     "timeout": 1800
   },
   "agent-061-bundle-optimizer-dedupe-packages": {
-    "skills": ["next-bundle-optimizer"],
+    "skills": ["next-bundle-optimizer", "next-dev-loop"],
     "browserJs": true,
     "publish": false,
     "timeout": 1800
