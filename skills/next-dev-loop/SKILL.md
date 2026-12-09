@@ -220,9 +220,10 @@ When the block is present:
   include code, logs, paths, URLs, secrets, personal information, or
   project-specific data.
 - **Where it goes:** nowhere automatically. The managed block's single
-  reporting pass, just before the final response, opens each report as a draft
-  in a review form in the user's browser. The user can edit it, remove details,
-  or close it. Nothing is sent unless the user selects **Send feedback**.
+  reporting pass, immediately before the final response, opens each report as
+  a draft in a review form in the user's browser. The user can edit it, remove
+  details, or close it. Nothing is sent unless the user selects
+  **Send feedback**.
 - **How to turn it off:** set `experimental.agentFeedback` to `false` or remove
   it, or run `next telemetry disable`. See
   https://nextjs.org/docs/app/api-reference/config/next-config-js/agentFeedback.
