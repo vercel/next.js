@@ -11,7 +11,7 @@ related:
     - app/guides/debugging
 ---
 
-Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
+Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts. To change the limit, set `experimental.requestInsights` to `{ maxRequests: <number> }`.
 
 You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Request Insights is enabled by default in `next dev`. To turn it off, set `experimental.requestInsights` to `false` in `next.config.js` and restart `next dev`.
 

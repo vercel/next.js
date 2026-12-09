@@ -190,7 +190,17 @@ export async function initialize(opts: {
   }
   // Set both ways before workers fork, so they inherit this server's setting
   // rather than one left by an earlier server in this process or the parent.
-  if (opts.dev && config.experimental.requestInsights) {
+  const requestInsights = config.experimental.requestInsights
+  const maxRequests =
+    typeof requestInsights === 'object'
+      ? requestInsights.maxRequests
+      : undefined
+  if (maxRequests === undefined) {
+    delete process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS
+  } else {
+    process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS = String(maxRequests)
+  }
+  if (opts.dev && requestInsights) {
     delete process.env.__NEXT_REQUEST_INSIGHTS
     registerRequestInsightsExporter()
   } else {

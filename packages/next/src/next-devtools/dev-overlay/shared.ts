@@ -13,7 +13,7 @@ import { parseStack } from '../../server/lib/parse-stack'
 import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
 import {
-  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  getMaxLiveCompletedRequestInsights,
   MAX_REQUEST_INSIGHT_SPANS,
   type RequestInsight,
   type RequestInsightDelta,
@@ -290,7 +290,7 @@ export function updateRequestInsights(
   const completed = requests.filter(
     (request) => request.completedAt !== undefined
   )
-  let excess = completed.length - MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+  let excess = completed.length - getMaxLiveCompletedRequestInsights()
   if (excess <= 0) {
     return requests
   }
