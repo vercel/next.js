@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
@@ -27,12 +27,6 @@ impl TextSourceTransform {
     }
 }
 
-impl TextSourceTransform {
-    pub fn is_transformed_source(source: ResolvedVc<Box<dyn Source>>) -> bool {
-        ResolvedVc::try_downcast_type::<TextSource>(source).is_some()
-    }
-}
-
 #[turbo_tasks::value_impl]
 impl SourceTransform for TextSourceTransform {
     #[turbo_tasks::function]
@@ -54,13 +48,12 @@ struct TextSource {
 impl Source for TextSource {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
-        // Rename to .mjs so module rules recognize it as ESM.
         Ok(self
             .source
             .ident()
             .owned()
             .await?
-            .rename_as("*.[text].mjs")
+            .with_modifier(rcstr!("text"))
             .into_vc())
     }
 

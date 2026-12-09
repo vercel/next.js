@@ -6,9 +6,8 @@ const config: NextConfig = {
   },
   turbopack: {
     rules: {
-      // Generated modules must not run loaders that match their new extension.
-      '*.{js,mjs,cjs}': {
-        condition: { path: /\.\[(bytes|text|json)\]\.[cm]?js$/ },
+      // Importing some.js as bytes or text must not restart rule matching.
+      '**/some.js': {
         loaders: ['./unexpected-loader.cjs'],
       },
       // This rule configures a .txt file as ecmascript to test that

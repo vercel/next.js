@@ -16,10 +16,6 @@ use turbopack_core::{
     source::Source,
     virtual_source::VirtualSource,
 };
-use turbopack_ecmascript::{
-    bytes_source_transform::BytesSourceTransform, json_source_transform::JsonSourceTransform,
-    text_source_transform::TextSourceTransform,
-};
 
 #[derive(Debug, Clone, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum RuleCondition {
@@ -228,13 +224,7 @@ impl RuleCondition {
                         return Ok(condition_ty.includes(reference_type));
                     }
                     RuleCondition::ResourceIsVirtualSource => {
-                        // These lazy wrappers replace VirtualSource outputs from built-in
-                        // source transforms and must still be excluded from webpack loaders.
-                        return Ok(ResolvedVc::try_downcast_type::<VirtualSource>(source)
-                            .is_some()
-                            || BytesSourceTransform::is_transformed_source(source)
-                            || JsonSourceTransform::is_transformed_source(source)
-                            || TextSourceTransform::is_transformed_source(source));
+                        return Ok(ResolvedVc::try_downcast_type::<VirtualSource>(source).is_some());
                     }
                     RuleCondition::ResourcePathEquals(other) => {
                         return Ok(path == other);

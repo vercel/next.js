@@ -1,7 +1,7 @@
 use std::io::Read;
 
 use anyhow::{Result, bail};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
@@ -29,12 +29,6 @@ impl BytesSourceTransform {
     }
 }
 
-impl BytesSourceTransform {
-    pub fn is_transformed_source(source: ResolvedVc<Box<dyn Source>>) -> bool {
-        ResolvedVc::try_downcast_type::<BytesSource>(source).is_some()
-    }
-}
-
 #[turbo_tasks::value_impl]
 impl SourceTransform for BytesSourceTransform {
     #[turbo_tasks::function]
@@ -56,13 +50,12 @@ struct BytesSource {
 impl Source for BytesSource {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
-        // Rename to .mjs so module rules recognize it as ESM.
         Ok(self
             .source
             .ident()
             .owned()
             .await?
-            .rename_as("*.[bytes].mjs")
+            .with_modifier(rcstr!("bytes"))
             .into_vc())
     }
 

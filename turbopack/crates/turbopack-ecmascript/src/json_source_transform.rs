@@ -49,12 +49,6 @@ impl JsonSourceTransform {
     }
 }
 
-impl JsonSourceTransform {
-    pub fn is_transformed_source(source: ResolvedVc<Box<dyn Source>>) -> bool {
-        ResolvedVc::try_downcast_type::<JsonSource>(source).is_some()
-    }
-}
-
 #[turbo_tasks::value_impl]
 impl SourceTransform for JsonSourceTransform {
     #[turbo_tasks::function]
@@ -83,16 +77,18 @@ struct JsonSource {
 impl Source for JsonSource {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
-        let ident = self.source.ident().owned().await?;
-        // Keep the fallback JS ident for invalid JSON without generating code here.
-        let data = self.source.content().file_content().parse_json().await?;
-        let rename_pattern = match &*data {
-            FileJsonContent::Content(_) if self.use_esm => "*.[json].mjs",
-            FileJsonContent::Content(_) => "*.[json].cjs",
-            FileJsonContent::Unparsable(_) => "*.[json].js",
-            FileJsonContent::NotFound => bail!("JSON file not found: {:?}", ident.path),
+        let modifier = if self.use_esm {
+            rcstr!("json esm")
+        } else {
+            rcstr!("json cjs")
         };
-        Ok(ident.rename_as(rename_pattern).into_vc())
+        Ok(self
+            .source
+            .ident()
+            .owned()
+            .await?
+            .with_modifier(modifier)
+            .into_vc())
     }
 
     #[turbo_tasks::function]
