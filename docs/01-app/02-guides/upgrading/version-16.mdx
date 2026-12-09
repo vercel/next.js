@@ -952,7 +952,9 @@ If you're using the legacy `.eslintrc` format, consider migrating to the flat co
 
 `eslint-config-next@16` upgrades `eslint-plugin-react-hooks` from v5 to v7 and includes its recommended rules. The v7 recommended set enables additional rules as errors, such as [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect). Code that passed lint on Next.js 15 can fail after the upgrade without any changes, for example a Client Component that calls `setState` in a mount effect to restore persisted state.
 
-Where possible, update the code to follow the rule's guidance. If you need more time, lower the severity of a specific rule in your ESLint config while you migrate:
+Prefer updating the code instead of silencing the rule. For browser-only state such as `localStorage`, render the component only in the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser), or see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+
+If you can't migrate yet, lower the rule's severity in your ESLint config, or disable it on a single line with `// eslint-disable-next-line react-hooks/set-state-in-effect`. Treat either as temporary and plan to move to one of the patterns above.
 
 ```js filename="eslint.config.mjs"
 import { defineConfig } from 'eslint/config'
@@ -962,31 +964,13 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   {
     rules: {
+      // Temporary: migrate effects that set state, then remove this override
       'react-hooks/set-state-in-effect': 'warn',
     },
   },
 ])
 
 export default eslintConfig
-```
-
-If a specific effect intentionally sets state, for example to read browser-only state after hydration, you can disable the rule for that line instead:
-
-```jsx filename="app/theme-toggle.js"
-'use client'
-
-import { useEffect, useState } from 'react'
-
-export function ThemeToggle() {
-  const [theme, setTheme] = useState(null)
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTheme(localStorage.getItem('theme'))
-  }, [])
-
-  // ...
-}
 ```
 
 ## Scroll Behavior Override
@@ -1341,7 +1325,7 @@ you consider the migration complete:
 - [ ] Existing cache API calls follow the documented signatures and semantics. React Compiler and Cache Components are not enabled merely to complete the upgrade.
 - [ ] Removed APIs and configuration have no remaining consumers. Runtime configuration replacements preserve server and client visibility and the required evaluation time.
 - [ ] Scripts and CI no longer invoke `next lint`; linting runs separately where the app requires it.
-- [ ] Lint passes with `eslint-config-next@16`, including React Hooks rules newly enabled by `eslint-plugin-react-hooks` v7. Any rule you downgrade or disable is a deliberate, tracked exception.
+- [ ] Lint passes with `eslint-config-next@16`, including React Hooks rules newly enabled by `eslint-plugin-react-hooks` v7. Any rule you downgrade or disable is a temporary, tracked exception.
 - [ ] The app's supported checks and affected runtime behavior pass. A green build alone does not close runtime findings.
 
 <AppOnly>
