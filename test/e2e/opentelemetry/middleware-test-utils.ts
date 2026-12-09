@@ -6,33 +6,50 @@ import {
   setupOpenTelemetry,
 } from './instrumentation-test-utils'
 
-export function describeMiddlewareTracing(runtime: 'edge' | 'nodejs') {
-  describe.each(
-    [
-      { name: 'default', useDirectEntrypointHandler: false },
-      isNextStart && {
-        name: 'direct entrypoints',
-        useDirectEntrypointHandler: true,
-      },
-      isNextStart && {
-        name: 'direct entrypoints with parent span',
-        useDirectEntrypointHandler: true,
-        withParentSpan: true,
-      },
-      // Only the first request, with an incoming `traceparent`, in a fresh
-      // process.
-      isNextStart && {
-        name: 'direct entrypoints, cold request with traceparent',
-        useDirectEntrypointHandler: true,
-        coldTraceparent: true,
-      },
-    ].filter(Boolean) as {
-      name: string
-      useDirectEntrypointHandler: boolean
-      withParentSpan?: boolean
-      coldTraceparent?: boolean
-    }[]
-  )(
+type MiddlewareTracingVariant = {
+  name: string
+  useDirectEntrypointHandler: boolean
+  withParentSpan?: boolean
+  coldTraceparent?: boolean
+}
+
+const middlewareTracingVariants = {
+  default: { name: 'default', useDirectEntrypointHandler: false },
+  'direct-entrypoints': {
+    name: 'direct entrypoints',
+    useDirectEntrypointHandler: true,
+  },
+  'parent-span': {
+    name: 'direct entrypoints with parent span',
+    useDirectEntrypointHandler: true,
+    withParentSpan: true,
+  },
+  // Only the first request, with an incoming `traceparent`, in a fresh
+  // process.
+  'cold-traceparent': {
+    name: 'direct entrypoints, cold request with traceparent',
+    useDirectEntrypointHandler: true,
+    coldTraceparent: true,
+  },
+} satisfies Record<string, MiddlewareTracingVariant>
+
+export function describeMiddlewareTracing(
+  runtime: 'edge' | 'nodejs',
+  variant?: keyof typeof middlewareTracingVariants
+) {
+  const variants: MiddlewareTracingVariant[] = variant
+    ? [middlewareTracingVariants[variant]]
+    : Object.values(middlewareTracingVariants).filter(
+        (entry) => isNextStart || !entry.useDirectEntrypointHandler
+      )
+  const describeVariants =
+    !isNextStart &&
+    variant &&
+    middlewareTracingVariants[variant].useDirectEntrypointHandler
+      ? describe.skip
+      : describe
+
+  describeVariants.each(variants)(
     'opentelemetry - middleware $name',
     ({
       useDirectEntrypointHandler,

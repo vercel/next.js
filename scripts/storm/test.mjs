@@ -4,6 +4,7 @@
 // Examples:
 //   pnpm test-storm --sandboxes 14 --type e2e
 //   pnpm test-storm --sandboxes 14 --test-pattern "^test/(development|e2e)/"
+//   pnpm test-storm --sandboxes 16 --mode dev --type development --timings-file dev-timings.json
 //   pnpm test-storm --sandboxes 5 --test-pattern "^test/e2e/.*(cache-components|use-cache)"
 //   pnpm test-storm --sandboxes 4 --mode dev --mode start --bundler turbo --type e2e
 //   pnpm test-storm test/e2e/app-dir/actions/
@@ -13,6 +14,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import yargs from 'yargs'
 import {
   normalizeModes,
@@ -110,6 +112,12 @@ const TEST_STRING_OPTIONS = {
     type: 'string',
     requiresArg: true,
     describe: 'Regex matched against repo-relative test paths',
+  },
+  'timings-file': {
+    type: 'string',
+    requiresArg: true,
+    describe:
+      'Balance shards and run long files first using a JSON map of test paths to seconds',
   },
 }
 
@@ -210,6 +218,32 @@ export function buildStormInvocation(argv, repoRoot = REPO_ROOT) {
       }
       testArgs.push(`--${name}`, value)
     }
+  }
+
+  const timingsFile = lastString(parsed['timings-file'])
+  if (timingsFile !== undefined) {
+    const timings = JSON.parse(
+      fs.readFileSync(path.resolve(repoRoot, timingsFile), 'utf8')
+    )
+    if (
+      !timings ||
+      typeof timings !== 'object' ||
+      Array.isArray(timings) ||
+      Object.values(timings).some(
+        (duration) =>
+          typeof duration !== 'number' ||
+          !Number.isFinite(duration) ||
+          duration < 0
+      )
+    ) {
+      throw new Error(`Expected test timings in seconds in ${timingsFile}`)
+    }
+    // Storm sends the command arguments to every sandbox. Compress the map
+    // so a full suite's timings fit in a single argument.
+    testArgs.push(
+      '--timings-data',
+      gzipSync(JSON.stringify(timings)).toString('base64url')
+    )
   }
 
   if (parsed.experimental === true) {

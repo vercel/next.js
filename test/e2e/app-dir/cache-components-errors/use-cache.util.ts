@@ -3,7 +3,16 @@ import { retry, waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput, getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
-export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
+type UseCacheTestGroup =
+  | 'request-apis'
+  | 'cache-lifetimes'
+  | 'runtime-diagnostics'
+  | 'ignore-listed'
+
+export function registerUseCacheTests(
+  ctx: CacheComponentsErrorsContext,
+  groups: readonly UseCacheTestGroup[]
+) {
   const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   let cliOutputLength: number
@@ -11,7 +20,7 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
     cliOutputLength = next.cliOutput.length
   })
 
-  describe('Inside `use cache`', () => {
+  const registerRequestApis = () => {
     describe('cookies', () => {
       const pathname = '/use-cache-cookies'
 
@@ -460,7 +469,9 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
         })
       }
     })
+  }
 
+  const registerCacheLifetimes = () => {
     describe('cacheLife with expire < 5 minutes', () => {
       describe('microtasky cache', () => {
         if (isNextDev) {
@@ -1254,7 +1265,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
 
+  const registerRuntimeDiagnostics = () => {
     describe('reading fallback params', () => {
       if (isNextDev) {
         it('should show a redbox error', async () => {
@@ -1535,7 +1548,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         })
       }
     })
+  }
 
+  const registerIgnoreListed = () => {
     describe('in ignore-listed code', () => {
       describe('cookies', () => {
         if (isNextDev) {
@@ -1944,5 +1959,18 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
+
+  const registerGroup = {
+    'request-apis': registerRequestApis,
+    'cache-lifetimes': registerCacheLifetimes,
+    'runtime-diagnostics': registerRuntimeDiagnostics,
+    'ignore-listed': registerIgnoreListed,
+  }
+
+  describe('Inside `use cache`', () => {
+    for (const group of groups) {
+      registerGroup[group]()
+    }
   })
 }
