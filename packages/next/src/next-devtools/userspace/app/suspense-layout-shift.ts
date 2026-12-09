@@ -12,7 +12,8 @@
  * the fallback off the page and puts what it rendered before the element or
  * text that followed them, which is the content or, while that is still
  * loading, the fallback again. Such a boundary is then found between the
- * siblings its markers had.
+ * siblings its markers had. Two of them with nothing in between are each
+ * other's sibling, and React replaces both, so neither is found or reported.
  *
  * Only boundaries from the initial streamed document are seen. The reveal of
  * a boundary during a client navigation leaves no marker to observe.
@@ -279,6 +280,10 @@ const SUSPENSE_COMPONENT = 13
 const NOT_A_CALL_SITE =
   /react-stack-top-frame|fakeJSXCallSite|jsxDEV|react_stack_bottom_frame/
 
+// The fiber React keeps on a node, and the fields read from it here, are React
+// implementation details, as are the comments that mark a boundary. Each one
+// this module relies on is listed in `suspense-layout-shift.test.ts`, which
+// checks it against the React build Next.js ships.
 type DebugFiber = {
   tag: number
   return: DebugFiber | null

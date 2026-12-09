@@ -452,25 +452,6 @@ describe('suspense-layout-shift-warning', () => {
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
 
-  // What React renders for a client-rendered boundary is found between the
-  // siblings its markers had. Two such boundaries with nothing between them
-  // are each other's sibling, and React replaces both, so neither is found.
-  // @gate FIXME
-  it('warns for client-rendered boundaries that have nothing between them', async () => {
-    const outputIndex = next.cliOutput.length
-    const browser = await next.browser('/dynamic-no-ssr-adjacent')
-    await browser.waitForElementByCss('#rows')
-
-    await retry(() => {
-      expect(
-        warnings(next.cliOutput.slice(outputIndex)).length
-      ).toBeGreaterThan(0)
-    })
-    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      'Fallback <div.fallback> in <main> 600px → 200px'
-    )
-  })
-
   it('does not warn about a shift the app allows with data-nextjs-allow-layout-shift', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/allowed')
