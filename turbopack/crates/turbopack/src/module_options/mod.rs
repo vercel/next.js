@@ -553,6 +553,8 @@ impl ModuleOptions {
                                     *webpack_loaders_options.target,
                                     webpack_loaders_options.mode.clone(),
                                     rule.rename_as.clone(),
+                                    // Every import of a matching file goes through these loaders.
+                                    false,
                                     resolve_options_context,
                                     ecmascript_source_map_generation_options.full,
                                     config_tracing_module_context(*execution_context),
