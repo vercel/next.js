@@ -92,4 +92,48 @@ describe('lockfile', () => {
       expect(await browser.elementByCss('p').text()).toBe('Page')
     }
   )
+
+  it('names the process that holds an explicitly chosen port', async () => {
+    const browser = await next.browser('/')
+    expect(await browser.elementByCss('p').text()).toBe('Page')
+
+    // The port is taken before the build directory lock is checked, so this
+    // server never reaches the "already running" message above.
+    const { stdout, stderr, exitCode } = await execa(
+      'pnpm',
+      [
+        'next',
+        'dev',
+        ...(isRspack ? [] : [isTurbopack ? '--turbopack' : '--webpack']),
+        '--port',
+        String(next.appPort),
+      ],
+      {
+        cwd: next.testDir,
+        env: {
+          ...next.env,
+          NODE_ENV: 'development',
+          TURBOPACK: isTurbopack ? '1' : undefined,
+        },
+        reject: false,
+      }
+    )
+
+    const output = stripAnsi(stdout + stderr)
+
+    // The process lookup can come back empty, for example without `lsof`.
+    expect(output).toMatch(
+      new RegExp(
+        `Port ${next.appPort} is already in use by (process \\d+|another process)\\.`
+      )
+    )
+    expect(output).toContain('--port')
+    expect(output).not.toContain('Failed to start server')
+    expect(output).not.toContain('Ready in')
+    expect(output).not.toContain('- Local:')
+    expect(exitCode).toBe(1)
+
+    await browser.refresh()
+    expect(await browser.elementByCss('p').text()).toBe('Page')
+  })
 })

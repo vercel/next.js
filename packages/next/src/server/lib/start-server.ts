@@ -384,6 +384,27 @@ export async function startServer(
       port += 1
       portRetryCount += 1
       server.listen(port, hostname)
+    } else if (err.code === 'EADDRINUSE' && port) {
+      // The port was chosen explicitly, or this is `next start`, so there is no
+      // other port to fall back to. Name the process that holds it.
+      const busyPort = port
+      getProcessIdUsingPort(busyPort).then((pid) => {
+        const otherPort = 'start this server on another port with --port'
+        if (pid) {
+          const killCommand =
+            process.platform === 'win32'
+              ? `taskkill /PID ${pid} /F`
+              : `kill ${pid}`
+          Log.error(`Port ${busyPort} is already in use by process ${pid}.`)
+          console.error()
+          console.error(`Run ${killCommand} to stop it, or ${otherPort}.`)
+        } else {
+          Log.error(`Port ${busyPort} is already in use by another process.`)
+          console.error()
+          console.error(`Stop that process, or ${otherPort}.`)
+        }
+        process.exit(1)
+      })
     } else {
       Log.error(`Failed to start server`)
       console.error(err)
