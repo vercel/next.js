@@ -624,11 +624,8 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
     /// Queues all `items`, like calling [`ConcurrentPriorityQueue::push`] for each of them, but
     /// locks a shard and updates the state word only once for the whole batch.
     ///
-    /// The items are collected before the shard is locked, so the caller's iterator never runs
-    /// under a shard lock (a panicking iterator can't leave unpublished items behind, and a
-    /// reentrant one can't deadlock).
-    pub fn push_many(&self, items: impl IntoIterator<Item = (P, T)>) {
-        let items: Vec<(P, T)> = items.into_iter().collect();
+    /// Takes an already collected batch, so no caller code runs under a shard lock.
+    pub fn push_many(&self, items: Vec<(P, T)>) {
         if items.is_empty() {
             return;
         }

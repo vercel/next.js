@@ -91,9 +91,13 @@ fn pops_in_exact_priority_order() {
 #[test]
 fn push_many_queues_all_items() {
     let q: Queue<u32> = Queue::new();
-    q.push_many(std::iter::empty());
+    q.push_many(Vec::new());
     assert!(q.is_empty());
-    q.push_many((0..8).map(|item| (if item % 2 == 0 { 0 } else { item }, item)));
+    q.push_many(
+        (0..8)
+            .map(|item| (if item % 2 == 0 { 0 } else { item }, item))
+            .collect(),
+    );
     assert_eq!(drain(&q), vec![7, 5, 3, 1, 6, 4, 2, 0]);
     assert!(q.is_empty());
 }
@@ -109,28 +113,6 @@ fn is_empty_after_draining_a_higher_rank() {
     assert_eq!(q.pop(), Some((5, 5)));
     assert!(q.is_empty());
     assert!(q.pop().is_none());
-    assert!(q.is_empty());
-}
-
-/// A panicking iterator passed to `push_many` must not leave items in a shard that the state word
-/// doesn't know about: every item that was queued stays poppable.
-#[test]
-fn push_many_panicking_iterator_loses_nothing() {
-    let q: Queue<u32> = Queue::new();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        q.push_many((0..3).map(|i| {
-            if i == 1 {
-                panic!("iterator panic");
-            }
-            (7, i)
-        }));
-    }));
-    assert!(result.is_err());
-    let popped = drain(&q);
-    assert!(
-        all_shards_empty(&q),
-        "items left in a shard but not poppable (popped {popped:?})"
-    );
     assert!(q.is_empty());
 }
 
@@ -405,7 +387,7 @@ fn published_tops_follow_shard_changes() {
     let q: Queue<u32> = Queue::new();
     assert_tops_match(&q);
     on_shard(0, || (0..8).for_each(|item| q.push(5, item)));
-    on_shard(0, || q.push_many([(1, 100), (9, 9)]));
+    on_shard(0, || q.push_many(vec![(1, 100), (9, 9)]));
     assert_tops_match(&q);
     on_shard(1, || q.push(2, 50));
     assert_eq!(on_shard(1, || q.pop()).unwrap().1, 9);
@@ -444,7 +426,7 @@ fn push_updates_state_word() {
     assert_eq!(state(&q), make_state(9, false, shard_bit(2)));
     on_shard(3, || q.push(1, 3));
     assert_eq!(state(&q), make_state(9, false, shard_bit(2)));
-    on_shard(4, || q.push_many([(9, 4), (2, 5)]));
+    on_shard(4, || q.push_many(vec![(9, 4), (2, 5)]));
     assert_eq!(state(&q), make_state(9, false, shard_bit(2) | shard_bit(4)));
 }
 
@@ -685,14 +667,14 @@ fn pushes_update_steal_pressure() {
     let ((), home) = with_busy_home(&q, |q| q.push(1, 1));
     assert_eq!(home, 0);
     assert_eq!(foreign_pressure(&q), 1, "a foreign push");
-    let ((), home) = with_busy_home(&q, |q| q.push_many([(1, 2), (1, 3)]));
+    let ((), home) = with_busy_home(&q, |q| q.push_many(vec![(1, 2), (1, 3)]));
     assert_eq!(home, 0);
     assert_eq!(foreign_pressure(&q), 2, "a foreign batch counts once");
 
     set_steal_pressure(&q, 5, 40);
-    on_shard(5, || q.push_many([(1, 4), (1, 5)]));
+    on_shard(5, || q.push_many(vec![(1, 4), (1, 5)]));
     assert_eq!(steal_pressure(&q, 5), 20, "a home batch halves once");
-    on_shard(5, || q.push_many(std::iter::empty()));
+    on_shard(5, || q.push_many(Vec::new()));
     assert_eq!(steal_pressure(&q, 5), 20, "an empty batch locks nothing");
 }
 
