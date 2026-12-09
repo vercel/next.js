@@ -7,9 +7,6 @@ export function turbopackBuild(
 ): ReturnType<typeof turbopackBuildImpl> {
   const nextBuildSpan = NextBuildContext.nextBuildSpan!
   return nextBuildSpan
-    .traceChild('run-turbopack', undefined, {
-      recordToInsights: true,
-      scope: true,
-    })
+    .traceChild('run-turbopack')
     .traceAsyncFn(() => turbopackBuildImpl(telemetry))
 }

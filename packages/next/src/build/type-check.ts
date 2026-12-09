@@ -1,6 +1,6 @@
-import type { Span } from '../trace'
 import type { NextConfigComplete } from '../server/config-shared'
 import type { Telemetry } from '../telemetry/storage'
+import type { Span } from '../trace'
 
 import * as Log from './output/log'
 import { Worker } from '../lib/worker/index'
@@ -130,10 +130,7 @@ export async function startTypeChecking({
   const typeCheckAndLintStart = process.hrtime()
 
   const [verifyResult, typeCheckEnd] = await nextBuildSpan
-    .traceChild('run-typescript', undefined, {
-      recordToInsights: true,
-      scope: true,
-    })
+    .traceChild('run-typescript')
     .traceAsyncFn(() =>
       verifyAndRunTypeScript(
         dir,
