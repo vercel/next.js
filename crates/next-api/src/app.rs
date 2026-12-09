@@ -2158,8 +2158,13 @@ async fn analyze_go_package(
         return go_package_failure(*project, path, *sources, session, message.into()).await;
     }
 
-    let (route_id, handler, dispatch) =
-        generate_go_package_sources(project.next_config(), kind, &analysis).await?;
+    let (route_id, handler, dispatch) = generate_go_package_sources(
+        project.next_config(),
+        kind,
+        &analysis,
+        *project.is_watch_enabled().await?,
+    )
+    .await?;
     Ok(GoPackageAnalysis::Ready(GoPackage {
         sources,
         directory,
@@ -2213,6 +2218,7 @@ async fn generate_go_package_sources(
     next_config: Vc<NextConfig>,
     kind: &GoEndpointKind,
     analysis: &GoDeclarations,
+    dev: bool,
 ) -> Result<(String, String, String)> {
     // Files that disagree on the package name are reported by the compiler.
     let package = analysis
@@ -2242,10 +2248,12 @@ async fn generate_go_package_sources(
         GoEndpointKind::Route { page } => {
             let id = AppPath::from(page.clone()).to_string();
             let pattern = format!("{base_path}{id}");
-            let handler = include_str!("templates/go_route_handler.go").replace(
-                "\"__NEXT_GO_ROUTE_PATTERN__\"",
-                &serde_json::to_string(&pattern)?,
-            );
+            let handler = include_str!("templates/go_route_handler.go")
+                .replace("__NEXT_GO_DEV__", if dev { "true" } else { "false" })
+                .replace(
+                    "\"__NEXT_GO_ROUTE_PATTERN__\"",
+                    &serde_json::to_string(&pattern)?,
+                );
             (id, handler)
         }
         GoEndpointKind::Proxy => (
@@ -2882,6 +2890,7 @@ impl Endpoint for GoEndpoint {
         let session = go_session(project).await?;
         let go_session = session.await?;
         let node_root = project.node_root().owned().await?;
+        let mut go_module = None;
         let (route_id, config, executable, executable_asset, result) = if !is_proxy
             && project.next_mode().await?.is_production()
         {
@@ -2921,6 +2930,16 @@ impl Endpoint for GoEndpoint {
             }
             let source_set = package.sources.await?;
             let module_root = source_set.root.clone();
+            if !is_proxy && project.next_mode().await?.is_development() {
+                let root = to_sys_path(module_root.clone())
+                    .await?
+                    .context("native Go sources require a disk filesystem")?;
+                let import_path = source_set
+                    .module_path
+                    .as_deref()
+                    .unwrap_or(GO_STANDALONE_MODULE);
+                go_module = Some(serde_json::json!({ "root": root, "importPath": import_path }));
+            }
             let directory = package.directory.clone();
             // The route directory is overlaid at a virtual directory with a valid import path,
             // since segments such as `[id]` or `(group)` are not. Nothing is written to the
@@ -3056,6 +3075,9 @@ impl Endpoint for GoEndpoint {
                 serde_json::to_value(project.project_path().await?.get_path_to(&this.path))?;
         } else {
             descriptor["route"] = serde_json::Value::String(route_id);
+            if let Some(go_module) = go_module {
+                descriptor["goModule"] = go_module;
+            }
         }
         let output_root = to_sys_path(node_root.clone())
             .await?
