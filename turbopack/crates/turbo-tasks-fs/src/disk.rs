@@ -9,7 +9,7 @@ use std::{
     mem::take,
     ops::ControlFlow,
     path::{Component, MAIN_SEPARATOR, Path, PathBuf, Prefix},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, LazyLock, Weak},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use bincode::{Decode, Encode};
 #[cfg(windows)]
 use omnipath::WinPathExt;
+use parking_lot::{Mutex, MutexGuard};
 use rustc_hash::FxHashSet;
 use tokio::{
     runtime::Handle,
@@ -361,7 +362,7 @@ impl DiskFileSystemInner {
     fn invalidate_from_write(&self, full_path: &Path) {
         let _apply = self.lock_invalidation_apply();
         for map in [&self.invalidator_map, &self.metadata_invalidator_map] {
-            if let Some(invalidators) = map.lock().unwrap().remove(full_path) {
+            if let Some(invalidators) = map.lock().remove(full_path) {
                 let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
                     return;
                 };
@@ -403,9 +404,7 @@ impl DiskFileSystemInner {
     ///
     /// Lock order: `invalidation_lock` (if held), then this guard, then the invalidator maps.
     pub(crate) fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()> {
-        self.invalidation_apply_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.invalidation_apply_lock.lock()
     }
 
     pub(crate) fn invalidate(&self) {
@@ -417,9 +416,9 @@ impl DiskFileSystemInner {
         let _guard = self.tokio_handle.enter();
 
         let _apply = self.lock_invalidation_apply();
-        let invalidator_map = take(&mut *self.invalidator_map.lock().unwrap());
-        let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock().unwrap());
-        let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock().unwrap());
+        let invalidator_map = take(&mut *self.invalidator_map.lock());
+        let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock());
+        let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock());
         let invalidators = invalidator_map
             .into_iter()
             .chain(dir_invalidator_map)
@@ -443,9 +442,9 @@ impl DiskFileSystemInner {
         let _guard = self.tokio_handle.enter();
 
         let _apply = self.lock_invalidation_apply();
-        let invalidator_map = take(&mut *self.invalidator_map.lock().unwrap());
-        let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock().unwrap());
-        let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock().unwrap());
+        let invalidator_map = take(&mut *self.invalidator_map.lock());
+        let dir_invalidator_map = take(&mut *self.dir_invalidator_map.lock());
+        let metadata_invalidator_map = take(&mut *self.metadata_invalidator_map.lock());
         let path_invalidator_counts = || {
             invalidator_map
                 .values()
@@ -488,9 +487,9 @@ impl DiskFileSystemInner {
         let _apply = self.lock_invalidation_apply();
         let paths = paths.into_iter();
         let path_count = paths.size_hint().0;
-        let mut invalidator_map = self.invalidator_map.lock().unwrap();
-        let mut dir_invalidator_map = self.dir_invalidator_map.lock().unwrap();
-        let mut metadata_invalidator_map = self.metadata_invalidator_map.lock().unwrap();
+        let mut invalidator_map = self.invalidator_map.lock();
+        let mut dir_invalidator_map = self.dir_invalidator_map.lock();
+        let mut metadata_invalidator_map = self.metadata_invalidator_map.lock();
         let mut invalidators = Vec::with_capacity(path_count);
         let mut reasons = Vec::with_capacity(path_count);
         let mut add = |path: &Path, path_invalidators: FxHashSet<Invalidator>| {
@@ -2089,14 +2088,12 @@ mod tests {
                 fs.inner
                     .invalidator_map
                     .lock()
-                    .unwrap()
                     .contains_key(fs.to_sys_path_raw(&file).as_path())
             );
             assert!(
                 fs.inner
                     .dir_invalidator_map
                     .lock()
-                    .unwrap()
                     .contains_key(fs.to_sys_path_raw(&directory).as_path())
             );
             fs.stop_watching().await;
@@ -2800,7 +2797,7 @@ mod tests {
                 // Start a concurrent invalidation the way `invalidate()` does, and pause it after
                 // it has removed the invalidators.
                 let apply = inner.lock_invalidation_apply();
-                let removed = take(&mut *inner.invalidator_map.lock().unwrap());
+                let removed = take(&mut *inner.invalidator_map.lock());
 
                 std::fs::write(root.join("file.txt"), "two").unwrap();
                 let (done_tx, done_rx) = mpsc::channel();

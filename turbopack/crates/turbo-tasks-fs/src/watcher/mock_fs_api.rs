@@ -1,9 +1,10 @@
 use std::{
     fs::{canonicalize, metadata},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Weak},
 };
 
+use parking_lot::{Mutex, MutexGuard};
 use rustc_hash::FxHashMap;
 use tempfile::TempDir;
 use tokio::{runtime::Handle, sync::RwLock};
@@ -85,7 +86,7 @@ impl MockFileSystem {
                     .unwrap();
             };
 
-            let mut run_counts = fs.run_counts.lock().unwrap();
+            let mut run_counts = fs.run_counts.lock();
             let count = run_counts.entry(path).or_default();
             *count += 1;
         }
@@ -100,7 +101,6 @@ impl MockFileSystem {
         *self
             .run_counts
             .lock()
-            .unwrap()
             .get(&Arc::new(path.to_owned()))
             .unwrap()
     }
@@ -144,9 +144,7 @@ impl DiskFileSystemWatcherApi for MockFileSystem {
     }
 
     fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()> {
-        self.invalidation_apply_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.invalidation_apply_lock.lock()
     }
 
     fn invalidate_all(&self) {}

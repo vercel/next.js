@@ -1,8 +1,6 @@
-use std::{
-    path::Path,
-    sync::{Arc, MutexGuard},
-};
+use std::{path::Path, sync::Arc};
 
+use parking_lot::MutexGuard;
 use tokio::{runtime::Handle, sync::RwLock};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{InvalidationReason, TurboTasksApi};

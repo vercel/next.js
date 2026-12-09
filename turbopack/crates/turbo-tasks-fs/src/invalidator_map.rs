@@ -1,10 +1,11 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, LockResult, Mutex, MutexGuard},
+    sync::Arc,
 };
 
 use concurrent_queue::ConcurrentQueue;
+use parking_lot::{Mutex, MutexGuard};
 use rustc_hash::FxHashSet;
 use turbo_tasks::Invalidator;
 
@@ -29,8 +30,8 @@ impl InvalidatorMap {
         Self::default()
     }
 
-    pub fn lock(&self) -> LockResult<MutexGuard<'_, LockedInvalidatorMap>> {
-        let mut guard = self.map.lock()?;
+    pub fn lock(&self) -> MutexGuard<'_, LockedInvalidatorMap> {
+        let mut guard = self.map.lock();
         while let Ok((key, value)) = self.queue.pop() {
             if let Some(invalidators) = guard.get_mut(key.as_path()) {
                 invalidators.insert(value);
@@ -42,7 +43,7 @@ impl InvalidatorMap {
                 guard.insert(key, FxHashSet::from_iter([value]));
             }
         }
-        Ok(guard)
+        guard
     }
 
     pub fn insert(&self, key: Arc<PathBuf>, invalidator: Invalidator) {

@@ -979,10 +979,9 @@ impl BatchedInvalidations {
         metadata_invalidator_map: &InvalidatorMap,
     ) -> bool {
         // if we need to lock an invalidator map, hold and cache the guard for the whole event
-        let invalidator_map_guard = LazyCell::new(|| invalidator_map.lock().unwrap());
-        let dir_invalidator_map_guard = LazyCell::new(|| dir_invalidator_map.lock().unwrap());
-        let metadata_invalidator_map_guard =
-            LazyCell::new(|| metadata_invalidator_map.lock().unwrap());
+        let invalidator_map_guard = LazyCell::new(|| invalidator_map.lock());
+        let dir_invalidator_map_guard = LazyCell::new(|| dir_invalidator_map.lock());
+        let metadata_invalidator_map_guard = LazyCell::new(|| metadata_invalidator_map.lock());
 
         // If this path has no reader, we should not add it to the batch, and we should not extend
         // the batch schedule. This function is best-effort and marks some events as relevant that
@@ -1151,7 +1150,7 @@ impl BatchedInvalidations {
                 InvalidationFlags::PATH_AND_CHILDREN,
             ),
         ] {
-            let mut map = map.lock().unwrap();
+            let mut map = map.lock();
             for (path, flags) in &self.paths {
                 if flags.contains(recursive_flag) {
                     for (_, invalidators) in map.extract_path_with_children(path) {
@@ -1399,8 +1398,8 @@ mod tests {
                 &metadata_invalidator_map,
                 |_, _| {},
             );
-            assert!(invalidator_map.lock().unwrap().contains_key(path.as_path()));
-            assert!(metadata_invalidator_map.lock().unwrap().is_empty());
+            assert!(invalidator_map.lock().contains_key(path.as_path()));
+            assert!(metadata_invalidator_map.lock().is_empty());
 
             metadata_invalidator_map.insert(Arc::new(path.clone()), invalidator);
             let event = notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
@@ -1417,8 +1416,8 @@ mod tests {
                 &metadata_invalidator_map,
                 |_, _| {},
             );
-            assert!(invalidator_map.lock().unwrap().is_empty());
-            assert!(metadata_invalidator_map.lock().unwrap().is_empty());
+            assert!(invalidator_map.lock().is_empty());
+            assert!(metadata_invalidator_map.lock().is_empty());
             anyhow::Ok(())
         })
         .await
@@ -1460,7 +1459,7 @@ mod tests {
                     &metadata_invalidator_map,
                     |_, _| {},
                 );
-                assert!(metadata_invalidator_map.lock().unwrap().is_empty());
+                assert!(metadata_invalidator_map.lock().is_empty());
             }
             anyhow::Ok(())
         })
