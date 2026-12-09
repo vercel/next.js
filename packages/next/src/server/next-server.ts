@@ -1152,15 +1152,21 @@ export default class NextNodeServer extends BaseServer<
           if (this.nativeRoutePages)
             this.nativeRoutes.reconcile(this.nativeRoutePages)
         }
+        // Keep the original request target, as for route.ts. The worker
+        // receives the parameters from the selected route match.
+        const originalUrl = getRequestMeta(req, 'initURL') || req.url
+        let originalTarget = originalUrl
+        if (!originalUrl.startsWith('/')) {
+          const url = new URL(originalUrl)
+          originalTarget = url.href.slice(url.origin.length)
+        }
         await this.nativeRoutes.invoke(
           match.definition.page,
           entry,
           req.originalRequest,
           res.originalResponse,
-          formatUrl({
-            pathname: this.nextConfig.basePath + pathname,
-            query,
-          })
+          originalTarget,
+          match.params
         )
         return true
       }

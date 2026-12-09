@@ -16,8 +16,9 @@ import (
 	"net/textproto"
 )
 
-// Version is the route table format this package reads.
-const Version = 1
+// Version 2 requires the direct proxy to replace client routing query fields
+// with values from the match. Older proxies must leave these requests to Node.
+const Version = 2
 
 // Table is a loaded route table. It is never changed after Load, so one
 // Table can serve concurrent calls to Decide.
@@ -56,7 +57,7 @@ const (
 
 type entry struct {
 	kind entryKind
-	text string // the literal; unused for the other kinds
+	text string // the literal or the parameter name
 }
 
 // tableJSON is the wire format Node writes (see switchyard-route-table.ts).
@@ -151,7 +152,7 @@ func parsePattern(items []json.RawMessage) ([]entry, error) {
 		}
 		switch {
 		case obj.Param != nil && obj.Rest == nil && obj.Min == nil:
-			path = append(path, entry{kind: param})
+			path = append(path, entry{kind: param, text: *obj.Param})
 		case obj.Rest != nil && obj.Param == nil && obj.Min != nil && (*obj.Min == 0 || *obj.Min == 1):
 			if i != len(items)-1 {
 				return nil, fmt.Errorf("segment %d: rest must be last", i)
@@ -160,7 +161,7 @@ func parsePattern(items []json.RawMessage) ([]entry, error) {
 			if *obj.Min == 0 {
 				kind = optionalRest
 			}
-			path = append(path, entry{kind: kind})
+			path = append(path, entry{kind: kind, text: *obj.Rest})
 		default:
 			return nil, fmt.Errorf("segment %d: unsupported entry %s", i, item)
 		}

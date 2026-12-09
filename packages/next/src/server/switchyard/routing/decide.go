@@ -25,8 +25,17 @@ type Request struct {
 type Decision struct {
 	// The route.go route that answers the request, or "" when Node does.
 	Route string
+	// Params captured by the selected Go route, in route order. Values
+	// retain their segment boundaries. An absent optional catch-all is omitted.
+	Params []Param
 	// Why the request goes to Node, for debugging. Empty when Route is set.
 	Why string
+}
+
+// Param is one named route parameter, with one value per matched segment.
+type Param struct {
+	Name   string
+	Values []string
 }
 
 func node(why string) Decision { return Decision{Why: why} }
@@ -34,13 +43,10 @@ func node(why string) Decision { return Decision{Why: why} }
 // Decide returns the route.go route that answers r without changing it, or
 // "Node" when that isn't certain.
 //
-// Node rebuilds the URL a route.go handler gets: it parses the query and
-// writes it out again, normalizes the path and drops a trailing slash. It
-// also redirects some paths and keeps only the first value of some repeated
-// headers. Decide goes direct only for requests where none of that changes
-// anything: plain characters in the path and query, and no headers Node
-// treats specially. The rest goes to Node, which answers it as it always
-// has.
+// Node preserves the original query and trailing slash, but still normalizes
+// paths, redirects some of them, and keeps only the first value of some
+// repeated headers. Decide goes direct only for the existing conservative
+// path, query and header allowlists. Other requests go through Node.
 func (t *Table) Decide(r Request) Decision {
 	if t.reason != "" {
 		return node("app: " + t.reason)
@@ -168,22 +174,17 @@ var objectPrototypeKeys = map[string]bool{
 	"__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
 }
 
-// checkQuery accepts a query that Node's parse-then-write gives back
-// unchanged: key=value pairs already in the form Node writes
-// (canonicalQueryText), no key that JavaScript objects order or treat
-// specially, and repeats of a key next to each other (Node groups repeats
-// under the first one).
-//
-// TODO: every other query goes to Node, which rewrites it before calling
-// the worker. Without Node, Switchyard would have to send Node's rewritten
-// form itself: "+" as a space, characters Node percent-encodes (",", ";",
-// "=", ...), encodings Node writes differently (lowercase hex, or "%7E" for
-// a character it leaves raw), invalid percent-encodings and UTF-8, empty
-// pairs and pairs without "=", number-like keys (sorted first), keys
-// JavaScript objects already have, and repeats of a key apart.
+// checkQuery retains the conservative allowlist from the former URL contract:
+// canonical key=value pairs, no keys treated specially by JavaScript objects,
+// and adjacent repeats. Node now preserves other query spellings too; admitting
+// more of them on the direct path can be done independently of that contract.
 func checkQuery(query string) string {
 	if query == "" {
 		return "empty query"
+	}
+	// Node's URL serialization escapes literal apostrophes in the query.
+	if strings.ContainsRune(query, '\'') {
+		return "query characters"
 	}
 	seen := map[string]bool{}
 	previous := ""
@@ -323,8 +324,25 @@ func (t *Table) match(path string, segments []string) Decision {
 			if d.route == "" {
 				return node("dynamic Node route")
 			}
-			return Decision{Route: d.route}
+			return Decision{Route: d.route, Params: captureParams(d.path, segments)}
 		}
 	}
 	return node("no route")
+}
+
+// captureParams only runs on a successful Go match. The path gate already
+// ensures the segments need no percent-decoding.
+func captureParams(pattern []entry, segments []string) []Param {
+	var params []Param
+	for i, e := range pattern {
+		switch e.kind {
+		case param:
+			params = append(params, Param{Name: e.text, Values: segments[i : i+1]})
+		case rest, optionalRest:
+			if i < len(segments) {
+				params = append(params, Param{Name: e.text, Values: segments[i:]})
+			}
+		}
+	}
+	return params
 }

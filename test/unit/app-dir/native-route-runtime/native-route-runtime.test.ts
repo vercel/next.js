@@ -61,7 +61,8 @@ describe('native route runtime', () => {
         'route.native.json',
         req,
         res,
-        '/route'
+        '/route',
+        undefined
       )
 
       try {
@@ -155,7 +156,8 @@ describe('native route runtime', () => {
       'route.native.json',
       req,
       res,
-      '/route'
+      '/route',
+      undefined
     )
 
     try {
@@ -253,7 +255,7 @@ describe('native route runtime', () => {
     const front = http.createServer((req, res) => {
       const [page] = routes[req.url!]
       manager
-        .invoke(page, `app${page}.native.json`, req, res, req.url!)
+        .invoke(page, `app${page}.native.json`, req, res, req.url!, undefined)
         .catch((error) => {
           res.statusCode = 500
           res.end(String(error))

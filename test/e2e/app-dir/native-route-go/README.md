@@ -1,15 +1,15 @@
 # Native Go route verification
 
 On Vercel, the deploy tests run with the adapter builder, which provisions Go.
-They verify method dispatch, automatic and explicit `HEAD` and `OPTIONS`, and
-parameter decoding. The two dynamic Go rewrite tests run as expected failures
-on Vercel so they can flag an unexpected pass. The merged `Vary` header test
-still runs only locally.
+They verify method dispatch, automatic and explicit `HEAD` and `OPTIONS`,
+parameter decoding, and dynamic rewrites that preserve the original request URL.
+The merged `Vary` header test and cases that change the server configuration
+and restart it still run only locally.
 
 The main suite verifies public HTTP behavior in dev and start modes. Its start-mode
 adapter test copies each emitted executable and its assets into an isolated
 function directory, starts it without Next.js or Go, and exercises methods,
-streaming, rewritten destination URLs and dynamic parameters.
+streaming, original URLs, and parameters from rewritten destinations.
 The executables target the build host, so those checks run in start mode.
 
 The standalone-output test builds with runtime-only Go initialization configuration

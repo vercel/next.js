@@ -2,7 +2,7 @@
   "comment": "Route table + request -> decision. Any host that implements this package's decisions can run these cases. A case with \"route\" goes direct to that route.go route; one with \"node\" goes to Node, and the value is the reason it names.",
   "tables": {
     "app": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "basePath": "",
       "maxHeaderBytes": 16384,
       "compress": true,
@@ -35,7 +35,7 @@
       ]
     },
     "base": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "basePath": "/shop",
       "maxHeaderBytes": 16384,
       "compress": false,
@@ -44,9 +44,9 @@
       "goExact": { "/": "/route", "/api/echo": "/api/echo/route" },
       "dynamic": []
     },
-    "proxy": { "contract": { "version": 1 }, "reason": "proxy.ts" },
+    "proxy": { "contract": { "version": 2 }, "reason": "proxy.ts" },
     "overlap": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "maxHeaderBytes": 16384,
       "nodePrefixes": ["/_next/"],
       "nodeExact": [],
@@ -182,7 +182,7 @@
     {
       "table": "app",
       "target": "/api/echo?q=caf%C3%A9&a=(b)!*'",
-      "route": "/api/echo/route"
+      "node": "query characters"
     },
     { "table": "app", "target": "/api/echo?=x", "route": "/api/echo/route" },
     {
