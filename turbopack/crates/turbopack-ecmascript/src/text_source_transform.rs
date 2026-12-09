@@ -1,12 +1,13 @@
 use anyhow::{Result, bail};
-use turbo_tasks::Vc;
+use turbo_rcstr::RcStr;
+use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     context::AssetContext,
+    ident::AssetIdent,
     source::Source,
     source_transform::SourceTransform,
-    virtual_source::VirtualSource,
 };
 
 use crate::utils::{StringifyJs, inline_source_map_comment};
@@ -26,16 +27,56 @@ impl TextSourceTransform {
     }
 }
 
+impl TextSourceTransform {
+    pub fn is_transformed_source(source: ResolvedVc<Box<dyn Source>>) -> bool {
+        ResolvedVc::try_downcast_type::<TextSource>(source).is_some()
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl SourceTransform for TextSourceTransform {
     #[turbo_tasks::function]
-    async fn transform(
-        self: Vc<Self>,
-        source: Vc<Box<dyn Source>>,
+    fn transform(
+        &self,
+        source: ResolvedVc<Box<dyn Source>>,
         _asset_context: Vc<Box<dyn AssetContext>>,
-    ) -> Result<Vc<Box<dyn Source>>> {
-        let ident = source.ident().owned().await?;
-        let content = source.content().file_content().await?;
+    ) -> Vc<Box<dyn Source>> {
+        Vc::upcast(TextSource { source }.cell())
+    }
+}
+
+#[turbo_tasks::value]
+struct TextSource {
+    source: ResolvedVc<Box<dyn Source>>,
+}
+
+#[turbo_tasks::value_impl]
+impl Source for TextSource {
+    #[turbo_tasks::function]
+    async fn ident(&self) -> Result<Vc<AssetIdent>> {
+        // Rename to .mjs so module rules recognize it as ESM.
+        Ok(self
+            .source
+            .ident()
+            .owned()
+            .await?
+            .rename_as("*.[text].mjs")
+            .into_vc())
+    }
+
+    #[turbo_tasks::function]
+    async fn description(&self) -> Result<Vc<RcStr>> {
+        let inner = self.source.description().await?;
+        Ok(Vc::cell(format!("text transform of {}", inner).into()))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Asset for TextSource {
+    #[turbo_tasks::function]
+    async fn content(&self) -> Result<Vc<AssetContent>> {
+        let ident = self.source.ident().await?;
+        let content = self.source.content().file_content().await?;
         let text = match &*content {
             FileContent::Content(data) => data.content().to_str()?,
             FileContent::NotFound => {
@@ -51,14 +92,8 @@ impl SourceTransform for TextSourceTransform {
             inline_source_map_comment(&ident.path.path, &text)
         );
 
-        // Rename to .mjs so module rules recognize it as ESM.
-        // The inline source map ensures debuggers show the original file.
-
-        let new_ident = ident.rename_as("*.[text].mjs").into_vc();
-
-        Ok(Vc::upcast(VirtualSource::new_with_ident(
-            new_ident,
-            AssetContent::file(FileContent::Content(File::from(code)).cell()),
-        )))
+        Ok(AssetContent::file(
+            FileContent::Content(File::from(code)).cell(),
+        ))
     }
 }

@@ -1,14 +1,14 @@
 use anyhow::{Result, bail};
-use turbo_rcstr::rcstr;
-use turbo_tasks::Vc;
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent, FileJsonContent};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     context::AssetContext,
+    ident::AssetIdent,
     issue::{IssueExt, IssueSeverity, IssueSource, StyledString, code_gen::CodeGenerationIssue},
     source::Source,
     source_transform::SourceTransform,
-    virtual_source::VirtualSource,
 };
 
 use crate::utils::inline_source_map_comment;
@@ -49,21 +49,67 @@ impl JsonSourceTransform {
     }
 }
 
+impl JsonSourceTransform {
+    pub fn is_transformed_source(source: ResolvedVc<Box<dyn Source>>) -> bool {
+        ResolvedVc::try_downcast_type::<JsonSource>(source).is_some()
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl SourceTransform for JsonSourceTransform {
     #[turbo_tasks::function]
-    async fn transform(
-        self: Vc<Self>,
-        source: Vc<Box<dyn Source>>,
+    fn transform(
+        &self,
+        source: ResolvedVc<Box<dyn Source>>,
         _asset_context: Vc<Box<dyn AssetContext>>,
-    ) -> Result<Vc<Box<dyn Source>>> {
-        let this = self.await?;
-        let ident = source.ident().owned().await?;
-        let content = source.content().file_content();
+    ) -> Vc<Box<dyn Source>> {
+        Vc::upcast(
+            JsonSource {
+                source,
+                use_esm: self.use_esm,
+            }
+            .cell(),
+        )
+    }
+}
 
-        // Parse the JSON to validate it and get the data
+#[turbo_tasks::value]
+struct JsonSource {
+    source: ResolvedVc<Box<dyn Source>>,
+    use_esm: bool,
+}
+
+#[turbo_tasks::value_impl]
+impl Source for JsonSource {
+    #[turbo_tasks::function]
+    async fn ident(&self) -> Result<Vc<AssetIdent>> {
+        let ident = self.source.ident().owned().await?;
+        // Keep the fallback JS ident for invalid JSON without generating code here.
+        let data = self.source.content().file_content().parse_json().await?;
+        let rename_pattern = match &*data {
+            FileJsonContent::Content(_) if self.use_esm => "*.[json].mjs",
+            FileJsonContent::Content(_) => "*.[json].cjs",
+            FileJsonContent::Unparsable(_) => "*.[json].js",
+            FileJsonContent::NotFound => bail!("JSON file not found: {:?}", ident.path),
+        };
+        Ok(ident.rename_as(rename_pattern).into_vc())
+    }
+
+    #[turbo_tasks::function]
+    async fn description(&self) -> Result<Vc<RcStr>> {
+        let inner = self.source.description().await?;
+        Ok(Vc::cell(format!("JSON transform of {}", inner).into()))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Asset for JsonSource {
+    #[turbo_tasks::function]
+    async fn content(&self) -> Result<Vc<AssetContent>> {
+        let ident = self.source.ident().await?;
+        let content = self.source.content().file_content();
         let data = content.parse_json().await?;
-        let (code, rename_pattern) = match &*data {
+        let code = match &*data {
             FileJsonContent::Content(data) => {
                 let data_str = data.to_string();
 
@@ -75,15 +121,13 @@ impl SourceTransform for JsonSourceTransform {
                 );
                 code.push_str("\"use turbopack: no side effects\";\n");
 
-                let rename_pattern = if this.use_esm {
+                if self.use_esm {
                     // Spec-compliant ESM: only default export
                     code.push_str("export default ");
-                    "*.[json].mjs"
                 } else {
                     // Webpack-compatible CommonJS: allows named property imports
                     code.push_str("module.exports = ");
-                    "*.[json].cjs"
-                };
+                }
                 // For large JSON files, wrap in JSON.parse for better performance
                 // https://v8.dev/blog/cost-of-javascript-2019#json
                 if data_str.len() > 10_000 {
@@ -96,11 +140,10 @@ impl SourceTransform for JsonSourceTransform {
                 code.push_str(";\n");
                 code.push_str(&inline_source_map_comment(&ident.path.path, &data_str));
 
-                (code, rename_pattern)
+                code
             }
             FileJsonContent::Unparsable(e) => {
-                let resolved_source = source.to_resolved().await?;
-                let issue_source = IssueSource::from_unparsable_json(resolved_source, e);
+                let issue_source = IssueSource::from_unparsable_json(self.source, e);
 
                 CodeGenerationIssue {
                     severity: IssueSeverity::Error,
@@ -117,10 +160,7 @@ impl SourceTransform for JsonSourceTransform {
                     "Unable to make a module from invalid JSON: {}",
                     e.message
                 ))?;
-                (
-                    format!("throw new Error({js_error_message});"),
-                    "*.[json].js",
-                )
+                format!("throw new Error({js_error_message});")
             }
             FileJsonContent::NotFound => {
                 // This is basically impossible since we wouldn't be called if the module
@@ -130,11 +170,8 @@ impl SourceTransform for JsonSourceTransform {
             }
         };
 
-        let new_ident = ident.rename_as(rename_pattern).into_vc();
-
-        Ok(Vc::upcast(VirtualSource::new_with_ident(
-            new_ident,
-            AssetContent::file(FileContent::Content(File::from(code)).cell()),
-        )))
+        Ok(AssetContent::file(
+            FileContent::Content(File::from(code)).cell(),
+        ))
     }
 }
