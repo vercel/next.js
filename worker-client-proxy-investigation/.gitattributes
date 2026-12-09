@@ -1,0 +1,2 @@
+# Preserve unified diff context prefixes in the archived patches.
+patches/*.patch -whitespace

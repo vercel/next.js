@@ -1,5 +1,8 @@
 # Dev validation worker: missing client-reference proxies
 
+Start here for the failure analysis. [Implementation attempts](attempts.md)
+compares the archived patches and explains the four-commit review structure.
+
 The worker failure is a missing chunk dependency in the server consumer manifest.
 The reference resolves to the correct RSC proxy module ID, but its manifest entry
 does not tell React how to load that module. The main thread has already run the
