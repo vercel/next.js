@@ -255,11 +255,22 @@ jobs:
                   ;;
               esac
               FNM_EXE=fnm
+              FNM_UNZIP=(unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR")
               ;;
             Windows)
               FNM_ASSET=fnm-windows.zip
               FNM_SHA256=8183bed4348cb78fdfd8abb3d1247fbeab7b2082f941363929c61e747c001e10
               FNM_EXE=fnm.exe
+              # `unzip` is not available on all Windows runner images. Use the
+              # bsdtar that ships with Windows (it reads zip files) by full path,
+              # since `tar` on the Git Bash PATH is GNU tar, which does not.
+              WINDOWS_ROOT="${SYSTEMROOT:-${SystemRoot:-}}"
+              if [ -z "$WINDOWS_ROOT" ]; then
+                echo "::error::SYSTEMROOT is not set"
+                exit 1
+              fi
+              WINDOWS_ROOT="$(cygpath -u "$WINDOWS_ROOT")"
+              FNM_UNZIP=("$WINDOWS_ROOT/System32/tar.exe" -xf /tmp/fnm.zip -C "$FNM_BIN_DIR" "$FNM_EXE")
               ;;
             *)
               echo "::error::Unsupported RUNNER_OS: $RUNNER_OS"
@@ -272,7 +283,7 @@ jobs:
           curl -L --fail --retry 3 -o /tmp/fnm.zip \
             "https://github.com/Schniz/fnm/releases/download/$FNM_VERSION/$FNM_ASSET"
           echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum --check --status
-          unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR"
+          "${FNM_UNZIP[@]}"
           rm /tmp/fnm.zip
           chmod +x "$FNM_BIN"
 
