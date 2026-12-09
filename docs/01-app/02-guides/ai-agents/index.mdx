@@ -241,6 +241,20 @@ Ask the agent to diagnose before changing the application:
 Diagnose why this Next.js app is slow using the next-performance Skill.
 ```
 
+### `next-layout-shift`
+
+The [`next-layout-shift`](https://www.skills.sh/vercel/next.js/next-layout-shift) skill finds `<Suspense>` fallbacks whose height differs from their content and move the page when it streams in. It loads each route in a browser at a phone and a desktop width, and reads the [`suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning) warning or the [`suspenseLayoutShifts()`](/docs/app/guides/testing/playwright#finding-suspense-layout-shifts) helper.
+
+```bash filename="Terminal"
+npx skills add vercel/next.js --skill next-layout-shift
+```
+
+Then give the agent this prompt:
+
+```prompt
+Find and fix the layout shifts on load using the next-layout-shift Skill.
+```
+
 ### `next-bundle-optimizer`
 
 The [`next-bundle-optimizer`](https://www.skills.sh/vercel/next.js/next-bundle-optimizer) skill uses Turbopack's bundle analyzer to identify sources of large client-side bundles that impact your site's initial load performance.
