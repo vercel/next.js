@@ -41,8 +41,7 @@ use turbo_tasks::{
 use crate::{
     format_absolute_fs_path,
     invalidation::{WatchChange, WatchStart},
-    invalidator_map::InvalidatorMap,
-    path_map::OrderedPathMapExt,
+    invalidator_map::{InvalidationScope, InvalidatorMap},
     watcher::{batch_schedule::BatchSchedule, fs_api::DiskFileSystemWatcherApi},
 };
 
@@ -759,14 +758,16 @@ impl DiskWatcher {
             let _guard = fs.tokio_handle().enter();
 
             let _lock = fs.invalidation_lock().blocking_write();
-            // Removed invalidators must be applied before a concurrent invalidation can observe
-            // their absence, see `DiskFileSystemInner::lock_invalidation_apply`.
-            let _apply = fs.lock_invalidation_apply();
+            // Leaves pending tokens on the drained entries until the invalidators are applied, so
+            // a concurrent invalidation of the same paths waits for them, see
+            // `InvalidationScope`. Created before `execute` locks the maps.
+            let mut scope = InvalidationScope::new();
             // All invalidators of the batch are invalidated together, with one reason per path.
             let mut invalidators = Vec::new();
             // The changed paths, for the span and (when enabled) the invalidation reasons.
             let mut changed_paths: Vec<PathBuf> = Vec::new();
             batch.execute(
+                &mut scope,
                 fs.invalidator_map(),
                 fs.dir_invalidator_map(),
                 fs.metadata_invalidator_map(),
@@ -784,6 +785,7 @@ impl DiskWatcher {
                 &changed_paths,
                 invalidators,
             );
+            scope.finish();
         }
     }
 
@@ -993,15 +995,17 @@ impl BatchedInvalidations {
             }
             // slow-path: Lock the invalidator maps, and see if they contain the path or the parent
             // (some events invalidate the parent directory)
-            invalidator_map_guard.contains_key(path)
-                || dir_invalidator_map_guard.contains_key(path)
-                || metadata_invalidator_map_guard.contains_key(path)
-                || parent.is_some_and(|parent| dir_invalidator_map_guard.contains_key(parent))
-                || parent.is_some_and(|parent| metadata_invalidator_map_guard.contains_key(parent))
+            invalidator_map_guard.has_invalidators(path)
+                || dir_invalidator_map_guard.has_invalidators(path)
+                || metadata_invalidator_map_guard.has_invalidators(path)
+                || parent.is_some_and(|parent| dir_invalidator_map_guard.has_invalidators(parent))
+                || parent
+                    .is_some_and(|parent| metadata_invalidator_map_guard.has_invalidators(parent))
                 || (recursive
-                    && (invalidator_map_guard.contains_path_or_children(path)
-                        || dir_invalidator_map_guard.contains_path_or_children(path)
-                        || metadata_invalidator_map_guard.contains_path_or_children(path)))
+                    && (invalidator_map_guard.has_invalidators_in_path_or_children(path)
+                        || dir_invalidator_map_guard.has_invalidators_in_path_or_children(path)
+                        || metadata_invalidator_map_guard
+                            .has_invalidators_in_path_or_children(path)))
         };
 
         let paths = event.paths;
@@ -1026,7 +1030,7 @@ impl BatchedInvalidations {
             }
             EventKind::Modify(ModifyKind::Metadata(_)) => {
                 for path in paths {
-                    if metadata_invalidator_map_guard.contains_key(path.as_path()) {
+                    if metadata_invalidator_map_guard.has_invalidators(path.as_path()) {
                         last_updated_index =
                             Some(self.mark(Cow::Owned(path), InvalidationFlags::PATH_METADATA));
                     }
@@ -1117,20 +1121,22 @@ impl BatchedInvalidations {
         }
     }
 
-    /// Performs all batched invalidations, calling `invalidate` once for each `(path, invalidator)`
-    /// pair that needs to be invalidated, then clears the batch.
+    /// Drains all batched invalidations through `scope`, calling `invalidate` once for each
+    /// `(path, invalidator)` pair that needs to be invalidated, then clears the batch. The caller
+    /// applies the invalidators and then calls [`InvalidationScope::finish`].
     ///
     /// In non-recursive watching mode, [`Self::new_paths`] must be processed (to (re-)establish
     /// watches) *before* calling this.
     ///
     /// For each path, a recursive invalidation subsumes an exact one, as
-    /// [`extract_path_with_children`][OrderedPathMapExt::extract_path_with_children] removes the
-    /// path itself in addition to its children.
-    fn execute(
+    /// [`InvalidationScope::drain_path_with_children`] drains the path itself in addition to its
+    /// children.
+    fn execute<'a>(
         &mut self,
-        invalidator_map: &InvalidatorMap,
-        dir_invalidator_map: &InvalidatorMap,
-        metadata_invalidator_map: &InvalidatorMap,
+        scope: &mut InvalidationScope<'a>,
+        invalidator_map: &'a InvalidatorMap,
+        dir_invalidator_map: &'a InvalidatorMap,
+        metadata_invalidator_map: &'a InvalidatorMap,
         mut invalidate: impl FnMut(&Path, Invalidator),
     ) {
         for (map, exact_flag, recursive_flag) in [
@@ -1150,16 +1156,17 @@ impl BatchedInvalidations {
                 InvalidationFlags::PATH_AND_CHILDREN,
             ),
         ] {
-            let mut map = map.lock();
+            let mut guard = map.lock();
             for (path, flags) in &self.paths {
                 if flags.contains(recursive_flag) {
-                    for (_, invalidators) in map.extract_path_with_children(path) {
+                    // The reason path is the batched path, not the drained child.
+                    scope.drain_path_with_children(map, &mut guard, path, |_, invalidators| {
                         for invalidator in invalidators {
                             invalidate(path, invalidator);
                         }
-                    }
+                    });
                 } else if flags.intersects(exact_flag)
-                    && let Some(invalidators) = map.remove(&**path)
+                    && let Some(invalidators) = scope.drain_path(map, &mut guard, path)
                 {
                     for invalidator in invalidators {
                         invalidate(path, invalidator);
@@ -1392,13 +1399,13 @@ mod tests {
                 &dir_invalidator_map,
                 &metadata_invalidator_map
             ));
-            batch.execute(
+            execute_batch(
+                &mut batch,
                 &invalidator_map,
                 &dir_invalidator_map,
                 &metadata_invalidator_map,
-                |_, _| {},
             );
-            assert!(invalidator_map.lock().contains_key(path.as_path()));
+            assert!(invalidator_map.lock().has_invalidators(path.as_path()));
             assert!(metadata_invalidator_map.lock().is_empty());
 
             metadata_invalidator_map.insert(Arc::new(path.clone()), invalidator);
@@ -1410,11 +1417,11 @@ mod tests {
                 &dir_invalidator_map,
                 &metadata_invalidator_map
             ));
-            batch.execute(
+            execute_batch(
+                &mut batch,
                 &invalidator_map,
                 &dir_invalidator_map,
                 &metadata_invalidator_map,
-                |_, _| {},
             );
             assert!(invalidator_map.lock().is_empty());
             assert!(metadata_invalidator_map.lock().is_empty());
@@ -1453,14 +1460,91 @@ mod tests {
                     &dir_invalidator_map,
                     &metadata_invalidator_map
                 ));
-                batch.execute(
+                execute_batch(
+                    &mut batch,
                     &invalidator_map,
                     &dir_invalidator_map,
                     &metadata_invalidator_map,
-                    |_, _| {},
                 );
                 assert!(metadata_invalidator_map.lock().is_empty());
             }
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Drains `batch` and finishes the scope without applying the invalidators.
+    fn execute_batch(
+        batch: &mut BatchedInvalidations,
+        invalidator_map: &InvalidatorMap,
+        dir_invalidator_map: &InvalidatorMap,
+        metadata_invalidator_map: &InvalidatorMap,
+    ) {
+        let mut scope = InvalidationScope::new();
+        batch.execute(
+            &mut scope,
+            invalidator_map,
+            dir_invalidator_map,
+            metadata_invalidator_map,
+            |_, _| {},
+        );
+        scope.finish();
+    }
+
+    /// An entry that only holds the pending token of an unfinished invalidation is not a tracked
+    /// read, so events for it are not relevant.
+    #[cfg(not(miri))]
+    #[tokio::test]
+    async fn pending_only_entries_are_not_relevant() {
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let invalidator_map = InvalidatorMap::new();
+            let dir_invalidator_map = InvalidatorMap::new();
+            let metadata_invalidator_map = InvalidatorMap::new();
+            let path = PathBuf::from("root/dir/file");
+            let invalidator = turbo_tasks::get_invalidator().unwrap();
+            invalidator_map.insert(Arc::new(path.clone()), invalidator);
+            dir_invalidator_map.insert(Arc::new(PathBuf::from("root/dir")), invalidator);
+
+            // Drain both entries, but don't finish: they keep only the pending token.
+            let mut pending = InvalidationScope::new();
+            assert!(
+                pending
+                    .drain_path(&invalidator_map, &mut invalidator_map.lock(), &path)
+                    .is_some()
+            );
+            assert!(
+                pending
+                    .drain_path(
+                        &dir_invalidator_map,
+                        &mut dir_invalidator_map.lock(),
+                        Path::new("root/dir"),
+                    )
+                    .is_some()
+            );
+            assert!(!invalidator_map.lock().is_empty());
+
+            let mut batch =
+                BatchedInvalidations::new(DiskWatcherRecursiveMode::NonRecursive, false);
+            for kind in [
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                EventKind::Create(CreateKind::Any),
+            ] {
+                let event = notify::Event::new(kind).add_path(path.clone());
+                assert!(!batch.add_event(
+                    event,
+                    &invalidator_map,
+                    &dir_invalidator_map,
+                    &metadata_invalidator_map
+                ));
+            }
+            pending.finish();
+            assert!(invalidator_map.lock().is_empty());
+            assert!(dir_invalidator_map.lock().is_empty());
             anyhow::Ok(())
         })
         .await

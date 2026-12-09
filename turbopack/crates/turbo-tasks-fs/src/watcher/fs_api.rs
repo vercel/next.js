@@ -1,6 +1,5 @@
 use std::{path::Path, sync::Arc};
 
-use parking_lot::MutexGuard;
 use tokio::{runtime::Handle, sync::RwLock};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{InvalidationReason, TurboTasksApi};
@@ -26,9 +25,6 @@ pub(crate) trait DiskFileSystemWatcherApi: Send + Sync + 'static {
     fn dir_invalidator_map(&self) -> &InvalidatorMap;
     fn metadata_invalidator_map(&self) -> &InvalidatorMap;
     fn invalidation_lock(&self) -> &RwLock<()>;
-    /// See [`DiskFileSystemInner::lock_invalidation_apply`]. Hold it from removing invalidators
-    /// from the invalidator maps until they are applied.
-    fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()>;
     fn invalidate_all(&self);
     fn invalidate_all_with_reason<R: InvalidationReason + Clone>(
         &self,
@@ -71,10 +67,6 @@ impl DiskFileSystemWatcherApi for DiskFileSystemInner {
 
     fn invalidation_lock(&self) -> &RwLock<()> {
         &self.invalidation_lock
-    }
-
-    fn lock_invalidation_apply(&self) -> MutexGuard<'_, ()> {
-        DiskFileSystemInner::lock_invalidation_apply(self)
     }
 
     fn invalidate_all(&self) {
