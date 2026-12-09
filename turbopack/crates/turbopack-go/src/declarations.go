@@ -197,6 +197,7 @@ func analyze() error {
 	values := map[string]value{}
 	packages := map[string]bool{}
 	selectedFunctions := map[string]bool{}
+	selectedFunctionPositions := map[string]position{}
 	selectedPackages := map[string]bool{}
 	selectedImports := map[string][]importSpec{}
 	errors := []string{}
@@ -258,6 +259,10 @@ func analyze() error {
 					functions[d.Name.Name] = true
 					if selected {
 						selectedFunctions[d.Name.Name] = true
+						if _, exists := selectedFunctionPositions[d.Name.Name]; !exists {
+							p := positions.PositionFor(d.Name.Pos(), false)
+							selectedFunctionPositions[d.Name.Name] = position{File: p.Filename, Offset: p.Offset, Line: p.Line, Column: p.Column}
+						}
 					}
 				}
 			// Exported package-level values only. Multiple names, missing initializers and
@@ -296,12 +301,13 @@ func analyze() error {
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Functions         []string                `json:"functions"`
-		Packages          []string                `json:"packages"`
-		SelectedFunctions []string                `json:"selected_functions"`
-		SelectedPackages  []string                `json:"selected_packages"`
-		SelectedImports   map[string][]importSpec `json:"selected_imports"`
-		Values            map[string]value        `json:"values"`
-		SyntaxErrors      []string                `json:"syntax_errors"`
-	}{sorted(functions), sorted(packages), sorted(selectedFunctions), sorted(selectedPackages), selectedImports, values, errors})
+		Functions                 []string                `json:"functions"`
+		Packages                  []string                `json:"packages"`
+		SelectedFunctions         []string                `json:"selected_functions"`
+		SelectedFunctionPositions map[string]position     `json:"selected_function_positions"`
+		SelectedPackages          []string                `json:"selected_packages"`
+		SelectedImports           map[string][]importSpec `json:"selected_imports"`
+		Values                    map[string]value        `json:"values"`
+		SyntaxErrors              []string                `json:"syntax_errors"`
+	}{sorted(functions), sorted(packages), sorted(selectedFunctions), selectedFunctionPositions, sorted(selectedPackages), selectedImports, values, errors})
 }

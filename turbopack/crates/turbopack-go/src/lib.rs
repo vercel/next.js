@@ -717,7 +717,25 @@ fn source_diagnostic(
     aliases: &BTreeMap<RcStr, RcStr>,
     overlay: Option<&Path>,
 ) -> String {
-    let mut message = message.to_owned();
+    let mut message = if let Some(overlay) = overlay {
+        // Verbose locations can include the physical replacement after a //line position,
+        // both at the start of a related note and inside messages such as "declared at".
+        static PHYSICAL_POSITION: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"\[([^\[\]\r\n]+\.go):\d+(?::\d+)?\]").unwrap());
+        let message = PHYSICAL_POSITION.replace_all(message, |captures: &regex::Captures| {
+            if Path::new(&captures[1]).starts_with(overlay) {
+                String::new()
+            } else {
+                captures[0].to_owned()
+            }
+        });
+        message.replace(
+            &format!("{}{}", overlay.display(), std::path::MAIN_SEPARATOR),
+            "",
+        )
+    } else {
+        message.to_owned()
+    };
     // Replace longer virtual paths first, so one alias that prefixes another cannot rewrite
     // part of the longer path.
     let mut ordered_aliases: Vec<_> = aliases.iter().collect();
@@ -751,23 +769,23 @@ fn source_diagnostic(
     }
     message
         .lines()
-        .map(|line| {
-            if let Some(end) = line.find(".go:") {
-                let name = Path::new(&line[..end + 3]);
-                // Go can resolve relative line directives against the replacement file's
-                // directory instead of reporting them verbatim.
-                let name = overlay
-                    .and_then(|overlay| name.strip_prefix(overlay).ok())
-                    .unwrap_or(name);
-                // Line directives already name the source directory. Unlike `diagnostic`,
-                // this can recognize paths containing spaces without treating prose as a path.
-                if aliases.values().any(|directory| {
-                    name.parent() == Some(module_path(Path::new(""), directory).as_path())
-                }) {
-                    return format!("{}{}", project.join(name).display(), &line[end + 3..]);
-                }
-            }
-            line.to_owned()
+        .map(|raw| {
+            let line = raw.trim_start_matches([' ', '\t']);
+            let indent = &raw[..raw.len() - line.len()];
+            let Some(end) = line.find(".go:") else {
+                return raw.to_owned();
+            };
+            let name = Path::new(&line[..end + 3]);
+            // Line directives already name the source directory. Unlike `diagnostic`,
+            // this can recognize paths containing spaces without treating prose as a path.
+            let name = if aliases.values().any(|directory| {
+                name.parent() == Some(module_path(Path::new(""), directory).as_path())
+            }) {
+                project.join(name)
+            } else {
+                name.to_path_buf()
+            };
+            format!("{indent}{}{}", name.display(), &line[end + 3..])
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1009,14 +1027,20 @@ async fn list(
 fn diagnostic(bytes: &[u8], directory: &Path) -> String {
     String::from_utf8_lossy(bytes)
         .lines()
-        .map(|line| {
+        .map(|raw| {
+            let line = raw.trim_start_matches([' ', '\t']);
             if let Some(end) = line.find(".go:") {
                 let name = &line[..end + 3];
                 if !Path::new(name).is_absolute() && !name.contains(' ') {
-                    return format!("{}{}", directory.join(name).display(), &line[end + 3..]);
+                    let indent = &raw[..raw.len() - line.len()];
+                    return format!(
+                        "{indent}{}{}",
+                        directory.join(name).display(),
+                        &line[end + 3..]
+                    );
                 }
             }
-            line.to_owned()
+            raw.to_owned()
         })
         .collect::<Vec<_>>()
         .join("\n")
