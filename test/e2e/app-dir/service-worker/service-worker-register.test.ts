@@ -1,5 +1,5 @@
 import { isNextStart, nextTestSetup, type NextInstance } from 'e2e-utils'
-import { readdirSync } from 'fs'
+import { existsSync, readdirSync } from 'fs'
 import { retry } from 'next-test-utils'
 import { join } from 'path'
 
@@ -105,11 +105,23 @@ function runTests(next: NextInstance, basePath: string) {
 
   if (isNextStart) {
     it('does not emit raw service worker source files to static output', () => {
-      const staticFiles = readdirSync(
-        join(next.testDir, next.distDir, 'static'),
-        { recursive: true, encoding: 'utf8' }
-      )
+      const staticDir = join(next.testDir, next.distDir, 'static')
+      const staticFiles = readdirSync(staticDir, {
+        recursive: true,
+        encoding: 'utf8',
+      })
       expect(staticFiles.filter((file) => file.endsWith('.ts'))).toEqual([])
+
+      const mediaDir = join(staticDir, 'media')
+      if (existsSync(mediaDir)) {
+        const mediaFiles = readdirSync(mediaDir, {
+          recursive: true,
+          encoding: 'utf8',
+        })
+        expect(
+          mediaFiles.filter((file) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(file))
+        ).toEqual([])
+      }
     })
   }
 }

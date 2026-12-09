@@ -57,7 +57,7 @@ use swc_core::{
     ecma::{
         ast::*,
         visit::{
-            AstParentKind,
+            AstParentKind, Visit, VisitWith,
             fields::{
                 AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
             },
@@ -214,12 +214,26 @@ type CodeGenCollection = FxIndexSet<CodeGen>;
 #[cfg(not(debug_assertions))]
 type CodeGenCollection = Vec<CodeGen>;
 
+struct PendingUrlAssetReference {
+    span: Span,
+    origin: ResolvedVc<Box<dyn ResolveOrigin>>,
+    pat: Pattern,
+    rendering: Rendering,
+    issue_source: IssueSource,
+    error_mode: ResolveErrorMode,
+    url_rewrite_behavior: UrlRewriteBehavior,
+    path: AstPathId,
+    link_context: ValueLinkContext,
+}
+
 /// A temporary analysis result builder to pass around, to be turned into an
 /// `Vc<AnalyzeEcmascriptModuleResult>` eventually.
 struct AnalyzeEcmascriptModuleResultBuilder {
     analyze_mode: AnalyzeMode,
 
     references: FxIndexSet<ResolvedVc<Box<dyn ModuleReference>>>,
+    pending_url_asset_references: Vec<PendingUrlAssetReference>,
+    worker_url_vars: FxHashMap<Id, FxHashSet<Span>>,
 
     esm_references: FxHashSet<usize>,
     esm_local_references: FxHashSet<usize>,
@@ -258,6 +272,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         Self {
             analyze_mode,
             references: Default::default(),
+            pending_url_asset_references: Vec::new(),
+            worker_url_vars: Default::default(),
             esm_references: Default::default(),
             esm_local_references: Default::default(),
             esm_reexport_references: Default::default(),
@@ -320,6 +336,59 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 self.references.insert(reference.into_reference());
             }
         }
+    }
+
+    /// Defers a `UrlAssetReference` until effect processing finishes so `new URL(...)` initializers
+    /// bound to local variables that are only consumed by browser worker constructors can be
+    /// skipped.
+    pub fn add_pending_url_asset_reference(&mut self, pending: PendingUrlAssetReference) {
+        self.pending_url_asset_references.push(pending);
+    }
+
+    /// Records a local variable passed as the URL argument to a browser worker constructor
+    /// (`Worker`, `SharedWorker`, or `navigator.serviceWorker.register`) at `call_span`.
+    pub fn record_worker_url_var(&mut self, var_id: Id, call_span: Span) {
+        if !call_span.is_dummy() {
+            self.worker_url_vars
+                .entry(var_id)
+                .or_default()
+                .insert(call_span);
+        }
+    }
+
+    /// Emits all deferred `UrlAssetReference`s that are not exclusively consumed by browser worker
+    /// constructors.
+    pub async fn flush_pending_url_asset_references(&mut self, program: &Program) -> Result<()> {
+        if self.pending_url_asset_references.is_empty() {
+            return Ok(());
+        }
+
+        let skipped_url_spans = if !self.worker_url_vars.is_empty() && !self.has_direct_eval {
+            find_worker_only_url_spans(program, &self.worker_url_vars)
+        } else {
+            FxHashSet::default()
+        };
+
+        for pending in take(&mut self.pending_url_asset_references) {
+            if skipped_url_spans.contains(&pending.span) {
+                continue;
+            }
+            let request = Request::parse(pending.pat).to_resolved().await?;
+            self.add_reference_code_gen(
+                UrlAssetReference::new(
+                    pending.origin,
+                    request,
+                    pending.rendering,
+                    pending.issue_source,
+                    pending.error_mode,
+                    pending.url_rewrite_behavior,
+                ),
+                pending.path,
+                pending.link_context,
+            );
+        }
+
+        Ok(())
     }
 
     /// Adds an ESM asset reference to the analysis result.
@@ -1641,6 +1710,7 @@ async fn analyze_ecmascript_module_internal(
                 }
             }
         }
+        analysis.flush_pending_url_asset_references(program).await?;
         anyhow::Ok(())
     }
     .instrument(span)
@@ -1780,6 +1850,156 @@ async fn compile_time_info_for_module_options(
     .cell())
 }
 
+/// Finds `new URL(...)` initializer spans for local variables whose only uses in the module are
+/// as the first argument to recorded browser worker calls (`new Worker(url)`, `new
+/// SharedWorker(url)`, `navigator.serviceWorker.register(url)`).
+fn find_worker_only_url_spans(
+    program: &Program,
+    worker_url_vars: &FxHashMap<Id, FxHashSet<Span>>,
+) -> FxHashSet<Span> {
+    fn unparen_only(mut expr: &Expr) -> &Expr {
+        while let Expr::Paren(paren) = expr {
+            expr = &paren.expr;
+        }
+        expr
+    }
+
+    struct WorkerOnlyUrlVarVisitor<'a> {
+        worker_url_vars: &'a FxHashMap<Id, FxHashSet<Span>>,
+        init_spans: FxHashMap<Id, Span>,
+        escaped: FxHashSet<Id>,
+        has_with_stmt: bool,
+    }
+
+    impl WorkerOnlyUrlVarVisitor<'_> {
+        fn is_worker_url_arg(&self, call_span: Span, args: &[ExprOrSpread]) -> bool {
+            let Some(ExprOrSpread { spread: None, expr }) = args.first() else {
+                return false;
+            };
+            let Expr::Ident(ident) = unparen_only(expr) else {
+                return false;
+            };
+            self.worker_url_vars
+                .get(&ident.to_id())
+                .is_some_and(|spans| spans.contains(&call_span))
+        }
+    }
+
+    impl Visit for WorkerOnlyUrlVarVisitor<'_> {
+        fn visit_with_stmt(&mut self, _: &WithStmt) {
+            self.has_with_stmt = true;
+        }
+
+        fn visit_import_decl(&mut self, _: &ImportDecl) {}
+
+        fn visit_named_export(&mut self, node: &NamedExport) {
+            if node.type_only || node.src.is_some() {
+                return;
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_export_named_specifier(&mut self, node: &ExportNamedSpecifier) {
+            if node.is_type_only {
+                return;
+            }
+            // Only `orig` references a local binding; `exported` is the external export name.
+            node.orig.visit_with(self);
+        }
+
+        fn visit_export_decl(&mut self, node: &ExportDecl) {
+            if let Decl::Var(var) = &node.decl {
+                for decl in &var.decls {
+                    if let Pat::Ident(binding) = &decl.name {
+                        let id = binding.id.to_id();
+                        if self.worker_url_vars.contains_key(&id) {
+                            self.escaped.insert(id);
+                        }
+                    }
+                }
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_var_declarator(&mut self, node: &VarDeclarator) {
+            if let Pat::Ident(binding) = &node.name {
+                let id = binding.id.to_id();
+                if self.worker_url_vars.contains_key(&id) {
+                    if let Some(init) = &node.init
+                        && let Expr::New(new_expr) = unparen_only(init)
+                        && !new_expr.span.is_dummy()
+                    {
+                        if self.init_spans.insert(id.clone(), new_expr.span).is_some() {
+                            // Declared more than once (e.g. duplicate `var` declaration).
+                            self.escaped.insert(id);
+                        }
+                    } else {
+                        self.escaped.insert(id);
+                    }
+                    // Visit `init` (so self-references escape) while skipping the binding itself.
+                    node.init.visit_with(self);
+                    return;
+                }
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_new_expr(&mut self, node: &NewExpr) {
+            node.callee.visit_with(self);
+            if let Some(args) = &node.args {
+                if self.is_worker_url_arg(node.span, args) {
+                    for arg in &args[1..] {
+                        arg.visit_with(self);
+                    }
+                } else {
+                    for arg in args {
+                        arg.visit_with(self);
+                    }
+                }
+            }
+        }
+
+        fn visit_call_expr(&mut self, node: &CallExpr) {
+            node.callee.visit_with(self);
+            if self.is_worker_url_arg(node.span, &node.args) {
+                for arg in &node.args[1..] {
+                    arg.visit_with(self);
+                }
+            } else {
+                for arg in &node.args {
+                    arg.visit_with(self);
+                }
+            }
+        }
+
+        fn visit_ident(&mut self, ident: &Ident) {
+            let id = ident.to_id();
+            if self.worker_url_vars.contains_key(&id) {
+                self.escaped.insert(id);
+            }
+        }
+    }
+
+    let mut visitor = WorkerOnlyUrlVarVisitor {
+        worker_url_vars,
+        init_spans: FxHashMap::default(),
+        escaped: FxHashSet::default(),
+        has_with_stmt: false,
+    };
+    program.visit_with(&mut visitor);
+
+    if visitor.has_with_stmt {
+        return FxHashSet::default();
+    }
+
+    visitor
+        .init_spans
+        .into_iter()
+        .filter(|(id, _)| !visitor.escaped.contains(id))
+        .map(|(_, span)| span)
+        .collect()
+}
+
 struct ArgumentEffects<'a> {
     effects: BumpBox<'a, [Effect<'a>]>,
     skip_url_asset_references: bool,
@@ -1916,6 +2136,7 @@ async fn handle_call<'a>(
                         new,
                         ValueLinkContext::InAlternative,
                         this,
+                        unlinked_args.first(),
                         &linked_args,
                         argument_effects,
                         handler,
@@ -1945,6 +2166,7 @@ async fn handle_call<'a>(
                 new,
                 link_context,
                 this,
+                unlinked_args.first(),
                 &linked_args,
                 argument_effects,
                 handler,
@@ -2137,6 +2359,7 @@ async fn handle_well_known_function_call<'a, 'l, F, Fut>(
     new: bool,
     link_context: ValueLinkContext,
     this: Option<&JsValue<'a>>,
+    first_unlinked_arg: Option<&JsValue<'a>>,
     linked_args: &F,
     argument_effects: &mut [ArgumentEffects<'a>],
     handler: &Handler,
@@ -2323,18 +2546,18 @@ where
                     } else {
                         ResolveErrorMode::Error
                     };
-                    analysis.add_reference_code_gen(
-                        UrlAssetReference::new(
-                            origin,
-                            Request::parse(pat).to_resolved().await?,
-                            *compile_time_info.environment().rendering().await?,
-                            issue_source(source, span),
-                            error_mode,
-                            url_rewrite_behavior.unwrap_or(UrlRewriteBehavior::Relative),
-                        ),
-                        analysis.intern_path(ast_path),
+                    analysis.add_pending_url_asset_reference(PendingUrlAssetReference {
+                        span,
+                        origin,
+                        pat,
+                        rendering: *compile_time_info.environment().rendering().await?,
+                        issue_source: issue_source(source, span),
+                        error_mode,
+                        url_rewrite_behavior: url_rewrite_behavior
+                            .unwrap_or(UrlRewriteBehavior::Relative),
+                        path: analysis.intern_path(ast_path),
                         link_context,
-                    );
+                    });
                 }
                 return Ok(());
             }
@@ -2373,6 +2596,9 @@ where
                             && request.await?.request().is_some()
                         {
                             take(&mut argument_effects[0].effects);
+                            if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                                analysis.record_worker_url_var(var_id.clone(), span);
+                            }
                         }
                         let error_mode = if in_try {
                             ResolveErrorMode::Warn
@@ -2397,6 +2623,9 @@ where
                         // processed; skip only creating a static `UrlAssetReference` for the worker
                         // entry point.
                         argument_effects[0].skip_url_asset_references = true;
+                        if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                            analysis.record_worker_url_var(var_id.clone(), span);
+                        }
                     }
 
                     return Ok(());
@@ -3639,6 +3868,9 @@ where
                         && request.await?.request().is_some()
                     {
                         take(&mut argument_effects[0].effects);
+                        if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                            analysis.record_worker_url_var(var_id.clone(), span);
+                        }
                     }
                     analysis.add_reference_code_gen(
                         ServiceWorkerAssetReference::new(
@@ -3656,6 +3888,9 @@ where
                     // `import.meta`, but don't emit the raw service worker source as a static URL
                     // asset.
                     argument_effects[0].skip_url_asset_references = true;
+                    if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                        analysis.record_worker_url_var(var_id.clone(), span);
+                    }
                 }
             }
             return Ok(());
