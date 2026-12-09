@@ -4,6 +4,7 @@ pub mod app_entry;
 pub mod app_page_entry;
 pub mod app_route_entry;
 pub mod metadata;
+pub mod rsc_client_reference_proxy_chunks;
 
 use std::{
     cmp::Ordering,

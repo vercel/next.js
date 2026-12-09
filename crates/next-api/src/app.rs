@@ -17,6 +17,7 @@ use next_core::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
         get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
         get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
+        rsc_client_reference_proxy_chunks::get_rsc_client_reference_proxy_chunks,
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
@@ -3346,6 +3347,20 @@ impl AppEndpoint {
         .await?;
         let client_references_chunks_ref = client_references_chunks.await?;
 
+        let rsc_client_reference_proxy_chunks =
+            if emit_rsc_manifests && let Some(server_chunking_context) = ssr_chunking_context {
+                get_rsc_client_reference_proxy_chunks(
+                    *rsc_entry,
+                    *client_references,
+                    *module_graphs.full,
+                    *server_chunking_context,
+                )
+                .to_resolved()
+                .await?
+            } else {
+                ChunkGroupResult::empty_resolved()
+            };
+
         for &assets in client_references_chunks_ref
             .layout_segment_client_chunks
             .values()
@@ -3572,6 +3587,10 @@ impl AppEndpoint {
             {
                 middleware_assets.extend(assets.all_assets().await?);
             }
+
+            // The proxy group is independently loadable through edgeRscModuleMapping. Edge
+            // cannot load chunks on demand, so register them during initialization too.
+            middleware_assets.extend(rsc_client_reference_proxy_chunks.all_assets().await?);
         }
 
         let actions = ServerActionsGraphs::new(*module_graphs.base, per_page_module_graph)
@@ -3688,6 +3707,7 @@ impl AppEndpoint {
                     entry_name: app_entry.original_name.clone(),
                     client_references,
                     client_references_chunks,
+                    rsc_client_reference_proxy_chunks,
                     hmr_chunk_list: page_hmr_chunk_list,
                     client_chunking_context,
                     ssr_chunking_context,
@@ -4622,10 +4642,30 @@ impl Endpoint for AppEndpoint {
             .await?,
         );
 
-        Ok(
-            GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Shared(server_actions_loader)])
-                .cell(),
-        )
+        let mut entries = vec![ChunkGroupEntry::Shared(server_actions_loader)];
+        if matches!(this.ty, AppEndpointType::Page { .. }) {
+            let project = this.app_project.project();
+            let client_references =
+                ClientReferencesGraphs::new(graph, *project.per_page_module_graph().await?)
+                    .get_client_references_for_endpoint(
+                        *rsc_entry,
+                        true,
+                        *project.should_trace().await?,
+                        project.next_mode().await?.is_production(),
+                    )
+                    .await?;
+            // Register logical proxy groups. The output stage chunks the route's proxy keys
+            // together, without merging their isolated client/SSR references in the graph.
+            let mut proxies = fxindexset![];
+            for reference in &client_references.client_references {
+                if let ClientReferenceType::EcmascriptClientReference(proxy) = reference.ty
+                    && proxies.insert(proxy)
+                {
+                    entries.push(ChunkGroupEntry::Isolated(ResolvedVc::upcast(proxy)));
+                }
+            }
+        }
+        Ok(GraphEntries::from_chunk_groups(entries).cell())
     }
 
     #[turbo_tasks::function]
