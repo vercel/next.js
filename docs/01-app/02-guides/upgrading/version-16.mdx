@@ -970,6 +970,25 @@ const eslintConfig = defineConfig([
 export default eslintConfig
 ```
 
+If a specific effect intentionally sets state, for example to read browser-only state after hydration, you can disable the rule for that line instead:
+
+```jsx filename="app/theme-toggle.js"
+'use client'
+
+import { useEffect, useState } from 'react'
+
+export function ThemeToggle() {
+  const [theme, setTheme] = useState(null)
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTheme(localStorage.getItem('theme'))
+  }, [])
+
+  // ...
+}
+```
+
 ## Scroll Behavior Override
 
 In **previous versions of Next.js**, if you had set `scroll-behavior: smooth` globally on your `<html>` element via CSS, Next.js would override this during SPA route transitions, as follows:
