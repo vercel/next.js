@@ -6,12 +6,13 @@ pub mod rule_condition;
 pub mod transition_rule;
 
 use anyhow::{Context, Result};
+use bincode::{Decode, Encode};
 pub use custom_module_type::CustomModuleType;
 pub use module_options_context::*;
 pub use module_rule::*;
 pub use rule_condition::*;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{ResolvedVc, TryJoinIterExt, Vc};
+use turbo_tasks::{NonLocalValue, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{
     FileSystemPath,
     glob::{Glob, GlobOptions},
@@ -222,6 +223,16 @@ async fn rule_condition_from_webpack_condition(
 #[turbo_tasks::value(cell = "new", eq = "manual")]
 pub struct ModuleOptions {
     pub rules: Vec<ModuleRule>,
+    pub(crate) ecmascript: EcmascriptModuleSettings,
+}
+
+/// The standard ECMAScript pipeline before any rule-specific effects.
+#[derive(Debug, Clone, Copy, NonLocalValue, Encode, Decode)]
+pub(crate) struct EcmascriptModuleSettings {
+    pub preprocess: ResolvedVc<EcmascriptInputTransforms>,
+    pub main: ResolvedVc<EcmascriptInputTransforms>,
+    pub postprocess: ResolvedVc<EcmascriptInputTransforms>,
+    pub options: ResolvedVc<EcmascriptOptions>,
 }
 
 #[turbo_tasks::value_impl]
@@ -1092,7 +1103,15 @@ impl ModuleOptions {
             ]);
         }
 
-        Ok(ModuleOptions::cell(ModuleOptions { rules }))
+        Ok(ModuleOptions::cell(ModuleOptions {
+            rules,
+            ecmascript: EcmascriptModuleSettings {
+                preprocess: ecma_preprocess,
+                main,
+                postprocess,
+                options: ecmascript_options_vc,
+            },
+        }))
     }
 }
 
