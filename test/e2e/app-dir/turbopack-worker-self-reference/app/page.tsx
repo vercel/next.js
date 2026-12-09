@@ -58,6 +58,16 @@ export default function Page() {
       >
         Spawn separate worker module
       </button>
+      <button
+        id="async-nested"
+        onClick={() =>
+          start(
+            new Worker(new URL('./async-parent-worker.js', import.meta.url))
+          )
+        }
+      >
+        Spawn nested worker from an async chunk
+      </button>
     </>
   )
 }

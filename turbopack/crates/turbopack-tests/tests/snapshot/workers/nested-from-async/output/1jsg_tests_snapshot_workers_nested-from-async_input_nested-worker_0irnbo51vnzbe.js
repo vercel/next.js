@@ -1,0 +1,4 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_workers_nested-from-async_input_nested-worker_0irnbo51vnzbe.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async/input/nested-worker.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/0ce9_turbopack-tests_tests_snapshot_workers_nested-from-async_output_0uy0mninb8pht._.js", ["output/1jsg_tests_snapshot_workers_nested-from-async_input_nested-worker_1kfu33uhbsl7d.js","output/1ece_tests_snapshot_workers_nested-from-async_input_nested-worker_0iwpk9fpmmttb.js"])(WorkerConstructor, workerOptions));
+})]);

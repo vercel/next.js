@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async/input/parent-worker.js"],"sourcesContent":["self.onmessage = async () => {\n  const { spawnNested } = await import('./async-part.js')\n  spawnNested()\n}\n"],"names":["self","onmessage","spawnNested"],"mappings":"AAAAA,KAAKC,SAAS,GAAG;IACf,MAAM,EAAEC,WAAW,EAAE,GAAG;IACxBA;AACF"}}]
+}
