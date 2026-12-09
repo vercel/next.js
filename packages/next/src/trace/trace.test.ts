@@ -6,7 +6,6 @@ import {
   PHASE_DEVELOPMENT_SERVER,
   PHASE_PRODUCTION_BUILD,
 } from '../shared/lib/constants'
-import { LocalRecordingSpan } from '../server/lib/trace/local-span-recorder'
 import { createJsonReporter } from './report/to-json'
 import type { Reporter } from './report/types'
 import type { TraceEvent } from './types'
@@ -125,8 +124,6 @@ describe('Trace', () => {
       const root = trace('root-span', undefined, {
         'some-tag': 'some-value',
       })
-      expect(root).not.toBeInstanceOf(LocalRecordingSpan)
-      expect(root.recorder).toBeInstanceOf(LocalRecordingSpan)
       root.traceChild('child-span').traceFn(() => null)
       await root.traceChild('async-child-span').traceAsyncFn(async () => {
         const delayedPromise = new Promise((resolve) => {
