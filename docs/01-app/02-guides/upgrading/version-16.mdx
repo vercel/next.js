@@ -948,6 +948,28 @@ Make sure to review our API reference for the [`@next/eslint-plugin-next`](/docs
 
 If you're using the legacy `.eslintrc` format, consider migrating to the flat config format. See the [ESLint migration guide](https://eslint.org/docs/latest/use/configure/migration-guide) for details.
 
+### React Hooks lint rules
+
+`eslint-config-next@16` upgrades `eslint-plugin-react-hooks` from v5 to v7 and includes its recommended rules. The v7 recommended set enables additional rules as errors, such as [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect). Code that passed lint on Next.js 15 can fail after the upgrade without any changes, for example a Client Component that calls `setState` in a mount effect to restore persisted state.
+
+Where possible, update the code to follow the rule's guidance. If you need more time, lower the severity of a specific rule in your ESLint config while you migrate:
+
+```js filename="eslint.config.mjs"
+import { defineConfig } from 'eslint/config'
+import nextVitals from 'eslint-config-next/core-web-vitals'
+
+const eslintConfig = defineConfig([
+  ...nextVitals,
+  {
+    rules: {
+      'react-hooks/set-state-in-effect': 'warn',
+    },
+  },
+])
+
+export default eslintConfig
+```
+
 ## Scroll Behavior Override
 
 In **previous versions of Next.js**, if you had set `scroll-behavior: smooth` globally on your `<html>` element via CSS, Next.js would override this during SPA route transitions, as follows:
@@ -1300,6 +1322,7 @@ you consider the migration complete:
 - [ ] Existing cache API calls follow the documented signatures and semantics. React Compiler and Cache Components are not enabled merely to complete the upgrade.
 - [ ] Removed APIs and configuration have no remaining consumers. Runtime configuration replacements preserve server and client visibility and the required evaluation time.
 - [ ] Scripts and CI no longer invoke `next lint`; linting runs separately where the app requires it.
+- [ ] Lint passes with `eslint-config-next@16`, including React Hooks rules newly enabled by `eslint-plugin-react-hooks` v7. Any rule you downgrade or disable is a deliberate, tracked exception.
 - [ ] The app's supported checks and affected runtime behavior pass. A green build alone does not close runtime findings.
 
 <AppOnly>
