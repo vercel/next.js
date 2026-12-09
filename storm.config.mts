@@ -2,7 +2,7 @@
 //
 // Starts from a Storm-managed Dockerfile-backed VCR base image (`scripts/storm/Dockerfile`,
 // content-addressed with `rust-toolchain.toml`) that bakes:
-// - OS packages: git, gcc, gcc-c++, make, and Amazon Linux 2023 Chromium shared libraries
+// - OS packages: git, build-essential (gcc, g++, make), and Ubuntu Chromium shared libraries
 // - Toolchains: Node 20.9.0 (+ Corepack 0.34.7 and @napi-rs/cli 3.4.1), pnpm 12.23.0, Go 1.24.13
 // - Rust: rustup + pinned toolchain/components from `rust-toolchain.toml`, sccache, and cargo-nextest
 // - Browser: Playwright Chromium headless shell
@@ -165,7 +165,7 @@ const NATIVE: RunnerStep = {
 }
 
 // Persistent temp/cache paths baked into the snapshot under `$HOME/.cache/storm-next/`.
-const STORM_TEST_TMP_DIR = '/home/vercel-sandbox/.cache/storm-next/test-tmp'
+const STORM_TEST_TMP_DIR = '/vercel/.cache/storm-next/test-tmp'
 const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
 
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
@@ -226,8 +226,9 @@ const RUN_BUILD: RunnerStep = {
       echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'
     fi
     # Rust source edits rebuild the native binary in place; the starter loads it from that directory.
+    # GitHub workflow edits don't change the packages used by the starter.
     # Keep other files under crates/ and turbopack/ eligible to invalidate the starter: they can contain JS inputs.
-    if [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/' ':(exclude,glob)crates/**/*.rs' ':(exclude,glob)turbopack/**/*.rs')" ]; then
+    if [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!.github/workflows/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/' ':(exclude,glob)crates/**/*.rs' ':(exclude,glob)turbopack/**/*.rs')" ]; then
       rm -f "${STORM_STARTER_MANIFEST}"
     fi
     ${NEXT_BUILD}
@@ -240,7 +241,8 @@ const VERIFY_CHROMIUM: RunnerStep = {
   label: 'Verifying Chromium headless shell',
   script: script`
     pnpm playwright install --only-shell chromium
-    shell="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"
+    shell="$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)"
+    test -n "$shell"
     "$shell" --version
     if ldd "$shell" | grep "not found"; then echo "Chromium lacks the libraries above" >&2; exit 1; fi
   `,
@@ -258,6 +260,7 @@ export default defineConfig({
       dockerfile: 'scripts/storm/Dockerfile',
       repository: 'nextjs-runner',
       files: ['rust-toolchain.toml'],
+      platform: 'linux/arm64',
     },
     snapshot: {
       // The native build from scratch dominates snapshot creation, and cargo scales across all vCPUs.

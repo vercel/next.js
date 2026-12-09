@@ -38,6 +38,7 @@ pub mod route_discovery;
 pub mod segment_config;
 pub mod tracing_presets;
 mod transform_options;
+pub mod turbopack_bug_report;
 pub mod url_node;
 pub mod util;
 

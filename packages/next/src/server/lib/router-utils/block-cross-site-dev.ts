@@ -4,9 +4,28 @@ import { parseUrl } from '../../../lib/url'
 import { warnOnce } from '../../../build/output/log'
 import { isCsrfOriginAllowed } from '../../app-render/csrf-protection'
 import { parsePath } from '../../../shared/lib/router/utils/parse-path'
+import { formatHostname } from '../format-hostname'
+import {
+  ALLOWED_DEV_ORIGINS_BUNDLED_DOC,
+  ALLOWED_DEV_ORIGINS_DOC_URL,
+} from '../../../shared/lib/allowed-dev-origins-docs'
 
-const allowedDevOriginsDocs =
-  'https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins'
+// Hosts that are always allowed to request dev resources, in addition to the
+// hostname the server was started with and `allowedDevOrigins`.
+//
+// These match the hostname of the request's `Origin` (or `Referer`), i.e. the
+// host of the page that made the request, not the host it connected to. A page
+// on a loopback origin can only be served by something already running on this
+// machine, and `localhost` has always been allowed on any port, so the loopback
+// IPs `127.0.0.1` and `[::1]` (the bracketed form a URL hostname uses) carry
+// the same trust as `localhost`. DNS rebinding is still blocked: a rebound page
+// keeps the attacker's domain as its origin, not the IP it resolves to.
+const DEFAULT_ALLOWED_DEV_ORIGINS = [
+  '**.localhost',
+  'localhost',
+  '127.0.0.1',
+  '[::1]',
+]
 
 function getBlockedResourcePath(req: IncomingMessage): string {
   return parseUrl(req.url ?? '')?.pathname ?? req.url ?? '/_next/*'
@@ -49,7 +68,11 @@ function formatBlockedCrossSiteMessage(
     )
   }
 
-  lines.push('', `Read more: ${allowedDevOriginsDocs}`)
+  lines.push(
+    '',
+    `Read more: ${ALLOWED_DEV_ORIGINS_BUNDLED_DOC} (docs for your installed version)`,
+    `or ${ALLOWED_DEV_ORIGINS_DOC_URL}`
+  )
   return lines.join('\n')
 }
 
@@ -74,9 +97,20 @@ function blockRequest(
 
   if ('statusCode' in res) {
     res.statusCode = 403
+    res.end('Unauthorized')
+  } else {
+    // A rejected WebSocket upgrade still needs an HTTP status line, otherwise
+    // the browser reports an opaque invalid-response handshake error instead
+    // of the 403.
+    res.end(
+      'HTTP/1.1 403 Forbidden\r\n' +
+        'Connection: close\r\n' +
+        'Content-Type: text/plain\r\n' +
+        'Content-Length: 12\r\n' +
+        '\r\n' +
+        'Unauthorized'
+    )
   }
-
-  res.end('Unauthorized')
 
   return true
 }
@@ -119,12 +153,13 @@ export const blockCrossSiteDEV = (
   hostname: string | undefined
 ): boolean => {
   const allowedOrigins = [
-    '**.localhost',
-    'localhost',
+    ...DEFAULT_ALLOWED_DEV_ORIGINS,
     ...(allowedDevOrigins ?? []),
   ]
   if (hostname) {
-    allowedOrigins.push(hostname)
+    // The `--hostname` option uses an unbracketed IPv6 address (`::1`), while
+    // parsed Origin and Referer hostnames are bracketed (`[::1]`).
+    allowedOrigins.push(formatHostname(hostname))
   }
 
   // only process internal URLs/middleware

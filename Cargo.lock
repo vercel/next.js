@@ -4357,6 +4357,7 @@ dependencies = [
  "turbopack-static",
  "turbopack-trace-utils",
  "turbopack-wasm",
+ "urlencoding",
 ]
 
 [[package]]

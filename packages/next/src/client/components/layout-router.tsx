@@ -115,25 +115,61 @@ function getScrollTargetState(
     : ScrollTargetState.OutOfViewport
 }
 
+function isRenderedHashTarget(el: Element): boolean {
+  // Under Cache Components, an outgoing segment kept in a hidden <Activity>
+  // has `display: none !important` applied by React. Prefer `checkVisibility()`
+  // when available so empty inline anchors (`<a id="section" />`) still match
+  // while `display: none` subtrees are skipped; fall back to `getClientRects()`
+  // otherwise.
+  if (typeof el.checkVisibility === 'function') {
+    return el.checkVisibility()
+  }
+  return el.getClientRects().length > 0
+}
+
 /**
- * Find the DOM node for a hash fragment.
+ * Find the rendered DOM node for a hash fragment.
  * If `top` the page has to scroll to the top of the page. This mirrors the browser's behavior.
- * If the hash fragment is an id, the page has to scroll to the element with that id.
- * If the hash fragment is a name, the page has to scroll to the first element with that name.
+ * If the hash fragment is an id, the page has to scroll to the first rendered element with that id.
+ * If the hash fragment is a name, the page has to scroll to the first rendered element with that name.
  */
-function getHashFragmentDomNode(hashFragment: string) {
+function getHashFragmentDomNode(hashFragment: string): Element | null {
   // If the hash fragment is `top` the page has to scroll to the top of the page.
   if (hashFragment === 'top') {
     return document.body
   }
 
-  // If the hash fragment is an id, the page has to scroll to the element with that id.
-  return (
-    document.getElementById(hashFragment) ??
-    // If the hash fragment is a name, the page has to scroll to the first element with that name.
-    document.getElementsByName(hashFragment)[0] ??
-    null
-  )
+  // If the hash fragment is an id, scroll to the first rendered element with
+  // that id. Start with the O(1) getElementById fast path; only fall back to
+  // scanning all matching ids if the first match is hidden (e.g. an outgoing
+  // segment inside a hidden <Activity> that shares the same id).
+  const byId = document.getElementById(hashFragment)
+  if (byId !== null) {
+    if (isRenderedHashTarget(byId)) {
+      return byId
+    }
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      const matches = document.querySelectorAll(`#${CSS.escape(hashFragment)}`)
+      for (let i = 0; i < matches.length; i++) {
+        const match = matches[i]
+        if (isRenderedHashTarget(match)) {
+          return match
+        }
+      }
+    }
+  }
+
+  // If the hash fragment is a name, scroll to the first rendered element with
+  // that name.
+  const byName = document.getElementsByName(hashFragment)
+  for (let i = 0; i < byName.length; i++) {
+    const match = byName[i]
+    if (isRenderedHashTarget(match)) {
+      return match
+    }
+  }
+
+  return null
 }
 interface ScrollHandlerProps {
   scrollRef: ScrollHandlerRef
@@ -155,24 +191,58 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
       const scrollRef = scrollHandlerRef.forceScroll
         ? scrollHandlerRef.scrollRef
         : renderTree.data.scrollRef
-      if (scrollRef === null || !scrollRef.current) return
+      if (scrollRef === null) return
 
-      let instance: FragmentInstance | HTMLElement | null = null
-      const hashFragment = scrollHandlerRef.hashFragment
+      // A navigation has two scroll intents, both tracked on the shared
+      // `ScrollRef`: scrolling the new route into view (`current`), and
+      // scrolling to the hash target (`hashFragment`). Usually both are
+      // handled at once. But if the hash target is inside a segment that
+      // hasn't mounted yet (e.g. a page suspended inside a loading
+      // boundary), an ancestor scrolls the route into view first, and the
+      // hash stays pending on the shared ref until its target mounts.
+      const hashFragment = scrollRef.hashFragment
+      const isRouteScrollPending = scrollRef.current
+      if (!isRouteScrollPending && !hashFragment) return
 
       if (hashFragment) {
-        instance = getHashFragmentDomNode(hashFragment)
-        if (instance === null) {
-          // A missing hash target is still a handled scroll intent. Do not
-          // fall back to the route Fragment or leave the intent pending.
+        const hashTarget = getHashFragmentDomNode(hashFragment)
+        if (hashTarget !== null) {
+          disableSmoothScrollDuringRouteTransition(
+            () => {
+              hashTarget.scrollIntoView()
+            },
+            {
+              dontForceLayout: true,
+              onlyHashChange: scrollHandlerRef.onlyHashChange,
+            }
+          )
           scrollRef.current = false
+          scrollRef.hashFragment = null
           scrollHandlerRef.onlyHashChange = false
-          scrollHandlerRef.hashFragment = null
           return
         }
-      } else {
-        instance = childrenRef.current
+
+        const isLeafSegment = renderTree.slots === null
+        if (isLeafSegment) {
+          // No rendered hash target was found at the leaf segment. Drop the
+          // scroll intent rather than falling back to the route Fragment.
+          // TODO: When `loading.tsx` is a sibling of `page.tsx`, this handler
+          // wraps that LoadingBoundary, so it can run while the page is still
+          // suspended and drop a hash target that hasn't mounted yet.
+          scrollRef.current = false
+          scrollRef.hashFragment = null
+          scrollHandlerRef.onlyHashChange = false
+          return
+        }
+
+        // The hash target may be inside a descendant that hasn't mounted
+        // yet. Scroll the route into view as if there were no hash, and
+        // leave the hash pending on the shared ref until a descendant mounts
+        // it (even if the user scrolls the fallback in the meantime).
+        if (!isRouteScrollPending) return
       }
+
+      const instance = childrenRef.current
 
       // If there is no DOM node this layout-router level is skipped. It'll be handled higher-up in the tree.
       if (instance === null) {
@@ -198,22 +268,20 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
             return scrollPaddingTop
           }
 
-          if (!hashFragment) {
-            // Store the current viewport height because reading `clientHeight` causes a reflow,
-            // and it won't change during this function.
-            viewportHeight = htmlElement.clientHeight
-            initialTargetState = getScrollTargetState(
-              instance,
-              viewportHeight,
-              getScrollPaddingTop
-            )
+          // Store the current viewport height because reading `clientHeight` causes a reflow,
+          // and it won't change during this function.
+          viewportHeight = htmlElement.clientHeight
+          initialTargetState = getScrollTargetState(
+            instance,
+            viewportHeight,
+            getScrollPaddingTop
+          )
 
-            // An empty Fragment is not a scroll target. In particular, avoid
-            // React's sibling fallback and leave the scroll signal available
-            // for another changed segment.
-            if (initialTargetState === ScrollTargetState.NoClientRects) {
-              return
-            }
+          // An empty Fragment is not a scroll target. In particular, avoid
+          // React's sibling fallback and leave the scroll signal available
+          // for another changed segment.
+          if (initialTargetState === ScrollTargetState.NoClientRects) {
+            return
           }
 
           didHandleScroll = true
@@ -223,13 +291,6 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
 
           // This handler intentionally leaves focus untouched; resetting focus on
           // navigation is deferred.
-
-          // In case of hash scroll, we only need to scroll the element into view
-          if (hashFragment) {
-            instance.scrollIntoView()
-
-            return
-          }
 
           // If the element's top edge is already in the viewport, exit early.
           if (initialTargetState === ScrollTargetState.InViewport) {
@@ -261,13 +322,14 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
         }
       )
 
-      if (!didHandleScroll) {
+      if (!didHandleScroll || hashFragment) {
+        // Either nothing scrolled, or a hash is still pending; leave the
+        // hash state for whichever segment handles it.
         return
       }
 
       // Mutate after scrolling so that it can be read by `disableSmoothScrollDuringRouteTransition`
       scrollHandlerRef.onlyHashChange = false
-      scrollHandlerRef.hashFragment = null
     },
     // Used to run on every commit. We may be able to be smarter about this
     // but be prepared for lots of manual testing.
