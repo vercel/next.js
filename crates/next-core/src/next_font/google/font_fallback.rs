@@ -99,7 +99,8 @@ pub(super) async fn get_font_fallback(
                         format!(
                             "Skipping generating a fallback font.\nTo silence this warning, set \
                              `adjustFontFallback: false` (optionally with a `fallback` list) in \
-                             the `{}` font options.",
+                             the `{}` font options.\nLearn more: \
+                             https://nextjs.org/docs/app/api-reference/components/font#adjustfontfallback",
                             options.font_family,
                         )
                         .into(),
