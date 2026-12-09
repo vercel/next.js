@@ -1130,7 +1130,11 @@ impl ModuleGraph {
                 .iter()
                 .enumerate()
                 .map(|(graph_idx, graph)| {
-                    ModuleGraphLayer::new(*graph, graph_idx as u32, self.input_binding_usage)
+                    ModuleGraphLayer::new_consistent(
+                        *graph,
+                        graph_idx as u32,
+                        self.input_binding_usage,
+                    )
                 })
                 .collect(),
         )
@@ -1152,6 +1156,27 @@ pub struct ModuleGraphLayer {
 
 #[turbo_tasks::value_impl]
 impl ModuleGraphLayer {
+    /// [`ModuleGraphLayer::new`], read strongly consistently.
+    ///
+    /// The layer's unused reference edges are indices into the edges of its graph, so the graph
+    /// and the binding usage must come from the same state. After a change, `new` can otherwise
+    /// run with the new graph and the binding usage computed for the previous graph, where the
+    /// same indices name different edges. Readers of such a layer compute results from a graph
+    /// that never existed and are re-executed once the binding usage catches up, which can
+    /// invalidate unchanged endpoints. [`ModuleGraph::from_graphs`] reads the whole graph
+    /// strongly consistently for the same reason.
+    #[turbo_tasks::function(operation, root)]
+    async fn new_consistent(
+        graph: OperationVc<SingleModuleGraph>,
+        graph_idx: u32,
+        binding_usage: Option<OperationVc<BindingUsageInfo>>,
+    ) -> Result<Vc<Self>> {
+        let layer = Self::new(graph, graph_idx, binding_usage)
+            .read_strongly_consistent()
+            .await?;
+        Ok(ReadRef::cell(layer))
+    }
+
     #[turbo_tasks::function(operation, root)]
     async fn new(
         graph: OperationVc<SingleModuleGraph>,
