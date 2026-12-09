@@ -357,7 +357,8 @@ export const installTemplate = async ({
   if (eslint) {
     packageJson.devDependencies = {
       ...packageJson.devDependencies,
-      eslint: "^10",
+      // Use ESLint 9 until eslint-config-next's plugins declare ESLint 10 support.
+      eslint: "^9",
       "eslint-config-next": resolvePkgVersion("eslint-config-next"),
     };
   }
