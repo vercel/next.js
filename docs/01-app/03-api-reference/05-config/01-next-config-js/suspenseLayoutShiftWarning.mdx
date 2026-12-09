@@ -128,5 +128,6 @@ module.exports = nextConfig
 > **Good to know**:
 >
 > - The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
+> - A warning describes the page at the width it was loaded at. A fallback that matches its content in a desktop layout can differ in a phone layout, so load the page at each width you support.
 > - Only a boundary whose content and fallback differ in height is reported. A reveal that moves the page another way, such as a style on an ancestor that changes once the content is there, is not. The browser's own layout shift entries include those.
 > - To get the same reports in a Playwright test or script, use [`suspenseLayoutShifts()` from `@next/playwright`](/docs/app/guides/testing/playwright#finding-suspense-layout-shifts). It does not need this option and also works against a production build.
