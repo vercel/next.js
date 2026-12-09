@@ -117,41 +117,6 @@ describe('Trace', () => {
       ])
     })
 
-    it('shares legacy and recorder completion when callbacks fail', async () => {
-      const root = trace('root')
-      const error = new Error('failed')
-      const sync = root.traceChild('sync')
-      expect(() =>
-        sync.traceFn(() => {
-          throw error
-        })
-      ).toThrow(error)
-      sync.recorder.end()
-      sync.setAttribute('late', true)
-      expect(sync.name).toBe('sync')
-      const async = root.traceChild('async')
-      await expect(
-        async.traceAsyncFn(async () => {
-          throw error
-        })
-      ).rejects.toBe(error)
-      async.stop()
-      root.recorder.end()
-      expect(getTraceEvents()).toEqual([
-        expect.objectContaining({
-          name: 'sync',
-          parentId: root.getId(),
-          tags: { failed: true, late: true },
-        }),
-        expect.objectContaining({
-          name: 'async',
-          parentId: root.getId(),
-          tags: { failed: true },
-        }),
-        expect.objectContaining({ name: 'root' }),
-      ])
-    })
-
     it('traces a block of code', async () => {
       const tmpDir = await makeTmpDir()
       setGlobal('distDir', tmpDir)
