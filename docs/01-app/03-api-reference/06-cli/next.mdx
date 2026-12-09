@@ -314,15 +314,14 @@ The `list` subcommand (alias `ls`) lists recent requests.
 
 ### `next experimental-request-insights get` options
 
-The `get` subcommand inspects one request.
+The `get` subcommand inspects one request, followed by the [Instant Navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) renders it started (`instant-insights` entries). If the request is no longer retained, its ID still returns those entries.
 
-| Option          | Description                                                                        |
-| --------------- | ---------------------------------------------------------------------------------- |
-| `<request-id>`  | A full request ID or unambiguous prefix.                                           |
-| `[directory]`   | A directory containing the Next.js application. Defaults to the current directory. |
-| `--url <url>`   | Override automatic discovery with the running development server's URL.            |
-| `--json`        | Output the complete request, including span attributes, as JSON.                   |
-| `--kind <kind>` | Select `request` or `instant-insights` when both share an ID.                      |
+| Option         | Description                                                                        |
+| -------------- | ---------------------------------------------------------------------------------- |
+| `<request-id>` | A full request ID or unambiguous prefix.                                           |
+| `[directory]`  | A directory containing the Next.js application. Defaults to the current directory. |
+| `--url <url>`  | Override automatic discovery with the running development server's URL.            |
+| `--json`       | Output the complete request, including span attributes, as JSON.                   |
 
 ## Examples
 
