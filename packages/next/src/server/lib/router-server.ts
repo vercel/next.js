@@ -578,6 +578,7 @@ export async function initialize(opts: {
           RouterSpan.invokeRender,
           {
             spanName: 'route to render',
+            localOnly: true,
             // A concrete path, not a route template, so not `next.route`.
             attributes: { 'http.url': invokePath },
           },
