@@ -968,8 +968,10 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
             browserslist_query: rcstr!("last 1 Chrome version"),
         }
         .resolved_cell(),
-    ));
-    let compile_time_info = CompileTimeInfo::new(environment);
+    ))
+    .to_resolved()
+    .await?;
+    let compile_time_info = CompileTimeInfo::new(*environment);
     for (mode, map_type) in [
         (AnalyzeMode::tracing(), None),
         (AnalyzeMode::code_generation_and_tracing(), None),
@@ -991,6 +993,8 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
                     ContextCondition::InDirectory("data".into()),
                     ModuleOptionsContext {
                         analyze_mode: mode,
+                        // Normal ECMAScript rules in this directory get a preset-env transform.
+                        environment: Some(environment),
                         ecmascript: EcmascriptOptionsContext {
                             source_map_generation_options: generation,
                             ..Default::default()
@@ -1051,6 +1055,10 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
             let options = module.options().await?;
             assert_eq!(options.specified_module_type, expected_type, "{kind}");
             assert_eq!(options.analyze_mode, mode, "{kind}");
+            assert!(
+                module.await?.transforms.await?.is_empty(),
+                "{kind}: inline overrides should skip ECMAScript input transforms"
+            );
             let content = module.module_content_without_analysis().await?;
             for ty in [SourceMapType::Full, SourceMapType::Shallow] {
                 assert_eq!(

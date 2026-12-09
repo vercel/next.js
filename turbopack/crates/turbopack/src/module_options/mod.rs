@@ -222,11 +222,7 @@ async fn rule_condition_from_webpack_condition(
 #[turbo_tasks::value(cell = "new", eq = "manual")]
 pub struct ModuleOptions {
     pub rules: Vec<ModuleRule>,
-
-    // Baseline ECMAScript pipeline before any rule-specific effects.
-    pub(crate) ecmascript_preprocess: ResolvedVc<EcmascriptInputTransforms>,
-    pub(crate) ecmascript_main: ResolvedVc<EcmascriptInputTransforms>,
-    pub(crate) ecmascript_postprocess: ResolvedVc<EcmascriptInputTransforms>,
+    // Directory-selected options before any rule-specific effects.
     pub(crate) ecmascript_options: ResolvedVc<EcmascriptOptions>,
 }
 
@@ -1100,9 +1096,6 @@ impl ModuleOptions {
 
         Ok(ModuleOptions::cell(ModuleOptions {
             rules,
-            ecmascript_preprocess: ecma_preprocess,
-            ecmascript_main: main,
-            ecmascript_postprocess: postprocess,
             ecmascript_options: ecmascript_options_vc,
         }))
     }
