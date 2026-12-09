@@ -381,6 +381,27 @@ describe('webpack-loader-file-dependencies', () => {
       'json candidate: js-two',
     ],
     [
+      'a changed relative directory package.json main',
+      'tracking/main-dir/package.json',
+      JSON.stringify({ main: './nested/two.js' }),
+      'main dir: main-one',
+      'main dir: main-two',
+    ],
+    [
+      'a file shadowing a relative directory with package.json main',
+      'tracking/main-dir.js',
+      "module.exports = 'shadow-two'",
+      'main dir: main-one',
+      'main dir: shadow-two',
+    ],
+    [
+      'a missing relative directory package.json main target',
+      'tracking/missing-main-dir/missing.js',
+      "module.exports = 'missing-main-two'",
+      'missing main dir: fallback-index-one',
+      'missing main dir: missing-main-two',
+    ],
+    [
       'a nearer CommonJS package',
       'tracking/node_modules/tracking-package/value.js',
       "module.exports = 'nearer-two'",

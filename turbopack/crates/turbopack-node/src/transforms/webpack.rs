@@ -559,16 +559,18 @@ async fn node_modules_lookup_changed(
             for symlink in realpath.symlinks.iter() {
                 symlink.read_link().await?;
             }
-            if let Ok(path) = &realpath.path_result
-                && matches!(&*path.get_type().await?, FileSystemEntryType::Directory)
-            {
-                path.join("package.json")?.read().await?;
-                if *path == package_root {
-                    return Ok(Completion::new());
+            match &realpath.path_result {
+                Ok(path) if matches!(&*path.get_type().await?, FileSystemEntryType::Directory) => {
+                    path.join("package.json")?.read().await?;
+                    if *path == package_root {
+                        return Ok(Completion::new());
+                    }
+                    // Node skips a candidate that lacks the requested file.
+                    // DETERMINISM: Only read to track the listing; entry order is not used.
+                    path.read_dir().await?;
                 }
-                // Node skips a candidate that lacks the requested file.
-                // DETERMINISM: Only read to track the listing; entry order is not used.
-                path.read_dir().await?;
+                Err(error) => track_unresolvable_realpath(error).await?,
+                _ => {}
             }
         }
         if directory.is_root() {
@@ -581,19 +583,154 @@ async fn node_modules_lookup_changed(
     Ok(Completion::new())
 }
 
+#[turbo_tasks::value(shared)]
+enum RelativePackageManifest {
+    Tracked {
+        main: Option<RcStr>,
+        package_type: Option<RcStr>,
+    },
+    Unresolvable,
+}
+
+/// Returns the resolution-relevant fields (`"main"` and `"type"`) of `directory/package.json`.
+/// Returning only those fields avoids invalidating dependents on unrelated manifest edits.
+#[turbo_tasks::function]
+async fn relative_package_manifest(
+    directory: FileSystemPath,
+) -> Result<Vc<RelativePackageManifest>> {
+    let manifest = directory.join("package.json")?;
+    let realpath = manifest.realpath_with_links().await?;
+    for symlink in realpath.symlinks.iter() {
+        symlink.read_link().await?;
+    }
+    let result = match &realpath.path_result {
+        Ok(manifest) if matches!(&*manifest.get_type().await?, FileSystemEntryType::File) => {
+            let (main, package_type) = if let FileContent::Content(file) = &*manifest.read().await?
+            {
+                file.content()
+                    .to_str()
+                    .ok()
+                    .and_then(|content| {
+                        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+                        serde_json::from_str::<JsonValue>(content).ok()
+                    })
+                    .map(|json| {
+                        (
+                            json.get("main")
+                                .and_then(JsonValue::as_str)
+                                .map(RcStr::from),
+                            json.get("type")
+                                .and_then(JsonValue::as_str)
+                                .map(RcStr::from),
+                        )
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
+            RelativePackageManifest::Tracked { main, package_type }
+        }
+        Err(error) if matches!(error.kind(), RealPathErrorType::Invalid { .. }) => {
+            RelativePackageManifest::Unresolvable
+        }
+        _ => RelativePackageManifest::Tracked {
+            main: None,
+            package_type: None,
+        },
+    };
+    Ok(result.cell())
+}
+
+/// Tracks the file candidates Node tries before requiring `directory` as a directory.
+async fn track_directory_file_candidates(directory: &FileSystemPath) -> Result<()> {
+    if !directory.is_root() {
+        let base = directory.parent();
+        let directory_name = directory.file_name();
+        for extension in ["", ".js", ".json", ".node"] {
+            base.join(&format!("{directory_name}{extension}"))?
+                .get_type()
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Tracks the candidates Node tries for `directory/package.json`'s `"main"` entry before falling
+/// back to `directory/index.*` (DEP0128).
+async fn track_package_main_candidates(
+    directory: &FileSystemPath,
+    loaded_index: &FileSystemPath,
+    main: &str,
+) -> Result<()> {
+    if main.is_empty() {
+        return Ok(());
+    }
+    let main_path = Path::new(main);
+    let target = if !main_path.has_root()
+        && !matches!(main_path.components().next(), Some(Component::Prefix(_)))
+    {
+        directory.try_join(&sys_to_unix(main))
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        Completion::session_dependent().await?;
+        return Ok(());
+    };
+    if target == *loaded_index {
+        return Ok(());
+    }
+    for candidate in [
+        Some(target.clone()),
+        target.append(".js").ok(),
+        target.append(".json").ok(),
+        target.append(".node").ok(),
+        target.join("index.js").ok(),
+        target.join("index.json").ok(),
+        target.join("index.node").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        candidate.get_type().await?;
+    }
+    Ok(())
+}
+
+/// Tracks `package.json` `"main"`/`"type"` fields (and shadowing file candidates for directories
+/// with `"main"`) from `directory` up to the filesystem root. Chaining one task per directory
+/// avoids walking all ancestors and re-checking directory candidates for every file in a package.
+#[turbo_tasks::function]
+async fn ancestor_package_manifests_changed(directory: FileSystemPath) -> Result<Vc<Completion>> {
+    match &*relative_package_manifest(directory.clone()).await? {
+        RelativePackageManifest::Tracked { main: Some(_), .. } => {
+            track_directory_file_candidates(&directory).await?;
+        }
+        RelativePackageManifest::Tracked { main: None, .. } => {}
+        RelativePackageManifest::Unresolvable => {
+            Completion::session_dependent().await?;
+        }
+    }
+    if !directory.is_root() {
+        ancestor_package_manifests_changed(directory.parent()).await?;
+    }
+    Ok(Completion::new())
+}
+
 /// Tracks the candidates Node tries before `path` for a relative request: the extensionless file
-/// and the earlier extensions for `./name`, and for a directory index, the directory's own file
-/// candidates and manifest.
+/// and the earlier extensions for `./name`, the directory's own file candidates (and any missing
+/// `package.json` `"main"` target) for an index file, and ancestor `package.json` `"main"`/`"type"`
+/// fields that could have selected or configured `path`.
 #[turbo_tasks::function]
 async fn relative_lookup_changed(path: FileSystemPath) -> Result<Vc<Completion>> {
     const EXTENSIONS: [&str; 3] = [".js", ".json", ".node"];
     let name = path.file_name();
+    let directory = path.parent();
     if let Some(index) = EXTENSIONS
         .iter()
         .position(|extension| name.ends_with(*extension))
     {
         let stem = &name[..name.len() - EXTENSIONS[index].len()];
-        let directory = path.parent();
         directory.join(stem)?.get_type().await?;
         // Node tries the extensions in order, so an earlier one shadows `path`.
         for extension in &EXTENSIONS[..index] {
@@ -602,17 +739,17 @@ async fn relative_lookup_changed(path: FileSystemPath) -> Result<Vc<Completion>>
                 .get_type()
                 .await?;
         }
-        if stem == "index" && !directory.is_root() {
-            let base = directory.parent();
-            let directory_name = directory.file_name();
-            for extension in ["", ".js", ".json", ".node"] {
-                base.join(&format!("{directory_name}{extension}"))?
-                    .get_type()
-                    .await?;
+        if stem == "index" {
+            track_directory_file_candidates(&directory).await?;
+            if let RelativePackageManifest::Tracked {
+                main: Some(main), ..
+            } = &*relative_package_manifest(directory.clone()).await?
+            {
+                track_package_main_candidates(&directory, &path, main).await?;
             }
-            directory.join("package.json")?.read().await?;
         }
     }
+    ancestor_package_manifests_changed(directory).await?;
     Ok(Completion::new())
 }
 
@@ -1333,31 +1470,7 @@ impl EvaluateContext for WebpackLoaderContext {
                         Request::parse(Pattern::Constant(RcStr::from(sys_to_unix(&request)))),
                     )
                 };
-                // Node chooses the file using its active conditions and runtime flags. Track
-                // all conditional branches so changing exports invalidates the evaluation
-                // without having to reproduce Node's version-dependent condition set.
-                let mut options = node_cjs_resolve_options().owned().await?;
-                for field in &mut options.into_package {
-                    if let ResolveIntoPackage::ExportsField {
-                        conditions,
-                        unspecified_conditions,
-                    } = field
-                    {
-                        conditions.clear();
-                        *unspecified_conditions = ConditionValue::Unknown;
-                    }
-                }
-                for field in &mut options.in_package {
-                    if let ResolveInPackage::ImportsField {
-                        conditions,
-                        unspecified_conditions,
-                    } = field
-                    {
-                        conditions.clear();
-                        *unspecified_conditions = ConditionValue::Unknown;
-                    }
-                }
-                let options = options.cell();
+                let options = loader_resolve_options();
                 for path in paths {
                     resolve(path, ReferenceType::Undefined, parsed_request, options).await?;
                 }
@@ -1593,6 +1706,36 @@ impl EvaluateContext for WebpackLoaderContext {
         }
         Ok(())
     }
+}
+
+/// Resolve options for tracking webpack loader resolution. Node chooses the file using its active
+/// conditions and runtime flags; clearing conditions to `Unknown` tracks all conditional branches
+/// so changing exports invalidates the evaluation without reproducing Node's version-dependent
+/// condition set.
+#[turbo_tasks::function]
+async fn loader_resolve_options() -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options().owned().await?;
+    for field in &mut options.into_package {
+        if let ResolveIntoPackage::ExportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    for field in &mut options.in_package {
+        if let ResolveInPackage::ImportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    Ok(options.cell())
 }
 
 #[turbo_tasks::function]
