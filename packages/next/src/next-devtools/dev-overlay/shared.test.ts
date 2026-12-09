@@ -26,7 +26,7 @@ const CATCH_ALL_ROUTE_TEMPLATE = '/docs/[...slug]'
 
 function createRequestInsight(
   durationMs: number
-): Extract<RequestInsight, { kind: 'request' }> {
+): RequestInsight & { kind: 'request' } {
   return {
     requestId: 'shared-request',
     kind: 'request',
