@@ -12,7 +12,7 @@ inputs:
   storm-commit:
     description: 'Pinned 40-character Storm release commit verified by bin'
     required: false
-    default: '05edae3f4d34e0a06495a1e0193dab187d26c8c5'
+    default: 'f3d318c15426d2fc620fb708c46190f869029f41'
 
 runs:
   using: 'composite'
