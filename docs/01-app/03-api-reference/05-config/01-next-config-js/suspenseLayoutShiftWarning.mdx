@@ -125,4 +125,7 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
-> **Good to know**: The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
+> **Good to know**:
+>
+> - The warning needs to observe the fallback before the content appears. A boundary that reveals before the development client starts observing it can go undetected.
+> - Only a boundary whose content and fallback differ in height is reported. A reveal that moves the page another way, such as a style on an ancestor that changes once the content is there, is not. The browser's own layout shift entries include those.
