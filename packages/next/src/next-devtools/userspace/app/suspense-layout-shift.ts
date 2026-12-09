@@ -859,7 +859,9 @@ export function watchSuspenseLayoutShifts(
         if (!pending) {
           place.first = now
           place.measuredAt = -Infinity
-          if (showsFallback(first, end)) {
+          // A fallback that renders nothing leaves no node to ask React
+          // about. Nothing in place of nothing is taken for one.
+          if (showsFallback(first, end) || (now === null && !state.height)) {
             place.until = measuredAt + CLIENT_RENDER_WAIT_MS
           } else {
             watched.delete(start)

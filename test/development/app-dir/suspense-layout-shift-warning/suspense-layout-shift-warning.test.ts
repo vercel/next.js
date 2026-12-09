@@ -412,6 +412,21 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  // Without a `loading` component nothing is in the boundary until the rows
+  // are, as with the empty fallback of /empty.
+  it('warns when next/dynamic with ssr: false and no loading component moves what follows', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-no-loading')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'Fallback in <main> 0px → 200px, replaced by <ul#rows>. <footer#footer> moved 200px down.'
+    )
+  })
+
   // A component that throws while rendering on the server leaves the same
   // client-rendered boundary, and its content arrives with hydration.
   it('warns when content that failed to render on the server replaces the fallback in the browser', async () => {
