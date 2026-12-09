@@ -1,7 +1,7 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
   isSameRequestInsightFetch,
-  getMaxLiveCompletedRequestInsights,
+  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   MAX_REQUEST_INSIGHT_SPANS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
@@ -99,6 +99,7 @@ class InMemoryRequestInsightsStore {
   private readonly listeners = new Set<RequestInsightsListener>()
   private readonly correlations = new RequestInsightCorrelations()
   private readonly debugRequests = new Map<string, RequestInsightDebugContext>()
+  maxCompletedRequests = MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
 
   startRequest(identity: DebugRequestIdentity): void {
     if (!identity.requestId) {
@@ -480,7 +481,7 @@ class InMemoryRequestInsightsStore {
       this.requestOrder.push(requestId)
     }
 
-    const maxCompletedRequests = getMaxLiveCompletedRequestInsights()
+    const { maxCompletedRequests } = this
     if (this.completedRequestOrder.length <= maxCompletedRequests) {
       return
     }
@@ -509,6 +510,12 @@ class InMemoryRequestInsightsStore {
       }
     }
   }
+}
+
+export function setRequestInsightsMaxRequests(
+  maxRequests: number = MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+): void {
+  getRequestInsightsStore().maxCompletedRequests = maxRequests
 }
 
 export function registerRequestInsightsExporter(): void {
