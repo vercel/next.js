@@ -67,6 +67,39 @@ const GENERATED_ENTRIES = [
   "bun.lockb",
 ];
 
+// Alternatives recognized by Next.js and package managers that conflict with
+// every template. These follow their conventions rather than the template, so
+// they are listed here.
+const OPTION_INDEPENDENT_ALTERNATIVES = [
+  /^(app|pages|public|tsconfig\.json|jsconfig\.json)$/i,
+  // Next.js also loads routes and special files from `src/`, even when the
+  // template writes them to the root. Only the name is checked; the
+  // contents of existing entries are never read.
+  /^src$/i,
+  /^(next|postcss|babel)\.config\./i,
+  /^\.(postcssrc|babelrc)/i,
+  /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
+  // Configuration that package managers and Next.js load automatically and
+  // that can run code while the app is created or built (e.g. a Yarn
+  // `yarnPath`, a `.pnpmfile.cjs`, or `NODE_OPTIONS` in an env file).
+  /^(\.npmrc|\.yarnrc|\.yarnrc\.yml|bunfig\.toml)$/i,
+  /^\.(pnp\.cjs|pnp\.loader\.mjs|pnpmfile\.cjs|pnpmfile\.mjs)$/i,
+  /^\.env($|\.)/i,
+];
+
+const LOWER_CASE_GENERATED_ENTRIES = new Set(
+  GENERATED_ENTRIES.map((entry) => entry.toLowerCase()),
+);
+
+/**
+ * Whether an existing top-level entry conflicts with every built-in template,
+ * whatever the options are. Used to fail before the interactive prompts; the
+ * full check (`getTemplateConflictChecker`) includes these entries too.
+ */
+export const isOptionIndependentConflict = (name: string): boolean =>
+  LOWER_CASE_GENERATED_ENTRIES.has(name.toLowerCase()) ||
+  OPTION_INDEPENDENT_ALTERNATIVES.some((pattern) => pattern.test(name));
+
 /** Glob patterns of the template files that are copied to the app. */
 const getTemplateCopySource = ({
   eslint,
@@ -126,7 +159,8 @@ export const getTemplateConflictChecker = async ({
     getTemplateCopySource({ eslint, biome, tailwind, bundler }),
     { cwd: path.join(__dirname, template, mode), dot: true },
   );
-  const entries = new Set(GENERATED_ENTRIES);
+  // `isOptionIndependentConflict` covers the generated entries.
+  const entries = new Set<string>();
   if (agentsMd) entries.add("AGENTS.md");
   if (srcDir) entries.add("src");
   for (const file of files) {
@@ -138,29 +172,13 @@ export const getTemplateConflictChecker = async ({
     Array.from(entries, (entry) => entry.toLowerCase()),
   );
 
-  // Alternatives recognized by Next.js and the selected tools. These follow
-  // their conventions rather than the template, so they are listed here.
-  const alternatives = [
-    /^(app|pages|public|tsconfig\.json|jsconfig\.json)$/i,
-    // Next.js also loads routes and special files from `src/`, even when the
-    // template writes them to the root. Only the name is checked; the
-    // contents of existing entries are never read.
-    /^src$/i,
-    /^(next|postcss|babel)\.config\./i,
-    /^\.(postcssrc|babelrc)/i,
-    /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
-    // Configuration that package managers and Next.js load automatically and
-    // that can run code while the app is created or built (e.g. a Yarn
-    // `yarnPath`, a `.pnpmfile.cjs`, or `NODE_OPTIONS` in an env file).
-    /^(\.npmrc|\.yarnrc|\.yarnrc\.yml|bunfig\.toml)$/i,
-    /^\.(pnp\.cjs|pnp\.loader\.mjs|pnpmfile\.cjs|pnpmfile\.mjs)$/i,
-    /^\.env($|\.)/i,
-  ];
+  const alternatives: RegExp[] = [];
   if (eslint) alternatives.push(/^eslint\.config\./i, /^\.eslintrc/i);
   if (biome) alternatives.push(/^biome\.jsonc?$/i);
   if (tailwind) alternatives.push(/^tailwind\.config\./i);
 
   return (name) =>
+    isOptionIndependentConflict(name) ||
     lowerCaseEntries.has(name.toLowerCase()) ||
     alternatives.some((pattern) => pattern.test(name));
 };

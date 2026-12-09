@@ -62,13 +62,17 @@ function formatEntry(entry: Dirent): string {
  *   entries conflict. Every other entry is unrelated to the template; it is
  *   left untouched, becomes part of the project and is returned in
  *   `preserved`.
+ * - `partial` marks an `isConflict` that covers only the entries that conflict
+ *   whatever the options are (checked before the interactive prompts); the
+ *   message then says that more entries may conflict.
  *
  * When there are conflicts, they are printed and `ok` is `false`.
  */
 export function checkTargetDirectory(
   root: string,
   name: string,
-  isConflict?: (entryName: string) => boolean
+  isConflict?: (entryName: string) => boolean,
+  { partial = false }: { partial?: boolean } = {}
 ): { ok: boolean; preserved: PreservedEntry[] } {
   const conflicts: Dirent[] = []
   const preserved: PreservedEntry[] = []
@@ -95,7 +99,9 @@ export function checkTargetDirectory(
     )
     if (isConflict) {
       console.log(
-        'Other existing files and directories do not conflict and are left untouched.'
+        partial
+          ? 'Other existing files and directories are left untouched, but some of them may also conflict depending on the options you choose.'
+          : 'Other existing files and directories do not conflict and are left untouched.'
       )
     }
     console.log()
