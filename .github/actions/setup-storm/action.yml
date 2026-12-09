@@ -1,9 +1,6 @@
 name: 'Setup Storm'
-description: 'Installs a pinned Storm release via bin (with SHA-256-verified bootstrap and caching) and exchanges GitHub OIDC for a Vercel OIDC token'
+description: 'Installs a pinned Storm release via bin with SHA-256-verified bootstrap and caching'
 inputs:
-  broker:
-    description: 'Exact https://<host> origin of the Vercel OIDC broker'
-    required: true
   setup-bin-version:
     description: 'Pinned setup-bin npm package version'
     required: false
@@ -15,11 +12,7 @@ inputs:
   storm-commit:
     description: 'Pinned 40-character Storm release commit verified by bin'
     required: false
-    default: 'b60107120deed8f7afb3cf1519dcde750618d170'
-outputs:
-  token:
-    description: 'Short-lived Vercel OIDC token exchanged from GitHub OIDC'
-    value: ${{ steps.oidc.outputs.token }}
+    default: '220fb036f02c85d718234c13e84bafd3cf08c857'
 
 runs:
   using: 'composite'
@@ -49,7 +42,7 @@ runs:
             tmp_dir="$(mktemp -d)"
             trap 'rm -rf "$tmp_dir"' EXIT
             tgz="$tmp_dir/setup-bin.tgz"
-            curl -fsSL --retry 3 -o "$tgz" \
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$tgz" \
               "https://registry.npmjs.org/setup-bin/-/setup-bin-${SETUP_BIN_VERSION}.tgz"
             if ! echo "${SETUP_BIN_SHA256}  ${tgz}" | sha256sum --check --status; then
               echo "::error::Checksum mismatch for setup-bin-${SETUP_BIN_VERSION}.tgz"
@@ -62,10 +55,3 @@ runs:
         fi
         "$HOME/.bin-manager/bin/storm" --version
         echo "$HOME/.bin-manager/bin" >> "$GITHUB_PATH"
-
-    - id: oidc
-      name: Exchange GitHub OIDC for Vercel OIDC token
-      shell: bash
-      env:
-        STORM_OIDC_BROKER: ${{ inputs.broker }}
-      run: node scripts/storm/exchange-oidc.mjs
