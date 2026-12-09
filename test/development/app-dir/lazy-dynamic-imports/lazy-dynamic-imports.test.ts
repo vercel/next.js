@@ -1,4 +1,5 @@
 import path from 'path'
+import { nextTestSetup } from 'e2e-utils'
 import { getRedboxSource, retry, waitForRedbox } from 'next-test-utils'
 import { setupLazyDynamicImportsTests } from './lazy-dynamic-imports.util'
 ;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
