@@ -4,7 +4,7 @@ use std::{
     hash::{Hash, Hasher},
     iter::FusedIterator,
     ops::Deref,
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
 };
 
 use anyhow::{Context, Result, bail};
@@ -23,7 +23,7 @@ use turbo_tasks::{
     CollectiblesSource, JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
     TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     debug::ValueDebugFormat,
-    graph::{AdjacencyMap, GraphTraversal, Visit, VisitControlFlow},
+    graph::{AdjacencyMap, SpawnedVisit, VisitControlFlow, spawned_traversal_workers},
     util::SharedError,
 };
 use turbo_tasks_fs::FileSystemPath;
@@ -418,7 +418,7 @@ impl SingleModuleGraph {
     /// The resulting graph's outgoing edges are in reverse order.
     async fn new_inner(
         entries: &GraphEntries,
-        visited_modules: &FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+        visited_modules: Option<ReadRef<VisitedModules>>,
         options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
         let emit_spans = tracing::enabled!(Level::INFO);
@@ -430,26 +430,27 @@ impl SingleModuleGraph {
             .try_join()
             .await?;
 
-        let node_data = Mutex::new(FxHashMap::default());
-        let children_nodes_iter = AdjacencyMap::new()
-            .visit(
-                root_nodes,
-                SingleModuleGraphBuilder {
-                    visited_modules,
-                    node_data: &node_data,
-                    emit_spans,
-                    options,
-                },
-            )
-            .await
-            .completed()?;
+        let mut node_data = FxHashMap::default();
+        // The traversal reads the references and the node data of every module. On a warm build
+        // each of those reads restores a task from the persistent cache, so large frontiers are
+        // resolved on several threads.
+        let children_nodes_iter = AdjacencyMap::visit_spawned(
+            root_nodes,
+            SingleModuleGraphBuilder {
+                visited_modules,
+                node_data: &mut node_data,
+                emit_spans,
+                options,
+            },
+            spawned_traversal_workers(),
+        )
+        .await?;
         let node_count = children_nodes_iter.len();
 
         let edges = children_nodes_iter
             .into_breadth_first_edges()
             .collect::<Vec<_>>();
-        // The traversal resolved every module's node data in `edges()`.
-        let mut node_data = node_data.into_inner().unwrap();
+        // The traversal resolved every module's node data next to its edges.
 
         let mut graph: DiGraph<SingleModuleGraphNode, RefData> = DiGraph::with_capacity(
             node_count,
@@ -2112,12 +2113,8 @@ impl SingleModuleGraph {
         entry: ChunkGroupEntry,
         options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
-        SingleModuleGraph::new_inner(
-            &GraphEntries::from_chunk_groups(vec![entry]),
-            &Default::default(),
-            options,
-        )
-        .await
+        SingleModuleGraph::new_inner(&GraphEntries::from_chunk_groups(vec![entry]), None, options)
+            .await
     }
 
     #[turbo_tasks::function(operation)]
@@ -2125,7 +2122,7 @@ impl SingleModuleGraph {
         entries: ResolvedVc<GraphEntries>,
         options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
-        SingleModuleGraph::new_inner(&*entries.await?, &Default::default(), options).await
+        SingleModuleGraph::new_inner(&*entries.await?, None, options).await
     }
 
     #[turbo_tasks::function(operation)]
@@ -2136,7 +2133,7 @@ impl SingleModuleGraph {
     ) -> Result<Vc<Self>> {
         SingleModuleGraph::new_inner(
             &*entries.await?,
-            &visited_modules.connect().await?.modules,
+            Some(visited_modules.connect().await?),
             options,
         )
         .await
@@ -2149,7 +2146,7 @@ impl SingleModuleGraph {
         visited_modules: OperationVc<VisitedModules>,
         options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
-        SingleModuleGraph::new_inner(&entries, &visited_modules.connect().await?.modules, options)
+        SingleModuleGraph::new_inner(&entries, Some(visited_modules.connect().await?), options)
             .await
     }
 
@@ -2413,19 +2410,28 @@ impl SingleModuleGraphBuilderNode {
 }
 
 struct SingleModuleGraphBuilder<'a> {
-    visited_modules: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+    /// The modules of the graphs before this one. Shared with the `edges()` futures, which may
+    /// run on other threads.
+    visited_modules: Option<ReadRef<VisitedModules>>,
 
-    /// Filled by `edges()`, which the traversal calls once per unique module, so each module's
-    /// node data is resolved exactly once and concurrently with the traversal.
-    node_data: &'a Mutex<FxHashMap<ResolvedVc<Box<dyn Module>>, ModuleGraphNodeData>>,
+    /// Filled by `data()` with what `edges()` resolved. The traversal calls `edges()` once per
+    /// unique module, so each module's node data is resolved exactly once and concurrently with
+    /// the traversal.
+    node_data: &'a mut FxHashMap<ResolvedVc<Box<dyn Module>>, ModuleGraphNodeData>,
 
     emit_spans: bool,
 
     options: ModuleGraphOptions,
 }
-impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'_> {
-    type EdgesIntoIter = Vec<(SingleModuleGraphBuilderNode, RefData)>;
-    type EdgesFuture = impl Future<Output = Result<Self::EdgesIntoIter>>;
+impl SpawnedVisit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'_> {
+    type Data = ModuleGraphNodeData;
+    type EdgesFuture = impl Future<
+            Output = Result<(
+                ModuleGraphNodeData,
+                Vec<(SingleModuleGraphBuilderNode, RefData)>,
+            )>,
+        > + Send
+        + 'static;
 
     fn visit(
         &mut self,
@@ -2439,6 +2445,10 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
         }
     }
 
+    fn data(&mut self, node: &SingleModuleGraphBuilderNode, data: ModuleGraphNodeData) {
+        self.node_data.insert(node.module(), data);
+    }
+
     fn edges(&mut self, node: &SingleModuleGraphBuilderNode) -> Self::EdgesFuture {
         // Destructure beforehand to not have to clone the whole node when entering the async block
         let &SingleModuleGraphBuilderNode::Module {
@@ -2448,8 +2458,7 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
             // These are always skipped in `visit()`
             unreachable!()
         };
-        let visited_modules = self.visited_modules;
-        let node_data = self.node_data;
+        let visited_modules = self.visited_modules.clone();
         let emit_spans = self.emit_spans;
         let options = self.options;
         let ModuleGraphOptions {
@@ -2472,7 +2481,6 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                 referenced_modules_and_affecting_sources(*module, false)
             };
             let data = module_graph_node_data(module, options).await?;
-            node_data.lock().unwrap().insert(module, data);
             let refs = match refs_cell.await {
                 Ok(refs) => refs,
                 Err(e) => {
@@ -2480,7 +2488,8 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                 }
             };
 
-            refs.iter()
+            let edges = refs
+                .iter()
                 .flat_map(|(reference, resolved)| {
                     resolved.modules.iter().map(|m| {
                         (
@@ -2508,8 +2517,12 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                     ) || is_traced
                 })
                 .map(async |(reference, ty, binding_usage, target)| {
-                    let to = if let Some(idx) = visited_modules.get(&target) {
-                        SingleModuleGraphBuilderNode::new_visited_module(target, *idx)
+                    let visited = visited_modules
+                        .as_ref()
+                        .and_then(|visited| visited.modules.get(&target))
+                        .copied();
+                    let to = if let Some(idx) = visited {
+                        SingleModuleGraphBuilderNode::new_visited_module(target, idx)
                     } else {
                         SingleModuleGraphBuilderNode::new_module(
                             emit_spans,
@@ -2528,7 +2541,8 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                     ))
                 })
                 .try_join()
-                .await
+                .await?;
+            Ok((data, edges))
         }
     }
 
@@ -2841,6 +2855,62 @@ pub mod tests {
                     ],
                     postorder_visits
                 );
+                Ok(())
+            },
+        )
+        .await;
+    }
+
+    /// A frontier of hundreds of modules is resolved in batches on other threads (see
+    /// `AdjacencyMap::visit_spawned`). The graph must list every module once and keep each
+    /// module's references in the order the module declares them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_wide_graph_keeps_reference_order() {
+        const WIDTH: usize = 300;
+        let name = |i: usize| RcStr::from(format!("m{i:03}.js"));
+        let leaf = |i: usize| RcStr::from(format!("x{}.js", i % 10));
+        run_graph_test(
+            vec![rcstr!("a.js")],
+            {
+                let mut deps = FxHashMap::default();
+                deps.insert(rcstr!("a.js"), (0..WIDTH).map(name).collect());
+                for i in 0..WIDTH {
+                    deps.insert(name(i), vec![leaf(i), name((i + 1) % WIDTH)]);
+                }
+                deps
+            },
+            move |graph, entry_modules, module_to_name| {
+                assert_eq!(module_to_name.len(), 1 + WIDTH + 10);
+                let mut references: FxHashMap<RcStr, Vec<RcStr>> = FxHashMap::default();
+                graph.traverse_edges_dfs(
+                    entry_modules,
+                    &mut (),
+                    |parent, target, _| {
+                        if let Some((parent, _)) = parent {
+                            references
+                                .entry(module_to_name[&parent].clone())
+                                .or_default()
+                                .push(module_to_name[&target].clone());
+                        }
+                        Ok(GraphTraversalAction::Continue)
+                    },
+                    |_, _, _| Ok(()),
+                    false,
+                    false,
+                )?;
+                assert_eq!(
+                    references[&rcstr!("a.js")],
+                    (0..WIDTH).map(name).collect::<Vec<_>>()
+                );
+                for i in 0..WIDTH {
+                    assert_eq!(
+                        references[&name(i)],
+                        vec![leaf(i), name((i + 1) % WIDTH)],
+                        "references of {}",
+                        name(i)
+                    );
+                }
+                assert_eq!(references.len(), 1 + WIDTH);
                 Ok(())
             },
         )
