@@ -2,7 +2,7 @@ import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
 export function setupDebugBuildPaths(
-  fixture: 'default' | 'src-dir' | 'with-compile-error'
+  fixture: 'default' | 'src-dir' | 'with-compile-error' | 'with-type-error'
 ) {
   return nextTestSetup({
     files: path.join(__dirname, 'fixtures', fixture),

@@ -1,24 +1,20 @@
-import { getTreeView, setupDebugBuildPaths } from './debug-build-paths-utils'
+import { setupDebugBuildPaths } from './debug-build-paths-utils'
 
 describe('debug-build-paths', () => {
-  describe('default fixture', () => {
-    const { next } = setupDebugBuildPaths('default')
+  describe('with-type-error fixture', () => {
+    const { next } = setupDebugBuildPaths('with-type-error')
 
     describe('typechecking with debug-build-paths', () => {
-      it('should skip typechecking for excluded app routes', async () => {
-        // Build only pages routes, excluding app routes with type error
+      it('should typecheck excluded app routes through the generated route types', async () => {
+        // Build only a pages route. The app route with a type error is not
+        // compiled, but the generated route types (validator.ts) cover every
+        // route, so it is still type checked.
         const buildResult = await next.build({
           args: ['--debug-build-paths', 'pages/foo.tsx'],
         })
-        // Build should succeed because the file with type error is not checked
-        expect(buildResult.exitCode).toBe(0)
-        expect(getTreeView(buildResult.cliOutput)).toMatchInlineSnapshot(`
-         "Route (pages)
-         ┌   /_app
-         ├ ○ /404
-         ├ ○ /500
-         └ ○ /foo"
-        `)
+        expect(buildResult.exitCode).toBe(1)
+        expect(buildResult.cliOutput).toContain('Type error')
+        expect(buildResult.cliOutput).toContain('with-type-error/page.tsx')
       })
 
       it('should fail typechecking when route with type error is included', async () => {
