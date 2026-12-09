@@ -715,7 +715,12 @@ function handleHardNavigation({
     )
   }
   if (process.env.NODE_ENV !== 'production') {
-    router._isHardNavigating = true
+    // Drop tracked client navigations without firing `_onNavigationIdle` so we
+    // don't start an HMR refresh while handing off to a hard navigation, and
+    // don't leave HMR stuck if the document survives (e.g. 204, download, or a
+    // canceled `beforeunload` prompt).
+    router._activeNavigations?.clear()
+    router._inFlightNavigationId = undefined
   }
   window.location.href = url
 }
@@ -728,11 +733,7 @@ function trackDevNavigation(
   const navId = (router._nextNavigationId = (router._nextNavigationId ?? 0) + 1)
   activeNavigations.add(navId)
   return run(navId).finally(() => {
-    if (
-      activeNavigations.delete(navId) &&
-      activeNavigations.size === 0 &&
-      !router._isHardNavigating
-    ) {
+    if (activeNavigations.delete(navId) && activeNavigations.size === 0) {
       router._onNavigationIdle?.()
     }
   })
@@ -790,7 +791,6 @@ export default class Router implements BaseRouter {
   _activeNavigations?: Set<number>
   _nextNavigationId?: number
   _inFlightNavigationId?: number
-  _isHardNavigating?: boolean
   _onNavigationIdle?: () => void
   _shallow?: boolean | undefined
   locales?: readonly string[] | undefined

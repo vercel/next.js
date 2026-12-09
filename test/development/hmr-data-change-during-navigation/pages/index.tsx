@@ -44,6 +44,9 @@ export default function Home({ data }: { data: string }) {
       >
         shallow to /p
       </button>
+      <button id="to-api-204" onClick={() => router.push('/api/no-content')}>
+        api 204
+      </button>
     </main>
   )
 }

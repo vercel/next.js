@@ -248,4 +248,44 @@ describe('hmr-data-change-during-navigation', () => {
       await browser.close()
     }
   })
+
+  it('still refreshes data after a hard navigation that does not unload the page', async () => {
+    await retry(async () => {
+      expect(await next.render('/')).toContain('a one')
+    })
+
+    let apiStatus: number | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        p.on('response', (res) => {
+          if (res.url().endsWith('/api/no-content')) {
+            apiStatus = res.status()
+          }
+        })
+      },
+    })
+
+    expect(await browser.elementByCss('#a-data').text()).toBe('a one')
+    await browser.eval('window.__noReload = true')
+
+    const original = await next.readFile('lib/a-data.ts')
+    try {
+      // Navigating to an API route triggers a hard navigation whose promise
+      // never settles; a 204 response leaves the current document loaded.
+      await browser.elementByCss('#to-api-204').click()
+      await retry(async () => {
+        expect(apiStatus).toBe(204)
+      })
+
+      await next.patchFile('lib/a-data.ts', `export const data = 'a two'\n`)
+      await retry(async () => {
+        expect(await browser.elementByCss('#a-data').text()).toBe('a two')
+      })
+      expect(await browser.eval('window.__noReload')).toBe(true)
+    } finally {
+      await next.patchFile('lib/a-data.ts', original)
+      await browser.close()
+    }
+  })
 })

@@ -198,7 +198,6 @@ export function pageBootstrap(assetPrefix: string) {
 
           if (
             !router._activeNavigations?.size &&
-            !router._isHardNavigating &&
             !router.clc &&
             !activeRefresh
           ) {
