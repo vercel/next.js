@@ -25,7 +25,9 @@ use crate::{
     module_graph::{
         GraphTraversalAction, ModuleGraph,
         chunk_group_info::{ChunkGroup, ChunkGroupKey},
-        module_batch::{ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup, ModuleOrBatch},
+        module_batch::{
+            ChunkableModuleOrBatch, IdentStrings, ModuleBatch, ModuleBatchGroup, ModuleOrBatch,
+        },
         traced_di_graph::{TracedDiGraph, iter_neighbors_rev},
     },
 };
@@ -879,6 +881,32 @@ pub async fn compute_module_batches(
                 .entry(key)
                 .or_default()
                 .push(ModuleOrBatch::Module(module));
+        }
+
+        // Put the items of every batch group into a canonical order: by the ident of the item (of
+        // its first module, for a batch). The order they are in here is the order in which the
+        // pre batches were created, which follows the order of the chunk groups and of the first
+        // occurrence of a module in them. One added import can move an unrelated module in that
+        // order. `ModuleBatchGroup::new` is keyed by the ordered list, so a reordered group is a
+        // new group for every chunk group that contains it, though it holds the same modules.
+        for items in batch_groups.values_mut() {
+            if items.len() < 2 {
+                continue;
+            }
+            let keys = items
+                .iter()
+                .map(async |item| {
+                    Ok(match item.ident_strings().await? {
+                        IdentStrings::None => None,
+                        IdentStrings::Single(name) => Some(name),
+                        IdentStrings::Multiple(names) => names.first().cloned(),
+                    })
+                })
+                .try_join()
+                .await?;
+            let mut keyed = keys.into_iter().zip(take(items)).collect::<Vec<_>>();
+            keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+            items.extend(keyed.into_iter().map(|(_, item)| item));
         }
 
         // Create the batch group instances

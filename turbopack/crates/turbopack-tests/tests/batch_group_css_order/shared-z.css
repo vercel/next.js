@@ -1,0 +1,4 @@
+/* Imported before shared-a.css, so shared-a.css wins the cascade. */
+.shared {
+  color: red;
+}

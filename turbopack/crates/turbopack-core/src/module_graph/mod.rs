@@ -2625,14 +2625,17 @@ pub mod tests {
     use super::*;
     use crate::{
         asset::{Asset, AssetContent},
-        chunk::{ChunkItem, availability_info::AvailabilityInfo},
+        chunk::{ChunkItem, ChunkableModule, availability_info::AvailabilityInfo},
         emit_collect::CollectingModule,
         ident::AssetIdent,
         issue::{CollectibleIssuesExt, IssueSeverity},
         module::{ActivatableModule, Module, ModuleSideEffects, Modules},
-        module_graph::chunk_group_info::{
-            AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
-            ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+        module_graph::{
+            chunk_group_info::{
+                AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
+                ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+            },
+            module_batch::{ModuleBatchGroup, ModuleOrBatch},
         },
         reference::{ModuleReference, ModuleReferences},
         resolve::ModuleResolveResult,
@@ -3567,15 +3570,78 @@ pub mod tests {
     }
 
     /// Creates the mock module for `path`. Files named `collect*.js` become collecting modules
-    /// (namespace `ns`), files named `proxy*.js` activatable modules, everything else a plain
-    /// [`MockModule`].
+    /// (namespace `ns`), files named `proxy*.js` activatable modules, files named `chunk*.js`
+    /// chunkable modules, everything else a plain [`MockModule`].
     fn mock_module(path: FileSystemPath, repo: Vc<TestRepo>) -> Vc<Box<dyn Module>> {
         if path.file_name().starts_with("collect") {
             Vc::upcast(MockCollectingModule::new(path, repo))
         } else if path.file_name().starts_with("proxy") {
             Vc::upcast(MockActivatableModule::new(path, repo))
+        } else if path.file_name().starts_with("chunk") {
+            Vc::upcast(MockChunkableModule::new(path, repo))
         } else {
             Vc::upcast(MockModule::new(path, repo))
+        }
+    }
+
+    /// A [`MockModule`] that is also a [`ChunkableModule`], so that module batches treat it as
+    /// they treat a module with code. It can't be turned into a chunk item.
+    #[turbo_tasks::value]
+    struct MockChunkableModule {
+        inner: ResolvedVc<MockModule>,
+    }
+
+    #[turbo_tasks::value_impl]
+    impl MockChunkableModule {
+        #[turbo_tasks::function]
+        async fn new(path: FileSystemPath, repo: ResolvedVc<TestRepo>) -> Result<Vc<Self>> {
+            Ok(Self {
+                inner: MockModule::new(path, *repo).to_resolved().await?,
+            }
+            .cell())
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Asset for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn content(&self) -> Vc<AssetContent> {
+            panic!("MockChunkableModule::content shouldn't be called")
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Module for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn ident(&self) -> Vc<AssetIdent> {
+            self.inner.ident()
+        }
+
+        #[turbo_tasks::function]
+        fn source(&self) -> Vc<crate::source::OptionSource> {
+            Vc::cell(None)
+        }
+
+        #[turbo_tasks::function]
+        fn references(&self) -> Vc<ModuleReferences> {
+            self.inner.references()
+        }
+
+        #[turbo_tasks::function]
+        fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
+            ModuleSideEffects::SideEffectful.cell()
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl ChunkableModule for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn as_chunk_item(
+            &self,
+            _module_graph: Vc<ModuleGraph>,
+            _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        ) -> Vc<Box<dyn ChunkItem>> {
+            panic!("MockChunkableModule::as_chunk_item shouldn't be called")
         }
     }
 
@@ -5684,6 +5750,118 @@ pub mod tests {
                 task_executions("ChunkGroupInfo::get_async_loader_ancestor_chunk_groups"),
                 loaders1,
                 "the loader chunk groups of `a.js` must not be recomputed"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    /// Two chunk groups, with the entries `a.js` and `b.js`. Both reference `chunk-s1.js` and
+    /// `chunk-s2.js`, which therefore are one batch group. From step 2 on, both entries reference
+    /// them in the other order, so whichever entry is walked first finds them in the other order.
+    /// `b.js` references `x.js` between the two, so they never become one batch.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_test_graph(step: ResolvedVc<TestStep>) -> Result<Vc<ModuleGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let (first, second) = if *step.await?.get() >= 2 {
+            ("chunk-s2.js", "chunk-s1.js")
+        } else {
+            ("chunk-s1.js", "chunk-s2.js")
+        };
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("a.js", vec![first, second]),
+                ("b.js", vec![first, "x.js", second]),
+            ],
+        );
+        let entries = ["a.js", "b.js"]
+            .into_iter()
+            .map(async |name| {
+                Ok(ChunkGroupEntry::Entry {
+                    modules: vec![mock_module(root.join(name)?, repo).to_resolved().await?],
+                    heuristics: EntryHeuristics::default(),
+                })
+            })
+            .try_join()
+            .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::from_chunk_groups(entries).resolved_cell(),
+            ModuleGraphOptions::default(),
+        );
+        Ok(ModuleGraph::from_graphs(vec![graph], None).connect())
+    }
+
+    #[turbo_tasks::value]
+    struct BatchGroupTestResult {
+        group: ResolvedVc<ModuleBatchGroup>,
+        /// The file names of the group's modules, sorted.
+        names: Vec<RcStr>,
+    }
+
+    /// The batch group that contains the module named `name`.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_operation(
+        graph: OperationVc<ModuleGraph>,
+        name: RcStr,
+    ) -> Result<Vc<BatchGroupTestResult>> {
+        let graph = graph.connect();
+        let mut found = None;
+        for module in graph.await?.iter_nodes() {
+            if module.ident().await?.path.file_name() == name.as_str() {
+                found = Some(module);
+            }
+        }
+        let module = found.context("the graph has no module of that name")?;
+        let batches = graph
+            .module_batches(BatchingConfig::new(BatchingConfig::default()))
+            .await?;
+        let group = batches
+            .get_batch_group(&ModuleOrBatch::Module(module))
+            .context("the module is in no batch group")?;
+        let mut names = group
+            .await?
+            .items
+            .iter()
+            .map(async |item| match item {
+                ModuleOrBatch::Module(module) => {
+                    Ok(RcStr::from(module.ident().await?.path.file_name()))
+                }
+                _ => anyhow::bail!("expected the group to consist of modules"),
+            })
+            .try_join()
+            .await?;
+        names.sort();
+        Ok(BatchGroupTestResult { group, names }.cell())
+    }
+
+    /// A batch group is the same group for as long as it holds the same modules for the same
+    /// chunk groups. The order in which the modules were found is not part of it: when a module
+    /// references the group's modules in another order, the group is not a new one, which every
+    /// chunk group that contains it would have to chunk again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_batch_group_is_independent_of_discovery_order() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let group_op =
+                batch_group_operation(batch_group_test_graph(step_vc), rcstr!("chunk-s1.js"));
+            let before = group_op.read_strongly_consistent().await?;
+            assert_eq!(
+                before.names,
+                vec![rcstr!("chunk-s1.js"), rcstr!("chunk-s2.js")]
+            );
+
+            step.set(2);
+            let after = group_op.read_strongly_consistent().await?;
+            assert_eq!(after.names, before.names);
+            assert_eq!(
+                after.group, before.group,
+                "the same modules for the same chunk groups must be the same batch group"
             );
             Ok(())
         })
