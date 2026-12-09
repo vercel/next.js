@@ -17,6 +17,7 @@ export type RequestInsightFilter =
   | 'activity:proxy'
   | 'activity:instant-insights'
   | 'activity:opentelemetry'
+  | 'activity:background'
   | 'status:error'
   | 'status:http-4xx'
   | 'status:http-5xx'
@@ -39,6 +40,7 @@ export const REQUEST_INSIGHT_FILTERS: readonly RequestInsightFilter[] = [
   'activity:proxy',
   'activity:instant-insights',
   'activity:opentelemetry',
+  'activity:background',
   'status:error',
   'status:http-4xx',
   'status:http-5xx',
@@ -177,6 +179,9 @@ export function getRequestInsightTags(
   if (hasRequestInsightOpenTelemetryActivity(request)) {
     tags.add('activity:opentelemetry')
   }
+  if (request.kind === 'background') {
+    tags.add('activity:background')
+  }
 
   if (hasRequestInsightError(request)) {
     tags.add('status:error')
@@ -213,7 +218,7 @@ export function getRequestInsightTags(
 
 function addSourceTags(
   tags: Set<RequestInsightFilter>,
-  request: Extract<RequestInsight, { kind: 'request' }>
+  request: Exclude<RequestInsight, { kind: 'instant-insights' }>
 ): void {
   const source = request.source
   switch (source) {
@@ -234,6 +239,7 @@ function addSourceTags(
       tags.add('source:unknown')
       break
     case 'proxy':
+    case 'background':
       break
   }
 
