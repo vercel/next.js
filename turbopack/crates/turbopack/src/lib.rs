@@ -762,19 +762,18 @@ async fn process_default_internal(
         if let Some(type_str) = module_type {
             let module_type = ConfiguredModuleType::parse(type_str)?;
             let path = current_source.ident().await?.path.parent();
-            let settings = ModuleOptions::new(
+            let module_options = ModuleOptions::new(
                 path,
                 module_asset_context.module_options_context(),
                 module_asset_context.resolve_options_context(),
             )
-            .await?
-            .ecmascript;
+            .await?;
             let effects = module_type
                 .into_effects(
-                    settings.preprocess,
-                    settings.main,
-                    settings.postprocess,
-                    settings.options,
+                    module_options.ecmascript_preprocess,
+                    module_options.ecmascript_main,
+                    module_options.ecmascript_postprocess,
+                    module_options.ecmascript_options,
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
