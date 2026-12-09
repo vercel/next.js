@@ -902,12 +902,17 @@ jobs:
   # and a different event, which `needs` cannot express, so poll for them here
   # instead. Keeping the wait in this cheap job means the deploy test matrices
   # do not occupy large runners while the tarballs are still being built.
+  #
+  # Fork PRs run without repository secrets, so the deploy tests cannot
+  # authenticate with Vercel and would always fail. Skip both this wait and
+  # `test-new-tests-deploy` for them; a skipped job does not fail `tests-pass`.
+  # Maintainers can run the deploy tests by adopting the PR (`pnpm pr-adopt <n>`).
   wait-for-preview-tarball:
     name: Wait for preview tarball
     needs: ['optimize-ci', 'changes']
     # `docs-only` and `is-release` mirror the cases where `build-and-deploy`
     # resolves its deploy target to `skipped` and never publishes a tarball.
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     # Outer bound only. The script gives up first, so a tarball that never
     # arrives is reported by it rather than by the runner killing the job.
@@ -940,7 +945,9 @@ jobs:
   test-new-tests-deploy:
     name: Test new and changed tests when deployed (${{ matrix.cache-components && 'cache components, ' || '' }}${{ matrix.builder }}, ${{ matrix.group }})
     needs: ['optimize-ci', 'changes', 'wait-for-preview-tarball']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    # Skipped on fork PRs, which have no deploy secrets (see
+    # `wait-for-preview-tarball`).
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
     strategy:
       fail-fast: false
