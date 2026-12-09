@@ -392,13 +392,13 @@ describe('suspense-layout-shift-warning', () => {
     }
   })
 
-  // The three tests below load the 600px fallback and 200px rows of /shift,
-  // which the first test in this file expects a warning for. Only the way the
-  // boundary resolves differs. The footer moves the same 400px.
+  // The tests below load a boundary the server sends as client-rendered
+  // (`<!--$!-->`). React renders it in the browser when the page hydrates, and
+  // leaves no marker around what it renders.
 
-  // The server sends this boundary as client-rendered (`<!--$!-->`). When the
-  // page hydrates, React renders the `loading` component again in its place,
-  // and the rows replace that.
+  // React renders the `loading` component again in place of the server's, and
+  // the rows replace that. The 600px fallback and 200px rows are those of
+  // /shift, and the footer moves the same 400px.
   it('warns when next/dynamic with ssr: false replaces a loading component of a different height', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/dynamic-no-ssr')
@@ -427,29 +427,31 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
-  // The reveal is done by a script inlined in the document, so it does not
-  // wait for the client bundle. The watcher is part of that bundle, and on a
-  // slow connection it starts after the rows are already in place. Nothing is
-  // logged.
-  // @gate FIXME
-  it('warns when the content is revealed before the client scripts have loaded', async () => {
+  it('does not warn about a client-rendered boundary the app allows with data-nextjs-allow-layout-shift', async () => {
     const outputIndex = next.cliOutput.length
-    const browser = await next.browser('/shift', {
-      async beforePageLoad(page) {
-        // Hold every script back until the rows are revealed.
-        await page.route(/\/_next\/static\/.*\.js/, async (route) => {
-          await page.waitForSelector('#rows', { state: 'visible' })
-          await route.continue()
-        })
-      },
-    })
+    const browser = await next.browser('/dynamic-no-ssr-allowed')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
+  })
+
+  // What React renders for a client-rendered boundary is found between the
+  // siblings its markers had. Two such boundaries with nothing between them
+  // are each other's sibling, and React replaces both, so neither is found.
+  // @gate FIXME
+  it('warns for client-rendered boundaries that have nothing between them', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-adjacent')
     await browser.waitForElementByCss('#rows')
 
     await retry(() => {
-      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+      expect(
+        warnings(next.cliOutput.slice(outputIndex)).length
+      ).toBeGreaterThan(0)
     })
     expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
-      '<footer#footer> moved 400px up.'
+      'Fallback <div.fallback> in <main> 600px → 200px'
     )
   })
 

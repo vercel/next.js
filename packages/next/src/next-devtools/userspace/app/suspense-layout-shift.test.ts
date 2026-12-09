@@ -43,6 +43,25 @@ const assumptions: {
     includes: '"\\x3c!--$--\\x3e"',
   },
   {
+    assumes: 'a boundary the server could not finish opens with a `$!` comment',
+    usedFor: 'finding a boundary that React renders in the browser',
+    source: () => compiled(fizz),
+    includes: '"\\x3c!--$!--\\x3e"',
+  },
+  {
+    assumes: 'React renders a `$!` boundary again instead of hydrating it',
+    usedFor: 'waiting for other nodes where the fallback of the boundary was',
+    source: () => compiled(client),
+    includes: 'function retrySuspenseComponentWithoutHydrating(',
+  },
+  {
+    assumes: 'React removes the comments of a boundary it does not hydrate',
+    usedFor:
+      'knowing from the missing comment that React rendered the boundary',
+    source: () => compiled(client),
+    includes: 'function clearHydrationBoundary(',
+  },
+  {
     assumes: 'a host node carries its fiber under a `__reactFiber$` key',
     usedFor: 'going from the revealed content to its boundary',
     source: () => compiled(client),
@@ -53,6 +72,13 @@ const assumptions: {
     usedFor: 'recognising the boundary among the fibers above an element',
     source: () => compiled(client),
     includes: 'case 13:\n          return "Suspense";',
+  },
+  {
+    assumes: 'a Suspense fiber has a `memoizedState` while it shows a fallback',
+    usedFor:
+      'telling a fallback React rendered in the browser from the content',
+    source: () => compiled(client),
+    includes: 'workInProgress.memoizedState = SUSPENDED_MARKER',
   },
   {
     assumes: 'a development fiber records who rendered it as `_debugOwner`',
