@@ -211,7 +211,7 @@ pub struct ClientReferenceManifest {
     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
     /// The existing RSC entry's complete asset graph, including nested async chunks.
-    pub rsc_entry_assets: ResolvedVc<ExpandedOutputAssets>,
+    pub rsc_assets: ResolvedVc<ExpandedOutputAssets>,
     /// In development, the page's HMR chunk list register chunk(s). They are appended to the
     /// chunks of every client component (`clientModules[].chunks`), so when a client-side
     /// navigation loads the page's client components, it also loads the chunk list and
@@ -274,7 +274,7 @@ async fn build_manifest(
         entry_name,
         client_references,
         client_references_chunks,
-        rsc_entry_assets,
+        rsc_assets,
         hmr_chunk_list,
         client_chunking_context,
         ssr_chunking_context,
@@ -424,7 +424,7 @@ async fn build_manifest(
         //
         // TODO: This may load more code that's strictly necessary, and could be optimized to find
         // only the chunks needed by client proxies.
-        let rsc_chunks = rsc_entry_assets.await?;
+        let rsc_chunks = rsc_assets.await?;
         let rsc_chunks = rsc_chunks.iter().copied().filter(|&asset| {
             ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunk>(asset).is_some()
                 || ResolvedVc::try_downcast_type::<EcmascriptBrowserChunk>(asset).is_some()
