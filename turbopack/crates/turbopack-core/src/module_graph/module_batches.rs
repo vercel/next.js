@@ -893,18 +893,18 @@ pub async fn compute_module_batches(
             if items.len() < 2 {
                 continue;
             }
-            let keys = items
-                .iter()
+            let mut keyed = items
+                .drain(..)
                 .map(async |item| {
-                    Ok(match item.ident_strings().await? {
+                    let key = match item.ident_strings().await? {
                         IdentStrings::None => None,
                         IdentStrings::Single(name) => Some(name),
                         IdentStrings::Multiple(names) => names.first().cloned(),
-                    })
+                    };
+                    Ok((key, item))
                 })
                 .try_join()
                 .await?;
-            let mut keyed = keys.into_iter().zip(take(items)).collect::<Vec<_>>();
             keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
             items.extend(keyed.into_iter().map(|(_, item)| item));
         }
