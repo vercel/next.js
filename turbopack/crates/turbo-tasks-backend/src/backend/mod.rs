@@ -1275,6 +1275,19 @@ impl TurboTasksBackend {
         Ok(())
     }
 
+    /// Restores the tasks `task_ids` that aren't in memory yet, fetching them from the persistent
+    /// cache in one batch (see [`Backend::prefetch_tasks`]). Tasks that no longer exist are
+    /// skipped.
+    ///
+    /// Restores both categories, like reading a cell does.
+    fn prefetch_tasks(&self, task_ids: &[TaskId], turbo_tasks: &TurboTasks<TurboTasksBackend>) {
+        if !self.should_restore() {
+            return;
+        }
+        let mut ctx = self.execute_context(turbo_tasks);
+        ctx.for_each_try_task_all(task_ids.iter().copied(), "prefetch", |_, _| {});
+    }
+
     /// Refines the [`CellKeyKind::Provisional`] dependency of `reader` on `cell` of `task_id`
     /// (created by a `Vc::keyed_reader()` or `Vc::lazy_reader()` read): it's replaced with
     /// [`CellKeyKind::Hash`] dependencies on `keys`. With no `keys` (an unaccessed
@@ -4300,6 +4313,10 @@ impl Backend for TurboTasksBackend {
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()> {
         self.drop_task_cell_content_hint(task_id, cell, turbo_tasks)
+    }
+
+    fn prefetch_tasks(&self, task_ids: &[TaskId], turbo_tasks: &TurboTasks<Self>) {
+        self.prefetch_tasks(task_ids, turbo_tasks)
     }
 
     fn read_task_collectibles(

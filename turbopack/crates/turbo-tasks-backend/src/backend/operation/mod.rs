@@ -2295,6 +2295,43 @@ mod must_exist_tests {
         (tt, dir)
     }
 
+    /// `Backend::prefetch_tasks` restores the persisted tasks it's given, and skips one that
+    /// doesn't exist (nothing persisted, not in memory) instead of panicking like a `MustExist`
+    /// restore.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prefetch_tasks_restores_persisted_tasks_and_skips_missing_ones() {
+        let disk = [persistent(2), persistent(3), persistent(5)];
+        let missing = persistent(9);
+        let (tt, _dir) = persisted_tasks(&disk);
+        for id in disk {
+            assert!(
+                tt.backend().storage.with_task(id, |_| ()).is_none(),
+                "{id} shouldn't be in memory before the prefetch"
+            );
+        }
+        turbo_tasks::backend::Backend::prefetch_tasks(
+            tt.backend(),
+            &[disk[0], missing, disk[1], disk[2]],
+            &tt,
+        );
+        for id in disk {
+            let task = tt.backend().storage.access_mut(id);
+            assert!(
+                task.flags.is_restored(TaskDataCategory::All),
+                "{id} wasn't restored"
+            );
+        }
+        assert!(
+            tt.backend()
+                .storage
+                .with_task(missing, |task| task
+                    .flags
+                    .is_restored(TaskDataCategory::All))
+                .is_none_or(|restored| !restored),
+            "a missing task must not be marked restored"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_tasks_with_callback_handles_mixed_ready_and_disk_tasks_once() {
         let ready = persistent(1);

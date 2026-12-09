@@ -19,14 +19,14 @@ use rustc_hash::FxHashMap;
 use tracing::Instrument;
 
 use crate::{
-    self as turbo_tasks, CollectiblesSource, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
-    TryJoinIterExt, Upcast, VcRead, VcValueType, emit,
+    self as turbo_tasks, CollectiblesSource, NonLocalValue, OperationVc, RawVc, ReadRef,
+    ResolvedVc, TryJoinIterExt, Upcast, Vc, VcRead, VcValueType, emit,
     event::Event,
     invalidation::{Invalidator, get_invalidator},
     manager::{
         debug_assert_in_top_level_task, debug_assert_not_in_top_level_task, mark_top_level_task,
-        spawn_in_current_task, unmark_top_level_task_may_leak_eventually_consistent_state,
-        with_turbo_tasks,
+        prefetch_cells, spawn_in_current_task,
+        unmark_top_level_task_may_leak_eventually_consistent_state, with_turbo_tasks,
     },
     parallel::available_parallelism,
     spawn,
@@ -47,6 +47,18 @@ pub trait Effect {
     /// An implementation may elect to elide capturing data if the `EffectStateStorage` state is
     /// already up to date.
     async fn capture(&self) -> Result<Box<dyn CapturedEffect>>;
+
+    /// The cells [`Effect::capture`] is going to read, so that [`take_effects`] can fetch them for
+    /// all effects from the persistent cache in one batch before capturing them (see
+    /// [`prefetch_cells`]). Restoring them one at a time as each capture reads them is much slower
+    /// on a warm build.
+    ///
+    /// This is only a hint: `capture` must still work for cells that aren't returned, and should
+    /// return nothing for a capture that won't read its content. Like `capture`, this must not
+    /// create cells. The default implementation returns nothing.
+    async fn prefetch_cells(&self) -> Result<Vec<RawVc>> {
+        Ok(Vec::new())
+    }
 }
 
 pub trait EffectExt {
@@ -347,6 +359,27 @@ async fn capture_effect(effect: ResolvedVc<Box<dyn Effect>>) -> Result<Box<dyn C
     effect.into_trait_ref().await?.capture().await
 }
 
+/// Fetches what capturing `effects` reads from the persistent cache in two batches (see
+/// [`prefetch_cells`]): first the effects' own cells, then the cells each effect reports through
+/// [`Effect::prefetch_cells`]. Without this, each capture restores those tasks one by one on a warm
+/// build, while it reads them.
+///
+/// Reading the effects here records the same dependencies of the current task as capturing them
+/// does, so this adds none.
+async fn prefetch_effects(effects: &[ResolvedVc<Box<dyn Effect>>]) -> Result<()> {
+    if effects.len() <= 1 {
+        return Ok(());
+    }
+    prefetch_cells(effects.iter().map(|&effect| Vc::into_raw(*effect)));
+    let cells = effects
+        .iter()
+        .map(|&effect| async move { effect.into_trait_ref().await?.prefetch_cells().await })
+        .try_join()
+        .await?;
+    prefetch_cells(cells.into_iter().flatten());
+    Ok(())
+}
+
 /// Captures `effects`, returning the captured effects in the same order.
 ///
 /// Capturing reads every effect's cell and usually the content it writes. On a warm build that
@@ -360,6 +393,12 @@ async fn capture_effect(effect: ResolvedVc<Box<dyn Effect>>) -> Result<Box<dyn C
 async fn capture_effects(
     effects: Vec<ResolvedVc<Box<dyn Effect>>>,
 ) -> Result<Vec<Box<dyn CapturedEffect>>> {
+    prefetch_effects(&effects)
+        .instrument(tracing::info_span!(
+            "prefetch effects",
+            count = effects.len()
+        ))
+        .await?;
     let len = effects.len();
     let workers = available_parallelism()
         .map_or(1, NonZeroUsize::get)
