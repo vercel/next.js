@@ -99,7 +99,7 @@ In preference order:
 
    Otherwise, don't install it. Use option 2 or 3 below and, in your final report, say why `next-dev-loop` wasn't used and what that path can't verify. Also skip it for a technical blocker: no network, no npm, a read-only filesystem, a stated no-new-deps policy, or a webpack-only dev script.
 
-2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use it when `next-dev-loop` isn't available: blocked for a technical reason, or not installed because you had no consent. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
+2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use it when `next-dev-loop` isn't available: blocked for a technical reason, or not installed because you had no consent. Use a tool that's already installed; installing one (such as `agent-browser` or Playwright's browsers) needs the same consent as `next-dev-loop`. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
 
 3. **Build-only.** If you can't run a dev server at all, the build is your only signal. `○ (Static)` routes with no `<Suspense>` are fully verified by the build (nothing streamed to test). `◐ (Partial Prerender)` routes are only shell-verified — flag them when you report back.
 
