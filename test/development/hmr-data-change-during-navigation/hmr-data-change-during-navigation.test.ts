@@ -183,4 +183,69 @@ describe('hmr-data-change-during-navigation', () => {
       await browser.close()
     }
   })
+
+  it('does not trigger a spurious refresh on a cross-route shallow navigation', async () => {
+    await retry(async () => {
+      expect(await next.render('/p')).toContain('p one')
+    })
+
+    let page!: Page
+    let announced = false
+    let pDataRequests = 0
+    const refreshLogs: string[] = []
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('console', (msg) => {
+          if (msg.text().includes('Refreshing page data')) {
+            refreshLogs.push(msg.text())
+          }
+        })
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/p')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    await page.route(/\/_next\/data\/.*\/p\.json/, async (route: Route) => {
+      pDataRequests++
+      return route.continue()
+    })
+
+    const original = await next.readFile('lib/p-data.ts')
+    try {
+      await next.patchFile('lib/p-data.ts', `export const data = 'p two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      // Cross-route navigation with `{ shallow: true }` still fetches `/p`'s
+      // fresh data, so it should not schedule a redundant HMR refresh.
+      await browser.elementByCss('#to-p-shallow').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('#p-data').text()).toBe('p two')
+      })
+
+      // Flush macrotasks / frames so any spurious refresh would have started.
+      await browser.eval(
+        'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+      )
+
+      expect(pDataRequests).toBe(1)
+      expect(refreshLogs).toEqual([])
+    } finally {
+      await next.patchFile('lib/p-data.ts', original)
+      await browser.close()
+    }
+  })
 })

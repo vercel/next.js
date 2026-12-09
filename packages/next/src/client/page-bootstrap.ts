@@ -50,9 +50,7 @@ export function pageBootstrap(assetPrefix: string) {
     const lastServerChangeByPage = new Map<string, number>()
     const shownServerChangesByPage = new Map<string, number>()
     let serverChangesAtNavigationStart = 0
-    let routeChangeStarted = false
-    let committingRouteChange = false
-    let committingHashChange = false
+    let routeAtNavigationStart = router.route
     let activeRefresh: Promise<unknown> | null = null
 
     function refreshPageData() {
@@ -76,6 +74,7 @@ export function pageBootstrap(assetPrefix: string) {
         .catch(() => {
           // trigger hard reload when failing to refresh data
           // to show error overlay properly
+          reloading = true
           location.reload()
         })
         .finally(() => {
@@ -96,64 +95,40 @@ export function pageBootstrap(assetPrefix: string) {
     }
 
     router.events.on('routeChangeStart', () => {
-      routeChangeStarted = true
       serverChangesAtNavigationStart = serverChanges
-    })
-
-    router.events.on('beforeHistoryChange', () => {
-      if (routeChangeStarted) {
-        committingRouteChange = true
-        routeChangeStarted = false
-      }
+      routeAtNavigationStart = router.route
     })
 
     router.events.on(
       'routeChangeComplete',
       (_url: string, { shallow }: { shallow: boolean }) => {
-        routeChangeStarted = false
-        committingRouteChange = false
         activeRefresh = null
-        // A shallow navigation does not fetch the page's data.
-        if (!shallow) {
+        // Only a same-route shallow navigation skips fetching the page's data;
+        // cross-route navigations ignore `shallow` and fetch fresh data.
+        const isShallow = shallow && router.route === routeAtNavigationStart
+        if (!isShallow) {
           shownServerChangesByPage.set(
             router.pathname,
             serverChangesAtNavigationStart
           )
         }
-        refreshIfChangedDuringNavigation()
       }
     )
 
-    router.events.on('hashChangeStart', () => {
-      committingHashChange = true
-    })
-
-    router.events.on('hashChangeComplete', () => {
-      committingHashChange = false
-      if (!router.clc && !activeRefresh) {
-        refreshIfChangedDuringNavigation()
+    router.events.on('routeChangeError', (err: { cancelled?: boolean }) => {
+      // Clear `activeRefresh` on cancellation so recovery isn't blocked while
+      // the canceled fetch settles. Keep it set on real errors so the refresh's
+      // `.catch` triggers `location.reload()` instead of starting another one.
+      if (err?.cancelled) {
+        activeRefresh = null
       }
     })
 
-    // A navigation that is canceled or errors leaves the current page
-    // displayed, whose change was deferred while navigating. A replacement
-    // navigation starts before the timer fires.
-    router.events.on('routeChangeError', () => {
-      routeChangeStarted = false
-      committingRouteChange = false
-      committingHashChange = false
-      activeRefresh = null
-      setTimeout(() => {
-        if (
-          !committingRouteChange &&
-          !committingHashChange &&
-          !router.clc &&
-          !activeRefresh
-        ) {
-          refreshIfChangedDuringNavigation()
-        }
-      })
-    })
+    router._onNavigationIdle = () => {
+      if (!activeRefresh) {
+        refreshIfChangedDuringNavigation()
+      }
+    }
 
     handleMessage = (message) => {
       if (reloading) return
@@ -222,11 +197,12 @@ export function pageBootstrap(assetPrefix: string) {
           }
 
           if (
+            !router._activeNavigations?.size &&
+            !router._isHardNavigating &&
             !router.clc &&
-            !activeRefresh &&
-            pages.includes(router.pathname)
+            !activeRefresh
           ) {
-            refreshPageData()
+            refreshIfChangedDuringNavigation()
           }
           break
         }

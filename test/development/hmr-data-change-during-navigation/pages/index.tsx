@@ -38,6 +38,12 @@ export default function Home({ data }: { data: string }) {
       >
         shallow
       </button>
+      <button
+        id="to-p-shallow"
+        onClick={() => router.push('/p', undefined, { shallow: true })}
+      >
+        shallow to /p
+      </button>
     </main>
   )
 }
