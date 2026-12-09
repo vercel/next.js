@@ -1530,6 +1530,9 @@ export async function renderToHTMLImpl(
     initialHmrVersion: process.env.__NEXT_DEV_SERVER
       ? getRequestMeta(req, 'initialHmrVersion')
       : undefined,
+    blockedDevOriginHost: process.env.__NEXT_DEV_SERVER
+      ? getRequestMeta(req, 'blockedDevOriginHost')
+      : undefined,
     __NEXT_DATA__: {
       props, // The result of getInitialProps
       page: pathname, // The rendered page

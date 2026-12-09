@@ -37,7 +37,10 @@ import {
 } from '../../../components/app-router-instance'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { markErrorAsAlreadyLoggedOnServer } from '../../../../next-devtools/shared/forward-logs-shared'
-import { getOrCreateDebugChannelReadableWriterPair } from '../../debug-channel'
+import {
+  getOrCreateDebugChannelReadableWriterPair,
+  isDebugChannelUnavailable,
+} from '../../debug-channel'
 // TODO: Explicitly import from client.browser (doesn't work with Webpack).
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { createFromReadableStream as createFromReadableStreamBrowser } from 'react-server-dom-webpack/client'
@@ -557,6 +560,11 @@ export function processMessage(
       return
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REACT_DEBUG_CHUNK: {
+      if (isDebugChannelUnavailable()) {
+        // No response on this page reads debug channels anymore.
+        return
+      }
+
       const { requestId, chunk } = message
       const { writer } = getOrCreateDebugChannelReadableWriterPair(requestId)
 

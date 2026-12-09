@@ -151,6 +151,11 @@ interface ImportMeta {
 interface Window {
   /** @internal - Initial document baseline, supplied only by Turbopack dev HMR. */
   __nextHmrInitialVersion?: string
+  /**
+   * @internal - Dev only. The page's hostname, set when the dev-origin
+   * allowlist would block it from connecting to the HMR WebSocket.
+   */
+  __next_blocked_dev_origin?: string
   MSInputMethodContext?: unknown
   /** @internal */
   __NEXT_HMR_CB?: null | ((message?: string) => void)
