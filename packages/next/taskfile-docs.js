@@ -4,6 +4,8 @@
 // here instead:
 //
 // - `<AppOnly>` / `<PagesOnly>`: only the content for the file's own router.
+// - `<AgentsOnly>`: its content. The website renders nothing for it, so the
+//   bundled file and the `.md` pages are where it is read.
 // - Pages that share another page's content (`source:` in the frontmatter):
 //   the shared content, resolved for the router of the file that points at it.
 // - Paired TypeScript and JavaScript samples: the TypeScript one.
@@ -258,6 +260,7 @@ function resolveBody(tree, router, body, inline) {
   const handlers = {
     AppOnly: (n) => (router === 'pages' ? [] : walk(n)),
     PagesOnly: (n) => (router === 'app' ? [] : walk(n)),
+    AgentsOnly: walk,
     FixCardGrid: walk,
     FixCard: fixCard,
     Image: (node) => image(node, inline),

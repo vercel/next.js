@@ -123,6 +123,20 @@ This content only appears in Pages Router documentation.
 
 **Important:** Include blank lines inside the components for proper markdown parsing.
 
+### AgentsOnly
+
+Use for a short note written for coding agents. It ships in the bundled docs and the `.md` pages, and the website renders nothing for it:
+
+```mdx
+<AgentsOnly>
+
+> **For coding agents**: To check a loading state, use Playwright's `instant()`. See the [Instant navigation guide](/docs/app/guides/instant-navigation).
+
+</AgentsOnly>
+```
+
+State a fact or link to a visible page. One short note per page, block-level, no headings inside. See "Guidance for coding agents" in `docs/04-community/01-contribution-guide.mdx`.
+
 ### Image Component
 
 For themed images with light/dark variants:
