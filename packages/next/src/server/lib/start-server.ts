@@ -185,6 +185,36 @@ export type PublicServer = {
   ) => void
 }
 
+/**
+ * Whether a dev server lock in this project names a process that is still
+ * alive. This runs before the user config is loaded, so it only knows the
+ * default build directories, and it never touches the lock: the real check is
+ * acquiring it once the config is known. A wrong answer only moves the startup
+ * banner. With a custom `distDir` the banner is printed before the lock is
+ * checked, as it always was.
+ */
+function anotherDevServerMayBeRunning(dir: string): boolean {
+  for (const distDir of [path.join('.next', 'dev'), '.next']) {
+    try {
+      const { pid } = JSON.parse(
+        fs.readFileSync(path.join(dir, distDir, 'lock'), 'utf8')
+      )
+      if (typeof pid !== 'number' || pid === process.pid) continue
+      try {
+        // Signal 0 only checks that the process exists.
+        process.kill(pid, 0)
+        return true
+      } catch (err) {
+        // The process exists but belongs to another user.
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') return true
+      }
+    } catch {
+      // No lock file, or not one a dev server wrote.
+    }
+  }
+  return false
+}
+
 export async function getRequestHandlers({
   dir,
   port,
@@ -504,8 +534,8 @@ export async function startServer(
       // Get env info first (fast, doesn't require config)
       const envInfo = isDev ? getEnvInfo(dir) : undefined
 
-      // Measure framework startup before loading the user config. Defer the
-      // announcement until the dev server has acquired its build directory lock.
+      // Measure framework startup before loading the user config, so it
+      // reflects actual framework startup time wherever it is announced.
       // NEXT_PRIVATE_START_TIME is set by bin/next.ts or cli/next-start.ts.
       const startTime = parseInt(process.env.NEXT_PRIVATE_START_TIME || '0', 10)
       const endTime = Date.now()
@@ -515,7 +545,11 @@ export async function startServer(
         startServerProcessDurationMs / 1000
       )
 
+      let loggedStartup = false
       const logStartup = () => {
+        if (loggedStartup) return
+        loggedStartup = true
+
         if (portRetryCount) {
           if (pid) {
             Log.warn(
@@ -538,10 +572,15 @@ export async function startServer(
         Log.event(`Ready in ${formattedStartDuration}`)
       }
 
+      // Announce right away, before loading the user config, unless another
+      // dev server looks to be running in this project. Then wait until the
+      // build directory lock is acquired: if it isn't, this server exits
+      // without having announced a URL it never served.
+      if (!isDev || !anotherDevServerMayBeRunning(dir)) {
+        logStartup()
+      }
+
       try {
-        if (!isDev) {
-          logStartup()
-        }
         let cleanupStarted = false
         let closeUpgraded: (() => void) | null = null
         const cleanup = (signal: 'SIGINT' | 'SIGTERM') => {
