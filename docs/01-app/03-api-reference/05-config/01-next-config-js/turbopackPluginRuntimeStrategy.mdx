@@ -44,7 +44,12 @@ This runtime executes Node.js-based tools, including [webpack loaders](/docs/app
 
 ## Node.js compatibility
 
-On Node.js 24.13.1 and newer, a [Node.js worker-thread teardown issue](https://github.com/nodejs/node/issues/65100) can abort the process when a worker exits while a native addon has a live Node-API thread-safe function.
+A [Node.js worker-thread teardown issue](https://github.com/nodejs/node/issues/65100) can abort the process when a worker exits while a native addon has a live Node-API thread-safe function. It affects:
+
+- Node.js 24.13.1 and later releases in the 24.x line.
+- Node.js 25.4.0 and later releases in the 25.x line.
+- Node.js 26 releases before 26.14.0.
+- Node.js 27 prereleases before 27.0.0-alpha.0.1.0.
 
 When `turbopackPluginRuntimeStrategy` is set to `'workerThreads'` on an affected Node.js version, Next.js prints a warning and falls back to `'childProcesses'`. Set `'forceWorkerThreads'` to bypass the fallback at the risk of aborting the process.
 
