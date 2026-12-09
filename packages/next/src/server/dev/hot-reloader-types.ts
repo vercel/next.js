@@ -15,6 +15,8 @@ import type {
 import type { DevToolsConfig } from '../../next-devtools/dev-overlay/shared'
 import type {
   RequestInsightDelta,
+  RequestInsightWindowDelta,
+  RequestInsightsWindowSnapshot,
   RequestInsightsSnapshot,
 } from '../../shared/lib/request-insights'
 import type { ReactDebugChannelForBrowser } from './debug-channel'
@@ -47,6 +49,8 @@ export const enum HMR_MESSAGE_SENT_TO_BROWSER {
   RUNTIME_ERRORS = 'runtimeErrors',
   REQUEST_PAGE_METADATA = 'requestPageMetadata',
   REQUEST_INSIGHTS_UPDATE = 'requestInsightsUpdate',
+  REQUEST_INSIGHTS_WINDOW_UPDATE = 'requestInsightsWindowUpdate',
+  REQUEST_INSIGHTS_SNAPSHOT = 'requestInsightsSnapshot',
 
   // Binary messages:
   REACT_DEBUG_CHUNK = 0,
@@ -59,6 +63,7 @@ export const enum HMR_MESSAGE_SENT_TO_SERVER {
   RUNTIME_ERRORS = 'runtimeErrors',
   MCP_PAGE_METADATA_RESPONSE = 'mcp-page-metadata-response',
   PING = 'ping',
+  REQUEST_INSIGHTS_RESYNC = 'requestInsightsResync',
 }
 
 export interface ServerErrorMessage {
@@ -95,7 +100,8 @@ export interface SyncMessage {
   debug?: DebugInfo
   devIndicator: DevIndicatorServerState
   devToolsConfig?: DevToolsConfig
-  requestInsights?: RequestInsightsSnapshot
+  requestInsights?: RequestInsightsSnapshot | RequestInsightsWindowSnapshot
+  requestInsightsResync?: true
 }
 
 export interface BuiltMessage {
@@ -267,6 +273,16 @@ export interface RequestInsightsUpdateMessage {
   insight: RequestInsightDelta
 }
 
+export interface RequestInsightsWindowUpdateMessage {
+  type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE
+  insight: RequestInsightWindowDelta
+}
+
+export interface RequestInsightsSnapshotMessage {
+  type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT
+  snapshot: RequestInsightsWindowSnapshot
+}
+
 export interface VulnerabilityInsightMessage {
   type: HMR_MESSAGE_SENT_TO_BROWSER.VULNERABILITY_INSIGHT
   hasVulnerabilityInsight: boolean
@@ -308,6 +324,8 @@ export type HmrMessageSentToBrowser =
   | RequestPageMetadataMessage
   | CacheIndicatorMessage
   | RequestInsightsUpdateMessage
+  | RequestInsightsWindowUpdateMessage
+  | RequestInsightsSnapshotMessage
   | VulnerabilityInsightMessage
   | VersionInfoMessage
 
@@ -381,7 +399,8 @@ export interface NextJsHotReloaderInterface {
     onUpgrade: (
       client: { send(data: string): void },
       context: { isLegacyClient: boolean }
-    ) => void
+    ) => void,
+    allowRequestInsights: boolean
   ): void
   /**
    * Rebuilds so that a changed configuration reaches the bundles. Pass

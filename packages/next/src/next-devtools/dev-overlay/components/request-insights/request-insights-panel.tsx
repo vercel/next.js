@@ -645,7 +645,7 @@ function RequestRow({
         </span>
         <span className="request-insights-meta request-insights-fetch-summary">
           {request.fetches.length
-            ? `${request.fetches.length} fetch${request.fetches.length === 1 ? '' : 'es'}`
+            ? `${request.fetches.length} fetch${request.fetches.length === 1 ? '' : 'es'}${request.omittedFetches ? `, ${request.omittedFetches} omitted` : ''}`
             : 'No fetches'}
         </span>
       </ContextMenu.Trigger>
@@ -937,7 +937,7 @@ function getRequestOverview(request: RequestInsight) {
   const omittedSpans = request.spans.reduce((count, span) => {
     const omitted = span.attributes?.['next.request_insights.omitted_spans']
     return count + (typeof omitted === 'number' ? omitted : 0)
-  }, 0)
+  }, request.omittedSpans ?? 0)
 
   return {
     method,
@@ -946,7 +946,7 @@ function getRequestOverview(request: RequestInsight) {
     kind: getRequestInsightSummaryTypeLabel(request),
     fetchCount: request.fetches.length,
     fetchSummary: request.fetches.length
-      ? `${request.fetches.length} fetch${request.fetches.length === 1 ? '' : 'es'}`
+      ? `${request.fetches.length} fetch${request.fetches.length === 1 ? '' : 'es'}${request.omittedFetches ? `, ${request.omittedFetches} omitted` : ''}`
       : 'No fetches',
     cacheSummary:
       request.fetches.length === 0

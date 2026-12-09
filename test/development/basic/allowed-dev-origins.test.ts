@@ -358,6 +358,53 @@ describe.each(['', '/docs'])(
         })
       })
 
+      it('streams Request Insights on the HMR route from a configured dev origin', async () => {
+        const { server, port } = await createHostServer()
+        try {
+          const browser = await next.browser('/about', {
+            baseUrl: `http://127.0.0.1:${port}`,
+            permissions: ['local-network-access'],
+          })
+          await browser.eval(
+            (url: string) => {
+              const socket = new WebSocket(url)
+              socket.addEventListener('message', ({ data }) => {
+                if (typeof data !== 'string') return
+                const message = JSON.parse(data)
+                if (
+                  message.type === 'sync' &&
+                  Array.isArray(message.requestInsights?.requests)
+                ) {
+                  document.body.dataset.insightsSync = 'received'
+                }
+                if (
+                  message.type === 'requestInsightsWindowUpdate' &&
+                  message.insight.url?.endsWith('/about')
+                ) {
+                  document.body.dataset.insightsUpdate = 'received'
+                }
+              })
+            },
+            `${next.url}${withBasePath(basePath, '/_next/hmr')}`
+          )
+          await retry(async () => {
+            expect(
+              await browser.eval(() => document.body.dataset.insightsSync)
+            ).toBe('received')
+          })
+          expect(
+            (await next.fetch(withBasePath(basePath, '/about'))).status
+          ).toBe(200)
+          await retry(async () => {
+            expect(
+              await browser.eval(() => document.body.dataset.insightsUpdate)
+            ).toBe('received')
+          })
+        } finally {
+          server.close()
+        }
+      })
+
       it('should allow dev WebSocket from configured cross-site', async () => {
         const { server, port } = await createHostServer()
         try {

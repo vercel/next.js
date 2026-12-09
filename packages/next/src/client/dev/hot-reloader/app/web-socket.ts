@@ -1,8 +1,10 @@
 import { useContext, useEffect } from 'react'
+import { dispatcher } from 'next/dist/compiled/next-devtools'
 import { GlobalLayoutRouterContext } from '../../../../shared/lib/app-router-context.shared-runtime'
 import { getSocketUrl } from '../get-socket-url'
 import {
   HMR_MESSAGE_SENT_TO_BROWSER,
+  HMR_MESSAGE_SENT_TO_SERVER,
   type HmrMessageSentToBrowser,
   type TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
@@ -60,6 +62,26 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
     )
 
     newWebSocket.binaryType = 'arraybuffer'
+    let supportsRequestInsightsResync = false
+    let needsRequestInsightsSnapshot = false
+    let requestInsightsRecovery: 'unused' | 'pending' | 'done' = 'unused'
+
+    function resyncRequestInsights() {
+      needsRequestInsightsSnapshot = true
+      if (
+        supportsRequestInsightsResync &&
+        requestInsightsRecovery === 'unused' &&
+        webSocket === newWebSocket &&
+        newWebSocket.readyState === WebSocket.OPEN
+      ) {
+        requestInsightsRecovery = 'pending'
+        newWebSocket.send(
+          JSON.stringify({
+            event: HMR_MESSAGE_SENT_TO_SERVER.REQUEST_INSIGHTS_RESYNC,
+          })
+        )
+      }
+    }
 
     function handleOnline() {
       logQueue.onSocketReady(newWebSocket)
@@ -113,11 +135,36 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
           mostRecentCompilationHash = message.hash
         }
 
+        if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SYNC) {
+          supportsRequestInsightsResync = message.requestInsightsResync === true
+          needsRequestInsightsSnapshot = false
+        } else if (
+          message.type === HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT
+        ) {
+          if (
+            webSocket === newWebSocket &&
+            requestInsightsRecovery === 'pending'
+          ) {
+            requestInsightsRecovery = 'done'
+            needsRequestInsightsSnapshot =
+              !dispatcher.onRequestInsightsSnapshot(message.snapshot, true)
+          }
+          return
+        } else if (
+          needsRequestInsightsSnapshot &&
+          (message.type ===
+            HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE ||
+            message.type ===
+              HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE)
+        ) {
+          return
+        }
         processMessage(
           message,
           sendMessage,
           processTurbopackMessage,
-          staticIndicatorState
+          staticIndicatorState,
+          resyncRequestInsights
         )
       } catch (err: unknown) {
         reportInvalidHmrMessage(event, err)
@@ -125,6 +172,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
     }
 
     function handleDisconnect() {
+      newWebSocket.onmessage = null
       newWebSocket.onerror = null
       newWebSocket.onclose = null
       newWebSocket.close()

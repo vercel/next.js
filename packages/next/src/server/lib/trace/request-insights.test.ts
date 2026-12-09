@@ -2,6 +2,7 @@ import {
   clearRequestInsightsForTest,
   completeRequestInsight,
   getRequestInsightsSnapshot,
+  getRequestInsightsWindowSnapshot,
   recordRequestInsightFetch,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
@@ -11,19 +12,24 @@ import {
 import { importRequestInsightSpans } from './import-request-insight-spans'
 import {
   recordSpan as recordStoreSpan,
+  recordSpans as recordStoreSpans,
   type SpanStoreRecord,
 } from './span-store'
 import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
+import {
+  createRequestInsightWindowDeltas,
+  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  type RequestInsight,
+} from '../../../shared/lib/request-insights'
+import { updateRequestInsights } from '../../../next-devtools/dev-overlay/shared'
 
 function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
   recordStoreSpan({ category: 'application', ...span })
 }
 
-const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 
 function restoreEnv(name: string, value: string | undefined) {
@@ -37,12 +43,10 @@ function restoreEnv(name: string, value: string | undefined) {
 describe('request insights', () => {
   beforeEach(() => {
     process.env.__NEXT_DEV_SERVER = '1'
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     registerRequestInsightsExporter()
   })
 
   afterEach(() => {
-    restoreEnv('__NEXT_REQUEST_INSIGHTS', originalRequestInsights)
     restoreEnv('__NEXT_DEV_SERVER', originalDevServer)
     clearRequestInsightsForTest()
   })
@@ -167,7 +171,8 @@ describe('request insights', () => {
         requestId: 'req_2',
         htmlRequestId: 'html_2',
         route: '/dashboard',
-      })
+      }),
+      0
     )
 
     unsubscribe()
@@ -998,6 +1003,106 @@ describe('request insights', () => {
     })
     expect(JSON.stringify(snapshot)).not.toContain('api_key=secret')
     expect(JSON.stringify(snapshot)).not.toContain('user:pass')
+  })
+
+  it('caps spans and fetches per request, keeping parents and the request span', () => {
+    startRequestInsight({ requestId: 'busy' })
+    let requests: RequestInsight[] = []
+    const cursor = { spanOffset: 0, fetchOffset: 0 }
+    let frames = 0
+    const unsubscribe = subscribeRequestInsights((insight, start) => {
+      for (const delta of createRequestInsightWindowDeltas(
+        insight,
+        start,
+        cursor
+      )) {
+        // Normal rollover sends just the new record, not the retained window.
+        expect(delta.reset).toBeUndefined()
+        expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(1)
+        requests = updateRequestInsights(requests, delta)!
+        frames++
+      }
+    })
+    for (let index = 0; index < 2005; index++) {
+      recordSpan({ name: `work ${index}`, requestId: 'busy' })
+      recordRequestInsightFetch(
+        { requestId: 'busy' },
+        { url: `https://example.com/${index}`, startTime: index }
+      )
+    }
+    recordSpan({
+      name: 'GET /busy',
+      requestId: 'busy',
+      durationMs: 1,
+      requestInsightRoot: true,
+      attributes: { 'next.span_type': 'BaseServer.handleRequest' },
+    })
+    recordSpan({ name: 'late', requestId: 'busy' })
+
+    const [request] = getRequestInsightsSnapshot().requests
+    expect(request.spans).toHaveLength(2000)
+    expect(request.spans[0].name).toBe('work 6')
+    expect(request.spans.at(-1)?.name).toBe('GET /busy')
+    expect(request.omittedSpans).toBe(7)
+    expect(request.fetches).toHaveLength(1000)
+    expect(request.omittedFetches).toBe(1005)
+    unsubscribe()
+    expect(requests[0].spans[0].name).toBe('work 6')
+    expect(requests[0].spans.at(-1)?.name).toBe('GET /busy')
+    expect(requests[0]).toEqual({ ...request, spanWindowStart: 6 })
+    expect(request).not.toHaveProperty('spanWindowStart')
+    expect(cursor).toEqual({ spanOffset: 2006, fetchOffset: 1000 })
+    expect(frames).toBe(4012)
+  })
+
+  it('resets a sender behind the retained window and continues after reconnect', () => {
+    const requestId = 'batched'
+    startRequestInsight({ requestId })
+    let requests: RequestInsight[] = []
+    const cursor = { spanOffset: 0, fetchOffset: 0 }
+    const resetOffsets: number[] = []
+    const unsubscribe = subscribeRequestInsights((insight, start) => {
+      for (const delta of createRequestInsightWindowDeltas(
+        insight,
+        start,
+        cursor
+      )) {
+        expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(
+          128
+        )
+        if (delta.reset) resetOffsets.push(delta.spanOffset)
+        requests = updateRequestInsights(requests, delta)!
+      }
+    })
+    recordSpan({ name: 'first', requestId })
+    recordRequestInsightFetch(
+      { requestId },
+      { url: 'https://example.com/data' }
+    )
+    recordStoreSpans(
+      Array.from({ length: 2002 }, (_, index) => ({
+        timestamp: index,
+        category: 'application' as const,
+        name: `batched ${index}`,
+        requestId,
+      }))
+    )
+    expect(resetOffsets).toEqual([3])
+    expect(requests).toEqual(getRequestInsightsWindowSnapshot().requests)
+
+    // A reconnect starts with the authoritative window rather than the
+    // earlier client's position. Simulate the independent wire copy.
+    requests = structuredClone(getRequestInsightsWindowSnapshot().requests)
+    recordSpan({
+      name: 'root',
+      requestId,
+      durationMs: 1,
+      requestInsightRoot: true,
+    })
+    unsubscribe()
+    expect(requests).toEqual(getRequestInsightsWindowSnapshot().requests)
+    expect(requests[0].spans.at(-1)?.name).toBe('root')
+    expect(resetOffsets).toEqual([3])
   })
 
   it('only exposes bounded URLs without query payloads', () => {

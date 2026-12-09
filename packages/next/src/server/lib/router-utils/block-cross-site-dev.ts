@@ -112,20 +112,48 @@ function isInternalEndpoint(req: IncomingMessage): boolean {
   return !isIgnoredRequest && (isInternalAsset || isMiddlewareRequest)
 }
 
+export function isRequestInsightsHmrAllowed(
+  req: Pick<IncomingMessage, 'url' | 'headers'>,
+  hmrPath: string,
+  allowedDevOrigins: string[] | undefined,
+  hostname: string | undefined
+): boolean {
+  if (req.url?.split('?', 1)[0] !== hmrPath) return false
+
+  // Only send Request Insights to a positively identified browser origin.
+  // Other HMR traffic continues to use the existing upgrade policy.
+  const origin = req.headers.origin
+  if (!origin || !URL.canParse(origin)) return false
+  const parsed = new URL(origin)
+  return (
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    parsed.origin === origin &&
+    isCsrfOriginAllowed(
+      parsed.hostname,
+      getAllowedDevOrigins(allowedDevOrigins, hostname)
+    )
+  )
+}
+
+function getAllowedDevOrigins(
+  allowedDevOrigins: string[] | undefined,
+  hostname: string | undefined
+): string[] {
+  return [
+    '**.localhost',
+    'localhost',
+    ...(allowedDevOrigins ?? []),
+    ...(hostname ? [hostname] : []),
+  ]
+}
+
 export const blockCrossSiteDEV = (
   req: IncomingMessage,
   res: ServerResponse | Duplex,
   allowedDevOrigins: string[] | undefined,
   hostname: string | undefined
 ): boolean => {
-  const allowedOrigins = [
-    '**.localhost',
-    'localhost',
-    ...(allowedDevOrigins ?? []),
-  ]
-  if (hostname) {
-    allowedOrigins.push(hostname)
-  }
+  const allowedOrigins = getAllowedDevOrigins(allowedDevOrigins, hostname)
 
   // only process internal URLs/middleware
   if (!isInternalEndpoint(req)) {
