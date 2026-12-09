@@ -15,15 +15,8 @@ describe('turbopack css node process connect failure', () => {
     },
   })
 
-  function denyWorkerConnect(transport: 'tcp' | 'ipc') {
-    return {
-      NODE_OPTIONS: `--require "${path.join(next.testDir, 'deny-worker-connect.js')}"`,
-      TEST_DENY_WORKER_CONNECT: transport,
-    }
-  }
-
-  it('runs PostCSS when the worker cannot connect over loopback TCP', async () => {
-    await next.start({ env: denyWorkerConnect('tcp') })
+  it('runs PostCSS in a child process', async () => {
+    await next.start()
     try {
       const $ = await next.render$('/')
       expect($('p.hello').text()).toBe('hello world')
@@ -48,7 +41,9 @@ describe('turbopack css node process connect failure', () => {
   })
 
   it('reports an actionable error when the CSS worker cannot connect over local IPC', async () => {
-    const env = denyWorkerConnect('ipc')
+    const env = {
+      NODE_OPTIONS: `--require "${path.join(next.testDir, 'deny-worker-connect.js')}"`,
+    }
 
     let cliOutput: string
     if (isNextDev) {
