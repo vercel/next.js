@@ -150,10 +150,7 @@ import {
 import type { VersionInfo } from './parse-version-info'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { formatCompilationIssues } from '../mcp/tools/utils/format-compilation-issues'
-import {
-  getRequestInsightsWindowSnapshot,
-  isRequestInsightsEnabled,
-} from '../lib/trace/request-insights'
+import { getRequestInsightsWindowSnapshot } from '../lib/trace/request-insights'
 import {
   createRequestInsightsResyncHandler,
   filterRequestInsightsHmrMessage,
@@ -1887,7 +1884,7 @@ export async function createHotReloaderTurbopack(
           : null
         const reactTimings = createBrowserReactTimingReceiver(
           htmlRequestId,
-          isRequestInsightsEnabled()
+          allowRequestInsights
         )
 
         // Clients with a request ID are inferred App Router clients. If Cache
