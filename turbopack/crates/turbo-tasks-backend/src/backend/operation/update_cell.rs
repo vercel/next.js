@@ -26,7 +26,7 @@ pub fn update_cell(
     task_id: TaskId,
     cell: CellId,
     content: CellContent,
-    updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+    updated_key_hashes: Option<SmallVec<[u32; 2]>>,
     content_hash: Option<CellHash>,
     #[cfg(feature = "verify_determinism")] verification_mode: VerificationMode,
     #[cfg(not(feature = "verify_determinism"))] _verification_mode: VerificationMode,
@@ -411,7 +411,7 @@ mod invalidate_cell_dependents_tests {
         }
     }
 
-    fn hash(k: u64) -> Option<CellKey> {
+    fn hash(k: u32) -> Option<CellKey> {
         Some(CellKey::hash(k))
     }
 
@@ -450,8 +450,8 @@ mod invalidate_cell_dependents_tests {
     /// Dependency state of the dependent task before the invalidation.
     #[derive(Default)]
     struct Setup {
-        current_keys: Vec<u64>,
-        outdated_keys: Vec<u64>,
+        current_keys: Vec<u32>,
+        outdated_keys: Vec<u32>,
         current_unkeyed: bool,
         current_provisional: Vec<u32>,
     }
@@ -649,7 +649,7 @@ mod invalidate_cell_dependents_tests {
                 cell_ref().cell,
                 task(DEPENDENT),
                 0,
-                [1u64],
+                [CellKey::hash(1)],
                 &tt,
             )
             .unwrap();

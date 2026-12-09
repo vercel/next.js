@@ -763,8 +763,8 @@ impl ReadRawVcFuture {
         self.map_resolve(|r| r.strongly_consistent())
     }
 
-    /// Track the value as a dependency with an key.
-    pub fn track_with_key(mut self, key: u64) -> Self {
+    /// Track the value as a dependency with a key, given as its hash (see `keyed::key_hash`).
+    pub fn track_with_key(mut self, key: u32) -> Self {
         self.read_cell_options.tracking = ReadCellTracking::Tracked {
             key: Some(CellKey::hash(key)),
         };
