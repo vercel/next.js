@@ -952,7 +952,19 @@ If you're using the legacy `.eslintrc` format, consider migrating to the flat co
 
 `eslint-config-next@16` upgrades `eslint-plugin-react-hooks` from v5 to v7 and includes its recommended rules. The v7 recommended set enables additional rules as errors, such as [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect). Code that passed lint on Next.js 15 can fail after the upgrade without any changes, for example a Client Component that calls `setState` in a mount effect to restore persisted state.
 
-Prefer updating the code instead of silencing the rule. For browser-only state such as `localStorage`, render the component only in the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser), or see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+Prefer updating the code instead of silencing the rule.
+
+<AppOnly>
+
+For browser-only state such as `localStorage`, render the component only in the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser), or see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+
+</AppOnly>
+
+<PagesOnly>
+
+For browser-only state such as `localStorage`, load the component with [`next/dynamic` and `ssr: false`](/docs/pages/guides/lazy-loading#skipping-ssr) and read the value in a lazy `useState` initializer instead of an effect.
+
+</PagesOnly>
 
 If you can't migrate yet, lower the rule's severity in your ESLint config, or disable it on a single line with `// eslint-disable-next-line react-hooks/set-state-in-effect`. Treat either as temporary and plan to move to one of the patterns above.
 
