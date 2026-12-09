@@ -718,8 +718,12 @@ export abstract class RouteModule<
 
     // TODO: activeSpan code path is for when wrapped by
     // next-server can be removed when this is no longer used
-    if (isWrappedByNextServer && activeSpan) {
-      return fn(activeSpan, activeSpan)
+    if (isWrappedByNextServer) {
+      // The active span may be a nested render span. Use the exact span started
+      // by next-server so error attributes reach both its local and SDK records.
+      const requestSpan =
+        getRequestMeta(req, 'nextServerRequestSpan') ?? activeSpan
+      if (requestSpan) return fn(requestSpan, requestSpan)
     }
 
     return tracer.withPropagatedContext(

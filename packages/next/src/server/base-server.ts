@@ -961,8 +961,11 @@ export default abstract class Server<
                 }
               }
 
+              if (span) addRequestMeta(req, 'nextServerRequestSpan', span)
+
               return this.handleRequestImpl(req, res, parsedUrl).finally(() => {
                 if (!span) return
+                removeRequestMeta(req, 'nextServerRequestSpan')
 
                 const isRSCRequest =
                   getRequestMeta(req, 'isRSCRequest') ?? false
