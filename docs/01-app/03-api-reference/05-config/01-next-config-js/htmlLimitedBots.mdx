@@ -3,7 +3,7 @@ title: htmlLimitedBots
 description: Specify user agents that require metadata in the initial HTML response.
 ---
 
-The `htmlLimitedBots` config lets you override which user agents must receive **blocking metadata** instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata).
+The `htmlLimitedBots` config lets you override which user agents must receive blocking metadata instead of [streaming metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata).
 
 When metadata from [`generateMetadata`](/docs/app/api-reference/functions/generate-metadata)
 isn't ready with the initial HTML, Next.js streams it to the client after the
@@ -14,12 +14,12 @@ sending the response, so the tags are guaranteed in the initial `<head>`.
 
 Next.js identifies these bots by matching the request's `User-Agent` header
 against a regex. The [default list](#default-list) covers common
-HTML-limited bots, so most applications should NOT set this option.
+HTML-limited bots, so most applications should not set this option.
 
 ## When to override
 
 Only set `htmlLimitedBots` if a bot you need to
-support is missing from the [default regex](#default-list) **and** is known to require metadata
+support is missing from the [default list](#default-list) and is known to require metadata
 in the initial HTML `<head>`.
 
 If the bot provides a preview tool, use it to trigger a fresh scrape.
@@ -36,12 +36,12 @@ blocking response with no benefit.
 > **Good to know**: Matching a user agent has a cost. Matched requests wait for
 > `generateMetadata` to resolve before the response starts streaming, so a
 > broader pattern means slower responses for every request it matches. Also, large
-> regex patterns with many groups can slow down every request, even if it doesn't match.
+> regex patterns with many groups can slow down every request, even requests that don't match.
 
 ## Usage
 
-Configuring `htmlLimitedBots` **replaces** the [default regex](#default-list) — it is not merged.
-The config below means _only_ `MyMetadataBot` or `MySimpleCrawler` will receive blocking metadata:
+Configuring `htmlLimitedBots` replaces the [default list](#default-list). The two are not merged.
+The config below means only `MyMetadataBot` or `MySimpleCrawler` will receive blocking metadata:
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
