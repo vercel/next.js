@@ -34,6 +34,18 @@ describe('instant insights tab overlay', () => {
     })
   }
 
+  function getBadgeCursors(browser: Playwright) {
+    return evalInPortal(browser, (root: ShadowRoot) => {
+      const badge = root.querySelector('[data-next-badge]')
+      const mark = badge?.querySelector('[data-next-mark]')
+      if (!badge || !mark) return null
+      return {
+        badge: getComputedStyle(badge).cursor,
+        mark: getComputedStyle(mark).cursor,
+      }
+    })
+  }
+
   function hasErrorOverlayTabBar(browser: Playwright) {
     return evalInPortal(browser, (root) => {
       return !!root.querySelector('[data-nextjs-error-overlay-tab-bar]')
@@ -150,6 +162,17 @@ describe('instant insights tab overlay', () => {
       tabs[1] && tabs[1].click();
     })()`)
   }
+
+  it('shows a grab cursor on the idle badge', async () => {
+    const browser = await next.browser('/')
+
+    await retry(async () => {
+      expect(await getBadgeCursors(browser)).toEqual({
+        badge: 'grab',
+        mark: 'grab',
+      })
+    })
+  })
 
   it('should show a red pill and no tab bar when only an Issue is present', async () => {
     const browser = await next.browser('/issue-only')
@@ -384,17 +407,10 @@ describe('instant insights tab overlay', () => {
       expect(
         await browser.elementByCss('#next-logo').getAttribute('aria-label')
       ).toBe('Show 2 diagnostics')
-      expect(
-        await evalInPortal(browser, (root: ShadowRoot) => {
-          const badge = root.querySelector('[data-next-badge]')
-          const mark = root.querySelector('[data-next-mark]')
-          if (!badge || !mark) return null
-          return {
-            badge: getComputedStyle(badge).cursor,
-            mark: getComputedStyle(mark).cursor,
-          }
-        })
-      ).toEqual({ badge: 'grab', mark: 'grab' })
+      expect(await getBadgeCursors(browser)).toEqual({
+        badge: 'grab',
+        mark: 'grab',
+      })
     })
   })
 

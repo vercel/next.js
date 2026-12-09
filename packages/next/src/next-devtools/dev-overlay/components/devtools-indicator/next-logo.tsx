@@ -266,8 +266,8 @@ export function NextLogo({
                signal, and the badge keeps a steady size. */
             transition: width var(--duration-long) var(--timing);
 
-            &[data-draggable][data-collapsed],
-            &[data-draggable][data-collapsed] button {
+            &[data-draggable][data-error-expanded='false'],
+            &[data-draggable][data-error-expanded='false'] button {
               cursor: grab;
             }
 
