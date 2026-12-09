@@ -948,6 +948,43 @@ Make sure to review our API reference for the [`@next/eslint-plugin-next`](/docs
 
 If you're using the legacy `.eslintrc` format, consider migrating to the flat config format. See the [ESLint migration guide](https://eslint.org/docs/latest/use/configure/migration-guide) for details.
 
+### React Hooks lint rules
+
+`eslint-config-next@16` upgrades `eslint-plugin-react-hooks` from v5 to v7 and includes its recommended rules. The v7 recommended set enables additional rules as errors, such as [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect). Code that passed lint on Next.js 15 can fail after the upgrade without any changes, for example a Client Component that calls `setState` in a mount effect to restore persisted state.
+
+Prefer updating the code instead of silencing the rule.
+
+<AppOnly>
+
+For browser-only state such as `localStorage`, render the component only in the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser), or see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+
+</AppOnly>
+
+<PagesOnly>
+
+For browser-only state such as `localStorage`, load the component with [`next/dynamic` and `ssr: false`](/docs/pages/guides/lazy-loading#with-no-ssr) and read the value in a lazy `useState` initializer instead of an effect.
+
+</PagesOnly>
+
+If you can't migrate yet, lower the rule's severity in your ESLint config, or disable it on a single line with `// eslint-disable-next-line react-hooks/set-state-in-effect`. Treat either as temporary and plan to move to one of the patterns above.
+
+```js filename="eslint.config.mjs"
+import { defineConfig } from 'eslint/config'
+import nextVitals from 'eslint-config-next/core-web-vitals'
+
+const eslintConfig = defineConfig([
+  ...nextVitals,
+  {
+    rules: {
+      // Temporary: migrate effects that set state, then remove this override
+      'react-hooks/set-state-in-effect': 'warn',
+    },
+  },
+])
+
+export default eslintConfig
+```
+
 ## Scroll Behavior Override
 
 In **previous versions of Next.js**, if you had set `scroll-behavior: smooth` globally on your `<html>` element via CSS, Next.js would override this during SPA route transitions, as follows:
@@ -1300,6 +1337,7 @@ you consider the migration complete:
 - [ ] Existing cache API calls follow the documented signatures and semantics. React Compiler and Cache Components are not enabled merely to complete the upgrade.
 - [ ] Removed APIs and configuration have no remaining consumers. Runtime configuration replacements preserve server and client visibility and the required evaluation time.
 - [ ] Scripts and CI no longer invoke `next lint`; linting runs separately where the app requires it.
+- [ ] Lint passes with `eslint-config-next@16`, including React Hooks rules newly enabled by `eslint-plugin-react-hooks` v7. Any rule you downgrade or disable is a temporary, tracked exception.
 - [ ] The app's supported checks and affected runtime behavior pass. A green build alone does not close runtime findings.
 
 <AppOnly>
