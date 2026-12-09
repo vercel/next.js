@@ -422,7 +422,13 @@ describe('updateRequestInsights', () => {
       })
     )
     const requests = [page, rsc, ...api].reduce<RequestInsight[]>(
-      updateRequestInsights,
+      (current, request) => {
+        const updated = updateRequestInsights(current, request)
+        if (updated === null) {
+          throw new Error('Expected a complete request to update the list')
+        }
+        return updated
+      },
       []
     )
     expect(requests).toHaveLength(MAX_LIVE_COMPLETED_REQUEST_INSIGHTS)
