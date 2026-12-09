@@ -6,21 +6,21 @@
     "start": "next start"
   },
   "dependencies": {
-    "@mux/mux-node": "^8",
-    "@mux/mux-uploader-react": "^1.0.0-beta.15",
+    "@mux/mux-uploader-react": "^1",
+    "@mux/ts": "^16",
     "@videojs/mux-data": "^10.3.0",
     "@videojs/mux-video": "^10.3.0",
     "@videojs/react": "^10.3.0",
     "next": "latest",
-    "react": "^18",
-    "react-dom": "^18",
+    "react": "^19",
+    "react-dom": "^19",
     "swr": "^2.0.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^18.11.10",
-    "@types/react": "^18",
-    "@types/react-dom": "^18",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
