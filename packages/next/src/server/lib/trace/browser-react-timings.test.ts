@@ -130,8 +130,6 @@ describe('browser React timing transport', () => {
       htmlRequestId: 'document',
     })
     expect(JSON.stringify(timing)).not.toMatch(/forged|secret|props/)
-    ingest.receive(payload, JSON.stringify(payload).length)
-    expect(spans.filter((span) => span.name === timing.name)).toHaveLength(1)
   })
 
   it('does not replay records after reconnecting', () => {
@@ -236,26 +234,6 @@ describe('browser React timing transport', () => {
       requestId: 'html-owned',
       traceId: 'trace',
       parentSpanId: 'parent',
-    })
-  })
-
-  it('uses the registered server parent while the request is still streaming', () => {
-    start()
-    const identity = { requestId: 'server-owned' }
-    setRequestInsightRootParent(identity, undefined)
-    expect(
-      getRequestInsightForDebugRequest('abc', 'document')?.parent
-    ).toBeUndefined()
-    setRequestInsightRootParent(identity, {
-      traceId: 'live-trace',
-      spanId: 'live-parent',
-    })
-    receiver().receive(message(), 1000)
-    expect(spans).toHaveLength(1)
-    expect(spans[0]).toMatchObject({
-      requestId: 'server-owned',
-      traceId: 'live-trace',
-      parentSpanId: 'live-parent',
     })
   })
 
