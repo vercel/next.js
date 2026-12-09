@@ -25,10 +25,23 @@ related:
 revalidatePath(path: string, type?: 'page' | 'layout'): void;
 ```
 
-- `path`: Either a string that represents your route file structure. This can be a literal path like `/product/123`, or a route pattern with dynamic segments like `/product/[slug]`. Do not append `/page` or `/layout`, use the `type` parameter instead. Must not exceed 1024 characters. This value is case-sensitive. You do not need to include a trailing slash, regardless of your [`trailingSlash`](/docs/app/api-reference/config/next-config-js/trailingSlash) config.
-- `type`: (optional) `'page'` or `'layout'` string to change the type of path to revalidate. If `path` contains a dynamic segment, for example `/product/[slug]`, this parameter is required. If `path` is a literal path like `/product/1`, omit `type`.
+### `path`
 
-Use a literal path when you want to refresh a [single page](#revalidating-a-specific-path). Use a route pattern plus `type` to refresh [all matching pages](#revalidating-a-page-path).
+A string of up to 1024 characters. It is case-sensitive, and a trailing slash is optional regardless of your [`trailingSlash`](/docs/app/api-reference/config/next-config-js/trailingSlash) config.
+
+What `path` refers to depends on whether you pass [`type`](#type):
+
+- **Without `type`**: a literal URL path, like `/product/123`, to refresh a [single page](#revalidating-a-specific-path). Leave out [route groups](#using-revalidatepath-with-route-groups), since they are not part of the URL. With [rewrites](#using-revalidatepath-with-rewrites), use the destination path.
+- **With `type`**: the route file path of the target page or layout inside `app`, like `/product/[slug]`, to refresh [all matching pages](#revalidating-a-page-path). Include any dynamic segments and [route groups](#using-revalidatepath-with-route-groups), like `/(shop)/product/[slug]`. Do not append `/page` or `/layout`.
+
+### `type`
+
+Optional. `'page'` or `'layout'`, the route file that `path` points to:
+
+- **`'page'`**: the page at `path`. Pages beneath it are not invalidated.
+- **`'layout'`**: the layout at `path`, and all nested layouts and pages beneath it.
+
+`type` is required when `path` contains a dynamic segment, like `/product/[slug]`. Without it, the call has no effect. Omit `type` to refresh a single literal URL path.
 
 ## Returns
 
@@ -82,6 +95,37 @@ revalidatePath('/blog')
 ```
 
 This is because `revalidatePath` operates on the route file structure, not the URL visible to users. Cache entries are tagged based on which route file renders them.
+
+## Using `revalidatePath` with route groups
+
+[Route groups](/docs/app/api-reference/file-conventions/route-groups) are left out of the URL, but they are part of the route file structure. When you pass `type`, `path` is the file path of the target page or layout inside `app`, without the file name, so include any route groups in that path. If you leave a group out, that page or layout is not invalidated.
+
+For example, with this file structure:
+
+```txt
+app
+└── (shop)
+    └── product
+        └── [slug]
+            ├── layout.tsx
+            ├── page.tsx
+            └── reviews
+                └── page.tsx
+```
+
+```ts
+// Correct: include the route group when passing `type`
+revalidatePath('/(shop)/product/[slug]', 'layout')
+revalidatePath('/(shop)/product/[slug]', 'page')
+
+// Incorrect: without the route group, these don't invalidate the layout or page above
+revalidatePath('/product/[slug]', 'layout')
+revalidatePath('/product/[slug]', 'page')
+
+// Correct: a literal path without `type` is matched against the URL,
+// so it does not include the route group
+revalidatePath('/product/shoes')
+```
 
 ## Relationship with `revalidateTag` and `updateTag`
 
@@ -147,7 +191,7 @@ This will invalidate one specific path for revalidation on the next page visit.
 ```ts
 import { revalidatePath } from 'next/cache'
 revalidatePath('/blog/[slug]', 'page')
-// or with route groups
+// if the page is inside a route group, the group must be included
 revalidatePath('/(main)/blog/[slug]', 'page')
 ```
 
@@ -158,8 +202,8 @@ This will invalidate any path that matches the provided `page` file for revalida
 ```ts
 import { revalidatePath } from 'next/cache'
 revalidatePath('/blog/[slug]', 'layout')
-// or with route groups
-revalidatePath('/(main)/post/[slug]', 'layout')
+// if the layout is inside a route group, the group must be included
+revalidatePath('/(main)/blog/[slug]', 'layout')
 ```
 
 This will invalidate any path that matches the provided `layout` file for revalidation on the next page visit. This will cause pages beneath with the same layout to be invalidated and revalidated on the next visit. For example, in the above case, `/blog/[slug]/[another]` would also be invalidated and revalidated on the next visit.

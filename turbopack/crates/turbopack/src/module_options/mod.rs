@@ -33,7 +33,9 @@ use turbopack_ecmascript::{
 use turbopack_mdx::MdxTransform;
 use turbopack_node::{
     execution_context::ExecutionContext,
-    transforms::{postcss::PostCssTransform, webpack::WebpackLoaders},
+    transforms::{
+        postcss::PostCssTransform, rename::RenameSourceTransform, webpack::WebpackLoaders,
+    },
 };
 use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_wasm::source::WebAssemblySourceType;
@@ -553,6 +555,8 @@ impl ModuleOptions {
                                     *webpack_loaders_options.target,
                                     webpack_loaders_options.mode.clone(),
                                     rule.rename_as.clone(),
+                                    // Every import of a matching file goes through these loaders.
+                                    false,
                                     resolve_options_context,
                                     ecmascript_source_map_generation_options.full,
                                     config_tracing_module_context(*execution_context),
@@ -560,6 +564,14 @@ impl ModuleOptions {
                                 )
                                 .to_resolved()
                                 .await?,
+                            ),
+                        ])));
+                    } else if let Some(rename_as) = &rule.rename_as {
+                        effects.push(ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            ResolvedVc::upcast(
+                                RenameSourceTransform::new(rename_as.clone())
+                                    .to_resolved()
+                                    .await?,
                             ),
                         ])));
                     }
@@ -590,6 +602,10 @@ impl ModuleOptions {
                         effects.push(
                             module_type
                                 .into_effect(
+                                    ecma_preprocess,
+                                    main,
+                                    postprocess,
+                                    ecmascript_options_vc,
                                     environment,
                                     css_source_map_generation_options,
                                     lightningcss_features,
@@ -844,10 +860,7 @@ impl ModuleOptions {
 
             rules.extend([
                 ModuleRule::new_all(
-                    RuleCondition::any(vec![
-                        RuleCondition::ResourcePathEndsWith(".ts".to_string()),
-                        RuleCondition::ContentTypeStartsWith("application/typescript".to_string()),
-                    ]),
+                    RuleCondition::ResourcePathEndsWith(".ts".to_string()),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Typescript {
                         preprocess: ts_preprocess,
                         main,
