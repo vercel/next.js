@@ -410,10 +410,20 @@ async fn build_manifest(
             Vec::new()
         };
 
-        // A Flight consumer can require any proxy without having executed the route's dynamic
-        // imports. Give every RSC mapping the route's existing server chunks, including async
-        // descendants. Only factory-registration chunks are loadable this way: entry bootstraps,
-        // runtimes, source maps, and other assets must not be passed to React's chunk loader.
+        // A server consumer of Flight (i.e. one that uses `rscModuleMapping` as the
+        // `serverConsumerManifest`) needs to be able to load any client reference proxy module.
+        // When decoding an RSC payload that came from a different thread, e.g. passed from the main
+        // thread to a worker, we need to make sure that all the relevant chunks are loaded.
+        // Notably, it's not enough to just load the main chunk, because a client reference proxy
+        // may be placed in a different chunk when it's behind a an async import.
+        //
+        // To achieve this, we make each proxy module in `rscModuleMapping`
+        // depend on *all* RSC chunks (at least the ones that register module factories - not entry
+        // bootstraps, runtimes, source maps, and other assets). This ensures that even if a proxy
+        // was placed in a different chunk, React can still `__turbopack_require__` it.
+        //
+        // TODO: This may load more code that's strictly necessary, and could be optimized to find
+        // only the chunks needed by client proxies.
         let rsc_chunks = rsc_entry_assets.await?;
         let rsc_chunks = rsc_chunks.iter().copied().filter(|&asset| {
             ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunk>(asset).is_some()
