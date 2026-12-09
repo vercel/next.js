@@ -17,7 +17,6 @@ import (
 // routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
 const nextGoAcceptsAdapterRouteParams = __NEXT_GO_ADAPTER_ROUTE_PARAMS__
-const nextGoRouteParamsHeader = "X-Next-Internal-Go-Route-Params"
 
 type nextGoParamsKey struct{}
 
@@ -86,7 +85,7 @@ func nextGoMatchParams(path string) (map[string][]string, bool, error) {
 
 // The router adds nxtP (or nxtI for an interception) to the worker's
 // query. Remove those fields without re-encoding the public query.
-func nextGoTakeRouteParams(r *http.Request, trustQuery bool) (map[string][]string, error) {
+func nextGoTakeRouteParams(r *http.Request) (map[string][]string, error) {
 	query := r.URL.RawQuery
 	if !strings.Contains(query, "nxt") && !strings.Contains(query, "%") && !strings.Contains(query, "nextInternalLocale") {
 		return nil, nil
@@ -102,7 +101,7 @@ func nextGoTakeRouteParams(r *http.Request, trustQuery bool) (map[string][]strin
 			public = append(public, field)
 			continue
 		}
-		if prefixed && trustQuery {
+		if prefixed {
 			value, err := url.QueryUnescape(raw)
 			if err != nil || !utf8.ValidString(value) {
 				return nil, fmt.Errorf("invalid route parameters")
@@ -124,8 +123,8 @@ func nextGoTakeRouteParams(r *http.Request, trustQuery bool) (map[string][]strin
 	return params, nil
 }
 
-// Decode the same nxtP values that route.ts receives. Next's local bridge
-// already knows the segments and sends a separate query value for each.
+// Decode the same nxtP values that route.ts receives. The local routers
+// already know the segments and send a separate query value for each.
 func nextGoResolveRouteParams(query map[string][]string, fromNextServer bool) (map[string][]string, bool) {
 	params := make(map[string][]string)
 	for _, segment := range nextGoRouteSegments {
@@ -192,15 +191,14 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 			http.Error(w, "Invalid request target", http.StatusBadRequest)
 			return
 		}
-		// Switchyard can dispatch an unrewritten request without a Node routing
-		// pass. It strips the internal marker, so only Node can attest to
-		// having replaced client-supplied query parameters.
-		useQuery := (fromNextServer && r.Header.Get(nextGoRouteParamsHeader) == "1") ||
-			(!fromNextServer && nextGoAcceptsAdapterRouteParams)
+		// Both authenticated local callers (Node and Switchyard) replace
+		// client-supplied routing query fields before forwarding. Adapter
+		// workers trust those fields only when the adapter opts in.
+		useQuery := fromNextServer || nextGoAcceptsAdapterRouteParams
 		var query map[string][]string
 		var err error
-		if useQuery || fromNextServer {
-			query, err = nextGoTakeRouteParams(r, useQuery)
+		if useQuery {
+			query, err = nextGoTakeRouteParams(r)
 		}
 		if err != nil {
 			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
@@ -239,7 +237,6 @@ func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
 		}
 		r.Header.Del("x-next-internal-go-token")
 		r.Header.Del("x-matched-path")
-		r.Header.Del(nextGoRouteParamsHeader)
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				fmt.Fprintln(os.Stderr, "native route panic:", recovered)

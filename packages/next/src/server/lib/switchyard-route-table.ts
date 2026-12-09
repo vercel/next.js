@@ -21,9 +21,9 @@ import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interc
  * direct requests would skip.
  */
 export type SwitchyardRouteTable =
-  | Readonly<{ contract: { version: 1 }; reason: string }>
+  | Readonly<{ contract: { version: typeof VERSION }; reason: string }>
   | Readonly<{
-      contract: { version: 1 }
+      contract: { version: typeof VERSION }
       maxHeaderBytes: number
       compress: boolean
       nodePrefixes: readonly string[]
@@ -78,7 +78,9 @@ export type SwitchyardRouteTableInput = Readonly<{
   maxHeaderBytes: number
 }>
 
-const VERSION = 1
+// Version 2 requires Switchyard to replace client routing query fields
+// before calling a Go worker directly, just as Node does.
+const VERSION = 2
 
 export function buildSwitchyardRouteTable(
   input: SwitchyardRouteTableInput

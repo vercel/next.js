@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/textproto"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -69,17 +70,17 @@ func newSwitchyard(node http.Handler, public *net.TCPAddr, upstreamIdle time.Dur
 
 func (f *switchyard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := f.state.Load()
-	if up := s.choose(r); up != nil {
-		f.serveDirect(w, r, s, up)
+	if up, params := s.choose(r); up != nil {
+		f.serveDirect(w, r, s, up, params)
 		return
 	}
 	f.node.ServeHTTP(w, r)
 }
 
-// choose returns the worker that answers r directly, or nil for Node.
-func (s *directState) choose(r *http.Request) *goUpstream {
+// choose returns the selected worker and its route parameters, or nil for Node.
+func (s *directState) choose(r *http.Request) (*goUpstream, []routing.Param) {
 	if s.table == nil {
-		return nil
+		return nil, nil
 	}
 	d := s.table.Decide(routing.Request{
 		Method:        r.Method,
@@ -92,7 +93,7 @@ func (s *directState) choose(r *http.Request) *goUpstream {
 	// A route's worker is missing until Node has started it: the first
 	// request to a route goes through Node, which starts it and then
 	// announces it.
-	return s.workers[d.Route]
+	return s.workers[d.Route], d.Params
 }
 
 // apply updates the state from one control message.
@@ -189,8 +190,9 @@ type directAttemptKey struct{}
 // below).
 type directAttempt struct {
 	http.ResponseWriter
-	state *directState
-	up    *goUpstream
+	state  *directState
+	up     *goUpstream
+	params []routing.Param
 	// The request as the client sent it, for handing it to Node.
 	request *http.Request
 	// Whether the Transport has written the request to a worker, on any
@@ -201,20 +203,20 @@ type directAttempt struct {
 	wrote bool
 }
 
-func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
+func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream, params []routing.Param) {
 	if !s.compress {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, params)
 		return
 	}
 	// The compressor sits between the attempt and the client, so the
 	// attempt's choices (which headers and when) apply before it.
 	compressDirect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.serveAttempt(w, r, s, up)
+		f.serveAttempt(w, r, s, up, params)
 	}))(w, r)
 }
 
-func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
-	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r}
+func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream, params []routing.Param) {
+	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r, params: params}
 	ctx := context.WithValue(r.Context(), directAttemptKey{}, attempt)
 	// Go's Transport can send a request again on a new connection, so a
 	// failed dial doesn't mean no worker got it. The trace records whether
@@ -245,6 +247,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			attempt := attemptOf(pr.In.Context())
 			fw.rewrite(pr)
 			pr.Out.URL.Host = attempt.up.address
+			pr.Out.URL.RawQuery = goRouteQuery(pr.In.URL.RawQuery, attempt.params)
 			// Node removes its internal headers from every request
 			// (filterInternalHeaders in server-ipc/utils.ts, called from
 			// router-server.ts), and proxyNativeRequest
@@ -327,6 +330,42 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		},
 		ErrorLog: proxyErrorLog,
 	}
+}
+
+// goRouteQuery mirrors appendRouteParams in native-route-proxy.ts. Remove
+// client routing fields even for static routes, and preserve every public
+// field's spelling and order. Interception routes go through Node, so direct
+// matches only emit nxtP, one field per segment of a catch-all.
+func goRouteQuery(query string, params []routing.Param) string {
+	if len(params) == 0 && !strings.Contains(query, "nxt") && !strings.Contains(query, "%") {
+		return query
+	}
+	var out strings.Builder
+	appendField := func(field string) {
+		if out.Len() > 0 {
+			out.WriteByte('&')
+		}
+		out.WriteString(field)
+	}
+	if query != "" {
+		for field := range strings.SplitSeq(query, "&") {
+			key, _, _ := strings.Cut(field, "=")
+			key, err := url.QueryUnescape(key)
+			if err == nil && len(key) > 4 && (strings.HasPrefix(key, "nxtP") || strings.HasPrefix(key, "nxtI")) {
+				continue
+			}
+			appendField(field)
+		}
+	}
+	for _, p := range params {
+		key := "nxtP" + url.QueryEscape(p.Name) + "="
+		for _, value := range p.Values {
+			// Node's route matcher strips the internal separator before
+			// handing off the value (safeRouteMatcher).
+			appendField(key + url.QueryEscape(strings.TrimPrefix(value, "_NEXTSEP_")))
+		}
+	}
+	return out.String()
 }
 
 // writeInternalError is Switchyard's own answer when a worker fails after it

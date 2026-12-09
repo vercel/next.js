@@ -26,10 +26,11 @@ type directFixture struct {
 	worker     chan *http.Request
 }
 
-const testTable = `{"contract":{"version":1},"basePath":"","maxHeaderBytes":16384,
+const testTable = `{"contract":{"version":2},"basePath":"","maxHeaderBytes":16384,
 "compress":true,"nodePrefixes":["/_next/"],"nodeRequestHeaders":["rsc"],
 "nodeExact":["/"],"goExact":{"/api/echo":"/api/echo/route"},
-"dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"}],
+"dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"},
+{"path":["api","files",{"param":"bucket"},{"rest":"path","min":0}],"go":"/api/files/[bucket]/[[...path]]/route"}],
 "direct":{"stripRequestHeaders":["x-matched-path"],
 "stripRequestHeaderPrefixes":["x-next-internal-"],
 "mimeTypes":{"application/json":true,"text/plain":true,"image/png":false}}}`
@@ -75,7 +76,7 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	fx.addr = ln.Addr().String()
 
 	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(testTable)})
-	fx.announce(fx.workerAddr, "/api/echo/route", "/api/users/[id]/route")
+	fx.announce(fx.workerAddr, "/api/echo/route", "/api/users/[id]/route", "/api/files/[bucket]/[[...path]]/route")
 	return fx
 }
 
@@ -107,7 +108,7 @@ func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 		t.Fatalf("response %q", res)
 	}
 	r := <-fx.worker
-	if r.RequestURI != "/api/users/42?sort=asc" || r.Host != "example.com" {
+	if r.RequestURI != "/api/users/42?sort=asc&nxtPid=42" || r.Host != "example.com" {
 		t.Errorf("target %q host %q", r.RequestURI, r.Host)
 	}
 	for name, want := range map[string]string{
@@ -117,6 +118,22 @@ func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 	} {
 		if got := r.Header.Get(name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestDirectRouteQueryComesOnlyFromTheMatch(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
+	for _, tc := range []struct{ target, want string }{
+		{"/api/files/team/_NEXTSEP_first/second?q=a%20b&nxtIpath=ignored&q2=two&nxtPpath=ignored", "/api/files/team/_NEXTSEP_first/second?q=a%20b&q2=two&nxtPbucket=team&nxtPpath=first&nxtPpath=second"},
+		{"/api/files/team?nxtPpath=ignored", "/api/files/team?nxtPbucket=team"},
+		{"/api/echo?nxtIid=ignored&nxtPid=ignored&nxtP=public", "/api/echo?nxtP=public"},
+	} {
+		if res := fx.raw(t, "GET "+tc.target+" HTTP/1.1"); !strings.HasSuffix(res, "go") {
+			t.Fatalf("%s: %q", tc.target, res)
+		}
+		if got := (<-fx.worker).RequestURI; got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.target, got, tc.want)
 		}
 	}
 }
@@ -153,12 +170,13 @@ func TestAWorkerThatCannotBeReachedHandsTheRequestToNode(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	dead := ln.Addr().String()
 	ln.Close()
-	fx.announce(dead, "/api/echo/route")
-	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasSuffix(res, "node") {
+	fx.announce(dead, "/api/users/[id]/route")
+	const target = "/api/users/42?nxtPid=client&sort=asc"
+	if res := fx.raw(t, "GET "+target+" HTTP/1.1"); !strings.HasSuffix(res, "node") {
 		t.Fatalf("%q", res)
 	}
 	got := <-fx.node
-	if got.RequestURI != "/api/echo" {
+	if got.RequestURI != target {
 		t.Errorf("Node got %q", got.RequestURI)
 	}
 	for _, name := range []string{"X-Next-Internal-Go-Token", "X-Forwarded-Host", "X-Forwarded-Proto"} {
@@ -216,7 +234,7 @@ func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
 
 func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	f.apply(controlMessage{Event: "worker", Page: "/api/echo/route",
 		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"})
 	s := f.state.Load()
@@ -228,8 +246,8 @@ func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 		t.Fatalf("worker %+v", up)
 	}
 
-	// A table Switchyard can't read keeps the previous one.
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2}}`)})
+	// A table from before the route query handoff can't replace this one.
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/old":"/api/old/route"}}`)})
 	if f.state.Load().table != s.table {
 		t.Error("an unreadable table replaced the previous one")
 	}
@@ -392,7 +410,7 @@ func TestARequestTheWorkerAlreadyGotIsNotHandedToNode(t *testing.T) {
 
 func TestNodesInternalHeadersAreStrippedWithoutATableDirectBlock(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
-	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	fx.raw(t, "GET /api/echo HTTP/1.1\r\nX-Next-Internal-Forged: 1")
 	if got := (<-fx.worker).Header.Get("X-Next-Internal-Forged"); got != "" {
 		t.Errorf("worker got X-Next-Internal-Forged: %q", got)

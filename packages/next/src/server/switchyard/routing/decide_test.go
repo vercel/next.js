@@ -64,7 +64,7 @@ func TestDecideCases(t *testing.T) {
 		}
 		got := tables[c.Table].Decide(r)
 		want := Decision{Route: c.Route, Why: c.Node}
-		if got != want {
+		if got.Route != want.Route || got.Why != want.Why {
 			t.Errorf("%s %s %s: got %+v, want %+v", c.Table, r.Method, c.Target, got, want)
 		}
 	}
@@ -72,12 +72,13 @@ func TestDecideCases(t *testing.T) {
 
 func TestLoadRejectsUnknownVersionsAndPatterns(t *testing.T) {
 	for _, table := range []string{
-		`{"contract":{"version":2},"maxHeaderBytes":1}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"goExact":{"/api/echo":""}}`,
-		`{"contract":{"version":1}}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[""]}]}`,
+		`{"contract":{"version":1},"maxHeaderBytes":1}`,
+		`{"contract":{"version":3},"maxHeaderBytes":1}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"goExact":{"/api/echo":""}}`,
+		`{"contract":{"version":2}}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[""]}]}`,
 	} {
 		if _, err := Load([]byte(table)); err == nil {
 			t.Errorf("Load(%s) succeeded", table)
@@ -86,7 +87,7 @@ func TestLoadRejectsUnknownVersionsAndPatterns(t *testing.T) {
 }
 
 func TestLoadReadsAnAppWithoutDirectRoutes(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"reason":"proxy"}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"reason":"proxy"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestLoadReadsAnAppWithoutDirectRoutes(t *testing.T) {
 }
 
 func TestHostCountsTowardTheHeaderLimit(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestHostCountsTowardTheHeaderLimit(t *testing.T) {
 }
 
 func TestRequestsWithMoreHeaderLinesThanNodeHandlesGoToNode(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"maxHeaderBytes":1000000,"goExact":{"/api/echo":"/api/echo/route"}}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"maxHeaderBytes":1000000,"goExact":{"/api/echo":"/api/echo/route"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

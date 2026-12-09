@@ -25,8 +25,17 @@ type Request struct {
 type Decision struct {
 	// The route.go route that answers the request, or "" when Node does.
 	Route string
+	// Params captured by the selected Go route, in route order. Values
+	// retain their segment boundaries. An absent optional catch-all is omitted.
+	Params []Param
 	// Why the request goes to Node, for debugging. Empty when Route is set.
 	Why string
+}
+
+// Param is one named route parameter, with one value per matched segment.
+type Param struct {
+	Name   string
+	Values []string
 }
 
 func node(why string) Decision { return Decision{Why: why} }
@@ -315,8 +324,25 @@ func (t *Table) match(path string, segments []string) Decision {
 			if d.route == "" {
 				return node("dynamic Node route")
 			}
-			return Decision{Route: d.route}
+			return Decision{Route: d.route, Params: captureParams(d.path, segments)}
 		}
 	}
 	return node("no route")
+}
+
+// captureParams only runs on a successful Go match. The path gate already
+// ensures the segments need no percent-decoding.
+func captureParams(pattern []entry, segments []string) []Param {
+	var params []Param
+	for i, e := range pattern {
+		switch e.kind {
+		case param:
+			params = append(params, Param{Name: e.text, Values: segments[i : i+1]})
+		case rest, optionalRest:
+			if i < len(segments) {
+				params = append(params, Param{Name: e.text, Values: segments[i:]})
+			}
+		}
+	}
+	return params
 }

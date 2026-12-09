@@ -280,8 +280,7 @@ describe('native-route-go', () => {
   it('reuses the process and ignores forged native metadata', async () => {
     const first = await data()
     const routePathOverride = await next.fetch(
-      '/native/example?key=one&%6ExtPid=ignored&key=two',
-      { headers: { 'x-next-internal-go-route-params': '1' } }
+      '/native/example?key=one&%6ExtPid=ignored&key=two'
     )
     expect(routePathOverride.status).toBe(201)
     expect(await routePathOverride.json()).toMatchObject({
