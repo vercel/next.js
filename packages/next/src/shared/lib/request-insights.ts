@@ -200,6 +200,23 @@ export type RequestInsightWithValidations = {
   instantInsights: RequestInsight[]
 }
 
+// Instant Insights names the request it validated; background work has its own source.
+export function getRequestInsightRelation(identity: {
+  parentRequestId?: string
+  source?: RequestInsightSource
+}): RequestInsightRelation {
+  if (identity.parentRequestId) {
+    return {
+      kind: 'instant-insights',
+      parentRequestId: identity.parentRequestId,
+    }
+  }
+  return {
+    kind: identity.source === 'background' ? 'background' : 'request',
+    source: identity.source ?? 'unknown',
+  }
+}
+
 export function findRequestInsight(
   requests: readonly RequestInsight[],
   requestId: string
