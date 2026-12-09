@@ -18,6 +18,9 @@ boundary, its file and line, both heights, and the element that moved.
 Nothing is reported until a real browser loads the page. `curl` and `fetch`
 lay nothing out, so they report nothing.
 
+The warning exists in `next dev` only. A browser pointed at `next build` and
+`next start` shows nothing unless you use the helper.
+
 1. Run `next dev`.
 2. Load each route in a real browser at a phone width (390px) and a desktop
    width (1280px or wider). A stacked phone layout often shifts where a
