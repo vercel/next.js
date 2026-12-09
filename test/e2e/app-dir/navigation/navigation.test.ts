@@ -211,7 +211,7 @@ describe('app dir - navigation', () => {
       const hasQueryParamRscRequest = Array.from(navigationRscRequestUrls).some(
         (url) => url.includes('with-query-param')
       )
-      if (await gate('cachedNavigations && prefetching')) {
+      if (await gate('cacheComponents && prefetching')) {
         // The page doesn't read search params, and the layout's params didn't
         // change, so the navigation is served from the client cache.
         expect(hasQueryParamRscRequest).toBe(false)

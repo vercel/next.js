@@ -5,7 +5,6 @@ import { retry } from 'next-test-utils'
 describe('hmr-reconnect-before-close', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { NEXT_TEST_LOG_HMR: '1' },
   })
 
   it('keeps updating a page that reconnected before the server handled its old socket closing', async () => {
@@ -15,6 +14,7 @@ describe('hmr-reconnect-before-close', () => {
       server: WebSocketRoute
       // The server sent a message on the socket, so it registered it.
       connected: boolean
+      serverClosed: boolean
     }[] = []
     let documents = 0
     const browser = await next.browser('/', {
@@ -34,13 +34,16 @@ describe('hmr-reconnect-before-close', () => {
             page: pageSide,
             server: serverSide,
             connected: false,
+            serverClosed: false,
           }
           serverSide.onMessage((message) => {
             socket.connected = true
             pageSide.send(message)
           })
           // Closing one side doesn't close the other.
-          serverSide.onClose(() => {})
+          serverSide.onClose(() => {
+            socket.serverClosed = true
+          })
           pageSide.onClose(() => {})
           sockets.push(socket)
         })
@@ -62,13 +65,13 @@ describe('hmr-reconnect-before-close', () => {
     expect(sockets[0].id).toBeTruthy()
     expect(sockets[1].id).toBe(sockets[0].id)
 
-    const outputBefore = next.cliOutput.length
     await sockets[0].server.close()
     await retry(async () => {
-      expect(next.cliOutput.slice(outputBefore)).toContain(
-        '[hmr-test] socket-closed'
-      )
+      expect(sockets[0].serverClosed).toBe(true)
     })
+    // Round-trip the server event loop after the close handshake so the
+    // server's socket close listener has run before the edit.
+    expect((await next.fetch('/')).status).toBe(200)
 
     await next.patchFile('app/value.ts', `export const value = 'two'\n`)
     await retry(async () => {

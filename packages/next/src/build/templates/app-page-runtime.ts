@@ -547,29 +547,23 @@ export function createAppPageEntrypoint({
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = Boolean(prerenderedRoute?.prefetchDataRoute)
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
       prerenderManifestEntry?._isEnsureStaticPage === true
-    const rscPrerenderCompleteness = getRscPrerenderCompleteness(
-      prerenderManifestEntry
-    )
-    const shouldBlockOnPrerender =
-      rscPrerenderCompleteness === 'complete' ||
-      isEnsureStaticPage ||
-      prerenderManifestEntry?.compute === 'blocking'
 
     const isDynamicRSCRequest =
       isPPREnabled &&
       isRSCRequest &&
       !isStaticPrefetchRequest &&
       // In minimal mode, supplied postponed state takes precedence over
-      // `staticPrefetchDataRoute`. The build sets that value when it emits a
+      // `prerenderedRoute?.prefetchDataRoute`. The build sets that value when it emits a
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
-      (isMinimalMode ? hasPostponedState : !staticPrefetchDataRoute) &&
+      (isMinimalMode
+        ? hasPostponedState
+        : !Boolean(prerenderedRoute?.prefetchDataRoute)) &&
       // Do not serve `ensureStatic = "navigation"` with a dynamic response,
       // (we want to do a blocking prerender instead)
       // TODO(ensure-static): express this in a cleaner way
@@ -1105,8 +1099,6 @@ export function createAppPageEntrypoint({
               durableUseCacheEntries: Boolean(
                 nextConfig.experimental.durableUseCacheEntries
               ),
-              cachedNavigations:
-                nextConfig.experimental.cachedNavigations ?? false,
               clientTraceMetadata:
                 nextConfig.experimental.clientTraceMetadata || [],
               clientParamParsingOrigins:
@@ -1546,6 +1538,14 @@ export function createAppPageEntrypoint({
                 isFallback: false,
               }
             )
+
+            const rscPrerenderCompleteness = getRscPrerenderCompleteness(
+              prerenderManifestEntry
+            )
+            const shouldBlockOnPrerender =
+              rscPrerenderCompleteness === 'complete' ||
+              isEnsureStaticPage ||
+              prerenderManifestEntry?.compute === 'blocking'
 
             // The blocking policy applies when cached output is missing or
             // expired. The response cache coalesces concurrent prerenders for

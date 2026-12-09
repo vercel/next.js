@@ -11,6 +11,8 @@ pub(crate) struct NextFontIssue {
     pub(crate) title: ResolvedVc<StyledString>,
     pub(crate) description: ResolvedVc<StyledString>,
     pub(crate) severity: IssueSeverity,
+    /// Link to relevant documentation, or an empty string when there is none.
+    pub(crate) documentation_link: RcStr,
 }
 
 #[async_trait]
@@ -34,6 +36,10 @@ impl Issue for NextFontIssue {
 
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some(self.description.owned().await?))
+    }
+
+    fn documentation_link(&self) -> RcStr {
+        self.documentation_link.clone()
     }
 }
 

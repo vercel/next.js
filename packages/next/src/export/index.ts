@@ -523,7 +523,6 @@ async function exportAppImpl(
       durableUseCacheEntries: Boolean(
         nextConfig.experimental.durableUseCacheEntries
       ),
-      cachedNavigations: nextConfig.experimental.cachedNavigations ?? false,
       maxPostponedStateSizeBytes: parseMaxPostponedStateSize(
         nextConfig.experimental.maxPostponedStateSize
       ),

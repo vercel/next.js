@@ -121,6 +121,40 @@ it('should evaluate !process.turbopack', () => {
   }
 })
 
+it('should evaluate typeof a compile-time define', () => {
+  if (typeof process.turbopack !== 'boolean') {
+    require('fail')
+    import('fail')
+  }
+})
+
+it('should evaluate typeof constant operands at compile time', () => {
+  if (typeof void 0 !== 'undefined') {
+    require('fail')
+  }
+  if (typeof 'value' !== 'string') {
+    require('fail')
+  }
+  if (typeof 42 !== 'number') {
+    require('fail')
+  }
+  if (typeof true !== 'boolean') {
+    require('fail')
+  }
+  if (typeof false !== 'boolean') {
+    require('fail')
+  }
+  if (typeof null !== 'object') {
+    require('fail')
+  }
+  if (typeof /pattern/ !== 'object') {
+    require('fail')
+  }
+  if (typeof 42n !== 'bigint') {
+    require('fail')
+  }
+})
+
 it('should evaluate NODE_ENV', () => {
   if (process.env.NODE_ENV !== 'production') {
     require('fail')

@@ -940,11 +940,9 @@ impl EsmAssetReference {
                     }
 
                     if merged_index.is_some()
-                        && matches!(this.export_name, Some(ModulePart::Evaluation))
+                        && matches!(this.binding_usage().export, ExportUsage::Evaluation)
                     {
-                        // No need to import, the module was already executed and is available in
-                        // the same scope hoisting group (unless it's a
-                        // namespace import)
+                        // No need to import: the module executes in this scope-hoisting group.
                     } else {
                         'import: {
                             let ident = referenced_asset
@@ -953,6 +951,11 @@ impl EsmAssetReference {
                                     this.export_name
                                         .as_ref()
                                         .and_then(ModulePart::get_export)
+                                        .or_else(|| {
+                                            this.extras
+                                                .as_deref()
+                                                .and_then(|e| e.internal_binding.as_ref())
+                                        })
                                         .cloned(),
                                     scope_hoisting_context,
                                 )
@@ -984,8 +987,8 @@ impl EsmAssetReference {
                                         (import_source.namespace_ident().to_owned(), ctxt);
                                     if subsumed_imports.namespaces.contains(&namespace_key)
                                         && (!matches!(
-                                            this.export_name,
-                                            Some(ModulePart::Evaluation)
+                                            this.binding_usage().export,
+                                            ExportUsage::Evaluation
                                         ) || subsumed_imports.evaluation_spans.contains(&span))
                                     {
                                         // A compact re-export registration performs this import.

@@ -982,7 +982,9 @@ export async function createHotReloaderTurbopack(
   function flushServerComponentChanges() {
     clearTimeout(pendingServerComponentChangesTimeout)
     pendingServerComponentChangesTimeout = undefined
-    if (pendingServerComponentChanges) {
+    // While errors block announcing them, the changes stay pending until a
+    // flush without compilation errors announces them.
+    if (pendingServerComponentChanges && !hasCompilationErrors()) {
       pendingServerComponentChanges = false
       notifyServerComponentChanges()
     }
@@ -1930,9 +1932,6 @@ export async function createHotReloaderTurbopack(
             }
           } else {
             clientsWithoutHtmlRequestId.delete(client)
-          }
-          if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_HMR) {
-            console.log('[hmr-test] socket-closed')
           }
         })
 
