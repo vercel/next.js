@@ -11,6 +11,7 @@ import type { ActionManifest } from '../../build/webpack/plugins/flight-client-e
 import { store as consoleStore } from '../../build/output/store'
 import type {
   CompilationError,
+  EnsuredPage,
   HmrMessageSentToBrowser,
   RuntimeErrorStateMessage,
   NextJsHotReloaderInterface,
@@ -88,7 +89,6 @@ import {
 } from '../lib/router-utils/setup-dev-bundler'
 import { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import { findPagePathData } from './on-demand-entry-handler'
-import type { RouteDefinition } from '../route-definitions/route-definition'
 import {
   type EntryKey,
   getEntryKey,
@@ -2351,11 +2351,7 @@ export async function createHotReloaderTurbopack(
 
           await currentEntriesHandling
 
-          // TODO We shouldn't look into the filesystem again. This should use the information from entrypoints
-          let routeDef: Pick<
-            RouteDefinition,
-            'filename' | 'bundlePath' | 'page'
-          > =
+          const routeDef =
             definition ??
             (await findPagePathData(
               projectPath,
@@ -2370,20 +2366,6 @@ export async function createHotReloaderTurbopack(
           // to the app route definition, and therefore, the appPaths from it.
           if (!appPaths && definition && isAppPageRouteDefinition(definition)) {
             appPaths = definition.appPaths
-          }
-
-          // Check if this is a deferred entry and wait for non-deferred entries first
-          if (hasDeferredEntriesConfig) {
-            const isDeferred = isDeferredEntry(
-              routeDef.page,
-              deferredEntriesConfig
-            )
-            if (isDeferred) {
-              await processDeferredEntry()
-            } else {
-              // Track non-deferred entry as building
-              nonDeferredBuildingEntries.add(routeDef.page)
-            }
           }
 
           let page = routeDef.page
@@ -2434,20 +2416,24 @@ export async function createHotReloaderTurbopack(
           }
 
           const isInsideAppDir = routeDef.bundlePath.startsWith('app/')
-          const isEntryMetadataRouteFile = isMetadataRouteFile(
-            routeDef.filename.replace(opts.appDir || '', ''),
-            nextConfig.pageExtensions,
-            true
-          )
-          const normalizedAppPage = isEntryMetadataRouteFile
-            ? normalizedPageToTurbopackStructureRoute(
-                page,
-                extname(routeDef.filename)
-              )
-            : page
+          if (
+            isMetadataRouteFile(
+              routeDef.filename.replace(opts.appDir || '', ''),
+              nextConfig.pageExtensions,
+              true
+            )
+          ) {
+            // Use the entrypoint identity for both lookup and bookkeeping.
+            // The generated manifest pathname can include a metadata id that
+            // is not part of Turbopack's source entrypoint key.
+            page = normalizedPageToTurbopackStructureRoute(
+              page,
+              extname(routeDef.filename) !== '.xml'
+            )
+          }
 
           const route = isInsideAppDir
-            ? currentEntrypoints.app.get(normalizedAppPage)
+            ? currentEntrypoints.app.get(page)
             : currentEntrypoints.page.get(page)
 
           if (!route) {
@@ -2469,6 +2455,16 @@ export async function createHotReloaderTurbopack(
             throw new Error(`mis-matched route type: isApp && page for ${page}`)
           }
 
+          // Only register a build after resolving the entry, so a disappeared
+          // route cannot leave deferred requests waiting for a build forever.
+          if (hasDeferredEntriesConfig) {
+            if (isDeferredEntry(page, deferredEntriesConfig)) {
+              await processDeferredEntry()
+            } else {
+              nonDeferredBuildingEntries.add(page)
+            }
+          }
+
           const finishBuilding = startBuilding(pathname, requestUrl, false)
           // Set by `handleWrittenEndpoint` below, so the pull is gated on the
           // same predicate as the require-cache handling rather than a second,
@@ -2476,7 +2472,7 @@ export async function createHotReloaderTurbopack(
           let shouldPullServerHmr = false
           let serverHmrEntryPaths: string[] = []
           try {
-            await handleRouteType({
+            const writtenEndpoint = await handleRouteType({
               dev,
               page,
               pathname,
@@ -2526,11 +2522,24 @@ export async function createHotReloaderTurbopack(
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
               await serverHmr?.apply(serverHmrEntryPaths)
             }
+
+            if (writtenEndpoint?.type === 'native') {
+              if (!writtenEndpoint.entryPath) {
+                throw new Error('Invariant: native route has no entry path')
+              }
+              return {
+                type: 'native',
+                entryPath: writtenEndpoint.entryPath,
+              } satisfies EnsuredPage
+            }
+            if (writtenEndpoint) {
+              return { type: writtenEndpoint.type } satisfies EnsuredPage
+            }
           } finally {
             finishBuilding()
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
-              nonDeferredBuildingEntries.delete(routeDef.page)
+              nonDeferredBuildingEntries.delete(page)
             }
           }
         })

@@ -12,6 +12,7 @@ import type { MiddlewareRouteMatch } from '../../../shared/lib/router/utils/midd
 import type { __ApiPreviewProps } from '../../api-utils'
 import type { Params } from '../../request/params'
 import type { RouteDefinition } from '../../route-definitions/route-definition'
+import type { EnsuredPage } from '../../dev/hot-reloader-types'
 
 import path from 'path'
 import fs from 'fs/promises'
@@ -83,6 +84,7 @@ export type FsOutput = {
   params?: Params
   didMatchLocalePrefixedPath?: boolean
   requestPath?: string
+  ensuredPage?: EnsuredPage
   error?: Error
 }
 
@@ -666,7 +668,7 @@ export async function setupFsCheck(opts: {
   debug('pageFiles', pageFiles)
   debug('appFiles', appFiles)
 
-  let ensureFn: (item: FsOutput) => Promise<void> | undefined
+  let ensureFn: (item: FsOutput) => Promise<EnsuredPage | void> | undefined
 
   const normalizers = {
     // Because we can't know if the app directory is enabled or not at this
@@ -970,6 +972,7 @@ export async function setupFsCheck(opts: {
           }
 
           let error: Error | undefined
+          let ensuredPage: EnsuredPage | void = undefined
 
           if (opts.dev && isPageOrAppFile) {
             if (!route) {
@@ -985,7 +988,7 @@ export async function setupFsCheck(opts: {
                 : curItemPath
 
               try {
-                await ensureFn({
+                ensuredPage = await ensureFn({
                   type,
                   itemPath: ensureItemPath,
                   route,
@@ -1044,6 +1047,7 @@ export async function setupFsCheck(opts: {
             route,
             params,
             didMatchLocalePrefixedPath,
+            ensuredPage: ensuredPage || undefined,
             error,
           }
 

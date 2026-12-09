@@ -642,6 +642,50 @@ func GET(w http.ResponseWriter, r *http.Request) {
         expect((await data()).id).toBe('example')
       }, 30_000)
     })
+    it.each(
+      [
+        ['ts', 'js'],
+        ['js', 'ts'],
+        ['ts', 'go', 'js'],
+        ['js', 'go', 'ts'],
+        ['go', 'js'],
+      ].map((extensions) => ({ extensions, history: extensions.join('-') }))
+    )(
+      'serves the current handler throughout $history',
+      async ({ extensions, history }) => {
+        const pathname = `/switch-${history}`
+        let file: string | undefined
+        try {
+          for (const extension of extensions) {
+            if (file) {
+              await next.deleteFile(file)
+            }
+            file = `app${pathname}/route.${extension}`
+            const body = `handler-${extension}`
+            await next.patchFile(
+              file,
+              extension === 'go'
+                ? `package route
+import "net/http"
+func GET(w http.ResponseWriter, r *http.Request) { w.Write([]byte("${body}")) }
+`
+                : `export function GET() { return new Response('${body}') }`
+            )
+            await retry(async () => {
+              const res = await next.fetch(pathname)
+              expect(res.status).toBe(200)
+              expect(await res.text()).toBe(body)
+            }, 30_000)
+            const res = await next.fetch(pathname)
+            expect(res.status).toBe(200)
+            expect(await res.text()).toBe(body)
+          }
+        } finally {
+          await next.deleteFile(`app${pathname}`)
+        }
+      }
+    )
+
     it('reports the disabled Go experiment from Rust and recovers when enabled', async () => {
       const config = await next.readFile('next.config.ts')
       try {

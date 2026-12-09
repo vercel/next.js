@@ -331,6 +331,11 @@ export type TurbopackMessageSentToBrowser =
       hmrVersion?: string
     }
 
+/** The dispatch information produced by compiling a development route. */
+export type EnsuredPage =
+  | { type: 'native'; entryPath: string }
+  | { type: 'nodejs' | 'edge' }
+
 export interface NextJsHotReloaderInterface {
   turbopackProject?: Project
   activeWebpackConfigs?: Array<Awaited<ReturnType<typeof getBaseWebpackConfig>>>
@@ -420,6 +425,6 @@ export interface NextJsHotReloaderInterface {
      * keep firing on every file change for the life of the dev server.
      */
     subscribeToChanges?: boolean
-  }): Promise<void>
+  }): Promise<EnsuredPage | void>
   close(): void
 }

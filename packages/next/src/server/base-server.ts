@@ -1911,10 +1911,9 @@ export default abstract class Server<
     }
   }
 
-  private getRouteDefinitions(): RouteDefinition[] {
-    // Route definitions are rebuilt from the manifests instead of being held
-    // by route matcher providers. This keeps direct BaseServer entrypoints
-    // working when requests do not pass through router-server's fsChecker.
+  protected getRouteDefinitions(): ReadonlyArray<RouteDefinition> {
+    // Production has a complete manifest. Development overrides this with the
+    // watcher's source routes, including routes that have not been compiled.
     const definitions: RouteDefinition[] = []
 
     if (this.enabledDirectories.pages) {

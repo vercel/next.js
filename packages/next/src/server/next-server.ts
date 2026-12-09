@@ -27,6 +27,7 @@ import type {
 import type { Params } from './request/params'
 import type { MiddlewareRouteMatch } from '../shared/lib/router/utils/middleware-route-matcher'
 import type { RouteMatch } from './route-matches/route-match'
+import type { EnsuredPage } from './dev/hot-reloader-types'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { ParsedUrlQuery } from 'querystring'
 import type { ParsedUrl } from '../shared/lib/router/utils/parse-url'
@@ -1100,10 +1101,13 @@ export default class NextNodeServer extends BaseServer<
       pathname = removeTrailingSlash(pathname)
 
       let match = getRequestMeta(req, 'match')
+      const hasFilesystemMatch = !!(
+        match && getRequestMeta(req, 'invokeOutput')
+      )
 
       // router-server normally attaches the fsChecker match. Direct internal
       // requests, such as on-demand revalidation, bypass router-server and need
-      // to resolve the route from the manifests here.
+      // to resolve the route here (from source definitions in development).
       if (!match) {
         const localeAnalysisResult = this.i18nProvider?.analyze(pathname, {
           defaultLocale: getRequestMeta(req, 'defaultLocale'),
@@ -1128,49 +1132,61 @@ export default class NextNodeServer extends BaseServer<
       // for the same request.
       addRequestMeta(req, 'match', match)
 
-      if (
-        this.nextConfig.experimental.goRoutes &&
-        match.definition.kind === RouteKind.APP_ROUTE_GO
-      ) {
-        if (this.dev) {
-          await this.ensurePage({
+      const matchedGoRoute = match.definition.kind === RouteKind.APP_ROUTE_GO
+      let ensuredPage = getRequestMeta(req, 'ensuredPage')
+      if (this.dev && !hasFilesystemMatch) {
+        // Direct requests share fsChecker's source definitions and compile the
+        // selected route before deciding which runtime should serve it.
+        ensuredPage =
+          (await this.ensurePage({
             page: match.definition.page,
             definition: match.definition,
             clientOnly: false,
-            appPaths: null,
             url: req.url,
-          })
-        }
-        const entry = this.getAppPathsManifest()?.[match.definition.page]
-        if (!entry) {
+          })) || undefined
+      }
+
+      if (this.nextConfig.experimental.goRoutes) {
+        // The source match can predate a replacement. In dev, use the result of
+        // this request's compilation, forwarded by fsChecker for routed requests.
+        const entry = this.dev
+          ? ensuredPage?.type === 'native'
+            ? ensuredPage.entryPath
+            : undefined
+          : matchedGoRoute
+            ? this.appPathsManifest?.[match.definition.page]
+            : undefined
+        if (!this.dev && matchedGoRoute && !entry) {
           throw new InvariantError('Missing Go route manifest entry')
         }
-        if (!this.nativeRoutes) {
-          const { NativeRouteManager } =
-            require('./lib/native-route.external') as typeof import('./lib/native-route.external')
-          this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
-          if (this.nativeRoutePages)
-            this.nativeRoutes.reconcile(this.nativeRoutePages)
+        if (entry) {
+          if (!this.nativeRoutes) {
+            const { NativeRouteManager } =
+              require('./lib/native-route.external') as typeof import('./lib/native-route.external')
+            this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
+            if (this.nativeRoutePages)
+              this.nativeRoutes.reconcile(this.nativeRoutePages)
+          }
+          await this.nativeRoutes.invoke(
+            match.definition.page,
+            entry,
+            req.originalRequest,
+            res.originalResponse,
+            formatUrl({
+              pathname: this.nextConfig.basePath + pathname,
+              query,
+            })
+          )
+          return true
         }
-        await this.nativeRoutes.invoke(
-          match.definition.page,
-          entry,
-          req.originalRequest,
-          res.originalResponse,
-          formatUrl({
-            pathname: this.nextConfig.basePath + pathname,
-            query,
-          })
-        )
-        return true
       }
 
       // TODO-APP: move this to a route handler
-      const edgeFunctionsPages = this.getEdgeFunctionsPages()
-      for (const edgeFunctionsPage of edgeFunctionsPages) {
-        // If the page doesn't match the edge function page, skip it.
-        if (edgeFunctionsPage !== match.definition.page) continue
-
+      const isEdgeFunction =
+        this.dev && ensuredPage
+          ? ensuredPage.type === 'edge'
+          : this.getEdgeFunctionsPages().includes(match.definition.page)
+      if (isEdgeFunction) {
         if (this.nextConfig.output === 'export') {
           await this.render404(req, res, parsedUrl)
           return true
@@ -1265,7 +1281,7 @@ export default class NextNodeServer extends BaseServer<
     match?: RouteMatch
     definition?: RouteMatch['definition']
     url?: string
-  }): Promise<void> {
+  }): Promise<EnsuredPage | void> {
     throw new Error(
       'Invariant: ensurePage can only be called on the development server'
     )

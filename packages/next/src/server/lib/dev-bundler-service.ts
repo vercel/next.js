@@ -95,6 +95,10 @@ export class DevBundlerService {
     )
   }
 
+  public getRouteDefinitions() {
+    return this.bundler.getRouteDefinitions()
+  }
+
   public onNativeRoutesChanged(listener: (pages: ReadonlySet<string>) => void) {
     return (
       this.bundler.hotReloader.onNativeRoutesChanged?.(listener) ?? (() => {})
