@@ -3688,6 +3688,7 @@ impl AppEndpoint {
                     entry_name: app_entry.original_name.clone(),
                     client_references,
                     client_references_chunks,
+                    rsc_entry_assets: expanded_app_entry_chunks.to_resolved().await?,
                     hmr_chunk_list: page_hmr_chunk_list,
                     client_chunking_context,
                     ssr_chunking_context,
