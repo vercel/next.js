@@ -77,7 +77,7 @@ where
     /// one thread. On a warm build each of those reads restores a task from the persistent cache,
     /// synchronously on the reading thread, and a traversal of many nodes spends most of its
     /// time there. Here the futures run as part of the current task on other threads (see
-    /// [`spawn_in_current_task`]), so their reads are still tracked as the task's own
+    /// `spawn_in_current_task`), so their reads are still tracked as the task's own
     /// dependencies. Nodes are handed out in batches of 16 to 256; while a batch polls its
     /// futures for the first time it counts as one of the `workers`. Fewer than 16 nodes, and
     /// everything when `workers` is 1, are polled by the calling task.
