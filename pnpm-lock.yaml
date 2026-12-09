@@ -1424,8 +1424,8 @@ importers:
         specifier: 1.0.0-beta.2
         version: 1.0.0-beta.2(@types/react@19.2.18)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)
       '@capsizecss/metrics':
-        specifier: 3.4.0
-        version: 3.4.0
+        specifier: 4.5.0
+        version: 4.5.0
       '@edge-runtime/cookies':
         specifier: 6.0.0
         version: 6.0.0
@@ -3206,8 +3206,8 @@ packages:
   '@bundled-es-modules/statuses@1.0.1':
     resolution: {integrity: sha512-yn7BklA5acgcBr+7w064fGV+SGIFySjCKpqjcWgBAIfrAkY+4GQTJJHQMeT3V/sgz23VTEVV8TtOmkvJAhFVfg==}
 
-  '@capsizecss/metrics@3.4.0':
-    resolution: {integrity: sha512-hIn8MAHxLvwyUh6ZvLQHDt2GPShBz6+gxBs1JTD9GleBkht1AZvtCFo0adr7bQvYYuQzUJeKi69zqlAwgKMHNA==}
+  '@capsizecss/metrics@4.5.0':
+    resolution: {integrity: sha512-BD0pz1JksZXEX9RLNtUCYYD72sQIVzOPIjaCAXPSz18lWdtPGmNbj6AVL2Q3n0trOLPOjZ9fnvtuAmSPv7yO1g==}
 
   '@cnc-tools/storm-sdk@0.1.0':
     resolution: {integrity: sha512-dMl8oXPONCajCIt0cHbFKLpvcafal52nY9ZxgPo9dwn78UUY9WeXee5CfhZmHhxNy35OH7cI3KzMBYf6Bm3DbQ==}
@@ -20458,7 +20458,7 @@ snapshots:
     dependencies:
       statuses: 2.0.1
 
-  '@capsizecss/metrics@3.4.0': {}
+  '@capsizecss/metrics@4.5.0': {}
 
   '@cnc-tools/storm-sdk@0.1.0(@playwright/test@1.61.0)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))':
     optionalDependencies:

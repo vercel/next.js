@@ -98,6 +98,21 @@ struct FieldInfo {
     /// generated. Lets the mutators be hand-written with a custom
     /// `track_modification` decision (used by `cell_data`). `auto_map` only.
     custom_mutators: bool,
+    /// Optional module that encodes and decodes the field instead of its bincode traits
+    /// (`bincode_codec = "path::to::module"`). The module provides:
+    /// - `encode(entries, encoder) -> usize`, called with the collection's `iter()` (transient
+    ///   entries already filtered out for `filter_transient` fields). Writing to a
+    ///   `TurboBincodeEncoder` can't fail, so it returns how many entries it wrote rather than a
+    ///   `Result`; a lazy `filter_transient` field that wrote none is omitted, as without a codec.
+    /// - `decode(decoder) -> Result<FieldType, DecodeError>`.
+    ///
+    /// The filtering stays in the macro rather than the codec because `filter_transient` also
+    /// decides modification tracking (a transient entry doesn't dirty the persisted category) and
+    /// eviction (transient entries are kept as residue and merged on restore), which must agree
+    /// with what is encoded.
+    ///
+    /// Collection storage (`auto_set`, `auto_map`, `counter_map`) only.
+    codec: Option<syn::Path>,
 }
 
 impl FieldInfo {
@@ -463,6 +478,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
     let mut custom_drop_partial = false;
     let mut custom_mutators = false;
     let mut as_type: Option<Type> = None;
+    let mut codec: Option<syn::Path> = None;
 
     // Find and parse the field attribute
     if let Some(attr) = field.attrs.iter().find(|attr| {
@@ -553,12 +569,30 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 }
                             }
                         }
+                        "bincode_codec" => {
+                            if let Some(lit_str) = expect_string_literal(&nv.value, "bincode_codec")
+                            {
+                                match syn::parse_str::<syn::Path>(&lit_str.value()) {
+                                    Ok(path) => codec = Some(path),
+                                    Err(err) => {
+                                        lit_str
+                                            .span()
+                                            .unwrap()
+                                            .error(format!(
+                                                "`bincode_codec` must parse as a module path: \
+                                                 {err}"
+                                            ))
+                                            .emit();
+                                    }
+                                }
+                            }
+                        }
                         other => {
                             meta.span()
                                 .unwrap()
                                 .error(format!(
                                     "unknown attribute `{other}`, expected `storage`, `category`, \
-                                     or `as_type`"
+                                     `as_type`, or `bincode_codec`"
                                 ))
                                 .emit();
                         }
@@ -758,6 +792,32 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
             .emit();
     }
 
+    if codec.is_some() {
+        if !matches!(
+            storage_type,
+            StorageType::AutoSet | StorageType::AutoMap | StorageType::CounterMap
+        ) {
+            field_name
+                .span()
+                .unwrap()
+                .error(format!(
+                    "`bincode_codec` on field `{field_name}` requires a collection storage type \
+                     (`auto_set`, `auto_map`, or `counter_map`)"
+                ))
+                .emit();
+        }
+        if category == Category::Transient {
+            field_name
+                .span()
+                .unwrap()
+                .error(format!(
+                    "`bincode_codec` on transient field `{field_name}` has no effect: transient \
+                     fields are not persisted"
+                ))
+                .emit();
+        }
+    }
+
     FieldInfo {
         is_pub,
         field_name,
@@ -774,6 +834,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         custom_drop_partial,
         as_type,
         custom_mutators,
+        codec,
     }
 }
 
@@ -3660,14 +3721,23 @@ fn gen_encode_body(grouped_fields: &GroupedFields, category: Category) -> TokenS
     }
 }
 
+/// Generate the expression decoding one field's value, through its `bincode_codec` if it has one.
+fn generate_decode_value(field: &FieldInfo) -> TokenStream {
+    match &field.codec {
+        Some(codec) => quote! { #codec::decode(decoder)? },
+        None => quote! { bincode::Decode::decode(decoder)? },
+    }
+}
+
 /// Generate decode body for a category (inline fields + lazy fields).
 fn gen_decode_body(grouped_fields: &GroupedFields, category: Category) -> TokenStream {
     let inline: Vec<_> = grouped_fields
         .persistent_inline(category.clone())
         .map(|field| {
             let field_name = &field.field_name;
+            let decode = generate_decode_value(field);
             quote! {
-                self.#field_name = bincode::Decode::decode(decoder)?;
+                self.#field_name = #decode;
             }
         })
         .collect();
@@ -3851,6 +3921,12 @@ fn generate_filter_predicate(field: &FieldInfo) -> Option<(TokenStream, FilterPr
 /// surviving entries in a single pass, then patches the prefix with the actual count. This avoids
 /// both iterating twice (count + encode) and collecting the entries into a temporary `Vec`.
 fn generate_encode_value(field: &FieldInfo, value_ref: TokenStream) -> TokenStream {
+    if let Some(codec) = &field.codec {
+        let entries = codec_entries(field, value_ref);
+        return quote! {
+            #codec::encode(#entries, encoder);
+        };
+    }
     let Some((predicate, pred_type)) = generate_filter_predicate(field) else {
         // No filtering needed, just encode normally
         return quote! {
@@ -3904,6 +3980,15 @@ fn generate_encode_value(field: &FieldInfo, value_ref: TokenStream) -> TokenStre
     }
 }
 
+/// The entries a field's `bincode_codec` encodes: the collection's `iter()`, without transient
+/// entries for a `filter_transient` field.
+fn codec_entries(field: &FieldInfo, value_ref: TokenStream) -> TokenStream {
+    match generate_filter_predicate(field) {
+        Some((predicate, _)) => quote! { (#value_ref).iter().filter(#predicate) },
+        None => quote! { (#value_ref).iter() },
+    }
+}
+
 /// Generate code to encode an inline field to bincode.
 ///
 /// Delegates to `generate_encode_value` with `&self.field_name` as the value reference.
@@ -3917,6 +4002,26 @@ fn generate_encode_inline_field(field: &FieldInfo) -> TokenStream {
 /// For filtered fields, writes the index and entries in a single pass and truncates them away
 /// again if every entry was filtered out. This avoids multiple iterations over the data.
 fn generate_encode_lazy_field_with_index(field: &FieldInfo, index: u8) -> TokenStream {
+    if let Some(codec) = &field.codec {
+        let entries = codec_entries(field, quote! { data });
+        if !field.filter_transient {
+            return quote! {
+                bincode::Encode::encode(&#index, encoder)?;
+                #codec::encode(#entries, encoder);
+            };
+        }
+        // Roll back the index too if every entry was filtered out
+        return quote! {
+            {
+                let start = bincode::enc::Encoder::writer(encoder).buffer.len();
+                bincode::Encode::encode(&#index, encoder)?;
+                let count = #codec::encode(#entries, encoder);
+                if count == 0 {
+                    bincode::enc::Encoder::writer(encoder).buffer.truncate(start);
+                }
+            }
+        };
+    }
     let Some((predicate, pred_type)) = generate_filter_predicate(field) else {
         // No filtering needed - encode directly
         return quote! {
@@ -4027,8 +4132,9 @@ fn generate_decode_lazy_fields(fields: &[&FieldInfo]) -> TokenStream {
         .map(|(idx, field)| {
             let variant_name = &field.variant_name;
             let idx = idx as u8 + 1;
+            let decode = generate_decode_value(field);
             quote! {
-                #idx => LazyField::#variant_name(bincode::Decode::decode(decoder)?)
+                #idx => LazyField::#variant_name(#decode)
             }
         })
         .collect();
