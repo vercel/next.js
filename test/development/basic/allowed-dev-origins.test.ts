@@ -1,4 +1,6 @@
 import http from 'http'
+import net from 'net'
+import os from 'os'
 import { join } from 'path'
 import { FileRef, NextInstance, nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP, fetchViaRawHttp, findPort, retry } from 'next-test-utils'
@@ -24,6 +26,59 @@ async function createHostServer() {
     server,
     port,
   }
+}
+
+// A host that is neither loopback nor allowlisted, for header-only requests.
+const NON_LOOPBACK_HOST = '192.168.0.10'
+
+const bundledAllowedDevOriginsDoc =
+  'node_modules/next/dist/docs/app/api-reference/config/next-config-js/allowedDevOrigins.md'
+
+// The dev server listens on all interfaces in tests, so it can also be opened
+// through a non-loopback address of this machine. Browsers send that address
+// as the page's origin, which is neither loopback nor allowlisted.
+function getNonLoopbackAddress(): string {
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const address of addresses ?? []) {
+      if (address.family === 'IPv4' && !address.internal) {
+        return address.address
+      }
+    }
+  }
+  throw new Error('Expected a non-loopback IPv4 address for this machine')
+}
+
+// Sends a WebSocket upgrade request and resolves with the raw response head.
+function requestWebSocketUpgrade(
+  appPort: string | number,
+  path: string,
+  origin: string
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(Number(appPort), '127.0.0.1', () => {
+      socket.write(
+        [
+          `GET ${path} HTTP/1.1`,
+          `Host: 127.0.0.1:${appPort}`,
+          'Connection: Upgrade',
+          'Upgrade: websocket',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+          `Origin: ${origin}`,
+          '',
+          '',
+        ].join('\r\n')
+      )
+    })
+    let response = ''
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk) => {
+      response += chunk
+    })
+    socket.on('end', () => resolve(response))
+    socket.on('close', () => resolve(response))
+    socket.on('error', reject)
+  })
 }
 
 function withBasePath(basePath: string, path: string) {
@@ -93,6 +148,7 @@ async function expectBlockedDevResourceMessage(
   expect(output).toContain(
     'Cross-origin access to Next.js dev resources is blocked by default for safety.'
   )
+  expect(output).toContain(bundledAllowedDevOriginsDoc)
 
   if (options.opaqueOrigin) {
     expect(output).toContain('from a privacy-sensitive or opaque origin')
@@ -166,14 +222,9 @@ describe.each(['', '/docs'])(
               })
             })()`
 
-          // ensure direct port with mismatching port is blocked
           const browser = await next.browser('/about', {
             baseUrl: `http://127.0.0.1:${port}`,
             permissions: ['local-network-access'],
-          })
-          await browser.eval(websocketSnippet)
-          await retry(async () => {
-            expect(await browser.elementByCss('#status').text()).toBe('error')
           })
 
           // ensure different host is blocked
@@ -195,14 +246,14 @@ describe.each(['', '/docs'])(
       it('should block loading scripts from cross-site', async () => {
         const port = await findPort()
 
-        const mismatchedPortRes = await requestInternalDevScript(
+        const nonLoopbackRes = await requestInternalDevScript(
           next.appPort,
           basePath,
           {
-            referer: `http://127.0.0.1:${port}/about`,
+            referer: `http://${NON_LOOPBACK_HOST}:${port}/about`,
           }
         )
-        expect(mismatchedPortRes.status).toBe(403)
+        expect(nonLoopbackRes.status).toBe(403)
 
         const differentHostRes = await requestInternalDevScript(
           next.appPort,
@@ -225,12 +276,12 @@ describe.each(['', '/docs'])(
       it('should block loading internal middleware from cross-site', async () => {
         const port = await findPort()
 
-        const mismatchedPortRes = await requestInternalDevMiddleware(
+        const nonLoopbackRes = await requestInternalDevMiddleware(
           next.appPort,
           basePath,
-          `http://127.0.0.1:${port}`
+          `http://${NON_LOOPBACK_HOST}:${port}`
         )
-        expect(mismatchedPortRes.status).toBe(403)
+        expect(nonLoopbackRes.status).toBe(403)
 
         const differentHostRes = await requestInternalDevMiddleware(
           next.appPort,
@@ -245,6 +296,109 @@ describe.each(['', '/docs'])(
             '/__nextjs_disable_dev_indicator'
           ),
           source: 'example.vercel.sh',
+        })
+      })
+
+      it('should reject blocked WebSocket upgrades with an HTTP 403 response', async () => {
+        const response = await requestWebSocketUpgrade(
+          next.appPort,
+          withBasePath(basePath, '/_next/hmr'),
+          'https://example.vercel.sh'
+        )
+        expect(response).toMatch(/^HTTP\/1\.1 403 Forbidden\r\n/)
+      })
+
+      it('should connect HMR when the dev server is opened at 127.0.0.1', async () => {
+        const browser = await next.browser(withBasePath(basePath, '/about'), {
+          baseUrl: `http://127.0.0.1:${next.appPort}`,
+        })
+
+        await retry(async () => {
+          const logs = await browser.log()
+          expect(logs).toContainEqual({
+            source: 'log',
+            message: '[HMR] connected',
+          })
+        })
+        expect(await browser.eval('window.__NEXT_HYDRATED')).toBe(true)
+        expect(next.cliOutput).not.toContain('from "127.0.0.1"')
+      })
+
+      it('should allow dev WebSocket from a page served on another loopback port', async () => {
+        const { server, port } = await createHostServer()
+        try {
+          const browser = await next.browser('/about', {
+            baseUrl: `http://127.0.0.1:${port}`,
+            permissions: ['local-network-access'],
+          })
+          await browser.eval(`(() => {
+            const statusEl = document.createElement('p')
+            statusEl.id = 'status'
+            document.querySelector('body').appendChild(statusEl)
+
+            const ws = new WebSocket("${next.url}${withBasePath(basePath, '/_next/hmr')}")
+
+            ws.addEventListener('error', () => {
+              statusEl.innerText = 'error'
+            })
+            ws.addEventListener('open', () => {
+              statusEl.innerText = 'connected'
+            })
+          })()`)
+          await retry(async () => {
+            expect(await browser.elementByCss('#status').text()).toBe(
+              'connected'
+            )
+          })
+        } finally {
+          server.close()
+        }
+      })
+
+      it('should allow requests from loopback IP origins', async () => {
+        const port = await findPort()
+
+        for (const host of ['127.0.0.1', '[::1]']) {
+          const middlewareRes = await requestInternalDevMiddleware(
+            next.appPort,
+            basePath,
+            `http://${host}:${port}`
+          )
+          expect(middlewareRes.status).toBe(204)
+
+          const scriptRes = await requestInternalDevScript(
+            next.appPort,
+            basePath,
+            { referer: `http://${host}:${port}/about` }
+          )
+          expect(scriptRes.status).toBe(200)
+        }
+
+        expect(next.cliOutput).not.toContain('from "127.0.0.1"')
+        expect(next.cliOutput).not.toContain('from "[::1]"')
+      })
+
+      it('should log a browser console error when the HMR connection is blocked', async () => {
+        const host = getNonLoopbackAddress()
+        const browser = await next.browser(withBasePath(basePath, '/about'), {
+          baseUrl: `http://${host}:${next.appPort}`,
+        })
+
+        await retry(async () => {
+          const logs = await browser.log()
+          const errors = logs.filter(
+            (log) =>
+              log.source === 'error' &&
+              log.message.includes('allowedDevOrigins')
+          )
+          expect(errors).toHaveLength(1)
+          expect(errors[0].message).toContain(`"${host}"`)
+          expect(errors[0].message).toContain(bundledAllowedDevOriginsDoc)
+        })
+
+        await expectBlockedDevResourceMessage(next, {
+          resourcePath: withBasePath(basePath, '/_next/hmr'),
+          source: host,
         })
       })
 
@@ -273,7 +427,7 @@ describe.each(['', '/docs'])(
         },
         nextConfig: {
           basePath,
-          allowedDevOrigins: ['127.0.0.1'],
+          allowedDevOrigins: [NON_LOOPBACK_HOST],
         },
       })
 
@@ -337,7 +491,7 @@ describe.each(['', '/docs'])(
         },
         nextConfig: {
           basePath,
-          allowedDevOrigins: ['127.0.0.1', 'example.vercel.sh'],
+          allowedDevOrigins: [NON_LOOPBACK_HOST, 'example.vercel.sh'],
         },
       })
 
@@ -404,14 +558,14 @@ describe.each(['', '/docs'])(
       it('should allow loading scripts from configured cross-site', async () => {
         const port = await findPort()
 
-        const mismatchedPortRes = await requestInternalDevScript(
+        const configuredHostRes = await requestInternalDevScript(
           next.appPort,
           basePath,
           {
-            referer: `http://127.0.0.1:${port}/about`,
+            referer: `http://${NON_LOOPBACK_HOST}:${port}/about`,
           }
         )
-        expect(mismatchedPortRes.status).toBe(200)
+        expect(configuredHostRes.status).toBe(200)
 
         const differentHostRes = await requestInternalDevScript(
           next.appPort,
@@ -439,12 +593,12 @@ describe.each(['', '/docs'])(
       it('should allow loading internal middleware from configured cross-site', async () => {
         const port = await findPort()
 
-        const mismatchedPortRes = await requestInternalDevMiddleware(
+        const configuredHostRes = await requestInternalDevMiddleware(
           next.appPort,
           basePath,
-          `http://127.0.0.1:${port}`
+          `http://${NON_LOOPBACK_HOST}:${port}`
         )
-        expect(mismatchedPortRes.status).toBe(204)
+        expect(configuredHostRes.status).toBe(204)
 
         const differentHostRes = await requestInternalDevMiddleware(
           next.appPort,
