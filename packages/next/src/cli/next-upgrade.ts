@@ -155,6 +155,31 @@ async function loadAgentUpgradeConfig(directory: string) {
   return normalizeConfig(PHASE_PRODUCTION_BUILD, interopDefault(rawConfig))
 }
 
+/**
+ * Finds the package manager from a lockfile in the app or a parent directory,
+ * such as a workspace root, without running any package manager. The search
+ * stops at the repository root.
+ */
+function findLockfilePackageManager(directory: string): PackageManager | null {
+  let current = directory
+  while (true) {
+    for (const [file, manager] of [
+      ['yarn.lock', 'yarn'],
+      ['pnpm-lock.yaml', 'pnpm'],
+      ['package-lock.json', 'npm'],
+    ] as const) {
+      if (existsSync(join(current, file))) {
+        return manager
+      }
+    }
+    const parent = dirname(current)
+    if (existsSync(join(current, '.git')) || parent === current) {
+      return null
+    }
+    current = parent
+  }
+}
+
 export async function spawnNextUpgrade(
   directory: string | undefined,
   options: NextUpgradeOptions,
@@ -209,14 +234,7 @@ export async function spawnNextUpgrade(
       if (scheduledHandoff === undefined) {
         packageManager = getPkgManager(baseDir)
       } else {
-        const lockfile = (
-          [
-            ['yarn.lock', 'yarn'],
-            ['pnpm-lock.yaml', 'pnpm'],
-            ['package-lock.json', 'npm'],
-          ] as const
-        ).find(([file]) => existsSync(join(baseDir, file)))
-        packageManager = lockfile === undefined ? null : lockfile[1]
+        packageManager = findLockfilePackageManager(baseDir)
       }
 
       const [manager, version] =
@@ -593,7 +611,13 @@ export async function spawnNextUpgrade(
             scheduledHandoff === undefined
               ? getNpxCommand(baseDir)
               : 'npx --yes'
-          const codemodCommand = `${runner} @next/codemod@${codemodVersion} upgrade ${result.targetVersion} --yes --skip-adoption${options.verbose ? ' --verbose' : ''}`
+          // Under npx the codemod would detect npm, so name the repository's
+          // package manager when its lockfile was found.
+          const packageManagerFlag =
+            scheduledHandoff !== undefined && packageManager !== null
+              ? ` --package-manager ${packageManager}`
+              : ''
+          const codemodCommand = `${runner} @next/codemod@${codemodVersion} upgrade ${result.targetVersion} --yes --skip-adoption${packageManagerFlag}${options.verbose ? ' --verbose' : ''}`
           const guide = await readFile(guidePath, 'utf8')
           if (!guide.includes(CODEMOD_COMMAND_PLACEHOLDER)) {
             throw new Error('Could not prepare the upgrade guide.')

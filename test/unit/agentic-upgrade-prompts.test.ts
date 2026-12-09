@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events'
+import { existsSync } from 'fs'
 import { join, resolve } from 'path'
 import {
   access,
@@ -29,6 +30,10 @@ import { PHASE_PRODUCTION_BUILD } from 'next/dist/shared/lib/constants'
 import { getAgentName } from 'next/dist/telemetry/agent-name'
 import { Telemetry } from 'next/dist/telemetry/storage'
 
+jest.mock('fs', () => {
+  const actual = jest.requireActual('fs')
+  return { ...actual, existsSync: jest.fn(actual.existsSync) }
+})
 jest.mock('fs/promises', () => ({
   access: jest.fn(),
   cp: jest.fn(),
@@ -311,6 +316,64 @@ describe('agentic upgrade prompts', () => {
     }
 
     delete process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES
+    jest
+      .mocked(existsSync)
+      .mockImplementation(jest.requireActual('fs').existsSync)
+  })
+
+  // Runs a scheduled handoff where only the given paths exist and returns the
+  // codemod command written into the guide.
+  async function scheduledCodemodCommand(existing: string[]) {
+    const paths = new Set(existing.map((path) => resolve(path)))
+    jest
+      .mocked(existsSync)
+      .mockImplementation((path) => paths.has(resolve(String(path))))
+    process.env.__NEXT_AGENT_UPGRADE_CI_HANDOFF = resolve(
+      '/tmp/next-upgrade-handoff.json'
+    )
+    process.env.__NEXT_AGENT_UPGRADE_CI_GUIDES = resolve(
+      '/tmp/next-upgrade-guides'
+    )
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'latest' },
+      null
+    )
+
+    expect(process.exitCode).toBeUndefined()
+    const guide = jest
+      .mocked(writeFile)
+      .mock.calls.map(([, contents]) => String(contents))
+      .find((contents) => contents.includes('@next/codemod@'))
+    if (guide === undefined) {
+      throw new Error('The codemod command was not written.')
+    }
+    return guide
+  }
+
+  it('passes the package manager from a workspace root lockfile to the codemod', async () => {
+    const command = await scheduledCodemodCommand([
+      '/workspace/pnpm-lock.yaml',
+      '/workspace/.git',
+    ])
+    expect(command).toMatch(
+      /npx --yes @next\/codemod@\S+ upgrade 16\.3\.5 --yes --skip-adoption --package-manager pnpm$/
+    )
+  })
+
+  it('omits the package manager when no lockfile is found', async () => {
+    const command = await scheduledCodemodCommand(['/workspace/.git'])
+    expect(command).toContain('--skip-adoption')
+    expect(command).not.toContain('--package-manager')
+  })
+
+  it('ignores a lockfile above the repository root', async () => {
+    const command = await scheduledCodemodCommand([
+      '/pnpm-lock.yaml',
+      '/workspace/.git',
+    ])
+    expect(command).not.toContain('--package-manager')
   })
 
   it('writes the ready scheduled handoff to a new result file', async () => {

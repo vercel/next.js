@@ -85,6 +85,10 @@ program
     'Keep ESLint dependencies unchanged and skip the next-lint-to-eslint-cli codemod.',
     false
   )
+  .option(
+    '--package-manager <name>',
+    'Package manager to install with ("npm", "pnpm", "yarn" or "bun"). Detected from the project when omitted.'
+  )
   .action(async (revision, options) => {
     try {
       await runUpgrade(revision, options)
