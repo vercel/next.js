@@ -183,7 +183,11 @@
 //!   instead, so a pop never returns `None` just because shards were busy (I4). A pop only picks
 //!   shards by their bit outside of a search (during a search it waits for the search lock), where
 //!   a set bit means the shard may have `highest` (I2). A spurious bit only costs a retry: the pop
-//!   sees the shard doesn't have `highest`, clears the bit and steals or starts over.
+//!   sees the shard doesn't have `highest`, clears the bit and steals or starts over. A steal never
+//!   blocks on a victim (that could deadlock against a thief holding the victim and wanting ours).
+//!   When it fails only because every candidate victim was locked, the pop releases its shard and
+//!   backs off (exponential spinning, then yielding) before it starts over, so it doesn't busy-spin
+//!   on shards whose holders are making progress.
 //! - *Home switches* only change thread-local state, and the steal pressure is only read or written
 //!   under its shard's lock, so neither affects the invariants above.
 //!
@@ -216,7 +220,7 @@ use std::{
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use crossbeam_utils::CachePadded;
+use crossbeam_utils::{Backoff, CachePadded};
 use parking_lot::{Mutex, MutexGuard};
 use rustc_hash::FxHashMap;
 
@@ -475,6 +479,16 @@ enum ShardPop<P, T> {
     NotHighest,
     /// The state changed (a search started or the queue became empty); start over.
     Retry,
+}
+
+/// The outcome of [`ConcurrentPriorityQueue::steal`].
+enum Steal<P, T> {
+    /// An item at the highest priority.
+    Item(P, T),
+    /// The state changed, or a spurious bit was cleared: start over right away.
+    Retry,
+    /// Every candidate victim was locked by another thread: back off, then start over.
+    Busy,
 }
 
 /// A shard behind its lock, with its published top. Padded to its own cache line by
@@ -777,6 +791,7 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
     /// Pops an item of the highest priority. Only returns `None` when the queue is empty: busy
     /// shards make it wait, never give up.
     pub fn pop(&self) -> Option<(P, T)> {
+        let backoff = Backoff::new();
         loop {
             let state = self.state.load(Ordering::Acquire);
             if state == 0 {
@@ -798,8 +813,15 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
                 ShardPop::Retry => continue,
                 ShardPop::NotHighest => {}
             }
-            if let Some(item) = self.steal(index, &mut shard) {
-                return Some(item);
+            match self.steal(index, &mut shard) {
+                Steal::Item(priority, item) => return Some((priority, item)),
+                Steal::Retry => {}
+                Steal::Busy => {
+                    // Every candidate victim was locked: let their holders make progress (see
+                    // "Contention" in the crate docs).
+                    drop(shard);
+                    backoff.snooze();
+                }
             }
         }
     }
@@ -849,11 +871,13 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
     /// `index` (whose lock the caller holds), and pops one of them. A victim with high steal
     /// pressure is taken over instead: the thread makes it its home and pops from it directly. See
     /// "Steal" in the crate docs.
-    fn steal(&self, index: usize, shard: &mut Shard<P, T>) -> Option<(P, T)> {
+    fn steal(&self, index: usize, shard: &mut Shard<P, T>) -> Steal<P, T> {
         let state = self.state.load(Ordering::Acquire);
         if state == 0 || is_searching(state) {
-            return None;
+            return Steal::Retry;
         }
+        let mut busy = false;
+        let mut cleared = false;
         let highest = state_highest(state);
         let candidates = state_bits(state) & !shard_bit(index);
         let mut next = random_shard();
@@ -864,14 +888,16 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
                 continue;
             }
             let Some(mut victim) = self.shards[victim_index].shard.try_lock() else {
+                busy = true;
                 continue;
             };
             let state = self.state.load(Ordering::Acquire);
             if is_searching(state) || state_highest(state) != highest {
-                return None;
+                return Steal::Retry;
             }
             if !victim.has_rank(highest) {
                 self.clear_bit_if_highest(victim_index, highest);
+                cleared = true;
                 continue;
             }
             if victim.has_high_steal_pressure() {
@@ -879,9 +905,9 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
                 victim.steal_pressure = 0;
                 // `highest` was just verified on the victim, under its lock.
                 return match self.pop_locked(victim_index, &mut victim, Some(highest)) {
-                    ShardPop::Item(priority, item) => Some((priority, item)),
+                    ShardPop::Item(priority, item) => Steal::Item(priority, item),
                     // The state changed (e.g. a higher priority was pushed): let `pop` start over.
-                    ShardPop::NotHighest | ShardPop::Retry => None,
+                    ShardPop::NotHighest | ShardPop::Retry => Steal::Retry,
                 };
             }
             let (priority, items) = victim.take_half_top().unwrap();
@@ -898,12 +924,18 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> ConcurrentPriorityQueue<P, T> {
             drop(victim);
             // `highest` was verified on the victim, and the stolen items have that rank.
             return match self.pop_locked(index, shard, Some(highest)) {
-                ShardPop::Item(priority, item) => Some((priority, item)),
+                ShardPop::Item(priority, item) => Steal::Item(priority, item),
                 // The state changed: let `pop` start over.
-                ShardPop::NotHighest | ShardPop::Retry => None,
+                ShardPop::NotHighest | ShardPop::Retry => Steal::Retry,
             };
         }
-        None
+        // Spurious bits were cleared on the way, which is progress: only back off when nothing
+        // but busy victims was found.
+        if busy && !cleared {
+            Steal::Busy
+        } else {
+            Steal::Retry
+        }
     }
 }
 

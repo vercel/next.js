@@ -453,6 +453,31 @@ fn verified_rank_survives_a_raise() {
     assert_tops_match(&q);
 }
 
+/// A steal that finds every candidate victim locked reports `Busy` (so `pop` backs off), one that
+/// only clears a spurious bit reports `Retry`, and one with an unlocked victim steals.
+#[test]
+fn steal_reports_busy_victims() {
+    let q: Queue<u32> = Queue::new();
+    on_shard(3, || (0..4).for_each(|item| q.push(5, item)));
+    let mut home = q.shards[0].shard.lock();
+    let victim = q.shards[3].shard.lock();
+    assert!(matches!(q.steal(0, &mut home), Steal::Busy));
+    drop(victim);
+    match q.steal(0, &mut home) {
+        Steal::Item(priority, _) => assert_eq!(priority, 5),
+        _ => panic!("an unlocked victim must be stolen from"),
+    }
+    // A set bit on a shard without `highest` is spurious: clearing it is progress, not contention.
+    q.state.fetch_or(shard_bit(7), Ordering::SeqCst);
+    let busy = q.shards[3].shard.lock();
+    assert!(matches!(q.steal(0, &mut home), Steal::Retry));
+    drop(busy);
+    drop(home);
+    assert_eq!(state_bits(state(&q)) & shard_bit(7), 0);
+    assert_eq!(on_shard(0, || drain(&q)).len(), 3);
+    assert!(q.is_empty());
+}
+
 /// A push during a search publishes its rank and bit, so the search can't end below it, even if
 /// the finishing thread read the shard's top before the push.
 #[test]
