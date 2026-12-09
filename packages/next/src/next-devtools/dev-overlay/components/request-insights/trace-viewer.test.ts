@@ -3,6 +3,7 @@ import {
   type RequestInsight,
   type RequestInsightRelation,
   type RequestInsightSource,
+  type RequestInsightSpan,
 } from '../../../shared/request-insights'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
@@ -18,13 +19,17 @@ import {
   getTraceRange,
 } from './trace-viewer'
 
-type RequestOverrides = Partial<
-  Omit<RequestInsight, keyof RequestInsightRelation>
->
+type SpanFixture = Omit<RequestInsightSpan, 'category'> &
+  Partial<Pick<RequestInsightSpan, 'category'>>
 
-function createRequest(
-  overrides: RequestOverrides & { source?: RequestInsightSource } = {}
-): RequestInsight {
+type RequestOverrides = Partial<
+  Omit<RequestInsight, keyof RequestInsightRelation | 'spans'>
+> & { spans?: SpanFixture[] }
+
+function createRequest({
+  spans = [],
+  ...overrides
+}: RequestOverrides & { source?: RequestInsightSource } = {}): RequestInsight {
   return {
     kind: 'request',
     requestId: 'request-1',
@@ -33,9 +38,12 @@ function createRequest(
     startTime: 100,
     durationMs: 100,
     status: 'ok',
-    spans: [],
     fetches: [],
     ...overrides,
+    // In place, so tests can still assert the trace viewer leaves spans intact.
+    spans: spans.map((span) =>
+      Object.assign(span, { category: span.category ?? 'application' })
+    ),
   }
 }
 
@@ -146,7 +154,16 @@ describe('request insights trace viewer', () => {
     })
     const api = createRequest({ requestId: 'api', source: 'app-route' })
     const asset = createRequest({ requestId: 'asset', source: 'asset' })
-
+    const otel = createRequest({
+      requestId: 'otel',
+      spans: [
+        {
+          name: 'database query',
+          category: 'opentelemetry',
+          startTime: 100,
+        },
+      ],
+    })
     expect(getRequestInsightRowType(page, true).label).toBe('Page load')
     expect(getRequestInsightRowType(rsc).label).toBe('RSC')
     expect(getRequestInsightRowType(api).label).toBe('API')
@@ -165,6 +182,34 @@ describe('request insights trace viewer', () => {
       getRequestInsightFilterResult([page, rsc, api, asset], ['source:asset'])
         .requests
     ).toEqual([asset])
+    expect(
+      getRequestInsightFilterResult(
+        [page, rsc, api, asset, otel],
+        ['activity:opentelemetry']
+      ).requests
+    ).toEqual([otel])
+  })
+
+  it('labels OpenTelemetry spans with their own names', () => {
+    const names = [
+      'fetch GET https://api.example.com/v1/users',
+      'SELECT shop.orders',
+      'redis-GET',
+      'Flight search',
+    ]
+    const request = createRequest({
+      spans: names.map((name, index) => ({
+        name,
+        category: 'opentelemetry',
+        spanId: `otel-${index}`,
+        startTime: 100 + index,
+        durationMs: 1,
+      })),
+    })
+
+    expect(getTraceItems(request, true).map(({ label }) => label)).toEqual(
+      names
+    )
   })
 
   it('only marks the exact initial document request as the page load', () => {
@@ -673,47 +718,6 @@ describe('request insights trace viewer', () => {
     )
   })
 
-  it('uses exactly Next.js and Application categories', () => {
-    const request = createRequest({
-      spans: [
-        {
-          name: 'render',
-          startTime: 100,
-          durationMs: 10,
-          attributes: {
-            'next.span_category': 'nextjs',
-            'next.span_type': 'BaseServer.render',
-          },
-        },
-        {
-          name: 'generateMetadata /',
-          startTime: 110,
-          durationMs: 10,
-          attributes: {
-            'next.span_category': 'application',
-            'next.span_type': 'ResolveMetadata.generateMetadata',
-          },
-        },
-        {
-          name: 'custom database span',
-          startTime: 120,
-          durationMs: 10,
-        },
-      ],
-    })
-
-    expect(
-      getTraceItems(request, true).map(({ label, category }) => ({
-        label,
-        category,
-      }))
-    ).toEqual([
-      { label: 'render', category: 'nextjs' },
-      { label: 'generate metadata /', category: 'application' },
-      { label: 'custom database span', category: 'application' },
-    ])
-  })
-
   it('merges fetch metrics into the matching fetch span', () => {
     const request = createRequest({
       spans: [
@@ -737,6 +741,7 @@ describe('request insights trace viewer', () => {
         },
         {
           name: 'internal fetch GET https://example.com/internal',
+          category: 'nextjs',
           spanId: 'internal-fetch-span',
           parentSpanId: 'root',
           startTime: 155,

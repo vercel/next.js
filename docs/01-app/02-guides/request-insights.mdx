@@ -6,6 +6,7 @@ version: experimental
 related:
   links:
     - app/api-reference/cli/next
+    - app/guides/open-telemetry
     - app/guides/devtools
     - app/guides/debugging
 ---
@@ -70,6 +71,44 @@ The trace places each server operation on the request timeline, nested under the
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
 
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default.
+
+## Include database queries and other OpenTelemetry spans
+
+By default, Request Insights records Next.js spans and `fetch` calls. If a request is slow because of work that doesn't use `fetch`, such as a database query, Redis lookup, or custom application logic, that wait appears as an unattributed gap on the parent span.
+
+If your app or database client emits [OpenTelemetry](/docs/app/guides/open-telemetry) spans, register `createRequestInsightsSpanProcessor()` from `next/experimental/request-insights` in `instrumentation.ts` to feed those spans directly into Request Insights during `next dev`:
+
+```ts filename="instrumentation.ts" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+```js filename="instrumentation.js" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+Spans from OpenTelemetry database instrumentations or `@opentelemetry/api` then appear on the Request Insights timeline nested under the Next.js span that started them, without needing an external OpenTelemetry collector. Click an OpenTelemetry span in the trace to inspect its attributes (such as `db.query.summary` or `db.operation.name`), or use the **Filter** menu to filter requests by **OpenTelemetry** activity. Outside `next dev`, `createRequestInsightsSpanProcessor()` is a no-op.
 
 ## CLI for scripts and coding agents
 
