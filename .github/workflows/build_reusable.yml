@@ -155,12 +155,17 @@ jobs:
             # 2.56.1.windows.2+ no longer ships. Download the release asset
             # and extract it with PowerShell instead. The sha256 is available
             # on the GH releases page https://github.com/Schniz/fnm/releases
+            # Only Windows is pinned to this version; the install script
+            # below installs the latest release. Bump both lines by hand.
             FNM_VERSION=v1.39.0
             FNM_SHA256=8183bed4348cb78fdfd8abb3d1247fbeab7b2082f941363929c61e747c001e10
             mkdir -p "$FNM_DIR"
             curl -L --fail --retry 3 -o /tmp/fnm.zip \
               "https://github.com/Schniz/fnm/releases/download/$FNM_VERSION/fnm-windows.zip"
-            echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum --check --status
+            if ! echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum --check --status; then
+              echo "::error::Checksum mismatch for fnm-windows.zip $FNM_VERSION"
+              exit 1
+            fi
             FNM_ZIP="$(cygpath -w /tmp/fnm.zip)" \
             FNM_DEST="$(cygpath -w "$FNM_DIR")" \
               powershell.exe -NoProfile -NonInteractive -Command \
