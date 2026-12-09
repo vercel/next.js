@@ -2475,6 +2475,7 @@ export async function createHotReloaderTurbopack(
           // coarser reading of `route.type`.
           let shouldPullServerHmr = false
           let serverHmrEntryPaths: string[] = []
+          let isNewEndpoint = false
           try {
             await handleRouteType({
               dev,
@@ -2500,6 +2501,9 @@ export async function createHotReloaderTurbopack(
                   : undefined,
                 handleServerComponentChanges,
                 handleWrittenEndpoint: (id, result, forceDeleteCache) => {
+                  if (!currentWrittenEntrypoints.has(id)) {
+                    isNewEndpoint = true
+                  }
                   currentWrittenEntrypoints.set(id, result.value)
                   syncGoSdkIfChanged(id, result)
                   assetMapper.setPathsForKey(id, result.value.clientPaths)
@@ -2512,7 +2516,9 @@ export async function createHotReloaderTurbopack(
                     result.value
                   )
                   if (result.value.serverHmrEntryPaths.length > 0) {
-                    serverHmrEntryPaths = result.value.serverHmrEntryPaths
+                    serverHmrEntryPaths.push(
+                      ...result.value.serverHmrEntryPaths
+                    )
                   }
                   return clearRequireCache(id, result.value, {
                     force: forceDeleteCache,
@@ -2522,9 +2528,28 @@ export async function createHotReloaderTurbopack(
             })
 
             // The only server HMR pull, driven by the request being built — which
-            // is what makes evaluating a changed module lazy.
+            // is what makes evaluating a changed module lazy. When a new endpoint is
+            // requested, also pull entries requested before it so shared module
+            // updates (e.g. newly added exports) are reflected immediately.
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
-              await serverHmr?.apply(serverHmrEntryPaths)
+              const entryPathsToApply = isNewEndpoint
+                ? Array.from(
+                    new Set([
+                      ...serverHmrEntryPaths,
+                      ...Array.from(currentWrittenEntrypoints.entries())
+                        .filter(([key]) =>
+                          hasEntrypointForKey(
+                            currentEntrypoints,
+                            key,
+                            assetMapper
+                          )
+                        )
+                        .flatMap(([, ep]) => ep.serverHmrEntryPaths),
+                    ])
+                  )
+                : Array.from(new Set(serverHmrEntryPaths))
+
+              await serverHmr?.apply(entryPathsToApply)
             }
           } finally {
             finishBuilding()
