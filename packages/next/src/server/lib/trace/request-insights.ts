@@ -1,7 +1,7 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
   isSameRequestInsightFetch,
-  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  getMaxLiveCompletedRequestInsights,
   MAX_REQUEST_INSIGHT_SPANS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
@@ -480,20 +480,19 @@ class InMemoryRequestInsightsStore {
       this.requestOrder.push(requestId)
     }
 
-    if (
-      this.completedRequestOrder.length <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-    ) {
+    const maxCompletedRequests = getMaxLiveCompletedRequestInsights()
+    if (this.completedRequestOrder.length <= maxCompletedRequests) {
       return
     }
     const retained = getLatestPageRequestIds(
       this.completedRequestOrder.flatMap((id) => this.requests.get(id) ?? [])
     )
-    while (
-      this.completedRequestOrder.length > MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-    ) {
+    while (this.completedRequestOrder.length > maxCompletedRequests) {
       const evictIndex = this.completedRequestOrder.findIndex(
         (id) => !retained.has(id)
       )
+      // Latest HTML and RSC page requests outlive the cap, matching the overlay.
+      if (evictIndex === -1) break
       const [evictedRequestId] = this.completedRequestOrder.splice(
         evictIndex,
         1

@@ -479,6 +479,40 @@ describe('request insights', () => {
     expect(requests.some(({ requestId }) => requestId === 'api-0')).toBe(false)
   })
 
+  it('applies a configured completed limit without evicting the latest page requests', () => {
+    const originalMaxRequests = process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS
+    process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS = '1'
+    try {
+      for (const [requestId, isRsc] of [
+        ['page', false],
+        ['rsc', true],
+        ['api', undefined],
+      ] as const) {
+        startRequestInsight({ requestId })
+        recordSpan({
+          name: requestId,
+          requestId,
+          startTime: 1,
+          durationMs: 1,
+          attributes:
+            isRsc === undefined
+              ? undefined
+              : {
+                  'next.span_type': 'BaseServer.handleRequest',
+                  'next.rsc': isRsc,
+                },
+        })
+        completeRequestInsight({ requestId })
+      }
+
+      expect(
+        getRequestInsightsSnapshot().requests.map(({ requestId }) => requestId)
+      ).toEqual(['page', 'rsc'])
+    } finally {
+      restoreEnv('__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS', originalMaxRequests)
+    }
+  })
+
   it('closes an untraced request without reopening it when its identity is reused', () => {
     const identity = resolveRequestInsightsIdentity({
       previousIdentity: undefined,

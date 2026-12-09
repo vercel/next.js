@@ -182,6 +182,15 @@ export function* createRequestInsightWindowDeltas(
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 
+// define-env inlines a number into bundled code; the router sets a string for
+// server workers.
+export function getMaxLiveCompletedRequestInsights(): number {
+  const configured = Number(process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS)
+  return Number.isInteger(configured) && configured > 0
+    ? configured
+    : MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+}
+
 export function isSameRequestInsightFetch(
   first: RequestInsightFetch,
   second: RequestInsightFetch
