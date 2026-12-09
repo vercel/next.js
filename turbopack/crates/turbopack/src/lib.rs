@@ -249,11 +249,13 @@ async fn apply_module_type(
         }
         ModuleType::CssModule {
             source_map_generation_options,
+            mangle_export_names,
         } => ResolvedVc::upcast(
             EcmascriptCssModule::new(
                 *source,
                 Vc::upcast(module_asset_context),
                 *source_map_generation_options,
+                *mangle_export_names,
             )
             .to_resolved()
             .await?,
@@ -773,6 +775,8 @@ async fn process_default_internal(
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
+                    // Like the other defaults here, this doesn't use the module options.
+                    false,
                 )
                 .await?;
             // The module differs from the one the module rules create for this file (the rules
