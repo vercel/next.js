@@ -77,9 +77,11 @@ import {
 import { RouteKind } from '../route-kind'
 import {
   HMR_MESSAGE_SENT_TO_BROWSER,
+  HMR_MESSAGE_SENT_TO_SERVER,
   type NextJsHotReloaderInterface,
 } from './hot-reloader-types'
 import type { HmrMessageSentToBrowser } from './hot-reloader-types'
+import { createRequestInsightsResyncHandler } from './request-insights-hmr'
 import type { WebpackError } from 'webpack'
 import { PAGE_TYPES } from '../../lib/page-types'
 import { FAST_REFRESH_RUNTIME_RELOAD } from './messages'
@@ -496,6 +498,12 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
       callback(client, { isLegacyClient })
 
+      const webpackHotMiddleware = this.webpackHotMiddleware
+      const resyncRequestInsights = createRequestInsightsResyncHandler(
+        allowRequestInsights,
+        (message) => webpackHotMiddleware.publishToClient(client, message)
+      )
+
       client.addEventListener('message', async ({ data }) => {
         data = typeof data !== 'string' ? data.toString() : data
 
@@ -512,6 +520,9 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             | undefined
 
           switch (payload.event) {
+            case HMR_MESSAGE_SENT_TO_SERVER.REQUEST_INSIGHTS_RESYNC:
+              resyncRequestInsights?.()
+              return
             case 'span-end': {
               traceChild = {
                 name: payload.spanName,

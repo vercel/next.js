@@ -146,9 +146,10 @@ function isValidOffset(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
 }
 
-export function isValidRequestInsightsSnapshot(snapshot: {
-  requests: LiveRequestInsight[]
-}): boolean {
+export function isValidRequestInsightsSnapshot(
+  snapshot: { requests: LiveRequestInsight[] },
+  requireWindow = false
+): boolean {
   return (
     snapshot != null &&
     Array.isArray(snapshot.requests) &&
@@ -159,7 +160,7 @@ export function isValidRequestInsightsSnapshot(snapshot: {
         Array.isArray(request.fetches) &&
         Array.isArray(request.spans) &&
         (request.spanWindowStart === undefined
-          ? !('spanWindowStart' in request)
+          ? !requireWindow && !('spanWindowStart' in request)
           : isValidOffset(request.spanWindowStart) &&
             isValidOffset(request.spanWindowStart + request.spans.length) &&
             request.spans.length <= MAX_REQUEST_INSIGHT_SPANS)
@@ -167,7 +168,7 @@ export function isValidRequestInsightsSnapshot(snapshot: {
   )
 }
 
-// Null means an authoritative SYNC is needed. Never fill a gap with records
+// Null means an authoritative snapshot is needed. Never fill a gap with records
 // from some other absolute position.
 export function updateRequestInsights(
   currentRequests: readonly LiveRequestInsight[],

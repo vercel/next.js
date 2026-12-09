@@ -1,8 +1,10 @@
 import { useContext, useEffect } from 'react'
+import { dispatcher } from 'next/dist/compiled/next-devtools'
 import { GlobalLayoutRouterContext } from '../../../../shared/lib/app-router-context.shared-runtime'
 import { getSocketUrl } from '../get-socket-url'
 import {
   HMR_MESSAGE_SENT_TO_BROWSER,
+  HMR_MESSAGE_SENT_TO_SERVER,
   type HmrMessageSentToBrowser,
   type TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
@@ -31,9 +33,6 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
 
   let webSocket: WebSocket
   let timer: ReturnType<typeof setTimeout>
-  // Repair a live cursor gap once per page via the existing SYNC handshake.
-  // A mismatched server or invalid snapshot must not cause a reconnect loop.
-  let attemptedRequestInsightsResync = false
 
   const sendMessage = (data: string) => {
     if (webSocket && webSocket.readyState === webSocket.OPEN) {
@@ -63,7 +62,26 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
     )
 
     newWebSocket.binaryType = 'arraybuffer'
-    let receivedSync = false
+    let supportsRequestInsightsResync = false
+    let needsRequestInsightsSnapshot = false
+    let requestInsightsRecovery: 'unused' | 'pending' | 'done' = 'unused'
+
+    function resyncRequestInsights() {
+      needsRequestInsightsSnapshot = true
+      if (
+        supportsRequestInsightsResync &&
+        requestInsightsRecovery === 'unused' &&
+        webSocket === newWebSocket &&
+        newWebSocket.readyState === WebSocket.OPEN
+      ) {
+        requestInsightsRecovery = 'pending'
+        newWebSocket.send(
+          JSON.stringify({
+            event: HMR_MESSAGE_SENT_TO_SERVER.REQUEST_INSIGHTS_RESYNC,
+          })
+        )
+      }
+    }
 
     function handleOnline() {
       logQueue.onSocketReady(newWebSocket)
@@ -118,23 +136,35 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
         }
 
         if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SYNC) {
-          receivedSync = true
+          supportsRequestInsightsResync = message.requestInsightsResync === true
+          needsRequestInsightsSnapshot = false
+        } else if (
+          message.type === HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT
+        ) {
+          if (
+            webSocket === newWebSocket &&
+            requestInsightsRecovery === 'pending'
+          ) {
+            requestInsightsRecovery = 'done'
+            needsRequestInsightsSnapshot =
+              !dispatcher.onRequestInsightsSnapshot(message.snapshot, true)
+          }
+          return
+        } else if (
+          needsRequestInsightsSnapshot &&
+          (message.type ===
+            HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE ||
+            message.type ===
+              HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE)
+        ) {
+          return
         }
         processMessage(
           message,
           sendMessage,
           processTurbopackMessage,
           staticIndicatorState,
-          () => {
-            if (
-              !receivedSync ||
-              attemptedRequestInsightsResync ||
-              webSocket !== newWebSocket
-            )
-              return
-            attemptedRequestInsightsResync = true
-            handleDisconnect()
-          }
+          resyncRequestInsights
         )
       } catch (err: unknown) {
         reportInvalidHmrMessage(event, err)

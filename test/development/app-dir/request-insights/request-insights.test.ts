@@ -405,6 +405,161 @@ describe('request insights', () => {
     })
   })
 
+  it.each(['supported', 'unsupported', 'invalid reply'] as const)(
+    'keeps HMR working during Request Insights recovery (%s)',
+    async (mode) => {
+      const suffix = mode.replaceAll(' ', '-')
+      const snapshotPath = `/products/insights-recovery-snapshot-${suffix}`
+      const livePath = `/products/insights-recovery-live-${suffix}`
+      // Compile the dynamic route before opening webpack's HMR connection.
+      expect((await next.fetch('/products/warm-for-recovery')).status).toBe(200)
+      let connections = 0
+      let observerSynced = false
+      let observerReplies = 0
+      let requests = 0
+      let replies = 0
+      let dispatched = 0
+      let receivedLiveUpdate = false
+      let snapshotHasRequest = false
+      let rejectDelta: (() => void) | undefined
+      let deliverSnapshot: (() => void) | undefined
+      let sendServerComponentChanges: (() => void) | undefined
+      const browser = await next.browser('/', {
+        beforePageLoad(page) {
+          return page.routeWebSocket(/\/_next\/hmr/, (client) => {
+            const server = client.connectToServer()
+            if (client.url().endsWith('?insights-observer')) {
+              server.onMessage((message) => {
+                if (typeof message !== 'string') return
+                const { type } = JSON.parse(message)
+                if (type === 'sync') observerSynced = true
+                if (type === 'requestInsightsSnapshot') observerReplies++
+                client.send(message)
+              })
+              return
+            }
+
+            connections++
+            sendServerComponentChanges = () =>
+              client.send(JSON.stringify({ type: 'serverComponentChanges' }))
+            client.onMessage((message) => {
+              if (typeof message === 'string') {
+                const { event } = JSON.parse(message)
+                if (event === 'requestInsightsResync') {
+                  requests++
+                  // A duplicate reaching the server must not produce a second reply.
+                  server.send(message)
+                }
+                if (event === 'server-component-reload-page') dispatched++
+              }
+              server.send(message)
+            })
+            server.onMessage((message) => {
+              if (typeof message === 'string') {
+                const parsed = JSON.parse(message)
+                if (parsed.type === 'sync') {
+                  const row = parsed.requestInsights?.requests.at(-1)
+                  if (row) {
+                    rejectDelta = () => {
+                      const delta = JSON.stringify({
+                        type: 'requestInsightsWindowUpdate',
+                        insight: {
+                          ...row,
+                          spanOffset: row.spanWindowStart,
+                          fetchOffset: row.fetches.length + 1,
+                          spans: [],
+                          fetches: [],
+                        },
+                      })
+                      client.send(delta)
+                      client.send(delta)
+                    }
+                  }
+                  if (mode === 'unsupported') {
+                    delete parsed.requestInsightsResync
+                    client.send(JSON.stringify(parsed))
+                    return
+                  }
+                }
+                if (parsed.type === 'requestInsightsSnapshot') {
+                  replies++
+                  snapshotHasRequest = parsed.snapshot.requests.some(
+                    (request: { url?: string }) =>
+                      request.url?.endsWith(snapshotPath)
+                  )
+                  deliverSnapshot = () =>
+                    client.send(
+                      mode === 'invalid reply'
+                        ? JSON.stringify({ ...parsed, snapshot: null })
+                        : message
+                    )
+                  return
+                }
+                if (parsed.type === 'requestInsightsWindowUpdate') {
+                  const url: string | undefined = parsed.insight.url
+                  if (url?.endsWith(livePath)) receivedLiveUpdate = true
+                  // This request should reach the overlay only via the snapshot.
+                  if (url?.endsWith(snapshotPath)) return
+                }
+              }
+              client.send(message)
+            })
+          })
+        },
+      })
+      await browser.eval(() => {
+        document.body.dataset.insightsRecovery = 'original document'
+        const url = new URL('/_next/hmr?insights-observer', location.href)
+        url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+        const observer = new WebSocket(url)
+        observer.addEventListener('message', () => {})
+      })
+      await retry(() => {
+        expect(observerSynced).toBe(true)
+        expect(rejectDelta).toBeDefined()
+      })
+      await openRequestInsightsPanel(browser)
+      expect((await next.fetch(snapshotPath)).status).toBe(200)
+      rejectDelta!()
+      sendServerComponentChanges!()
+      await retry(() => expect(dispatched).toBe(1))
+      if (mode !== 'unsupported') {
+        await retry(() => expect(deliverSnapshot).toBeDefined())
+        expect(snapshotHasRequest).toBe(true)
+        deliverSnapshot!()
+        if (mode === 'supported') {
+          await retry(async () => {
+            const panel = await browser.elementByCss('.request-insights-panel')
+            expect(await panel.text()).toContain(snapshotPath)
+          })
+        }
+      }
+      expect((await next.fetch(livePath)).status).toBe(200)
+      await retry(() => expect(receivedLiveUpdate).toBe(true))
+      sendServerComponentChanges!()
+      await retry(() => expect(dispatched).toBe(2))
+      await retry(async () => {
+        const text = await browser
+          .elementByCss('.request-insights-panel')
+          .text()
+        if (mode === 'supported') {
+          expect(text).toContain(snapshotPath)
+          expect(text).toContain(livePath)
+        } else {
+          expect(text).not.toContain(snapshotPath)
+          expect(text).not.toContain(livePath)
+        }
+      })
+      expect(connections).toBe(1)
+      expect(requests).toBe(mode === 'unsupported' ? 0 : 1)
+      expect(replies).toBe(mode === 'unsupported' ? 0 : 1)
+      expect(observerReplies).toBe(0)
+      expect(
+        await browser.eval(() => document.body.dataset.insightsRecovery)
+      ).toBe('original document')
+    }
+  )
+
   it('resumes live Request Insights from the HMR snapshot on reconnect', async () => {
     // Compile the route before the handshake. Webpack intentionally reloads
     // on reconnect if its compilation hash changed while the page was open.
