@@ -9,7 +9,6 @@ use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack_core::{
     asset::{Asset, AssetContent},
-    emitted_output::EmittedOutputAsset,
     output::{
         ExpandOutputAssetsInput, OutputAsset, OutputAssets, OutputAssetsReference,
         expand_output_assets,
@@ -110,11 +109,6 @@ pub async fn expand_outputs(
     let mut output_assets = output_assets
         .into_iter()
         .map(async |asset| {
-            // Loader and PostCSS emitted files use arbitrary user-chosen paths that Turbopack does
-            // not content-hash, so they are not immutable static assets.
-            if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset).is_some() {
-                return Ok(None);
-            }
             if let Some(path) = root.get_path_to(&*asset.path().await?) {
                 Ok(Some((asset, RcStr::from(path))))
             } else {
