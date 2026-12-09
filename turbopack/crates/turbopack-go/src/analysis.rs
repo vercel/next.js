@@ -31,6 +31,8 @@ pub struct GoDeclarations {
     /// `_windows.go` and `//go:build` constraints apply, as for an imported package.
     #[serde(default)]
     pub selected_functions: Vec<RcStr>,
+    /// Physical declaration positions for the selected functions.
+    pub selected_function_positions: BTreeMap<RcStr, GoSourcePosition>,
     /// `packages` restricted to the same selected files.
     #[serde(default)]
     pub selected_packages: Vec<RcStr>,
