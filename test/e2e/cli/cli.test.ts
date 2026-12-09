@@ -34,8 +34,35 @@ async function runAloneOnThisMachine(): Promise<void> {
     })
     if (listening) {
       machineLock = server
-      return
+      break
     }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  // The previous holder's server can still be shutting down when its test
+  // ends. Wait for it to let go of the inspector ports.
+  for (const port of [9229, 9230]) {
+    await holdPort(port, 10_000).then((held) => held?.close())
+  }
+}
+
+/**
+ * Binds `port` on localhost, waiting up to `timeoutMs` for whoever has it to
+ * let go. Resolves with the listening server, or `undefined` if the port
+ * stayed taken.
+ */
+async function holdPort(
+  port: number,
+  timeoutMs: number
+): Promise<net.Server | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    const server = net.createServer()
+    const listening = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(port, () => resolve(true))
+    })
+    if (listening) return server
+    if (Date.now() > deadline) return undefined
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
@@ -911,13 +938,11 @@ describe('CLI Usage', () => {
 
       // Hold the default port with something that is not this project's dev
       // server: a second `next dev` in the same directory is turned away by
-      // the dev server lock before it announces a port.
-      const blocker = http.createServer()
-      await new Promise<void>((resolve) => {
-        // If the port is already taken, whatever holds it does the same job.
-        blocker.once('error', () => resolve())
-        blocker.listen(3000, () => resolve())
-      })
+      // the dev server lock before it announces a port. Concurrent copies of
+      // this file take turns, so nothing lets go of the port mid-test. If it
+      // stays taken, whatever holds it does the same job.
+      await runAloneOnThisMachine()
+      const blocker = await holdPort(3000, 10_000)
 
       try {
         dev = await launchDevServer(['dev', next.testDir], {
@@ -930,7 +955,7 @@ describe('CLI Usage', () => {
           await killApp(dev.child).catch(console.error)
           await dev.exit.catch(() => {})
         }
-        if (blocker.listening) {
+        if (blocker) {
           await new Promise((resolve) => blocker.close(resolve))
         }
       }
