@@ -77,4 +77,9 @@ describe('turbopack-module-type-attribute', () => {
     expect($('#loader-second').text()).toBe('Value is: second')
     expect($('#loader-original').text()).toBe('Value is: PLACEHOLDER')
   })
+
+  it('should apply the configured loader rule for the new name with turbopackAs', async () => {
+    const $ = await next.render$('/as-rule')
+    expect($('#as-rule').text()).toBe('Value is: replaced by the loader')
+  })
 })
