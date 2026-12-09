@@ -5,6 +5,7 @@ import {
   type RequestInsightSource,
   type RequestInsightSpan,
 } from '../../../shared/request-insights'
+import { getRequestInsightSpanAgentPrompt } from './request-label'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
   getActiveRequestId,
@@ -13,6 +14,7 @@ import {
   isPageLoadRequest,
 } from './request-list'
 import {
+  getReactTimingGroups,
   getTraceItems,
   getTraceNavigationIndex,
   getTracePosition,
@@ -83,6 +85,80 @@ describe('request insights trace viewer', () => {
     expect(getRequestInsightRowType(background)).toMatchObject({
       type: 'background',
     })
+  })
+
+  it('groups React intervals by pass and environment without summing overlapping work', () => {
+    const request = createRequest({
+      spans: [
+        ...[
+          ['a', 'first', 'Server', 105, 80, 'component'],
+          ['b', 'first', 'Server', 115, 60, 'component'],
+          ['c', 'first', 'Server', 120, 40, 'await'],
+          ['d', 'second', 'Server', 110, 5, 'component'],
+          ['e', 'first', 'Prerender', 100, 4, 'component'],
+        ].map(([id, pass, environment, start, duration, kind]) => ({
+          name: `ReactServerComponents.${kind}`,
+          spanId: String(id),
+          parentSpanId: 'shared-parent',
+          startTime: Number(start),
+          durationMs: Number(duration),
+          attributes: {
+            'next.span_type': `ReactServerComponents.${kind}`,
+            'next.rsc.render_id': pass,
+            'next.rsc.environment': environment,
+          },
+        })),
+        { name: 'GET', spanId: 'request', startTime: 100, durationMs: 100 },
+      ],
+    })
+    const items = getTraceItems(request, false)
+    const original = structuredClone(items)
+    const groups = getReactTimingGroups(items)
+    expect(groups).toHaveLength(3)
+    expect(groups.map((group) => group.environment)).toEqual([
+      'Prerender',
+      'Server',
+      'Server',
+    ])
+    expect(groups[1]).toMatchObject({
+      range: { startTime: 105, durationMs: 80 },
+      components: [
+        expect.objectContaining({ spanId: 'a', depth: 0 }),
+        expect.objectContaining({ spanId: 'b', depth: 0 }),
+      ],
+      awaits: [expect.objectContaining({ spanId: 'c', depth: 0 })],
+    })
+    expect(groups[2].components.map((item) => item.spanId)).toEqual(['d'])
+    expect(items).toEqual(original)
+  })
+
+  it('shows a decoded timing label without including it in agent instructions', () => {
+    const label = 'render SampleWidget'
+    const request = createRequest({
+      spans: [
+        {
+          name: 'ReactServerComponents.component',
+          spanId: 'sample-span',
+          startTime: 110,
+          durationMs: 3,
+          attributes: {
+            'next.span_type': 'ReactServerComponents.component',
+            'next.span_name': label,
+            'next.rsc.render_id': 'sample-render',
+            'next.rsc.environment': 'Server',
+            'next.rsc.observation': 'decoded',
+          },
+        },
+      ],
+    })
+    const [item] = getTraceItems(request, false)
+    expect(item.label).toBe(label)
+    expect(item.fullLabel).toContain(label)
+    expect(
+      getRequestInsightSpanAgentPrompt(request.requestId, item.spanId!)
+    ).toBe(
+      'Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span sample-span. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.'
+    )
   })
 
   it('moves the active trace row without leaving the listbox', () => {
