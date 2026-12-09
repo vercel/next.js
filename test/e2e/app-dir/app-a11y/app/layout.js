@@ -22,6 +22,14 @@ export default function Layout({ children }) {
           /page-with-streamed-title
         </Link>
         <br />
+        <Link
+          href="/page-with-effect-title"
+          id="page-with-effect-title"
+          prefetch={false}
+        >
+          /page-with-effect-title
+        </Link>
+        <br />
         <Link href="/noop-layout/page-1" id="noop-layout-page-1">
           /noop-layout/page-1
         </Link>

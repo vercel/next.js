@@ -1,5 +1,5 @@
 import { nextTestSetup, type Playwright } from 'e2e-utils'
-import { check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 
 describe('app a11y features', () => {
   const { next } = nextTestSetup({
@@ -27,7 +27,9 @@ describe('app a11y features', () => {
 
     it('should announce a streamed title without first announcing the heading', async () => {
       const browser = await next.browser('/page-with-h1')
-      await check(() => getAnnouncerContent(browser), '')
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('')
+      })
       await browser.eval(() => {
         const liveRegion = document.querySelector('next-route-announcer')!
           .shadowRoot!.firstElementChild!
@@ -43,7 +45,9 @@ describe('app a11y features', () => {
       })
 
       await browser.elementById('page-with-streamed-title').click()
-      await check(() => getAnnouncerContent(browser), 'Streamed page title')
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('Streamed page title')
+      })
       expect(
         await browser.eval(() =>
           document
@@ -53,6 +57,16 @@ describe('app a11y features', () => {
             )
         )
       ).toBe(false)
+    })
+
+    it('should announce a title set by a page effect', async () => {
+      const browser = await next.browser('/page-with-title')
+      await browser.elementById('page-with-effect-title').click()
+
+      await retry(async () => {
+        expect(await browser.eval(() => document.title)).toBe('Client title')
+        expect(await getAnnouncerContent(browser)).toBe('Client title')
+      })
     })
 
     it('should announce h1 changes', async () => {

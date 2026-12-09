@@ -13,7 +13,20 @@ export const MetadataCommitContext = createContext<(() => void) | null>(null)
 export function MetadataCommit({ children }: { children: ReactNode }) {
   const onCommit = useContext(MetadataCommitContext)
   useEffect(() => {
-    onCommit?.()
+    if (!onCommit) {
+      return
+    }
+
+    let cancelled = false
+    // The page's effects can still set document.title in this commit.
+    queueMicrotask(() => {
+      if (!cancelled) {
+        onCommit()
+      }
+    })
+    return () => {
+      cancelled = true
+    }
   }, [onCommit])
   return children
 }
