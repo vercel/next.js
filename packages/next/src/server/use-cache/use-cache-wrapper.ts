@@ -568,6 +568,16 @@ function saveToResumeDataCache(
  * resume from the entry. Constructs a `CollectedCacheResult` from a forked
  * stream branch of the shared entry and the awaited metadata.
  *
+ * The forked branch is teed once more and one side is drained, so that the
+ * saved side receives its chunks the same way a filler's RDC entry does (see
+ * `saveToResumeDataCache`, where the cache handler drains the other side).
+ * Otherwise the saved branch can still be empty when the final prerender reads
+ * it, which delays the entry's first chunk relative to entries that were filled
+ * by this request. That was observed to change the order of the prerendered
+ * Flight rows, so the stored output differed between a filled and a joined
+ * regeneration. Starting the drain doesn't guarantee that it has finished
+ * before the final prerender reads the saved branch.
+ *
  * An existing entry avoids redundant saves when the intra-request leader
  * already saved to the same RDC. A marker, however, can be replaced by a
  * successful fill.
@@ -593,20 +603,27 @@ function saveSharedCacheEntryToResumeDataCache(
   }
 
   const rdcResult: Promise<CollectedCacheResult> =
-    sharedCacheEntry.pendingMetadata.then((metadata) => ({
-      entry: {
-        value: sharedCacheEntry.fork(),
-        tags: metadata.tags,
-        revalidate: metadata.revalidate,
-        expire: metadata.expire,
-        stale: metadata.stale,
-        timestamp: metadata.timestamp,
-      },
-      readRootParamNames: metadata.readRootParamNames,
-      hasExplicitRevalidate: metadata.hasExplicitRevalidate,
-      hasExplicitExpire: metadata.hasExplicitExpire,
-      dynamicNestedCacheError: metadata.dynamicNestedCacheError,
-    }))
+    sharedCacheEntry.pendingMetadata.then((metadata) => {
+      const [drained, value] = sharedCacheEntry.fork().tee()
+      // An error from the source also reaches `value`, which surfaces it
+      // where the entry is consumed.
+      drained.pipeTo(new WritableStream()).catch(ignoreReject)
+
+      return {
+        entry: {
+          value,
+          tags: metadata.tags,
+          revalidate: metadata.revalidate,
+          expire: metadata.expire,
+          stale: metadata.stale,
+          timestamp: metadata.timestamp,
+        },
+        readRootParamNames: metadata.readRootParamNames,
+        hasExplicitRevalidate: metadata.hasExplicitRevalidate,
+        hasExplicitExpire: metadata.hasExplicitExpire,
+        dynamicNestedCacheError: metadata.dynamicNestedCacheError,
+      }
+    })
 
   resumeDataCache.cache.set(serializedCacheKey, rdcResult)
   debug?.(
