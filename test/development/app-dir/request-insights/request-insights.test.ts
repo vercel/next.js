@@ -222,6 +222,63 @@ describe('request insights', () => {
     })
   })
 
+  it.each([
+    ['/catalog/available', 200, 'Rewritten legacy page', '/legacy/[slug]'],
+    [
+      '/catalog/missing',
+      404,
+      'Request Insights fallback page',
+      '/legacy/[slug]',
+    ],
+    [
+      '/unmatched-insight',
+      404,
+      'Request Insights fallback page',
+      '/_not-found',
+    ],
+    [
+      '/route-retry/accepted',
+      200,
+      'Specific App Router match',
+      '/route-retry/[slug]',
+    ],
+    [
+      '/route-retry/declined',
+      200,
+      'Retried Pages Router match',
+      '/route-retry/[...rest]',
+    ],
+  ])('records the request route for %s', async (url, status, marker, route) => {
+    const response = await next.fetch(url)
+    expect(response.status).toBe(status)
+    expect(await response.text()).toContain(marker)
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as { requests: RequestInsight[] }
+      const requests = snapshot.requests.filter(
+        (request) => request.kind === 'request' && request.url === url
+      )
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        route,
+        completedAt: expect.any(Number),
+      })
+      if (status === 404) {
+        expect(requests[0].spans).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              attributes: expect.objectContaining({
+                'next.route': '/_not-found',
+              }),
+            }),
+          ])
+        )
+      }
+    })
+  })
+
   it('keeps the rendered route when the proxy records spans', async () => {
     const existingRequestIds = new Set(
       (

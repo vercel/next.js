@@ -15,6 +15,8 @@ Request Insights shows where your Next.js app spends time handling App Router re
 
 You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Enable Request Insights in `next.config.js` and restart `next dev` to start recording requests.
 
+When Next.js matches an application route, the request row shows its route pattern, such as `/products/[id]`. For a rewrite, this is the matched destination route, even if the response renders a fallback page. The request URL still identifies the incoming path.
+
 ## Example
 
 As an example, we'll use the Request Insights panel in Next.js DevTools to diagnose a `/reports` page that takes over three seconds to load.

@@ -68,9 +68,12 @@ const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'next.span_type',
 ])
 class InMemoryRequestInsightsStore {
-  // Request ID -> the request an Instant Insights render validates. Rows take
-  // their relation from here, so spans and fetches only need the request ID.
-  private readonly activeRequests = new Map<string, RequestInsightStart>()
+  // A row can be created after the router selects a route or an Instant
+  // Insights render starts. Keep that metadata for the active request only.
+  private readonly activeRequests = new Map<
+    string,
+    RequestInsightStart & { matchedRoute?: string }
+  >()
   private readonly requests = new Map<string, RequestInsight>()
   private readonly requestTimings = new Map<
     string,
@@ -122,7 +125,6 @@ class InMemoryRequestInsightsStore {
       },
       span
     )
-    insight.route = insight.route ?? span.route
     insight.url = insight.url ?? sanitizeUrl(span.url)
     const spanType = span.attributes?.['next.span_type']
     const isRequestSpan = spanType === REQUEST_INSIGHT_REQUEST_SPAN_TYPE
@@ -195,6 +197,20 @@ class InMemoryRequestInsightsStore {
 
     this.updateClassification(insight, identity)
     this.notify(insight)
+  }
+
+  recordMatchedRoute(requestId: string, route: string): void {
+    const active = this.activeRequests.get(requestId)
+    if (!active || active.parentRequestId) {
+      return
+    }
+
+    this.activeRequests.set(requestId, { ...active, matchedRoute: route })
+    const insight = this.requests.get(requestId)
+    if (insight && insight.route !== route) {
+      insight.route = route
+      this.notify(insight)
+    }
   }
 
   completeRequest(identity: RequestInsightIdentity): void {
@@ -290,13 +306,13 @@ class InMemoryRequestInsightsStore {
     let insight = this.requests.get(requestId)
 
     if (!insight) {
+      const start = this.activeRequests.get(requestId)
       // Only request start can authorize a new row. Missing history may have
       // been discarded, even when a late span still carries its request ID.
-      if (!this.activeRequests.has(requestId)) {
+      if (!start) {
         return
       }
-      const start = this.activeRequests.get(requestId)
-      const parentRequestId = start?.parentRequestId
+      const parentRequestId = start.parentRequestId
       const relation: RequestInsightRelation = parentRequestId
         ? { kind: 'instant-insights', parentRequestId }
         : { kind: 'request', source: identity.source ?? 'unknown' }
@@ -305,7 +321,7 @@ class InMemoryRequestInsightsStore {
         requestId,
         proxyStatus: identity.proxyStatus,
         htmlRequestId: identity.htmlRequestId ?? requestId,
-        route: identity.route ?? start?.route,
+        route: start.matchedRoute ?? identity.route ?? start.route,
         url: sanitizeUrl(identity.url),
         startTime,
         status: 'pending',
@@ -501,6 +517,13 @@ export function recordRequestInsightSource(
   source: RequestInsightSource
 ): void {
   getRequestInsightsStore().recordClassification({ ...identity, source })
+}
+
+export function recordRequestInsightMatchedRoute(
+  requestId: string,
+  route: string
+): void {
+  getRequestInsightsStore().recordMatchedRoute(requestId, route)
 }
 
 export function completeRequestInsight(identity: RequestInsightIdentity): void {

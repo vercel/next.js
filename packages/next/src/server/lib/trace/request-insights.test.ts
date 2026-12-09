@@ -3,6 +3,7 @@ import {
   completeRequestInsight,
   getRequestInsightsSnapshot,
   recordRequestInsightFetch,
+  recordRequestInsightMatchedRoute,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
   startRequestInsight,
@@ -17,7 +18,11 @@ import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
+import {
+  createRequestInsightDelta,
+  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  type RequestInsightDelta,
+} from '../../../shared/lib/request-insights'
 
 function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
   recordStoreSpan({ category: 'application', ...span })
@@ -45,6 +50,88 @@ describe('request insights', () => {
     restoreEnv('__NEXT_REQUEST_INSIGHTS', originalRequestInsights)
     restoreEnv('__NEXT_DEV_SERVER', originalDevServer)
     clearRequestInsightsForTest()
+  })
+
+  it.each(['before', 'after'])(
+    'prefers the router match when recorded %s a fallback span',
+    (order) => {
+      const requestId = 'rewritten-request'
+      const route = '/legacy/[slug]'
+      const url = '/catalog/missing'
+      const updates: RequestInsightDelta[] = []
+      let spanOffset = 0
+      const unsubscribe = subscribeRequestInsights((insight) => {
+        const delta = createRequestInsightDelta(insight, spanOffset, 0)
+        spanOffset += delta.spans.length
+        updates.push(delta)
+      })
+
+      try {
+        startRequestInsight({ requestId })
+        if (order === 'before') {
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(getRequestInsightsSnapshot().requests).toEqual([])
+          expect(updates).toEqual([])
+        }
+
+        recordSpan({
+          name: 'render fallback',
+          requestId,
+          route: '/_not-found',
+          url,
+        })
+        if (order === 'after') {
+          expect(updates[0].route).toBe('/_not-found')
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(updates[1]).toMatchObject({
+            requestId,
+            route,
+            url,
+            spanOffset: 1,
+            spans: [],
+          })
+        } else {
+          expect(updates[0].route).toBe(route)
+        }
+
+        recordSpan({
+          name: 'another fallback span',
+          requestId,
+          route: '/_not-found',
+        })
+        expect(updates.at(-1)?.route).toBe(route)
+        expect(getRequestInsightsSnapshot().requests).toEqual([
+          expect.objectContaining({ requestId, route, url }),
+        ])
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it('ignores route selection after the request ends without a row', () => {
+    const requestId = 'untraced-request'
+    startRequestInsight({ requestId })
+    completeRequestInsight({ requestId })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'late fallback span', requestId, route: '/_not-found' })
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
+  })
+
+  it('does not apply a router match to an Instant Insights render', () => {
+    const requestId = 'validation'
+    const parentRequestId = 'rewritten-request'
+    startRequestInsight({ requestId, parentRequestId, route: '/validation' })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'validation span', requestId })
+    expect(getRequestInsightsSnapshot().requests).toEqual([
+      expect.objectContaining({
+        kind: 'instant-insights',
+        requestId,
+        parentRequestId,
+        route: '/validation',
+      }),
+    ])
   })
 
   it('derives request history from local span records', () => {
