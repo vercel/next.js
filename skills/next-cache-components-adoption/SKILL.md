@@ -93,8 +93,7 @@ In preference order:
 
    **Requires Turbopack.** If `package.json`'s `dev` script passes `--webpack`, flag it to the user and ask whether there's a reason to stay on webpack. If not, switch to Turbopack (the Next.js 16.3+ default). If they want to keep webpack, skip this install and use the [build-only loop](#the-loop-build-only-fallback) instead.
 
-   Installing `next-dev-loop` adds that skill's instructions to the project's agent configuration; it doesn't change application code or dependencies. Install it only when one of these holds:
-
+   Installing `next-dev-loop` adds that skill's instructions to the project's agent configuration and doesn't change application code. It also needs the `agent-browser` CLI, which it installs globally with npm when missing, so mention both when you ask. Install it only when one of these holds:
    - A user is present and agreed when you asked. Ask once, briefly, saying it's for runtime verification.
    - The run's instructions or policy allow installing tooling, as is common for CI, dashboard, or sandbox runs.
 

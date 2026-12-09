@@ -45,8 +45,10 @@ at the versions above.
   (version-16 guide:
   https://nextjs.org/docs/app/guides/upgrading/version-16)
 - Install or upgrade `agent-browser`: `npm i -g agent-browser@latest`.
-  If the CLI isn't on `PATH`, install it before continuing — preflight
-  expects to invoke it directly.
+  This is a global npm install, so ask the user first, or install it
+  without asking only when the run's instructions or policy allow installing
+  tooling. Preflight expects to invoke the CLI directly from `PATH`; if you
+  can't install it, tell the user and stop.
 
 ## preflight
 
