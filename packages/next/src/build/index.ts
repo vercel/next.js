@@ -132,7 +132,14 @@ import { generateBuildId } from './generate-build-id'
 import { isWriteable } from './is-writeable'
 import * as Log from './output/log'
 import createSpinner, { finishSpinner } from './spinner'
-import { trace, flushAllTraces, setGlobal, type Span } from '../trace'
+import {
+  type Span,
+  exportTraceState,
+  flushAllTraces,
+  recordTraceEvents,
+  setGlobal,
+  trace,
+} from '../trace'
 import { readAnalyzeRoutes, writeAnalyzeSnapshot } from './analyze/snapshot'
 import {
   detectConflictingPaths,
@@ -1221,11 +1228,16 @@ export default async function build(
   process.once('exit', () => flushTurbopackWarnings())
 
   try {
-    const nextBuildSpan = trace('next-build', undefined, {
-      buildMode: experimentalBuildMode,
-      version: process.env.__NEXT_VERSION as string,
-      ...enabledFeatures,
-    })
+    const nextBuildSpan = trace(
+      'next-build',
+      undefined,
+      {
+        buildMode: experimentalBuildMode,
+        version: process.env.__NEXT_VERSION as string,
+        ...enabledFeatures,
+      },
+      { reportingRoot: true, reportToOtel: true }
+    )
 
     NextBuildContext.nextBuildSpan = nextBuildSpan
     NextBuildContext.dir = dir
@@ -1345,6 +1357,18 @@ export default async function build(
       // events are captured if native bindings fail to load.
       const telemetry = new Telemetry({ distDir })
       setGlobal('telemetry', telemetry)
+      const { getSessionAttributes } =
+        require('../trace/session') as typeof import('../trace/session')
+      for (const [key, value] of Object.entries(
+        getSessionAttributes(
+          dir,
+          'build',
+          bundler === Bundler.Turbopack,
+          telemetry
+        )
+      )) {
+        nextBuildSpan.setAttribute(key, value)
+      }
 
       // Reuse the loaded config; ordinary builds do not load upgrade tooling.
       if (
@@ -2068,7 +2092,7 @@ export default async function build(
                   {
                     workerName: 'Next.js build trace worker',
                     maxWorkers: 1,
-                    exposedMethods: ['collectBuildTraces'],
+                    exposedMethods: ['workerCollectBuildTraces'],
                     forkOptions: process.env.NEXT_CPU_PROF
                       ? {
                           env: {
@@ -2082,10 +2106,12 @@ export default async function build(
                 ) as Worker & typeof import('./collect-build-traces')
 
                 buildTracesPromise = nextBuildSpan
-                  .traceChild('collect-build-traces')
-                  .traceAsyncFn(() => {
+                  .traceChild('collect-build-traces', undefined, {
+                    reportToOtel: true,
+                  })
+                  .traceAsyncFn((collectSpan) => {
                     return buildTraceWorker
-                      .collectBuildTraces({
+                      .workerCollectBuildTraces({
                         dir,
                         config,
                         distDir,
@@ -2096,11 +2122,22 @@ export default async function build(
                         staticPages: [],
                         buildTraceContext,
                         outputFileTracingRoot,
+                        traceState: {
+                          ...exportTraceState(),
+                          defaultParentSpanId: collectSpan.getId(),
+                        },
+                      })
+                      .then(({ events, traceState }) => {
+                        recordTraceEvents(
+                          events,
+                          traceState.reportingSpanSelections
+                        )
                       })
                       .catch((err) => {
                         console.error(err)
                         throw err
                       })
+                      .finally(() => buildTraceWorker.shutdown())
                   })
               }
             })
@@ -2479,6 +2516,14 @@ export default async function build(
 
       process.env.NEXT_PHASE = PHASE_PRODUCTION_BUILD
 
+      const { registerToolingBuildInstrumentation } =
+        require('../server/lib/router-utils/instrumentation-globals.external') as typeof import('../server/lib/router-utils/instrumentation-globals.external')
+      await registerToolingBuildInstrumentation(
+        dir,
+        distDir,
+        config.experimental.otelInBuild === true && hasInstrumentationHook
+      )
+
       staticWorker = createStaticWorker(config, {
         numberOfWorkers,
         // Port offset 0: export-page workers get the first debugger port after
@@ -2487,7 +2532,11 @@ export default async function build(
       })
 
       const analysisBegin = process.hrtime()
-      const staticCheckSpan = nextBuildSpan.traceChild('static-check')
+      const staticCheckSpan = nextBuildSpan.traceChild(
+        'static-check',
+        undefined,
+        { reportToOtel: true }
+      )
 
       const functionsConfigManifest: FunctionsConfigManifest = {
         version: 1,
@@ -3204,7 +3253,9 @@ export default async function build(
         !buildTracesPromise
       ) {
         buildTracesPromise = nextBuildSpan
-          .traceChild('collect-build-traces')
+          .traceChild('collect-build-traces', undefined, {
+            reportToOtel: true,
+          })
           .traceAsyncFn(() => {
             const { collectBuildTraces } =
               require('./collect-build-traces') as typeof import('./collect-build-traces')
@@ -3398,8 +3449,11 @@ export default async function build(
           useDefaultStatic500 ||
           appDir)
       ) {
-        const staticGenerationSpan =
-          nextBuildSpan.traceChild('static-generation')
+        const staticGenerationSpan = nextBuildSpan.traceChild(
+          'static-generation',
+          undefined,
+          { reportToOtel: true }
+        )
         await staticGenerationSpan.traceAsyncFn(async () => {
           detectConflictingPaths(
             [
@@ -5115,6 +5169,9 @@ export default async function build(
 
     // Ensure all buffered spans are on disk before `uploadTrace` reads the file.
     flushAllTraces()
+    const { closeReporting } =
+      require('../server/lib/trace/local-span-replay.node') as typeof import('../server/lib/trace/local-span-replay.node')
+    closeReporting()
     teardownTraceSubscriber()
 
     if (traceUploadUrl && loadedConfig) {

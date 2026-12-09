@@ -126,6 +126,7 @@ store.subscribe((state) => {
             // A finished setup-dev-bundler span stays active for background
             // recompiles; only a live parent (a request) should own them.
             parent: activeSpan?.isRecording() ? activeSpan : undefined,
+            reportToOtel: true,
             recordToInsights: true,
           }
         )

@@ -524,6 +524,10 @@ export interface DeprecatedConfig {
 }
 
 export interface ExperimentalConfig {
+  /**
+   * Load instrumentation.ts and await register() in the build coordinator after compilation.
+   */
+  otelInBuild?: boolean
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
   /**
@@ -2622,6 +2626,7 @@ export const defaultConfig = Object.freeze({
     swcTraceProfiling: false,
     forceSwcTransforms: false,
     requestInsights: true,
+    otelInBuild: false,
     swcPlugins: undefined,
     largePageDataBytes: 128 * 1000, // 128KB by default
     disablePostcssPresetEnv: undefined,

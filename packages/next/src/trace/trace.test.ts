@@ -9,11 +9,17 @@ import {
 import { createJsonReporter } from './report/to-json'
 import type { Reporter } from './report/types'
 import type { TraceEvent } from './types'
+import {
+  getActiveLocalSpan,
+  recordSpan,
+  withLocalSpan,
+} from '../server/lib/trace/local-span-recorder'
 import { setGlobal } from './shared'
 import {
+  getTraceSpanSource,
+  createTraceSpan,
   clearTraceEvents,
   closeAllTraces,
-  createTraceSpan,
   exportTraceState,
   flushAllTraces,
   getTraceEvents,
@@ -105,6 +111,9 @@ describe('Trace', () => {
           endTime
         )
       }
+      new Span({ name: 'wall-clock', wallStartTimeMs: start }).recorder.end(
+        new Date(end)
+      )
       const span = new Span({
         name: 'monotonic',
         startTime: BigInt(123_456_789),
@@ -112,7 +121,131 @@ describe('Trace', () => {
       })
       span.stop(BigInt(123_462_788))
       expect(getTraceEvents().map((event) => event.duration)).toEqual([
-        5000, 5000, 5000, 5000, 5,
+        5000, 5000, 5000, 5000, 5000, 5,
+      ])
+    })
+
+    it('shares legacy and recorder completion when callbacks fail', async () => {
+      const root = trace('root')
+      const error = new Error('failed')
+      const sync = root.traceChild('sync')
+      expect(() =>
+        sync.traceFn(() => {
+          throw error
+        })
+      ).toThrow(error)
+      sync.recorder.end()
+      sync.setAttribute('late', true)
+      expect(sync.name).toBe('sync')
+      const async = root.traceChild('async')
+      await expect(
+        async.traceAsyncFn(async () => {
+          throw error
+        })
+      ).rejects.toBe(error)
+      async.stop()
+      root.recorder.end()
+      expect(getTraceEvents()).toEqual([
+        expect.objectContaining({
+          name: 'sync',
+          parentId: root.getId(),
+          tags: { failed: true, late: true },
+        }),
+        expect.objectContaining({
+          name: 'async',
+          parentId: root.getId(),
+          tags: { failed: true },
+        }),
+        expect.objectContaining({ name: 'root' }),
+      ])
+    })
+
+    it('keeps explicit tooling completion on the monotonic clock', () => {
+      createTraceSpan({
+        name: 'precise-completion',
+        monotonicStartTime: BigInt(1_000_000_001),
+        monotonicEndTime: BigInt(1_001_234_568),
+        wallStartTimeMs: 1_700_000_000_000,
+      })
+      expect(getTraceEvents()).toMatchObject([
+        {
+          timestamp: 1_000_000,
+          startTime: 1_700_000_000_000,
+          duration: 1234,
+        },
+      ])
+    })
+
+    it('pairs local clocks using the shortest sample within bounded retries', () => {
+      const hrtime = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockReturnValueOnce(BigInt(1_000_000_000))
+        .mockReturnValueOnce(BigInt(1_050_000_000))
+        .mockReturnValueOnce(BigInt(1_100_000_000))
+        .mockReturnValueOnce(BigInt(1_120_000_000))
+        .mockReturnValueOnce(BigInt(1_200_000_000))
+        .mockReturnValueOnce(BigInt(1_230_000_000))
+      const wallTime = jest
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(1_700_000_000_050)
+        .mockReturnValueOnce(1_700_000_000_120)
+        .mockReturnValueOnce(1_700_000_000_230)
+      try {
+        const span = new Span({ name: 'interrupted capture' })
+        span.stop(BigInt(1_100_000_000))
+        expect(getTraceEvents()).toMatchObject([
+          {
+            timestamp: 1_100_000,
+            startTime: 1_700_000_000_120,
+            duration: 0,
+          },
+        ])
+        expect(hrtime).toHaveBeenCalledTimes(6)
+        expect(wallTime).toHaveBeenCalledTimes(3)
+      } finally {
+        hrtime.mockRestore()
+        wallTime.mockRestore()
+      }
+    })
+
+    it('only inherits and activates local scope when requested', () => {
+      const outer = createTraceSpan({ name: 'outer' })
+      withLocalSpan(outer, () => {
+        recordSpan(
+          { span: createTraceSpan({ name: 'unscoped' }), synchronous: true },
+          () => {
+            expect(getActiveLocalSpan()).toBe(outer)
+          }
+        )
+        recordSpan(
+          {
+            span: createTraceSpan({
+              name: 'scoped',
+              parent: getActiveLocalSpan(),
+              scope: true,
+            }),
+            scope: true,
+            synchronous: true,
+          },
+          (span) => {
+            expect(getActiveLocalSpan()).toBe(span)
+            recordSpan(
+              {
+                span: createTraceSpan({ name: 'detached', parent: null }),
+                scope: true,
+                synchronous: true,
+              },
+              () => undefined
+            )
+          }
+        )
+      })
+      outer.end()
+      expect(getTraceEvents()).toMatchObject([
+        { name: 'unscoped', parentId: undefined },
+        { name: 'detached', parentId: undefined },
+        { name: 'scoped', parentId: getTraceSpanSource(outer)!.id },
+        { name: 'outer', parentId: undefined },
       ])
     })
 

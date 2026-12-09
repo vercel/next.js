@@ -130,7 +130,7 @@ export async function startTypeChecking({
   const typeCheckAndLintStart = process.hrtime()
 
   const [verifyResult, typeCheckEnd] = await nextBuildSpan
-    .traceChild('run-typescript')
+    .traceChild('run-typescript', undefined, { reportToOtel: true })
     .traceAsyncFn(() =>
       verifyAndRunTypeScript(
         dir,
