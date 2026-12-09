@@ -5,39 +5,46 @@ import path, { join } from 'path'
 import pkg from 'next/package'
 import http from 'http'
 import { promises as fs } from 'fs'
-import os from 'os'
+import net from 'net'
 import stripAnsi from 'strip-ansi'
 import type { ChildProcess } from 'child_process'
 
 const itCI = process.env.NEXT_TEST_CI ? it : it.skip
 
-const DEBUGGER_PORTS_LOCK = join(
-  os.tmpdir(),
-  'next-cli-test-debugger-ports.lock'
-)
+// Held by a listening socket, so it is released when the test ends or the
+// process dies, and never has to be taken over.
+const MACHINE_LOCK_PORT = 45917
+let machineLock: net.Server | undefined
 
 /**
- * Tests that start the Node.js inspector on a fixed port (9229 by default)
- * can't overlap: flake detection runs this file three times at once, and the
- * copies that lose the port fail. Takes a machine-wide lock and returns its
- * release function. A lock left behind by a killed run is taken over.
+ * For tests that use something only one process on the machine can have: the
+ * Node.js inspector on a fixed port (9229 by default), or the self-signed
+ * certificate store. Flake detection runs this file three times at once, and
+ * the copies that lose fail. Waits for the machine-wide lock; `afterEach`
+ * releases it.
  */
-async function acquireDebuggerPorts(): Promise<() => Promise<void>> {
+async function runAloneOnThisMachine(): Promise<void> {
   while (true) {
-    try {
-      await fs.mkdir(DEBUGGER_PORTS_LOCK)
-      return () => fs.rm(DEBUGGER_PORTS_LOCK, { recursive: true, force: true })
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-      const stat = await fs.stat(DEBUGGER_PORTS_LOCK).catch(() => null)
-      if (stat && Date.now() - stat.mtimeMs > 60_000) {
-        await fs.rm(DEBUGGER_PORTS_LOCK, { recursive: true, force: true })
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-      }
+    const server = net.createServer()
+    const listening = await new Promise<boolean>((resolve, reject) => {
+      server.once('error', (err: NodeJS.ErrnoException) =>
+        err.code === 'EADDRINUSE' ? resolve(false) : reject(err)
+      )
+      server.listen(MACHINE_LOCK_PORT, '127.0.0.1', () => resolve(true))
+    })
+    if (listening) {
+      machineLock = server
+      return
     }
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
+
+afterEach(async () => {
+  const held = machineLock
+  machineLock = undefined
+  if (held) await new Promise((resolve) => held.close(resolve))
+})
 
 const reactDependencies = {
   react: '19.3.0-canary-fef12a01-20260413',
@@ -364,7 +371,7 @@ describe('CLI Usage', () => {
       })
 
       test('--inspect', async () => {
-        const releaseDebuggerPorts = await acquireDebuggerPorts()
+        await runAloneOnThisMachine()
         await next.build()
         const port = await findPort()
 
@@ -396,7 +403,6 @@ describe('CLI Usage', () => {
         } finally {
           await killApp(child)
           await exit.catch(() => {})
-          await releaseDebuggerPorts()
         }
       })
     })
@@ -632,7 +638,7 @@ describe('CLI Usage', () => {
     })
 
     test("NODE_OPTIONS='--inspect'", async () => {
-      const releaseDebuggerPorts = await acquireDebuggerPorts()
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -662,12 +668,11 @@ describe('CLI Usage', () => {
       } finally {
         await killApp(child)
         await exit.catch(() => {})
-        await releaseDebuggerPorts()
       }
     })
 
     test('--inspect', async () => {
-      const releaseDebuggerPorts = await acquireDebuggerPorts()
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -696,7 +701,6 @@ describe('CLI Usage', () => {
       } finally {
         await killApp(child)
         await exit.catch(() => {})
-        await releaseDebuggerPorts()
       }
     })
 
@@ -733,7 +737,7 @@ describe('CLI Usage', () => {
     })
 
     test('--inspect [port]', async () => {
-      const releaseDebuggerPorts = await acquireDebuggerPorts()
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -762,7 +766,6 @@ describe('CLI Usage', () => {
       } finally {
         await killApp(child)
         await exit.catch(() => {})
-        await releaseDebuggerPorts()
       }
     })
 
@@ -869,7 +872,7 @@ describe('CLI Usage', () => {
     })
 
     test('-p', async () => {
-      const releaseDebuggerPorts = await acquireDebuggerPorts()
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       const { child, exit } = await launchDevServer(
@@ -888,7 +891,6 @@ describe('CLI Usage', () => {
       } finally {
         await killApp(child)
         await exit.catch(() => {})
-        await releaseDebuggerPorts()
       }
     })
 
@@ -1017,6 +1019,7 @@ describe('CLI Usage', () => {
     })
 
     itCI('--experimental-https', async () => {
+      await runAloneOnThisMachine()
       // only runs on CI as it requires administrator privileges
       const port = await findPort()
       let output = ''
