@@ -44,4 +44,68 @@ describe('self-referencing web workers', () => {
       })
     })
   }
+
+  it('roundtrips through a nested worker spawned from an async chunk', async () => {
+    const browser = await next.browser('/')
+    await browser.elementByCss('#async-nested').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#response').text()).toBe(
+        'nested:async-only:ping:async-only|parent:via-async'
+      )
+    })
+  })
+
+  // A SharedWorker instance is identified by its URL, which carries the
+  // worker's chunk list, so creators in different chunk groups must build the
+  // same URL. Both creators here are pages: Chromium doesn't expose
+  // `SharedWorker` inside dedicated workers, so a worker creator can't be
+  // exercised in the browser. The snapshot test
+  // `turbopack-tests/tests/snapshot/workers/shared-from-worker` pins the
+  // chunk list for a module that creates the shared worker from both a page
+  // and a worker.
+  it('connects creators in different chunk groups to one SharedWorker', async () => {
+    // Compile the frame's route first: in webpack dev, compiling it while
+    // `/shared-a` is open reloads that page.
+    await next.render('/shared-b')
+    const browser = await next.browser('/shared-a')
+    await browser.elementByCss('#connect-a').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#shared-a').text()).toBe(
+        'client-and-worker:1'
+      )
+    })
+
+    await browser.elementByCss('#show-frame').click()
+    // The frame's route may still be compiling or hydrating (and may reload),
+    // so look the frame up again and click until it connects (but only while
+    // it hasn't, to connect exactly once).
+    await retry(
+      async () => {
+        const contentFrame = await (
+          await browser.elementByCss('#frame-b')
+        ).contentFrame()
+        const text = await contentFrame
+          .locator('#shared-b')
+          .textContent({ timeout: 1_000 })
+        if (text === 'idle') {
+          // The dev overlay can cover the button in the small frame.
+          await contentFrame
+            .locator('#connect-b')
+            .dispatchEvent('click', undefined, { timeout: 1_000 })
+        }
+        expect(
+          await contentFrame
+            .locator('#shared-b')
+            .textContent({ timeout: 1_000 })
+        ).toBe('client-and-worker:2')
+      },
+      30_000,
+      2_000
+    )
+    await retry(async () => {
+      expect(await browser.elementByCss('#shared-a').text()).toBe(
+        'client-and-worker:2'
+      )
+    })
+  })
 })

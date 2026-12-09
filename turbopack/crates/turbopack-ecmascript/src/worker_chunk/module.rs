@@ -111,8 +111,10 @@ impl WorkerLoaderModule {
     /// Both worker types have to cope with a worker that spawns itself; they differ in what
     /// their loader embeds (see the worker loader comment in `make_chunk_group`). A web worker
     /// loader embeds the paths of all chunks of the worker's chunk group, which may be content
-    /// hashes, so `availability_info` is what unrolls a self-spawning web worker (see
-    /// `chunk_group`). A Node worker thread loader embeds only the ident-derived entry chunk path
+    /// hashes, so `availability_info` is what unrolls a self-spawning dedicated web worker (see
+    /// `chunk_group`). A SharedWorker loader is always self-contained so its URL doesn't depend
+    /// on its creator; `make_chunk_group` rejects SharedWorker cycles before creating it.
+    /// A Node worker thread loader embeds only the ident-derived entry chunk path
     /// (see `node_worker_entry_path`), and its entry chunk must stay self-contained
     /// because the Node.js `createWorker` has no preload list. So it is normalized to
     /// [`AvailabilityInfo::root()`] here.
@@ -140,12 +142,15 @@ impl WorkerLoaderModule {
 
     /// The worker's chunk group.
     ///
-    /// A **web worker** launched by a page starts with root availability and contains all the
-    /// factories it needs; it does not import any page chunks. A worker launched by another
-    /// worker inherits that worker's availability. When a self-spawning worker rediscovers its
-    /// own reference, the nested loader sees the worker entry as available and its chunk group
-    /// emits no regular chunks — breaking the
+    /// A **dedicated web worker** launched by a page starts with root availability and contains
+    /// all the factories it needs; it does not import any page chunks. A dedicated worker
+    /// launched by another worker inherits that worker's availability. When a self-spawning
+    /// dedicated worker rediscovers its own reference, the nested loader sees the worker entry as
+    /// available and its chunk group emits no regular chunks — breaking the
     /// `chunk content -> chunk path -> chunk content` await cycle.
+    ///
+    /// A **SharedWorker** starts with root availability in every context. Its URL identifies the
+    /// instance that every same-origin creator can attach to, so it can't depend on the creator.
     ///
     /// Note this deliberately does *not* short-circuit to an empty asset list
     /// the way [`AsyncLoaderModule::chunk_group`] does when the target is

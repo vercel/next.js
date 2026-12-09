@@ -7,6 +7,7 @@ pub mod chunking;
 pub mod chunking_context;
 pub(crate) mod data;
 pub(crate) mod evaluate;
+pub mod shared_worker_cycle;
 pub mod worker_type;
 
 use std::{fmt::Display, hash::Hash};

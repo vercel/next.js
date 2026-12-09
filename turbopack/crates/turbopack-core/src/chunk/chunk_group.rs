@@ -18,6 +18,7 @@ use crate::{
         AsyncLoaderAvailabilityMap, ChunkGroupContent, ChunkGroupContentInner, ChunkableModule,
         ChunkingType, Chunks,
         chunk_item_batch::{ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo},
+        shared_worker_cycle::is_cyclic_shared_worker,
         worker_type::WorkerType,
     },
     emit_collect::CollectingModule,
@@ -218,6 +219,16 @@ pub async fn make_chunk_group(
     // factories cannot be transferred to the worker runtime. Set the flag on either path so
     // subsequent worker references can distinguish that case.
     //
+    // A SharedWorker is different: its instance is identified by its URL, which embeds the
+    // worker's chunk list, and *any* creator with the same URL attaches to it. So its chunk group
+    // must not depend on the creator, and it always gets a self-contained chunk group (and no
+    // preload list, see `createWorker`), even when created inside another worker. Nested
+    // workers created inside the shared worker inherit its availability as usual. Without the
+    // inherited availability, a SharedWorker that constructs itself (directly or through
+    // anything it loads or starts) would list its own chunks again and never terminate. Such
+    // cycles are reported as an error by `is_cyclic_shared_worker`, and no loader is created for
+    // a cyclic SharedWorker inside a web worker, which cuts the cycle.
+    //
     // A Node worker thread loader embeds only the path of the worker's entry chunk, which is
     // derived from the module ident and passed explicitly to `root_entry_chunk_group`. It does
     // not depend on any chunk content, so there is no content cycle. It gets
@@ -247,22 +258,36 @@ pub async fn make_chunk_group(
         .copied()
         .map(async |(module, worker_type)| {
             let availability_info = match worker_type {
-                WorkerType::WebWorker | WorkerType::SharedWebWorker => {
-                    if availability_info.is_in_web_worker() {
-                        new_availability_info
-                    } else {
-                        AvailabilityInfo::root()
+                WorkerType::WebWorker => if availability_info.is_in_web_worker() {
+                    new_availability_info
+                } else {
+                    AvailabilityInfo::root()
+                }
+                .in_web_worker(),
+                WorkerType::SharedWebWorker => {
+                    if availability_info.is_in_web_worker()
+                        && *is_cyclic_shared_worker(*module_graph, *ResolvedVc::upcast(module))
+                            .await?
+                    {
+                        return Ok(None);
                     }
-                    .in_web_worker()
+                    AvailabilityInfo::root().in_web_worker()
                 }
                 WorkerType::NodeWorkerThread => AvailabilityInfo::root(),
             };
-            chunking_context
-                .worker_loader_chunk_item(*module, worker_type, *module_graph, availability_info)
-                .to_resolved()
-                .await
+            Ok(Some(
+                chunking_context
+                    .worker_loader_chunk_item(
+                        *module,
+                        worker_type,
+                        *module_graph,
+                        availability_info,
+                    )
+                    .to_resolved()
+                    .await?,
+            ))
         })
-        .try_join()
+        .try_flat_join()
         .await?;
     let worker_loader_chunk_items = worker_loaders
         .iter()

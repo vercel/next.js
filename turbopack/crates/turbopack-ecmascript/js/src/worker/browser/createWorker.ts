@@ -69,11 +69,16 @@ function createWorker(
   )
   const workerChunkSet = new Set(workerChunkPaths)
 
-  // Only a worker created by another worker inherits availability. A worker
-  // created by a page has a self-contained chunk group and must not import all
-  // the page's JS chunks. Workers have no `document`, including shared workers.
-  // Nested workers re-import their parent's JS chunks because module factories
-  // cannot be transferred across realms.
+  // Only a dedicated worker created by another worker inherits availability. A
+  // worker created by a page has a self-contained chunk group and must not
+  // import all the page's JS chunks. Workers have no `document`, including
+  // shared workers. Nested workers re-import their parent's JS chunks because
+  // module factories cannot be transferred across realms.
+  //
+  // A SharedWorker never gets a preload list: its instance is identified by its
+  // URL (which carries these params), and any creator with the same URL attaches
+  // to it, so the URL must not depend on what the creator has loaded. Its chunk
+  // group is always self-contained instead.
   //
   // These must be registered *before* the worker's own chunks: the worker's
   // evaluate chunk instantiates the entry module, whose factory may live in one
@@ -86,7 +91,7 @@ function createWorker(
   // the parent had loaded, and all of those are forwarded again by this list.
   // They travel in their own params slot — first, since they load first.
   const preloadChunkPaths = (
-    typeof importScripts !== 'undefined'
+    !isSharedWorker && typeof importScripts !== 'undefined'
       ? __turbopack_get_loaded_js_chunk_paths__()
       : []
   ).filter((chunkPath) => !workerChunkSet.has(chunkPath))
