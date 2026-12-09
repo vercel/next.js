@@ -1,5 +1,9 @@
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
+use anyhow::{Context, Result};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName, tokio::Listener};
 
 pub(super) struct WorkerListener {
@@ -11,52 +15,39 @@ pub(super) struct WorkerListener {
 }
 
 impl WorkerListener {
-    pub(super) fn bind() -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            Self::bind_unix(&std::env::temp_dir())
-        }
-        #[cfg(windows)]
-        {
-            // interprocess uses byte-mode pipes that reject remote clients by default.
-            let path = PathBuf::from(format!(
-                r"\\.\pipe\turbopack-{:032x}",
-                rand::random::<u128>()
-            ));
-            let listener = Self::listen(&path)?;
-            Ok(Self { listener, path })
-        }
-    }
-
     #[cfg(unix)]
-    fn bind_unix(temp_root: &std::path::Path) -> io::Result<Self> {
+    pub(super) fn bind() -> Result<Self> {
         use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
         const PREFIX: &str = "tp-";
         const RANDOM_LEN: usize = 8;
         const SOCKET: &str = "s";
-        // macOS/BSD sun_path holds 104 bytes including the trailing NUL (Linux: 108).
-        const MAX_PATH_LEN: usize = 103;
-        const SUFFIX_LEN: usize = PREFIX.len() + RANDOM_LEN + "/".len() + SOCKET.len();
+        // macOS/BSD allows 103 path bytes plus NUL. Leave room for `/<prefix><random>/<socket>`.
+        const MAX_ROOT_LEN: usize = 103 - (PREFIX.len() + RANDOM_LEN + SOCKET.len() + 2);
 
-        let temp_root = std::path::absolute(temp_root)?;
-        // Node reads the argument as a UTF-8 string. Use a short, UTF-8 root if TMPDIR
-        // cannot be passed to Node verbatim or leaves too little room for the socket path.
-        let root = if temp_root
-            .to_str()
-            .is_some_and(|root| root.len() + "/".len() + SUFFIX_LEN <= MAX_PATH_LEN)
-        {
-            &temp_root
-        } else {
-            std::path::Path::new("/tmp")
+        let temp_root = std::path::absolute(std::env::temp_dir())
+            .context("resolving the temporary directory for Node.js worker IPC")?;
+        // Node receives the path as a UTF-8 argument.
+        let root = match temp_root.to_str() {
+            Some(root) if root.len() <= MAX_ROOT_LEN => &temp_root,
+            _ => Path::new("/tmp"),
+        };
+        let bind_context = || {
+            format!(
+                "creating local IPC listener for Node.js worker in {}; to use a different \
+                 directory, set TMPDIR to a short, writable path that supports Unix sockets",
+                root.display()
+            )
         };
         let socket_dir = tempfile::Builder::new()
             .prefix(PREFIX)
             .rand_bytes(RANDOM_LEN)
+            // Only the owner may read, write, or traverse the directory.
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(root)?;
+            .tempdir_in(root)
+            .with_context(bind_context)?;
         let path = socket_dir.path().join(SOCKET);
-        let listener = Self::listen(&path)?;
+        let listener = Self::listen(&path).with_context(bind_context)?;
         Ok(Self {
             listener,
             path,
@@ -64,7 +55,19 @@ impl WorkerListener {
         })
     }
 
-    fn listen(path: &std::path::Path) -> io::Result<Listener> {
+    #[cfg(windows)]
+    pub(super) fn bind() -> Result<Self> {
+        // interprocess uses byte-mode pipes that reject remote clients by default.
+        let path = PathBuf::from(format!(
+            r"\\.\pipe\turbopack-{:032x}",
+            rand::random::<u128>()
+        ));
+        let listener =
+            Self::listen(&path).context("creating local IPC listener for Node.js worker")?;
+        Ok(Self { listener, path })
+    }
+
+    fn listen(path: &Path) -> io::Result<Listener> {
         ListenerOptions::new()
             .name(path.to_fs_name::<GenericFilePath>()?)
             .create_tokio()
