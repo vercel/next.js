@@ -95,8 +95,16 @@ pub(super) async fn get_font_fallback(
                         .into(),
                     )
                     .resolved_cell(),
-                    description: StyledString::Text(rcstr!("Skipping generating a fallback font."))
-                        .resolved_cell(),
+                    description: StyledString::Text(
+                        format!(
+                            "Skipping generating a fallback font.\nTo silence this warning, set \
+                             `adjustFontFallback: false` (optionally with a `fallback` list) in \
+                             the `{}` font options.",
+                            options.font_family,
+                        )
+                        .into(),
+                    )
+                    .resolved_cell(),
                     severity: IssueSeverity::Warning,
                 }
                 .resolved_cell()
