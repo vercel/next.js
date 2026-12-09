@@ -27,15 +27,17 @@ describe('turbopack-fragments-zod', () => {
 
   // Deployment does not expose local traces; all routes are rendered above in every mode.
   // @force-gate start && turbopack
-  it('keeps the narrow routes Zod chunks below the whole-library baseline', async () => {
-    for (const entry of ['page.js', 'number/page.js']) {
+  it('keeps the narrow routes Zod chunks below the escaping-namespace baseline', async () => {
+    async function measureZodBytes(entry: string) {
       const page = join(next.testDir, '.next/server/app', entry)
-      const trace = JSON.parse(await readFile(`${page}.nft.json`, 'utf8'))
+      const trace: { files: string[] } = JSON.parse(
+        await readFile(`${page}.nft.json`, 'utf8')
+      )
       const chunks = trace.files.filter(
-        (file: string) =>
+        (file) =>
           file.replace(/\\/g, '/').includes('/chunks/') && file.endsWith('.js')
       )
-      let zodChunks = 0
+      let totalBytes = 0
       for (const file of chunks) {
         const chunk = join(dirname(page), file)
         const map: {
@@ -45,12 +47,23 @@ describe('turbopack-fragments-zod', () => {
         const sources = map.sections
           ? map.sections.flatMap((section) => section.map?.sources ?? [])
           : (map.sources ?? [])
-        if (sources.some((source) => source.includes('/zod/'))) {
-          zodChunks++
-          expect((await stat(chunk)).size).toBeLessThan(150_000)
+        if (
+          sources.some((source) => source.replace(/\\/g, '/').includes('/zod/'))
+        ) {
+          totalBytes += (await stat(chunk)).size
         }
       }
-      expect(zodChunks).toBeGreaterThan(0)
+      return totalBytes
     }
+
+    const allBytes = await measureZodBytes('all/page.js')
+    const stringBytes = await measureZodBytes('page.js')
+    const numberBytes = await measureZodBytes('number/page.js')
+
+    expect(allBytes).toBeGreaterThan(0)
+    expect(stringBytes).toBeGreaterThan(0)
+    expect(numberBytes).toBeGreaterThan(0)
+    expect(stringBytes).toBeLessThan(allBytes * 0.5)
+    expect(numberBytes).toBeLessThan(allBytes * 0.5)
   })
 })
