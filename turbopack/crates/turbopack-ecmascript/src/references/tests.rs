@@ -17,12 +17,17 @@ use turbopack_core::{
     file_source::FileSource,
     free_var_references,
     ident::Layer,
+    resolve::pattern::Pattern,
+    virtual_source::VirtualSource,
 };
 use turbopack_test_utils::noop_asset_context::NoopAssetContext;
 
+use super::{filter_directory_url_specifiers, is_directory_url_specifier};
 use crate::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptOptions,
-    EnvVarAccessMode, references::analyze_ecmascript_module,
+    EnvVarAccessMode, SpecifiedModuleType,
+    code_gen::CodeGen,
+    references::{analyze_ecmascript_module, esm::UrlAssetReference},
 };
 
 #[fixture("tests/references/**/input.js")]
@@ -157,4 +162,501 @@ async fn fixture_op(input: RcStr, analyze_mode: AnalyzeMode) -> anyhow::Result<(
         .unwrap();
 
     Ok(())
+}
+
+#[test]
+fn test_is_directory_url_specifier() {
+    for dir in [
+        ".",
+        "..",
+        "./",
+        "../",
+        "/",
+        "/.",
+        "/..",
+        "./.",
+        "./..",
+        "../.",
+        "../..",
+        "./subdir/",
+        "../subdir/",
+        "subdir/",
+        "/subdir/",
+        "./subdir/.",
+        "./subdir/..",
+        "subdir/.",
+        "subdir/..",
+        ".?foo=1",
+        "./#bar",
+        ".?foo=1#bar",
+        "./#bar?baz=1",
+        "..?a=1",
+        "../#x",
+        "./subdir/?q=1",
+        "./subdir/.#frag",
+        "./subdir/..?q=1#h",
+        "/?a=1",
+        "./foo:bar/",
+        "foo/bar:baz/",
+    ] {
+        assert!(
+            is_directory_url_specifier(dir),
+            "expected directory URL specifier: {dir:?}"
+        );
+    }
+
+    for non_dir in [
+        "",
+        "?foo=1",
+        "#hash",
+        "./asset.txt",
+        "asset.txt",
+        "file.png?default",
+        "./asset.txt?dir=/",
+        "./asset.txt#/",
+        "./asset.txt#.",
+        "./asset.txt?a=..",
+        "./.hidden",
+        "./.env",
+        "./sub/.env",
+        "./foo..bar",
+        "./foo.bar",
+        "./foo.",
+        "./foo..",
+        "./...",
+        "...",
+        "https://example.com/dir/",
+        "https://example.com/.",
+        "http://localhost:3000/",
+        "data:text/plain,/",
+        "data:text/plain,.",
+        "file:///foo/bar/",
+        "custom+scheme-1.0:foo/",
+        "C:/dir/",
+        "//example.com/dir/",
+        "//",
+    ] {
+        assert!(
+            !is_directory_url_specifier(non_dir),
+            "expected non-directory URL specifier: {non_dir:?}"
+        );
+    }
+}
+
+#[test]
+fn test_filter_directory_url_specifiers() {
+    assert_eq!(
+        filter_directory_url_specifiers(Pattern::Constant(rcstr!("."))),
+        (None, true)
+    );
+    assert_eq!(
+        filter_directory_url_specifiers(Pattern::Alternatives(vec![
+            Pattern::Constant(rcstr!(".")),
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Constant(rcstr!("./sub/")),
+        ])),
+        (None, true)
+    );
+
+    assert_eq!(
+        filter_directory_url_specifiers(Pattern::Alternatives(vec![
+            Pattern::Constant(rcstr!(".")),
+            Pattern::Constant(rcstr!("./asset.txt")),
+        ])),
+        (Some(Pattern::Constant(rcstr!("./asset.txt"))), true)
+    );
+    assert_eq!(
+        filter_directory_url_specifiers(Pattern::Alternatives(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Constant(rcstr!("./a.txt")),
+            Pattern::Constant(rcstr!("./b.txt")),
+        ])),
+        (
+            Some(Pattern::Alternatives(vec![
+                Pattern::Constant(rcstr!("./a.txt")),
+                Pattern::Constant(rcstr!("./b.txt")),
+            ])),
+            true
+        )
+    );
+
+    let non_dir_alts = Pattern::Alternatives(vec![
+        Pattern::Constant(rcstr!("./a.txt")),
+        Pattern::Constant(rcstr!("./b.txt")),
+    ]);
+    assert_eq!(
+        filter_directory_url_specifiers(non_dir_alts.clone()),
+        (Some(non_dir_alts), false)
+    );
+
+    for dir_concat in [
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("../")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("/")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("sub/")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./foo:")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![Pattern::Constant(rcstr!(".?a=")), Pattern::Dynamic]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/.")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/..")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/?v=")),
+            Pattern::Dynamic,
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./sub/?foo=")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+    ] {
+        assert_eq!(
+            filter_directory_url_specifiers(dir_concat.clone()),
+            (None, true),
+            "expected directory concatenation: {dir_concat:?}"
+        );
+    }
+
+    for non_dir_concat in [
+        Pattern::Concatenation(vec![Pattern::Dynamic, Pattern::Constant(rcstr!("/"))]),
+        Pattern::Concatenation(vec![
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!(":text/plain,/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("http")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("://example.com/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!(".")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("..")),
+        ]),
+        Pattern::Concatenation(vec![Pattern::Constant(rcstr!("./")), Pattern::Dynamic]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./file.txt?redirect=")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("./sub/")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("?dir=/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("https://example.com/")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+        Pattern::Concatenation(vec![
+            Pattern::Constant(rcstr!("//example.com/")),
+            Pattern::Dynamic,
+            Pattern::Constant(rcstr!("/")),
+        ]),
+    ] {
+        assert_eq!(
+            filter_directory_url_specifiers(non_dir_concat.clone()),
+            (Some(non_dir_concat), false),
+            "expected non-directory concatenation"
+        );
+    }
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn assert_virtual_url_module_op(
+    source_code: RcStr,
+    expect_url_reference: bool,
+    expect_url_codegen: bool,
+    expect_import_meta_binding: bool,
+) -> Result<()> {
+    let fs = turbo_tasks_fs::VirtualFileSystem::new();
+    let root = fs.root().owned().await?;
+    let source = ResolvedVc::upcast(
+        VirtualSource::new(
+            root.join("mod.mjs")?,
+            turbopack_core::asset::AssetContent::file(
+                turbo_tasks_fs::FileContent::Content(turbo_tasks_fs::File::from(
+                    source_code.as_str(),
+                ))
+                .cell(),
+            ),
+        )
+        .to_resolved()
+        .await?,
+    );
+
+    let environment = Environment::new(ExecutionEnvironment::NodeJsLambda(
+        NodeJsEnvironment::default().resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+    let compile_time_info = CompileTimeInfo::builder(environment)
+        .cell()
+        .await?
+        .to_resolved()
+        .await?;
+    let module_asset_context = NoopAssetContext {
+        compile_time_info,
+        layer: Layer::new(rcstr!("test")),
+    }
+    .resolved_cell();
+
+    let module = EcmascriptModuleAsset::builder(
+        source,
+        ResolvedVc::upcast(module_asset_context),
+        EcmascriptInputTransforms::empty().to_resolved().await?,
+        EcmascriptOptions {
+            specified_module_type: SpecifiedModuleType::EcmaScript,
+            analyze_mode: AnalyzeMode::code_generation_and_tracing(),
+            ..Default::default()
+        }
+        .resolved_cell(),
+        compile_time_info,
+        None,
+    )
+    .build()
+    .to_resolved()
+    .await?;
+
+    let analysis = analyze_ecmascript_module(*module, None).await?;
+    let has_url_reference = analysis
+        .references
+        .iter()
+        .any(|r| ResolvedVc::try_downcast_type::<UrlAssetReference>(*r).is_some());
+    let code_gens = analysis.code_generation.await?;
+    let has_url_codegen = code_gens
+        .code_gens
+        .iter()
+        .any(|cg| matches!(cg, CodeGen::UrlAssetReferenceCodeGen(_)));
+    let has_import_meta_binding = code_gens
+        .code_gens
+        .iter()
+        .any(|cg| matches!(cg, CodeGen::ImportMetaBinding(_)));
+
+    assert_eq!(
+        has_url_reference, expect_url_reference,
+        "unexpected UrlAssetReference presence for:\n{source_code}"
+    );
+    assert_eq!(
+        has_url_codegen, expect_url_codegen,
+        "unexpected UrlAssetReferenceCodeGen presence for:\n{source_code}"
+    );
+    assert_eq!(
+        has_import_meta_binding, expect_import_meta_binding,
+        "unexpected ImportMetaBinding presence for:\n{source_code}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_new_url_directory_analysis_skips_url_reference_and_keeps_import_meta() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async move {
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    var _scriptName = import.meta.url;
+                    export const dir = new URL(".", _scriptName);
+                    "#
+                ),
+                false,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export const dir = new URL("./sub/?a=1#b", import.meta.url);
+                    "#
+                ),
+                false,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    var _scriptName = import.meta.url;
+                    export const asset = new URL("./asset.txt", _scriptName);
+                    "#
+                ),
+                true,
+                true,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pickDir(cond) {
+                        return new URL(cond ? "." : "./sub/", import.meta.url);
+                    }
+                    "#
+                ),
+                false,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pickDirAlt(cond) {
+                        let target = ".";
+                        if (cond) {
+                            target = "./sub/";
+                        }
+                        return new URL(target, import.meta.url);
+                    }
+                    "#
+                ),
+                false,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pickNestedDir(cond, other) {
+                        let target = cond ? "." : "./sub/";
+                        if (other) {
+                            target = "../";
+                        }
+                        return new URL(target, import.meta.url);
+                    }
+                    "#
+                ),
+                false,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pickTernaryMixed(cond) {
+                        return new URL(cond ? "." : "./asset.txt", import.meta.url);
+                    }
+                    "#
+                ),
+                true,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pickTwoFiles(cond) {
+                        return new URL(cond ? "./a.txt" : "./b.txt", import.meta.url);
+                    }
+                    "#
+                ),
+                true,
+                true,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            for expr in [
+                "new URL(`${base}/`, import.meta.url)",
+                "new URL(`${scheme}:text/plain,/`, import.meta.url)",
+                "new URL(`http${s}://example.com/`, import.meta.url)",
+            ] {
+                assert_virtual_url_module_op(
+                    format!("export function f(base, scheme, s) {{ return {expr}; }}").into(),
+                    true,
+                    true,
+                    true,
+                )
+                .read_strongly_consistent()
+                .await?;
+            }
+
+            assert_virtual_url_module_op(
+                rcstr!(
+                    r#"
+                    export function pick(cond) {
+                        let target = ".";
+                        if (cond) {
+                            target = "./asset.txt";
+                        }
+                        return new URL(target, import.meta.url);
+                    }
+                    "#
+                ),
+                true,
+                false,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    });
 }
