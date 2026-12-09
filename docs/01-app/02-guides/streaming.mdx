@@ -128,6 +128,10 @@ Use `fallback={null}` when showing nothing is intentional. This can fit nonvisua
 
 For a boundary around the document body, an empty fallback means accepting a blank initial loading state. Use this only when the whole document must wait for request-time data, such as a [dynamic viewport](/docs/app/api-reference/functions/generate-viewport#with-cache-components), and that delay is acceptable. For content that can load independently, keep the surrounding shell visible and give the loading region its own fallback.
 
+### Debug layout shifts
+
+Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
+
 ### Parallel streaming with sibling boundaries
 
 When multiple components perform async work (fetching data, reading from a database), wrap each one in its own `<Suspense>` boundary. Each boundary streams independently as its async work completes, in whatever order that happens, without blocking each other:
@@ -591,7 +595,7 @@ Without streaming, the server waits for all data before sending any HTML, so TTF
 
 If your LCP element (a hero image, a main heading, a product photo) is inside a Suspense boundary, it can't paint until that boundary's content is swapped in. The element then depends on the work the server does to render it, not on your initial server response time. Revealing it costs something on the client too, because React streams a small inline script alongside the boundary's HTML and the content only appears once that script runs.
 
-Data fetching is not the only reason a boundary delays your LCP element. React also holds back a large boundary, because sending its HTML takes time. See [what activates a Suspense boundary](https://react.dev/reference/react/Suspense#what-activates-a-suspense-boundary).
+Data fetching is not the only reason a boundary delays your LCP element. React also holds back a large boundary, because sending its HTML takes time. This happens even when nothing inside the boundary suspends, including when the content is prerendered. See [what activates a Suspense boundary](https://react.dev/reference/react/Suspense#what-activates-a-suspense-boundary).
 
 > **Good to know:** As a rule of thumb, if there's a Suspense boundary, React might use it. Under a slow network or a busy CPU, concurrent rendering can fall back to it even when you didn't expect it. Adding a boundary means accepting that, so don't add one you don't need.
 

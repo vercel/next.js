@@ -14,7 +14,7 @@
 #
 # Compiled repository caches (Cargo `target/`, `sccache`, `node_modules`, and Next.js `dist/` +
 # Turbo local cache) live in Storm runner snapshots (published to the shared snapshot index with
-# `storm snapshots build --publish`) rather than in this base image.
+# `storm snapshots build --shared`) rather than in this base image.
 FROM vcr.vercel.com/vercel/sandbox/node:al-24
 SHELL ["/bin/bash", "-c"]
 

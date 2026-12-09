@@ -971,3 +971,49 @@ export const invalid = ;`
     })
   }
 )
+;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
+  'Pages Router lazy dynamic imports',
+  () => {
+    describe.each([
+      { owner: '_app', modal: 'app-modal', text: 'App modal' },
+      { owner: 'the page', modal: 'page-modal', text: 'Page modal' },
+    ])('owned by $owner', ({ modal, text }) => {
+      const { next } = nextTestSetup({
+        files: path.join(__dirname, 'pages-global'),
+      })
+
+      it('activates the import on the first click', async () => {
+        const lazyRequests: string[] = []
+        const browser = await next.browser('/', {
+          beforePageLoad(page) {
+            page.on('request', (request) => {
+              const { pathname } = new URL(request.url())
+              if (
+                pathname.startsWith('/_next/static/chunks/') &&
+                pathname.includes('lazy-compilation-')
+              ) {
+                lazyRequests.push(pathname)
+              }
+            })
+          },
+        })
+        const timeOrigin = await browser.eval('performance.timeOrigin')
+        const cliOutput = next.getCliOutputFromHere()
+
+        expect(lazyRequests).toHaveLength(0)
+        await browser.elementByCss(`#open-${modal}`).click()
+        await retry(async () => {
+          expect(await browser.elementByCss(`#${modal}`).text()).toBe(text)
+        })
+        expect(lazyRequests.length).toBeGreaterThan(0)
+        expect(await browser.eval('performance.timeOrigin')).toBe(timeOrigin)
+        expect(cliOutput()).not.toMatch(
+          /PageNotFoundError|route not found \/_app/
+        )
+        expect(
+          (await browser.log()).map(({ message }) => message).join('\n')
+        ).not.toMatch(/Lazily compiled dynamic import.*was not activated/)
+      })
+    })
+  }
+)

@@ -199,7 +199,9 @@ module.exports = {
 >
 > Turbopack uses a modified version of the [Rust `globset` library](https://docs.rs/globset/latest/globset/).
 >
-> `as` renames the loader output so it's processed according to its new extension. The `*` stands for the original file name, so `as: '*.js'` makes `icon.svg` be treated as `icon.svg.js`. When `as` has one leading `*` followed by a suffix the file name already ends with, the name is kept as is. For example, `as: '*.css'` on a `'*.css'` rule leaves `styles.module.css` unchanged, so it's still handled as a [CSS Module](/docs/app/getting-started/css#css-modules).
+> `as` renames the file for rule matching. The `*` stands for the original file name, so `as: '*.js'` makes `icon.svg` be treated as `icon.svg.js`. When `as` has one leading `*` followed by a suffix the file name already ends with, the name is kept as is. For example, `as: '*.css'` on a `'*.css'` rule leaves `styles.module.css` unchanged, so it's still handled as a [CSS Module](/docs/app/getting-started/css#css-modules).
+
+You can use `as` without `loaders`. For example, a rule like `'*.custom': { as: '*.js' }` lets Turbopack match rules against the new file name without changing the file contents.
 
 For loaders that require configuration options, you can use an object format instead of a string:
 
@@ -303,7 +305,7 @@ module.exports = {
 }
 ```
 
-> **Good to know**: All matching rules are executed in order.
+> **Good to know**: Matching rules are executed in order until Turbopack determines the module type.
 
 ### Module types
 
@@ -331,7 +333,10 @@ export default function Page() {
 }
 ```
 
-The `type` option can be combined with `loaders` - loaders run first, then the result is processed according to the specified type.
+When you combine `type` with `loaders`, the loaders in that rule run first. To process a file or loader output as JavaScript, choose based on whether other rules should apply:
+
+- `as: '*.js'` renames the file for rule matching. Turbopack starts rule matching again with the new file name, so other matching rules can run.
+- `type: 'ecmascript'` selects the JavaScript module type directly. Turbopack does not evaluate any further rules for that module.
 
 Available module types:
 
@@ -366,12 +371,25 @@ export default function Page() {
 
 The following import attributes are supported:
 
-| Attribute                | Description                                                                                                                   |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `turbopackLoader`        | The loader to apply (e.g. `'raw-loader'`).                                                                                    |
-| `turbopackLoaderOptions` | JSON string of loader options (e.g. `'{"search":"X","replace":"Y"}'`).                                                        |
-| `turbopackAs`            | Rename pattern for the output (same as `turbopack.rules[].as`). For example, `'*.js'` treats the loader output as JavaScript. |
-| `turbopackModuleType`    | Set the module type for the output (same as `turbopack.rules[].type`).                                                        |
+| Attribute                | Description                                                                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turbopackLoader`        | The loader to apply (e.g. `'raw-loader'`).                                                                                                                                  |
+| `turbopackLoaderOptions` | JSON string of loader options (e.g. `'{"search":"X","replace":"Y"}'`).                                                                                                      |
+| `turbopackAs`            | Rename pattern for the output (same as `turbopack.rules[].as`). For example, `'*.js'` treats the loader output as JavaScript. Can't be combined with `turbopackModuleType`. |
+| `turbopackModuleType`    | Set the module type for the output (same as `turbopack.rules[].type`). Can't be combined with `turbopackAs`.                                                                |
+
+`turbopackAs` and `turbopackModuleType` also work without `turbopackLoader`. They then apply to the imported file itself for that import only. `turbopackAs` renames the file, then the rules for the new name apply. `turbopackModuleType` sets the module type directly and overrides the built-in handling and `turbopack.rules`. For example, you can import an SVG file as a string instead of as a [static image](/docs/app/getting-started/images#local-images):
+
+```tsx filename="app/page.tsx"
+// Export the file contents as a string
+import iconSource from './icon.svg' with { turbopackModuleType: 'raw' }
+// Other imports of the same file keep the built-in image handling
+import icon from './icon.svg'
+```
+
+The loader runs first, then `turbopackAs` renames the output or `turbopackModuleType` sets its module type. `turbopackAs` and `turbopackModuleType` can't be combined: `turbopackModuleType` sets the module type directly, so the rename would have no effect. Using both in one import is an error. See [Module types](#module-types) for the available values.
+
+`turbopackModuleType` is used instead of the `turbopack.rules` and built-in handling that match the file, even when it is the same type. The import gets its own module, separate from an import of the same file without the attribute, and configured loaders don't run for it.
 
 Loaders with options pass a JSON-encoded string via `turbopackLoaderOptions`:
 
@@ -379,7 +397,7 @@ Loaders with options pass a JSON-encoded string via `turbopackLoaderOptions`:
 import value from '../data.js' with { turbopackLoader: 'string-replace-loader', turbopackLoaderOptions: '{"search":"PLACEHOLDER","replace":"replaced value"}' }
 ```
 
-> **Good to know**: Import attributes with `turbopackLoader` are Turbopack-specific and are not supported by webpack. This feature requires the `with` keyword (not `assert`) in your import statements.
+> **Good to know**: The `turbopackLoader`, `turbopackLoaderOptions`, `turbopackAs` and `turbopackModuleType` import attributes are Turbopack-specific and are not supported by webpack. This feature requires the `with` keyword (not `assert`) in your import statements.
 
 ### Resolving aliases
 
@@ -449,16 +467,17 @@ The option automatically adds a polyfill for debug IDs to the JavaScript bundle 
 
 ## Version History
 
-| Version  | Changes                                                    |
-| -------- | ---------------------------------------------------------- |
-| `16.5.0` | `experimental.turbopackDetectGlobalVirtualStore` was added |
-| `16.5.0` | Webpack loader `utils` and `fs.stat` are supported.        |
-| `16.4.0` | `experimental.turbopackAdditionalRoots` was added          |
-| `16.2.0` | `turbopackLoader` import attributes were added.            |
-| `16.2.0` | `turbopack.rules.*.type` was added.                        |
-| `16.2.0` | `turbopack.rules.*.condition.contentType` was added.       |
-| `16.2.0` | `turbopack.rules.*.condition.query` was added.             |
-| `16.0.0` | `turbopack.debugIds` was added.                            |
-| `16.0.0` | `turbopack.rules.*.condition` was added.                   |
-| `15.3.0` | `experimental.turbo` is changed to `turbopack`.            |
-| `13.0.0` | `experimental.turbo` introduced.                           |
+| Version  | Changes                                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------------------------- |
+| `16.6.0` | `turbopackAs` and `turbopackModuleType` import attributes work without `turbopackLoader`. Combining them is an error. |
+| `16.5.0` | `experimental.turbopackDetectGlobalVirtualStore` was added                                                            |
+| `16.5.0` | Webpack loader `utils` and `fs.stat` are supported.                                                                   |
+| `16.4.0` | `experimental.turbopackAdditionalRoots` was added                                                                     |
+| `16.2.0` | `turbopackLoader` import attributes were added.                                                                       |
+| `16.2.0` | `turbopack.rules.*.type` was added.                                                                                   |
+| `16.2.0` | `turbopack.rules.*.condition.contentType` was added.                                                                  |
+| `16.2.0` | `turbopack.rules.*.condition.query` was added.                                                                        |
+| `16.0.0` | `turbopack.debugIds` was added.                                                                                       |
+| `16.0.0` | `turbopack.rules.*.condition` was added.                                                                              |
+| `15.3.0` | `experimental.turbo` is changed to `turbopack`.                                                                       |
+| `13.0.0` | `experimental.turbo` introduced.                                                                                      |

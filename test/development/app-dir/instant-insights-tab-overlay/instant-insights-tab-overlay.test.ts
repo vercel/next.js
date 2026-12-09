@@ -34,6 +34,18 @@ describe('instant insights tab overlay', () => {
     })
   }
 
+  function getBadgeCursors(browser: Playwright) {
+    return evalInPortal(browser, (root: ShadowRoot) => {
+      const badge = root.querySelector('[data-next-badge]')
+      const mark = badge?.querySelector('[data-next-mark]')
+      if (!badge || !mark) return null
+      return {
+        badge: getComputedStyle(badge).cursor,
+        mark: getComputedStyle(mark).cursor,
+      }
+    })
+  }
+
   function hasErrorOverlayTabBar(browser: Playwright) {
     return evalInPortal(browser, (root) => {
       return !!root.querySelector('[data-nextjs-error-overlay-tab-bar]')
@@ -150,6 +162,17 @@ describe('instant insights tab overlay', () => {
       tabs[1] && tabs[1].click();
     })()`)
   }
+
+  it('shows a grab cursor on the idle badge', async () => {
+    const browser = await next.browser('/')
+
+    await retry(async () => {
+      expect(await getBadgeCursors(browser)).toEqual({
+        badge: 'grab',
+        mark: 'grab',
+      })
+    })
+  })
 
   it('should show a red pill and no tab bar when only an Issue is present', async () => {
     const browser = await next.browser('/issue-only')
@@ -356,6 +379,26 @@ describe('instant insights tab overlay', () => {
     }
 
     await browser.elementByCss('[data-issues-tab="instant"]').click()
+    const expandedCursorStyles = await evalInPortal(
+      browser,
+      (root: ShadowRoot) => {
+        const badge = root.querySelector('[data-next-badge]')
+        if (!badge) return null
+        const controls = badge.querySelectorAll('button')
+        return {
+          badge: getComputedStyle(badge).cursor,
+          controlsArePointers:
+            controls.length > 0 &&
+            Array.from(controls).every(
+              (button) => getComputedStyle(button).cursor === 'pointer'
+            ),
+        }
+      }
+    )
+    expect(expandedCursorStyles).toEqual({
+      badge: 'default',
+      controlsArePointers: true,
+    })
     await browser.elementByCss('[data-issues-collapse]').click()
     await retry(async () => {
       expect(await browser.elementByCss('[data-collapsed-count]').text()).toBe(
@@ -364,6 +407,10 @@ describe('instant insights tab overlay', () => {
       expect(
         await browser.elementByCss('#next-logo').getAttribute('aria-label')
       ).toBe('Show 2 diagnostics')
+      expect(await getBadgeCursors(browser)).toEqual({
+        badge: 'grab',
+        mark: 'grab',
+      })
     })
   })
 

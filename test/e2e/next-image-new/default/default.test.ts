@@ -30,6 +30,24 @@ describe('Image Component Default Tests', () => {
     assetDpl = getDeploymentId(next.testDir, isNextDev).getAssetQuery(true)
   })
 
+  // Reads the `next/head` image preload links from the server-rendered HTML.
+  // next/head removes them from the DOM once the image has loaded.
+  async function getImagePreloads(path: string) {
+    const $ = cheerio.load(await next.render(path))
+    return $('head link[rel=preload][as=image]')
+      .toArray()
+      .map((link) => {
+        const attr = (name: string) => $(link).attr(name) ?? ''
+        return {
+          fetchpriority: attr('fetchpriority'),
+          imagesrcset: attr('imagesrcset'),
+          imagesizes: attr('imagesizes'),
+          crossorigin: attr('crossorigin'),
+          referrerpolicy: attr('referrerpolicy'),
+        }
+      })
+  }
+
   async function getImageUrls(browser) {
     return await Promise.all(
       (await browser.elementsByCss('img')).map(async (link) =>
@@ -96,22 +114,7 @@ describe('Image Component Default Tests', () => {
       expect(result).not.toBe(0)
     })
 
-    const links = await browser.elementsByCss('link[rel=preload][as=image]')
-    const entries = []
-    for (const link of links) {
-      const fetchpriority = await link.getAttribute('fetchpriority')
-      const imagesrcset = await link.getAttribute('imagesrcset')
-      const imagesizes = await link.getAttribute('imagesizes')
-      const crossorigin = await link.getAttribute('crossorigin')
-      const referrerpolicy = await link.getAttribute('referrerPolicy')
-      entries.push({
-        fetchpriority,
-        imagesrcset,
-        imagesizes,
-        crossorigin,
-        referrerpolicy,
-      })
-    }
+    const entries = await getImagePreloads('/priority')
 
     expect(
       entries.find(
@@ -229,22 +232,7 @@ describe('Image Component Default Tests', () => {
       expect(result).not.toBe(0)
     })
 
-    const links = await browser.elementsByCss('link[rel=preload][as=image]')
-    const entries = []
-    for (const link of links) {
-      const fetchpriority = await link.getAttribute('fetchpriority')
-      const imagesrcset = await link.getAttribute('imagesrcset')
-      const imagesizes = await link.getAttribute('imagesizes')
-      const crossorigin = await link.getAttribute('crossorigin')
-      const referrerpolicy = await link.getAttribute('referrerPolicy')
-      entries.push({
-        fetchpriority,
-        imagesrcset,
-        imagesizes,
-        crossorigin,
-        referrerpolicy,
-      })
-    }
+    const entries = await getImagePreloads('/preload')
 
     expect(
       entries.find(

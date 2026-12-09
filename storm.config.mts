@@ -18,14 +18,14 @@
 // - a Next.js build (`pnpm build --filter='!@turbopack/nft'`) with Turbo's local cache
 //
 // Publish merge-base snapshots to the project's shared snapshot index (for CI / team reuse):
-//   pnpm storm:build-snapshot --publish --base origin/canary
+//   pnpm storm:build-snapshot --shared --base origin/canary
 import {
   defineConfig,
   vercelSandbox,
   type InstallStep,
   type RunnerStep,
   type ToolchainStep,
-} from '@cnc-tools/storm/config'
+} from '@cnc-tools/storm-sdk/config'
 
 /** Dedent a raw template string while preserving indentation of multiline interpolations. */
 const dedent = (
@@ -248,7 +248,7 @@ const VERIFY_CHROMIUM: RunnerStep = {
 
 export default defineConfig({
   scope: 'vercel-internal-playground',
-  project: 'vercel-sandbox-default-project',
+  project: 'nextjs-storm',
   runner: vercelSandbox({
     name: 'nextjs',
     // Storm-managed Dockerfile-backed VCR image: content-addressed with `rust-toolchain.toml`,
@@ -274,8 +274,8 @@ export default defineConfig({
     vcpus: 32,
     // Allow horizontal fan-out with `storm exec --sandboxes <N>` and `pnpm test-storm --sandboxes <N>`.
     sandboxes: { max: 32 },
-    // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
-    timeout: '90m',
+    // Match the default test timeout in .github/workflows/build_reusable.yml.
+    timeout: '30m',
     // Shared test env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
     env: {
       __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',

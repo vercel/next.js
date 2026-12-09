@@ -596,12 +596,6 @@ export interface ExperimentalConfig {
    * rewrites will get the rewrite headers.
    */
   clientParamParsingOrigins?: string[]
-  /**
-   * Caches subsets of a route, seeded from actual navigations, so subsequent
-   * navigations to the same or similar pages can be served instantly. Requires
-   * Cache Components.
-   */
-  cachedNavigations?: boolean
   dynamicOnHover?: boolean
   /**
    * Uses ReactDOM's browser rendering primitive for supported client-rendering
@@ -1121,14 +1115,14 @@ export interface ExperimentalConfig {
   /**
    * Compile client dynamic import targets when they are first used in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImports?: boolean
 
   /**
    * Compile SSR dynamic import targets when they are first reached during server rendering in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImportsSSR?: boolean
 
@@ -2577,7 +2571,6 @@ export const defaultConfig = Object.freeze({
     linkNoTouchStart: false,
     caseSensitiveRoutes: false,
     clientParamParsingOrigins: undefined,
-    cachedNavigations: false,
     dynamicOnHover: false,
     reactBrowserBailout: true,
     useOffline: false,
@@ -2668,6 +2661,8 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
+    turbopackLazyDynamicImports: true,
+    turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
     turbopackFileSystemCacheForBuild: true,
     turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
@@ -2805,7 +2800,6 @@ export interface NextConfigRuntime {
     | 'runtimeServerDeploymentId'
     | 'maxPostponedStateSize'
     | 'disableResumeDataCacheCompression'
-    | 'cachedNavigations'
     | 'exposeTestingApiInProductionBuild'
     | 'instantInsights'
     | 'requestInsights'
@@ -2881,7 +2875,6 @@ export function getNextConfigRuntime(
     runtimeServerDeploymentId: ex.runtimeServerDeploymentId,
     maxPostponedStateSize: ex.maxPostponedStateSize,
     disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
-    cachedNavigations: ex.cachedNavigations,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,
