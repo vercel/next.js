@@ -1016,6 +1016,11 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
                 "export default 42",
                 SpecifiedModuleType::Automatic,
             ),
+            (
+                "typescript",
+                "export default 42 as number",
+                SpecifiedModuleType::Automatic,
+            ),
         ] {
             // A rename can move the source into the directory with the non-default options.
             let (path, rename_as) = if kind == "raw" {
@@ -1045,25 +1050,12 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
                 .context("expected an ECMAScript module")?;
             let options = module.options().await?;
             assert_eq!(options.specified_module_type, expected_type, "{kind}");
-            assert_eq!(
-                options.analyze_mode,
-                if kind == "ecmascript" {
-                    AnalyzeMode::default()
-                } else {
-                    mode
-                },
-                "{kind}"
-            );
-            let expected_map_type = if kind == "ecmascript" {
-                Some(SourceMapType::Full)
-            } else {
-                map_type
-            };
+            assert_eq!(options.analyze_mode, mode, "{kind}");
             let content = module.module_content_without_analysis().await?;
             for ty in [SourceMapType::Full, SourceMapType::Shallow] {
                 assert_eq!(
                     content.source_maps.get(ty).is_some(),
-                    expected_map_type == Some(ty),
+                    map_type == Some(ty),
                     "{kind}: {ty:?}"
                 );
             }

@@ -14,8 +14,8 @@ use std::mem::take;
 
 use anyhow::{Context as _, Result, bail};
 use module_options::{
-    ConfiguredModuleType, EcmascriptModuleSettings, ModuleOptions, ModuleOptionsContext,
-    ModuleRule, ModuleRuleEffect, ModuleType, RuleCondition,
+    ConfiguredModuleType, ModuleOptions, ModuleOptionsContext, ModuleRule, ModuleRuleEffect,
+    ModuleType, RuleCondition,
 };
 pub use runtime_asset_context::get_runtime_asset_context;
 use tracing::{Instrument, field::Empty};
@@ -55,7 +55,6 @@ use turbopack_core::{
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
-    EcmascriptOptions,
     async_chunk::proxy::LazyCompilationProxyModule,
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
     references::external_module::{
@@ -758,35 +757,18 @@ async fn process_default_internal(
             );
         }
 
-        // An explicit module type skips rule matching. Generated JavaScript uses the same
-        // baseline settings as a regular ECMAScript module; other inline overrides keep their
-        // direct-type defaults (loader output is already processed).
+        // An explicit module type skips rule matching but uses the baseline ECMAScript
+        // settings for the source's directory after any inline loader or rename.
         if let Some(type_str) = module_type {
             let module_type = ConfiguredModuleType::parse(type_str)?;
-            let settings = if matches!(
-                module_type,
-                ConfiguredModuleType::Json
-                    | ConfiguredModuleType::Bytes
-                    | ConfiguredModuleType::Text
-                    | ConfiguredModuleType::Raw
-            ) {
-                let path = current_source.ident().await?.path.parent();
-                ModuleOptions::new(
-                    path,
-                    module_asset_context.module_options_context(),
-                    module_asset_context.resolve_options_context(),
-                )
-                .await?
-                .ecmascript
-            } else {
-                let empty = EcmascriptInputTransforms::empty().to_resolved().await?;
-                EcmascriptModuleSettings {
-                    preprocess: empty,
-                    main: empty,
-                    postprocess: empty,
-                    options: EcmascriptOptions::default().resolved_cell(),
-                }
-            };
+            let path = current_source.ident().await?.path.parent();
+            let settings = ModuleOptions::new(
+                path,
+                module_asset_context.module_options_context(),
+                module_asset_context.resolve_options_context(),
+            )
+            .await?
+            .ecmascript;
             let effects = module_type
                 .into_effects(
                     settings.preprocess,
