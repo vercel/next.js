@@ -259,14 +259,15 @@ export function NextLogo({
             backdrop-filter: blur(48px);
             border-radius: var(--rounded-full);
             user-select: none;
+            cursor: default;
             overflow: hidden;
             will-change: width;
             /* No scale bump on new diagnostics: the count rolling in is the
                signal, and the badge keeps a steady size. */
             transition: width var(--duration-long) var(--timing);
 
-            &[data-draggable],
-            &[data-draggable] button {
+            &[data-draggable][data-collapsed],
+            &[data-draggable][data-collapsed] button {
               cursor: grab;
             }
 

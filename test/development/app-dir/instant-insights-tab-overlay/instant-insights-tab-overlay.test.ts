@@ -356,6 +356,26 @@ describe('instant insights tab overlay', () => {
     }
 
     await browser.elementByCss('[data-issues-tab="instant"]').click()
+    const expandedCursorStyles = await evalInPortal(
+      browser,
+      (root: ShadowRoot) => {
+        const badge = root.querySelector('[data-next-badge]')
+        if (!badge) return null
+        const controls = badge.querySelectorAll('button')
+        return {
+          badge: getComputedStyle(badge).cursor,
+          controlsArePointers:
+            controls.length > 0 &&
+            Array.from(controls).every(
+              (button) => getComputedStyle(button).cursor === 'pointer'
+            ),
+        }
+      }
+    )
+    expect(expandedCursorStyles).toEqual({
+      badge: 'default',
+      controlsArePointers: true,
+    })
     await browser.elementByCss('[data-issues-collapse]').click()
     await retry(async () => {
       expect(await browser.elementByCss('[data-collapsed-count]').text()).toBe(
@@ -364,6 +384,17 @@ describe('instant insights tab overlay', () => {
       expect(
         await browser.elementByCss('#next-logo').getAttribute('aria-label')
       ).toBe('Show 2 diagnostics')
+      expect(
+        await evalInPortal(browser, (root: ShadowRoot) => {
+          const badge = root.querySelector('[data-next-badge]')
+          const mark = root.querySelector('[data-next-mark]')
+          if (!badge || !mark) return null
+          return {
+            badge: getComputedStyle(badge).cursor,
+            mark: getComputedStyle(mark).cursor,
+          }
+        })
+      ).toEqual({ badge: 'grab', mark: 'grab' })
     })
   })
 
