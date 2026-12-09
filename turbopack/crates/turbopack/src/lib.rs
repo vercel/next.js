@@ -884,7 +884,11 @@ async fn process_default_internal(
                             .transform(*current_source, Vc::upcast(module_asset_context))
                             .to_resolved()
                             .await?;
-                        let transformed_ident = current_source.ident().await?;
+                        let transformed_ident = current_source.ident().to_resolved().await?;
+                        if transformed_ident == ident {
+                            continue;
+                        }
+                        let transformed_ident = transformed_ident.await?;
                         // Restart only for identifier fields that module rules can match.
                         if transformed_ident.path != ident_ref.path
                             || transformed_ident.query != ident_ref.query

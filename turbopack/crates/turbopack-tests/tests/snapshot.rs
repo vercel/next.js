@@ -983,7 +983,7 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
         ),
     ] {
         let generation = SourceMapGenerationOptions::from_emitted(map_type);
-        let context = ModuleAssetContext::new(
+        let asset_context = ModuleAssetContext::new(
             Default::default(),
             compile_time_info,
             ModuleOptionsContext {
@@ -1027,7 +1027,7 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
                 root.join(path)?,
                 AssetContent::file(FileContent::Content(input.into()).cell()),
             );
-            let module = context
+            let module = asset_context
                 .process(
                     Vc::upcast(source),
                     ReferenceType::EcmaScriptModules(
