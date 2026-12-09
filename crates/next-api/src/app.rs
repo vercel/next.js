@@ -16,8 +16,11 @@ use next_core::{
     next_app::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
         get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
-        get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
-        rsc_client_reference_proxy_chunks::get_rsc_client_reference_proxy_chunks,
+        get_client_references_chunks_for_hmr,
+        metadata::route::get_app_metadata_route_entry,
+        rsc_client_reference_proxy_chunks::{
+            get_rsc_client_reference_proxy_chunks, rsc_client_reference_proxy_availability,
+        },
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
@@ -3347,19 +3350,18 @@ impl AppEndpoint {
         .await?;
         let client_references_chunks_ref = client_references_chunks.await?;
 
-        let rsc_client_reference_proxy_chunks =
-            if emit_rsc_manifests && let Some(server_chunking_context) = ssr_chunking_context {
-                get_rsc_client_reference_proxy_chunks(
-                    *rsc_entry,
-                    *client_references,
-                    *module_graphs.full,
-                    *server_chunking_context,
-                )
-                .to_resolved()
-                .await?
-            } else {
-                ChunkGroupResult::empty_resolved()
-            };
+        let rsc_client_reference_proxy_chunks = if is_app_page {
+            get_rsc_client_reference_proxy_chunks(
+                *rsc_entry,
+                *client_references,
+                *module_graphs.full,
+                project.runtime_chunking_context(process_client_assets, runtime),
+            )
+            .to_resolved()
+            .await?
+        } else {
+            ChunkGroupResult::empty_resolved()
+        };
 
         for &assets in client_references_chunks_ref
             .layout_segment_client_chunks
@@ -3587,10 +3589,6 @@ impl AppEndpoint {
             {
                 middleware_assets.extend(assets.all_assets().await?);
             }
-
-            // The proxy group is independently loadable through edgeRscModuleMapping. Edge
-            // cannot load chunks on demand, so register them during initialization too.
-            middleware_assets.extend(rsc_client_reference_proxy_chunks.all_assets().await?);
         }
 
         let actions = ServerActionsGraphs::new(*module_graphs.base, per_page_module_graph)
@@ -3625,6 +3623,7 @@ impl AppEndpoint {
         let app_entry_chunks = self
             .app_entry_chunks(
                 *client_references,
+                *rsc_client_reference_proxy_chunks,
                 *server_action_manifest_loader,
                 server_path.clone(),
                 process_client_assets,
@@ -4004,10 +4003,11 @@ impl AppEndpoint {
     async fn app_entry_chunks(
         self: Vc<Self>,
         client_references: Vc<ClientReferenceGraphResult>,
+        rsc_client_reference_proxy_chunks: ResolvedVc<ChunkGroupResult>,
         server_action_manifest_loader: ResolvedVc<Box<dyn EvaluatableAsset>>,
         server_path: FileSystemPath,
         process_client_assets: bool,
-        module_graph: Vc<ModuleGraph>,
+        module_graph: ResolvedVc<ModuleGraph>,
     ) -> Result<Vc<OutputAssetsWithReferenced>> {
         let this = self.await?;
         let project = this.app_project.project();
@@ -4023,14 +4023,15 @@ impl AppEndpoint {
                     smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
                         server_action_manifest_loader,
                     ))],
-                    module_graph,
-                    AvailabilityInfo::root(),
+                    *module_graph,
+                    rsc_client_reference_proxy_chunks.await?.availability_info,
                 );
+                let chunk_group1 = rsc_client_reference_proxy_chunks.concatenate(chunk_group1);
 
                 let chunk_group2_assets = chunking_context.evaluated_chunk_group_assets(
                     app_entry.rsc_entry.ident(),
                     ChunkGroupKey::Entry(vec![app_entry.rsc_entry]),
-                    module_graph,
+                    *module_graph,
                     OutputAssets::empty(),
                     chunk_group1.await?.availability_info,
                 );
@@ -4041,11 +4042,23 @@ impl AppEndpoint {
             }
             NextRuntime::NodeJs => {
                 async {
-                    let mut current_chunk_group = ChunkGroupResult::empty_resolved();
+                    let mut current_chunk_group = rsc_client_reference_proxy_chunks;
 
                     let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
 
                     let client_references = client_references.await?;
+                    let has_proxy_chunks = !current_chunk_group.await?.assets.await?.is_empty();
+                    let mut availability_info =
+                        rsc_client_reference_proxy_availability(
+                            client_references.client_references.iter().copied().filter(
+                                |reference| {
+                                    has_proxy_chunks && reference.server_component.is_none()
+                                },
+                            ),
+                            module_graph,
+                            AvailabilityInfo::root(),
+                        )
+                        .await?;
 
                     // A manual shared chunk for the server utilities, created for development
                     // only.
@@ -4091,9 +4104,8 @@ impl AppEndpoint {
                                  utilities"
                             );
 
-                            let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
                             if let Some(group) = derived_group {
-                                combined_chunk_group = chunking_context
+                                let chunk_group = chunking_context
                                     .chunk_group(
                                         AssetIdent::from_path(
                                             this.app_project
@@ -4105,14 +4117,17 @@ impl AppEndpoint {
                                         .with_modifier(rcstr!("server-utils"))
                                         .into_vc(),
                                         smallvec![group],
-                                        module_graph,
-                                        AvailabilityInfo::root(),
+                                        *module_graph,
+                                        availability_info,
                                     )
                                     .to_resolved()
                                     .await?;
+                                availability_info = chunk_group.await?.availability_info;
+                                current_chunk_group = current_chunk_group
+                                    .concatenate(*chunk_group)
+                                    .to_resolved()
+                                    .await?;
                             }
-
-                            current_chunk_group = combined_chunk_group;
 
                             anyhow::Ok(())
                         }
@@ -4135,14 +4150,26 @@ impl AppEndpoint {
                             name = display(server_component.ident().to_string().await?)
                         );
                         async {
+                            availability_info = rsc_client_reference_proxy_availability(
+                                client_references.client_references.iter().copied().filter(
+                                    |reference| {
+                                        has_proxy_chunks
+                                            && reference.server_component == Some(server_component)
+                                    },
+                                ),
+                                module_graph,
+                                availability_info,
+                            )
+                            .await?;
                             let chunk_group = chunking_context.chunk_group(
                                 server_component.ident(),
                                 smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
                                     server_component
                                 ))],
-                                module_graph,
-                                current_chunk_group.await?.availability_info,
+                                *module_graph,
+                                availability_info,
                             );
+                            availability_info = chunk_group.await?.availability_info;
 
                             current_chunk_group = current_chunk_group
                                 .concatenate(chunk_group)
@@ -4155,14 +4182,25 @@ impl AppEndpoint {
                         .await?;
                     }
 
+                    // The entry and its async imports can use every proxy loaded for this route.
+                    availability_info = rsc_client_reference_proxy_availability(
+                        client_references
+                            .client_references
+                            .iter()
+                            .copied()
+                            .filter(|_| has_proxy_chunks),
+                        module_graph,
+                        availability_info,
+                    )
+                    .await?;
                     {
                         let chunk_group = chunking_context.chunk_group(
                             server_action_manifest_loader.ident(),
                             smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
                                 server_action_manifest_loader,
                             ))],
-                            module_graph,
-                            current_chunk_group.await?.availability_info,
+                            *module_graph,
+                            availability_info,
                         );
 
                         current_chunk_group = current_chunk_group
@@ -4186,7 +4224,7 @@ impl AppEndpoint {
                                             original_name = app_entry.original_name
                                         ))?,
                                         entry_chunk_group,
-                                        module_graph,
+                                        *module_graph,
                                         *current_chunks,
                                         current_referenced_assets,
                                         current_availability_info,

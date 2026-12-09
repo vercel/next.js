@@ -173,8 +173,8 @@ pub struct AsyncLoaderRelevantChunkGroups {
     /// Whether the chunking reaches an async chunk group of an
     /// [`crate::module::ActivatableModule`]. The observed sets stop at such a chunk group, but the
     /// availability is passed on to it as is, and chunking behind it may test sets that aren't
-    /// observed here. So [`Self::canonicalize`] only removes chunk groups instead of producing a
-    /// canonical value.
+    /// observed here. So [`Self::canonicalize`] preserves the availability instead of producing a
+    /// canonical value, including modules that may be referenced after activation.
     pub reaches_activatable: bool,
 }
 
@@ -193,12 +193,12 @@ impl AsyncLoaderRelevantChunkGroups {
     /// only depends on which sets are hit, so availabilities that make the same modules available
     /// map to the same value. It can contain chunk groups that are not in `available`.
     ///
-    /// With [`Self::reaches_activatable`], it is `available ∩ chunk_groups` instead: a subset of
-    /// `available`, so tests that aren't observed here can only lose availability (which emits a
-    /// module again), never gain it.
+    /// With [`Self::reaches_activatable`], preserve `available`: modules behind the activation
+    /// boundary may need any of it. Even removing unobserved chunk groups could emit modules
+    /// again that the parent has already provided.
     pub fn canonicalize(&self, available: &Bitset) -> Bitset {
         if self.reaches_activatable {
-            return &self.chunk_groups & available;
+            return available.clone();
         }
         let mut missed = Bitset::new();
         for observed in &self.observed_chunk_groups {
@@ -1447,11 +1447,10 @@ type SharedReference = (
 /// later, and names derived from the availability of its async loader must not change when they
 /// do. So the closure doesn't continue through it: only its own modules are observed, not the
 /// async loaders created in it or what it references. It gets no entry (its loader keeps the given
-/// availability), and every async chunk group whose closure reaches it uses the subset filter and
-/// keeps the entry group (see [`AsyncLoaderRelevantChunkGroups::reaches_activatable`]).
-/// Activation can still add chunk groups behind the boundary to the chunk groups of modules above
-/// it, but those are never available above it, so the subset-filtered availabilities there don't
-/// change.
+/// availability), and every async chunk group whose closure reaches it also keeps the availability
+/// and entry group (see [`AsyncLoaderRelevantChunkGroups::reaches_activatable`]). This preserves
+/// availability for modules that are only discovered after activation, without deriving it from
+/// the changing chunk group membership behind the boundary.
 fn compute_async_loader_relevant_chunk_groups<'a>(
     chunk_groups_map: &FxIndexMap<ChunkGroupKey, FxIndexSet<ResolvedVc<Box<dyn Module>>>>,
     module_chunk_groups: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
@@ -1720,7 +1719,8 @@ mod tests {
     /// sets and every availability, the canonical availability answers every observed test the
     /// same way, is a fixed point, and only depends on the answers. Adding chunk groups (as
     /// chunking nested chunk groups does) keeps the answers equal as well. With
-    /// `reaches_activatable`, the result answers the same way and is a subset.
+    /// `reaches_activatable`, even tests that may be discovered after activation must keep the
+    /// same answers.
     #[test]
     fn canonicalize_preserves_observed_tests() {
         let all = subsets(4);
@@ -1741,16 +1741,16 @@ mod tests {
                         reaches_activatable: false,
                     };
                     let observed = &relevant.observed_chunk_groups;
-                    let subset_only = AsyncLoaderRelevantChunkGroups {
+                    let activatable = AsyncLoaderRelevantChunkGroups {
                         reaches_activatable: true,
                         ..relevant.clone()
                     };
                     let mut by_hits = rustc_hash::FxHashMap::default();
                     for available in &all {
-                        // Reaching an activatable chunk group only removes chunk groups.
-                        let subset = subset_only.canonicalize(available);
-                        assert!(subset.is_subset(available));
-                        assert_eq!(hits(observed, available), hits(observed, &subset));
+                        // A module discovered after activation can observe any of these sets,
+                        // including those not yet in `observed`.
+                        let preserved = activatable.canonicalize(available);
+                        assert_eq!(hits(&all, available), hits(&all, &preserved));
 
                         let canonical = relevant.canonicalize(available);
                         assert_eq!(hits(observed, available), hits(observed, &canonical));
