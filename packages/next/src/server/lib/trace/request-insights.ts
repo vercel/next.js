@@ -2,6 +2,7 @@ import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  MAX_REQUEST_INSIGHT_SPANS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
@@ -11,6 +12,7 @@ import {
   type RequestInsightSource,
   type RequestInsightSpan,
   type RequestInsightsSnapshot,
+  type RequestInsightsWindowSnapshot,
 } from '../../../shared/lib/request-insights'
 import {
   isRequestInsightsEnabled,
@@ -27,13 +29,15 @@ export const REQUEST_INSIGHTS_DISABLED_ERROR =
 const MAX_REQUEST_INSIGHT_URL_LENGTH = 2048
 const MAX_REQUEST_INSIGHT_RAW_URL_LENGTH = 64 * 1024
 // Recording is on by default in dev; bound what one request can retain.
-const MAX_REQUEST_INSIGHT_SPANS = 2000
 const MAX_REQUEST_INSIGHT_FETCHES = 1000
 const REQUEST_INSIGHTS_STORE_KEY = Symbol.for('@next/request-insights-store')
 const CLIENT_COMPONENT_LOADING_SPAN_TYPE =
   'NextNodeServer.clientComponentLoading'
 
-type RequestInsightsListener = (insight: RequestInsight) => void
+type RequestInsightsListener = (
+  insight: RequestInsight,
+  spanWindowStart: number
+) => void
 type RequestInsightIdentity = Readonly<{
   requestId?: string
   source?: RequestInsightSource
@@ -76,6 +80,9 @@ class InMemoryRequestInsightsStore {
   // their relation from here, so spans and fetches only need the request ID.
   private readonly activeRequests = new Map<string, RequestInsightStart>()
   private readonly requests = new Map<string, RequestInsight>()
+  // Track evictions, not late drops. Transport state stays out of snapshots
+  // returned to the CLI and MCP.
+  private readonly spanWindowStarts = new WeakMap<RequestInsight, number>()
   private readonly requestTimings = new Map<
     string,
     { startTime: number; durationMs: number }
@@ -153,6 +160,7 @@ class InMemoryRequestInsightsStore {
       insight.spans.push(recordedSpan)
       if (insight.spans.length > MAX_REQUEST_INSIGHT_SPANS) {
         insight.spans.shift()
+        this.spanWindowStarts.set(insight, this.getSpanWindowStart(insight) + 1)
         insight.omittedSpans = (insight.omittedSpans ?? 0) + 1
       }
     } else if (insight.spans.length < MAX_REQUEST_INSIGHT_SPANS) {
@@ -245,6 +253,19 @@ class InMemoryRequestInsightsStore {
     }
   }
 
+  getWindowSnapshot(): RequestInsightsWindowSnapshot {
+    return {
+      requests: this.getSnapshot().requests.map((insight) => ({
+        ...insight,
+        spanWindowStart: this.getSpanWindowStart(insight),
+      })),
+    }
+  }
+
+  private getSpanWindowStart(insight: RequestInsight): number {
+    return this.spanWindowStarts.get(insight) ?? 0
+  }
+
   subscribe(listener: RequestInsightsListener): () => void {
     this.listeners.add(listener)
     return () => {
@@ -311,7 +332,7 @@ class InMemoryRequestInsightsStore {
 
   private notify(insight: RequestInsight): void {
     for (const listener of this.listeners) {
-      listener(insight)
+      listener(insight, this.getSpanWindowStart(insight))
     }
   }
 
@@ -557,6 +578,10 @@ export function startRequestInsight(identity: RequestInsightStart): void {
 
 export function getRequestInsightsSnapshot(): RequestInsightsSnapshot {
   return getRequestInsightsStore().getSnapshot()
+}
+
+export function getRequestInsightsWindowSnapshot(): RequestInsightsWindowSnapshot {
+  return getRequestInsightsStore().getWindowSnapshot()
 }
 
 export function subscribeRequestInsights(

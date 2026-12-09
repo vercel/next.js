@@ -9,6 +9,7 @@ import {
 } from '../../server/app-render/blocking-route-messages'
 import {
   getInstantErrorRoute,
+  isValidRequestInsightsSnapshot,
   mergeErrorEvent,
   routeTemplateMatchesPath,
   updateRequestInsights,
@@ -182,7 +183,7 @@ describe('updateRequestInsights', () => {
       const delta = createRequestInsightDelta(request, spanOffset, fetchOffset)
       expect(delta.spans.length + delta.fetches.length).toBeGreaterThan(0)
       expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(128)
-      requests = updateRequestInsights(requests, delta)
+      requests = updateRequestInsights(requests, delta)!
       spanOffset += delta.spans.length
       fetchOffset += delta.fetches.length
     }
@@ -219,7 +220,7 @@ describe('updateRequestInsights', () => {
       spans: [secondSpan, thirdSpan],
       fetches: [firstFetch, secondFetch],
     }
-    const updated = updateRequestInsights([snapshot], delta)
+    const updated = updateRequestInsights([snapshot], delta)!
 
     expect(updated[0].spans).toEqual([firstSpan, secondSpan, thirdSpan])
     expect(updated[0].fetches).toEqual([firstFetch, secondFetch])
@@ -244,7 +245,7 @@ describe('updateRequestInsights', () => {
       spans: [],
       fetches: [],
     }
-    const [completed] = updateRequestInsights([previous], update)
+    const [completed] = updateRequestInsights([previous], update)!
 
     expect(completed.completedAt).toBe(150)
     expect(completed.spans).toBe(previous.spans)
@@ -268,7 +269,7 @@ describe('updateRequestInsights', () => {
     }
 
     expect(
-      updateRequestInsights([first, second], lateUpdate).map(
+      updateRequestInsights([first, second], lateUpdate)!.map(
         (request) => request.requestId
       )
     ).toEqual(['first', 'second'])
@@ -283,7 +284,78 @@ describe('updateRequestInsights', () => {
         { category: 'application' as const, name: 'late work', startTime: 120 },
       ],
     }
-    expect(updateRequestInsights([], delta)).toEqual([])
+    expect(updateRequestInsights([], delta)).toBeNull()
+  })
+
+  it('reconciles overlapping absolute updates after SYNC without reviving evicted spans', () => {
+    const span = (index: number) => ({
+      name: `work ${index}`,
+      category: 'application' as const,
+      startTime: index,
+    })
+    const snapshot = {
+      ...createRequestInsight(25),
+      spanWindowStart: 4,
+      spans: [span(4), span(5), span(6)],
+      fetches: [{ url: '/data' }],
+      omittedSpans: 4,
+    }
+    expect(isValidRequestInsightsSnapshot({ requests: [snapshot] })).toBe(true)
+    const update = {
+      ...snapshot,
+      spanWindowStart: 5,
+      spanOffset: 6,
+      fetchOffset: 1,
+      spans: [span(6), span(7)],
+      fetches: [],
+      omittedSpans: 5,
+    }
+    const latest = updateRequestInsights([snapshot], update)!
+    expect(latest[0].spans).toEqual([span(5), span(6), span(7)])
+    expect(latest[0].fetches).toEqual(snapshot.fetches)
+    expect(updateRequestInsights(latest, update)).toEqual(latest)
+    expect(
+      updateRequestInsights(latest, {
+        ...snapshot,
+        spanOffset: 5,
+        fetchOffset: 0,
+      })
+    ).toEqual(latest)
+    expect(
+      updateRequestInsights(latest, { ...update, spanOffset: 9 })
+    ).toBeNull()
+    expect(
+      updateRequestInsights(latest, { ...update, spanOffset: -1 })
+    ).toBeNull()
+    expect(
+      updateRequestInsights(latest, { ...update, fetchOffset: 2 })
+    ).toBeNull()
+    expect(updateRequestInsights(latest, { ...update, reset: true })).toBeNull()
+    expect(
+      updateRequestInsights(latest, {
+        ...createRequestInsight(25),
+        spanOffset: 0,
+        fetchOffset: 0,
+      })
+    ).toBeNull()
+    expect(
+      updateRequestInsights([], {
+        ...createRequestInsight(25),
+        spanOffset: 0,
+        fetchOffset: 0,
+        omittedSpans: 2,
+      })
+    ).toBeNull()
+    expect(
+      isValidRequestInsightsSnapshot({
+        requests: [
+          {
+            ...snapshot,
+            spanWindowStart: -1,
+          },
+        ],
+      })
+    ).toBe(false)
   })
 
   it('keeps active requests outside the completed request limit', () => {
@@ -302,7 +374,7 @@ describe('updateRequestInsights', () => {
     )
 
     const requests = completed.reduce<RequestInsight[]>(
-      (current, request) => updateRequestInsights(current, request),
+      (current, request) => updateRequestInsights(current, request)!,
       [active]
     )
 

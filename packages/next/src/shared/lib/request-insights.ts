@@ -107,6 +107,19 @@ export type RequestInsightDelta = RequestInsight & {
   fetchOffset: number
 }
 
+// Only the HMR transport carries window positions. HTTP and MCP snapshots
+// continue to expose plain RequestInsight rows.
+export type RequestInsightWindow = RequestInsight & { spanWindowStart: number }
+export type RequestInsightsWindowSnapshot = {
+  requests: RequestInsightWindow[]
+}
+export type RequestInsightWindowDelta = RequestInsightDelta & {
+  spanWindowStart: number
+  reset?: true
+}
+
+export const MAX_REQUEST_INSIGHT_SPANS = 2000
+
 const MAX_REQUEST_INSIGHT_DELTA_RECORDS = 128
 
 export function createRequestInsightDelta(
@@ -128,6 +141,43 @@ export function createRequestInsightDelta(
       fetchOffset + MAX_REQUEST_INSIGHT_DELTA_RECORDS - spans.length
     ),
   }
+}
+
+// The cursor is the next absolute span position to send; fetches never shift.
+export function* createRequestInsightWindowDeltas(
+  request: RequestInsight,
+  spanWindowStart: number,
+  cursor: { spanOffset: number; fetchOffset: number }
+): Generator<RequestInsightWindowDelta> {
+  const spanEnd = spanWindowStart + request.spans.length
+  let reset =
+    cursor.spanOffset < spanWindowStart ||
+    cursor.spanOffset > spanEnd ||
+    cursor.fetchOffset > request.fetches.length
+  if (reset) {
+    cursor.spanOffset = spanWindowStart
+    cursor.fetchOffset = 0
+  }
+  do {
+    const delta = createRequestInsightDelta(
+      request,
+      cursor.spanOffset - spanWindowStart,
+      cursor.fetchOffset
+    )
+    const spanOffset = cursor.spanOffset
+    cursor.spanOffset += delta.spans.length
+    cursor.fetchOffset += delta.fetches.length
+    yield {
+      ...delta,
+      spanWindowStart,
+      spanOffset,
+      ...(reset ? { reset: true as const } : {}),
+    }
+    reset = false
+  } while (
+    cursor.spanOffset < spanEnd ||
+    cursor.fetchOffset < request.fetches.length
+  )
 }
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
