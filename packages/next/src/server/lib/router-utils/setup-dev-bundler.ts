@@ -360,6 +360,9 @@ async function startWatcher(
       config: nextConfig,
       appDir,
       pagesDir,
+      // A long-running dev server waits for other processes, however long
+      // they hold the types lock.
+      lockTimeoutMs: Infinity,
     })
   )
   // Generate once on startup, also when Watchpack never reports an aggregation

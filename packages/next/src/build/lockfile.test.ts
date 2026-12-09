@@ -121,19 +121,57 @@ describe('Lockfile.acquireWithWait', () => {
     expect(Log.warn).not.toHaveBeenCalled()
   })
 
-  it('proceeds without the lock after the timeout', async () => {
+  it('throws after the timeout', async () => {
     mockBindings(jest.fn(() => WOULD_BLOCK))
 
     const acquired = acquireWithWait({
       pollMs: 1,
       warnAfterMs: 5,
       timeoutMs: 20,
-    })
+    }).catch((error: unknown) => error)
     await jest.advanceTimersByTimeAsync(20)
 
-    await expect(acquired).resolves.toBeUndefined()
+    const error = await acquired
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('/lock')
     expect(Log.info).toHaveBeenCalledTimes(1)
-    expect(Log.warn).toHaveBeenCalledTimes(1)
+    expect(Log.warn).not.toHaveBeenCalled()
+  })
+
+  it('throws after the timeout if transient errors persist', async () => {
+    mockBindings(jest.fn(() => lockfileError({ transient: true })))
+
+    const acquired = acquireWithWait({ pollMs: 1, timeoutMs: 20 }).catch(
+      (error: unknown) => error
+    )
+    await jest.advanceTimersByTimeAsync(20)
+
+    const error = await acquired
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('/lock')
+  })
+
+  it('keeps waiting without a timeout', async () => {
+    let released = false
+    mockBindings(jest.fn(() => (released ? ACQUIRED : WOULD_BLOCK)))
+
+    let settled = false
+    const acquired = acquireWithWait({
+      pollMs: 10,
+      warnAfterMs: 5_000,
+      timeoutMs: Infinity,
+    }).finally(() => {
+      settled = true
+    })
+    await jest.advanceTimersByTimeAsync(60_000)
+    expect(settled).toBe(false)
+
+    released = true
+    await jest.advanceTimersByTimeAsync(10)
+
+    await expect(acquired).resolves.toBeInstanceOf(Lockfile)
+    expect(Log.info).toHaveBeenCalledTimes(1)
+    expect(Log.warn).not.toHaveBeenCalled()
   })
 
   it('keeps waiting through transient errors', async () => {
