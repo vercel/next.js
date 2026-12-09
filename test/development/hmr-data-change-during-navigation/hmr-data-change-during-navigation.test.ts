@@ -288,4 +288,63 @@ describe('hmr-data-change-during-navigation', () => {
       await browser.close()
     }
   })
+
+  it('fetches fresh data when re-navigating to a page after a server-side change', async () => {
+    await retry(async () => {
+      expect(await next.render('/p')).toContain('p one')
+    })
+
+    let page!: Page
+    let announced = false
+    let held: (() => Promise<void>) | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/p')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    await page.route(/\/_next\/data\/.*\/p\.json/, async (route: Route) => {
+      if (held) return route.continue()
+      // Hold the first pre-edit fetch while a second navigation to `/p` starts.
+      const response = await route.fetch()
+      held = () => route.fulfill({ response })
+    })
+
+    const original = await next.readFile('lib/p-data.ts')
+    try {
+      await browser.elementByCss('#to-p').click()
+      await retry(async () => {
+        expect(held).toBeDefined()
+      })
+
+      await next.patchFile('lib/p-data.ts', `export const data = 'p two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      // Re-navigate to `/p` while the first fetch is still in flight; it must
+      // not reuse the pre-edit `sdc` promise and mark stale data as fresh.
+      await browser.elementByCss('#to-p').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('#p-data').text()).toBe('p two')
+      })
+    } finally {
+      await held?.().catch(() => {})
+      await next.patchFile('lib/p-data.ts', original)
+      await browser.close()
+    }
+  })
 })

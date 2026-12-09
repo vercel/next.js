@@ -733,6 +733,9 @@ function trackDevNavigation(
   const navId = (router._nextNavigationId = (router._nextNavigationId ?? 0) + 1)
   activeNavigations.add(navId)
   return run(navId).finally(() => {
+    if (router._inFlightNavigationId === navId) {
+      router._inFlightNavigationId = undefined
+    }
     if (activeNavigations.delete(navId) && activeNavigations.size === 0) {
       router._onNavigationIdle?.()
     }

@@ -187,6 +187,10 @@ export function pageBootstrap(assetPrefix: string) {
           for (const page of pages) {
             lastServerChangeByPage.set(page, serverChanges)
           }
+          // Drop cached and in-flight data promises so navigations starting
+          // after this change fetch fresh data instead of reusing a pre-edit
+          // `sdc` entry and marking it up to date.
+          router.sdc = {}
 
           // Make sure to reload when the dev-overlay is showing for an
           // API route
