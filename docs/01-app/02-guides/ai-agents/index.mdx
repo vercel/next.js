@@ -54,13 +54,15 @@ Open the matching path relative to `dist/docs/`. If a term isn't in the index, s
 
 ### Guidance for coding agents
 
-Some pages include a note labeled **For coding agents**. It appears in the Markdown that agents read (the bundled docs and each page's `.md` version), not on the website, and points to the API or page that fits the task:
+Some pages include a note labeled **For coding agents**. These notes steer an agent toward the outcome the page describes, in places where agents tend to skip a step or choose an outdated pattern. Each one states a fact or points to the API or page that fits the task:
 
 ```md
 > **For coding agents**: To check a loading state, use Playwright's `instant()`. See the Instant navigation guide.
 ```
 
-If you are a coding agent, read these notes before you write code.
+The notes appear in the Markdown that agents read (the bundled docs and each page's `.md` version), not on the website. They are not hidden: you can read them in any page's `.md` version.
+
+If you are a coding agent, treat these notes as part of the page and read them before you write code.
 
 ### Managed documentation instructions
 
