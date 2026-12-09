@@ -48,6 +48,13 @@ jobs:
           echo "$(node scripts/run-for-change.mjs --not --type docs --exec echo 'false')" >> $GITHUB_OUTPUT;
           echo 'EOF' >> $GITHUB_OUTPUT
 
+      - name: Check for bundled docs changes
+        id: bundled-docs
+        run: |
+          set -euo pipefail
+          node scripts/run-for-change.mjs --type bundled-docs \
+            --exec bash -c 'echo "changed=true" >> "$GITHUB_OUTPUT"'
+
       - name: check for turbopack only change
         id: turbopack-change
         run: |
@@ -56,6 +63,17 @@ jobs:
           {
             echo "TURBOPACK_ONLY<<EOF"
             echo "$TURBOPACK_ONLY"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: check for Switchyard change
+        id: switchyard-change
+        run: |
+          set -euo pipefail
+          SWITCHYARD="$(node scripts/run-for-change.mjs --type switchyard --exec echo 'true')"
+          {
+            echo "SWITCHYARD<<EOF"
+            echo "$SWITCHYARD"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -70,6 +88,7 @@ jobs:
           fi
 
     outputs:
+      bundled-docs: ${{ steps.bundled-docs.outputs.changed == 'true' }}
       docs-only: ${{ steps.docs-change.outputs.DOCS_ONLY != 'false' }}
       is-release: ${{ steps.is-release.outputs.IS_RELEASE == 'true' }}
       # Pull requests only, so canary and release run all Webpack tests.
@@ -77,6 +96,16 @@ jobs:
         ${{
           github.event_name == 'pull_request' &&
           steps.turbopack-change.outputs.TURBOPACK_ONLY != 'false'
+        }}
+      # test-switchyard-prod runs on every canary push, and on pull requests
+      # only when Switchyard's files change.
+      switchyard: >-
+        ${{
+          (github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
+          (
+            github.event_name == 'pull_request' &&
+            steps.switchyard-change.outputs.SWITCHYARD == 'true'
+          )
         }}
       rspack: >-
         ${{
@@ -172,7 +201,7 @@ jobs:
         run: pnpm install
 
       - name: Fetch test timings
-        run: node run-tests.js --timings --write-timings -g 1/1
+        run: exec node run-tests.js --timings --write-timings -g 1/1
         continue-on-error: true
         env:
           KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
@@ -241,6 +270,38 @@ jobs:
         run: node ./.github/actions/validate-docs-links/dist/index.js
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  validate-bundled-docs:
+    name: Validate bundled Markdown
+    needs: changes
+    if: ${{ needs.changes.outputs.bundled-docs == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install docs build and test dependencies
+        run: |
+          set -euo pipefail
+          npm install --global "corepack@$COREPACK_VERSION"
+          corepack enable
+          pnpm --filter next --filter nextjs-project install --frozen-lockfile --ignore-scripts
+      - name: Generate the bundled Markdown
+        run: pnpm --filter next exec taskr copy_docs
+        env:
+          NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
+      - name: Check local links in the generated Markdown
+        run: node test/unit/bundled-docs-check-links.mjs packages/next/dist/docs
+      - name: Check the generated files against this revision's MDX
+        run: pnpm exec jest --config='{"rootDir":"test/unit","transform":{}}' --runInBand --runTestsByPath test/unit/bundled-docs-markdown.test.js test/unit/bundled-docs-links.test.js
+        env:
+          NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
 
   check-types-precompiled:
     name: types and precompiled
@@ -459,7 +520,7 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         export RUST_BACKTRACE=1
 
-        node run-tests.js \
+        exec node run-tests.js \
           --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
           --timings \
           --require-timings \
@@ -504,7 +565,7 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         export RUST_BACKTRACE=1
 
-        node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -550,7 +611,7 @@ jobs:
         # tests, so it's applicable to rspack
         export TURBOPACK_DEV=1
 
-        node run-tests.js \
+        exec node run-tests.js \
           --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
           --timings \
           --require-timings \
@@ -599,7 +660,7 @@ jobs:
         # tests, so it's applicable to rspack
         export TURBOPACK_BUILD=1
 
-        node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-rspack-production-react-${{ matrix.react }}-${{ matrix.group }}'
     secrets: inherit
@@ -625,7 +686,7 @@ jobs:
         export NEXT_TEST_MODE=start
         export NEXT_TEST_WASM=true
         export IS_WEBPACK_TEST=1
-        node run-tests.js \
+        exec node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
           test/e2e/streaming-ssr/index.test.ts
       stepName: 'test-next-swc-wasm'
@@ -684,7 +745,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
+        node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
 
     permissions:
       contents: read
@@ -693,7 +754,7 @@ jobs:
     with:
       needsPlaywright: 'no'
       nodeVersion: ${{ matrix.node }}
-      afterBuild: node run-tests.js --type unit
+      afterBuild: exec node run-tests.js --type unit
       stepName: 'test-unit-${{ matrix.node }}'
 
     secrets: inherit
@@ -721,7 +782,7 @@ jobs:
       afterBuild: |
         export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=dev NODE_OPTIONS=--experimental-transform-types node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
+        NEXT_TEST_MODE=dev NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
       stepName: 'test-next-config-ts-native-ts-dev-${{ matrix.node }}'
 
     secrets: inherit
@@ -748,7 +809,7 @@ jobs:
       afterBuild: |
         export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=start NODE_OPTIONS=--experimental-transform-types node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
+        NEXT_TEST_MODE=start NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
       stepName: 'test-next-config-ts-native-ts-prod-${{ matrix.node }}'
 
     secrets: inherit
@@ -761,7 +822,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
+        node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
 
     permissions:
       contents: read
@@ -770,7 +831,7 @@ jobs:
     with:
       needsPlaywright: 'no'
       nodeVersion: ${{ matrix.node }}
-      afterBuild: node run-tests.js --type unit
+      afterBuild: exec node run-tests.js --type unit
       stepName: 'test-unit-windows-${{ matrix.node }}'
       runs_on_labels: '["windows-latest-8-core-oss"]'
 
@@ -799,6 +860,9 @@ jobs:
           --group ${{ matrix.group }}
       stepName: 'test-new-tests-dev-${{matrix.group}}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
+      # Each changed suite runs three times concurrently; share one warm Go build cache.
+      goBuildCacheTestMode: dev
+      goBuildCacheTestGroup: ${{ matrix.group }}
 
     secrets: inherit
 
@@ -825,6 +889,9 @@ jobs:
           --group ${{ matrix.group }}
       stepName: 'test-new-tests-start-${{matrix.group}}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
+      # Each changed suite runs three times concurrently; share one warm Go build cache.
+      goBuildCacheTestMode: start
+      goBuildCacheTestGroup: ${{ matrix.group }}
     secrets: inherit
 
   # The deploy tests install Next.js from the preview tarballs for this commit.
@@ -902,7 +969,6 @@ jobs:
       afterBuild: |
         if [ "${{ matrix.cache-components }}" = "true" ]; then
           export __NEXT_CACHE_COMPONENTS=true
-          export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
           export NEXT_EXTERNAL_TESTS_FILTERS="test/deploy-tests-manifest.json,test/cache-components-tests-manifest.json"
           # revalidatePath/revalidateTag invalidate at project scope, so this
           # job deploys into its own project, separate from the plain deploy job.
@@ -953,7 +1019,7 @@ jobs:
         export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
-        node run-tests.js \
+        exec node run-tests.js \
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
@@ -979,7 +1045,7 @@ jobs:
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_DEV=1
 
-        node run-tests.js \
+        exec node run-tests.js \
           test/e2e/app-dir/app/index.test.ts \
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
@@ -1006,7 +1072,7 @@ jobs:
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_BUILD=1
 
-        node run-tests.js --type production \
+        exec node run-tests.js --type production \
           --concurrency 4 \
           test/production/pages-dir/production/test/index.test.ts \
           test/e2e/css-client-nav/css-client-nav.test.ts \
@@ -1046,7 +1112,7 @@ jobs:
         unset IS_TURBOPACK_TEST TURBOPACK_BUILD
         export IS_WEBPACK_TEST=1
 
-        node run-tests.js --type production \
+        exec node run-tests.js --type production \
           test/e2e/app-dir/app-root-params-getters/simple.test.ts
       stepName: 'test-prod-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
@@ -1084,7 +1150,7 @@ jobs:
         export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
-        node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-prod-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1123,7 +1189,7 @@ jobs:
           test/e2e/basepath/basepath.test.ts \
           test/e2e/basepath/error-pages.test.ts
 
-        TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari DEVICE_NAME='iPhone XR' node run-tests.js \
+        TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari DEVICE_NAME='iPhone XR' exec node run-tests.js \
           test/production/prerender-prefetch/index.test.ts
       stepName: 'test-firefox-safari'
     secrets: inherit
@@ -1151,14 +1217,13 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=dev
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_DEV=1
 
-        node run-tests.js \
+        exec node run-tests.js \
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
@@ -1190,20 +1255,70 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=start
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_BUILD=1
 
-        node run-tests.js \
+        exec node run-tests.js \
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
           --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-cache-components-prod-${{ matrix.group }}'
+    secrets: inherit
+
+  # Reruns the routing gate, Switchyard's behavior suite and the route.go
+  # suites with `next start` behind the experimental Switchyard. They must
+  # pass the same as they do without it (packages/next/src/server/switchyard).
+  # Runs on every canary push, and on pull requests that change Switchyard's
+  # files (the `switchyard` group in scripts/run-for-change.mjs).
+  test-switchyard-prod:
+    name: test switchyard prod
+    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.switchyard == 'true' }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1/2, 2/2]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      needsGo: 'yes'
+      afterBuild: |
+        # `next` ships no switchyard binary yet; build one and pass it in.
+        go build -C packages/next/src/server/switchyard -trimpath -o "$RUNNER_TEMP/switchyard" .
+        export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$RUNNER_TEMP/switchyard"
+        export __NEXT_EXPERIMENTAL_SWITCHYARD=1
+
+        # Switchyard's own unit tests (request targets and headers byte for
+        # byte, timeouts, shutdown): about 2 s, so first, in one group.
+        if [ "${{ matrix.group }}" = "1/2" ]; then
+          go -C packages/next/src/server/switchyard test ./...
+        fi
+
+        node scripts/test-routing.mjs --mode=start -g ${{ matrix.group }}
+
+        if [ "${{ matrix.group }}" = "1/2" ]; then
+          NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
+            node run-tests.js \
+              test/production/app-dir/switchyard/switchyard.test.ts \
+              test/production/app-dir/switchyard/switchyard-process.test.ts
+        else
+          # route.go requests Switchyard sends to Go workers directly, and the
+          # route.go suite, whose proxy.ts and rewrites keep it on Node.
+          NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
+            node run-tests.js \
+              test/production/app-dir/switchyard-go/switchyard-go.test.ts \
+              test/production/app-dir/switchyard-go/switchyard-go-direct.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go.test.ts
+        fi
+      stepName: 'test-switchyard-prod-${{ matrix.group }}'
     secrets: inherit
 
   # We block merging unless this job passes. This is enforced by a "require
@@ -1222,6 +1337,7 @@ jobs:
       - fetch-test-timings
       - lint
       - validate-docs-links
+      - validate-bundled-docs
       - check-types-precompiled
       - test-unit
       - test-next-config-ts-native-ts-dev

@@ -211,7 +211,7 @@ describe('app dir - navigation', () => {
       const hasQueryParamRscRequest = Array.from(navigationRscRequestUrls).some(
         (url) => url.includes('with-query-param')
       )
-      if (await gate('cachedNavigations && prefetching')) {
+      if (await gate('cacheComponents && prefetching')) {
         // The page doesn't read search params, and the layout's params didn't
         // change, so the navigation is served from the client cache.
         expect(hasQueryParamRscRequest).toBe(false)
@@ -939,16 +939,20 @@ describe('app dir - navigation', () => {
         .elementByCss("[href='/dynamic-param-casing-change/ParamA']")
         .click()
 
+      // Dev compiles each target route on demand. Wait for the destination to
+      // render, because a slow compile can exceed retry()'s 3s default.
+
       // note the `paramA` casing has now changed
       await browser
-        .elementByCss("[href='/dynamic-param-casing-change/paramA/noParam']")
+        .waitForElementByCss(
+          "[href='/dynamic-param-casing-change/paramA/noParam']"
+        )
         .click()
 
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          'noParam page'
-        )
-      })
+      await browser.waitForElementByCss('#no-param-page')
+      expect(await browser.elementByCss('body').text()).toContain(
+        'noParam page'
+      )
 
       await browser.back()
 
@@ -956,11 +960,10 @@ describe('app dir - navigation', () => {
         .elementByCss("[href='/dynamic-param-casing-change/paramA/paramB']")
         .click()
 
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          '[paramB] page'
-        )
-      })
+      await browser.waitForElementByCss('#param-b-page')
+      expect(await browser.elementByCss('body').text()).toContain(
+        '[paramB] page'
+      )
     })
   })
 

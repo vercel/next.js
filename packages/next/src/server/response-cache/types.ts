@@ -197,6 +197,14 @@ export type ResponseGenerator = (state: {
   span?: any
 
   /**
+   * Aborts once every caller waiting on this response has aborted. `undefined`
+   * if the first caller didn't pass a signal, or the response is only filling
+   * the cache after the callers received a stale entry. Never aborts if any
+   * caller didn't pass a signal.
+   */
+  signal?: AbortSignal
+
+  /**
    * When true, this indicates that the response generator is being called in a
    * context where the response must be generated statically.
    *
@@ -287,6 +295,11 @@ export interface SetIncrementalImageCacheContext {
   route?: never
   fetchCache?: false
   cacheControl?: CacheControl
+  /**
+   * The value is the previous entry kept after a failed revalidation, so its
+   * short retry window must not be raised to `images.minimumCacheTTL`.
+   */
+  isRetainedAfterFailure?: boolean
 }
 
 export interface IncrementalResponseCache {

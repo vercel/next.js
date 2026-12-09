@@ -13,6 +13,7 @@
 #![feature(mpmc_channel)]
 
 pub mod backend;
+pub mod cached_task_type;
 mod capture_future;
 mod collectibles;
 mod completion;
@@ -81,13 +82,11 @@ pub use crate::manager::InlineExecutionStats;
 #[cfg(feature = "task_dirty_cause")]
 pub use crate::task_dirty_cause::TaskDirtyCause;
 pub use crate::{
-    capture_future::TurboTasksPanic,
+    capture_future::{PersistentCacheUnreadablePanic, TurboTasksPanic, TurboTasksPanicKind},
     collectibles::CollectiblesSource,
     completion::{Completion, Completions},
     display::{ValueToString, ValueToStringRef},
-    dyn_task_inputs::{
-        DynTaskInputs, DynTaskInputsStorage, HeapDynTaskInputsStorage, StackDynTaskInputsStorage,
-    },
+    dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
         ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
         EffectsError, read_strongly_consistent_and_apply_effects,
@@ -294,8 +293,9 @@ pub use turbo_tasks_macros::value;
 /// - `unsafe impl NonLocalValue for X {}` (unless `contains_unresolved_vcs` is set).
 /// - `impl TaskInput for X` with a field-walking `is_transient`. By default `is_resolved` and
 ///   `resolve_input` use the trait defaults (`true` and a `CloneReady` future — 8 bytes, no
-///   async-fn envelope); when `contains_unresolved_vcs` is set, both are emitted as
-///   field-walking implementations as well.
+///   async-fn envelope) and `MAY_NEED_RESOLVE` is `false`; when `contains_unresolved_vcs` is
+///   set, both are emitted as field-walking implementations as well, and `MAY_NEED_RESOLVE` is
+///   `true`.
 ///
 /// Default form (most types):
 ///
@@ -432,6 +432,11 @@ pub use turbo_tasks_macros::value_impl;
 ///   fields that are frequently accessed.
 /// - `default` - Use `Default::default()` semantics instead of `Option` for inline direct fields.
 /// - `filter_transient` - Filter out transient values during serialization.
+/// - `bincode_codec = "path::to::module"` - Encode and decode a collection field with the module's
+///   `encode(entries, encoder) -> usize` and `decode(decoder) -> Result<Field, DecodeError>`
+///   instead of its bincode traits. `encode` receives the collection's `iter()` (without
+///   transient entries for `filter_transient` fields), writes to the infallible
+///   `TurboBincodeEncoder`, and returns how many entries it wrote.
 /// - Serialization methods
 #[rustfmt::skip]
 pub use turbo_tasks_macros::task_storage;

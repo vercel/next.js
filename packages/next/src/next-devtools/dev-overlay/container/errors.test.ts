@@ -1,3 +1,6 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createUnrenderedSegmentError } from '../../../shared/lib/instant-messages'
 import {
   createRuntimeBodyErrorInStaticRoute,
   createDynamicBodyErrorInStaticRoute,
@@ -39,9 +42,12 @@ import { ClientHookDynamicError } from '../../../server/dynamic-rendering-utils'
 import {
   CACHE_STAGE_METADATA_EXPLANATION,
   CACHE_STAGE_VIEWPORT_EXPLANATION,
+  SYNC_IO_CLIENT_DOCS,
+  SYNC_IO_DOCS,
   getCards,
   getStaticRouteDocsUrl,
 } from '../components/instant/instant-guidance-data'
+import { InstantHeaderExplanation } from '../components/instant/instant-guidance'
 import {
   deriveCauseFromCodeFrame,
   getBlockingRouteErrorDetails,
@@ -496,7 +502,11 @@ describe('getBlockingRouteErrorDetails', () => {
     (type, expression, expectedCause) => {
       expect(
         getBlockingRouteErrorDetails(createSyncIOError(ROUTE, expression, type))
-      ).toEqual({ type: 'sync-io', cause: expectedCause })
+      ).toEqual({
+        type: 'sync-io',
+        cause: expectedCause,
+        thirdPartyPackage: null,
+      })
     }
   )
 
@@ -511,9 +521,87 @@ describe('getBlockingRouteErrorDetails', () => {
         getBlockingRouteErrorDetails(
           createSyncIOClientError(ROUTE, expression, type)
         )
-      ).toEqual({ type: 'sync-io-client', cause: expectedCause })
+      ).toEqual({
+        type: 'sync-io-client',
+        cause: expectedCause,
+        thirdPartyPackage: null,
+      })
     }
   )
+
+  it.each<[string, Error, string]>([
+    [
+      'createSyncIOError',
+      createSyncIOError(ROUTE, 'new Date()', 'time', 'external-time'),
+      'sync-io',
+    ],
+    [
+      'createSyncIORuntimeError',
+      createSyncIORuntimeError(ROUTE, 'new Date()', 'time', 'external-time'),
+      'sync-io',
+    ],
+    [
+      'createSyncIOClientError',
+      createSyncIOClientError(ROUTE, 'new Date()', 'time', 'external-time'),
+      'sync-io-client',
+    ],
+  ])(
+    'extracts the third-party package from %s',
+    (_factory, error, expectedType) => {
+      const explanation =
+        expectedType === 'sync-io-client'
+          ? 'This value would be evaluated during the prerender, instead of recomputed on each visit.'
+          : 'This value can change between renders, so it must be either prerendered or computed later.'
+      expect(error.message.split('\n\n')[1]).toBe(
+        explanation + ' The call comes from the `external-time` package.'
+      )
+      expect(error.message).toMatch(
+        /Learn more: \S+#when-the-read-comes-from-an-external-library$/
+      )
+      expect(isSyncIOError(error.message)).toBe(true)
+      expect(isSyncIOClientError(error.message)).toBe(
+        expectedType === 'sync-io-client'
+      )
+      const docsUrl = error.message.match(/Learn more: (\S+)$/)![1]
+      const markup = renderToStaticMarkup(
+        createElement(InstantHeaderExplanation, {
+          explanation,
+          docsUrl:
+            expectedType === 'sync-io-client'
+              ? SYNC_IO_CLIENT_DOCS['new Date()']
+              : SYNC_IO_DOCS['new Date()'],
+          thirdPartyPackage: 'external-time',
+        })
+      )
+      expect(markup).toContain(
+        explanation +
+          ' The call comes from the <code>external-time</code> package.'
+      )
+      expect(markup).toContain(`href="${docsUrl}"`)
+      expect(getBlockingRouteErrorDetails(error)).toEqual({
+        type: expectedType,
+        cause: 'new Date()',
+        thirdPartyPackage: 'external-time',
+      })
+    }
+  )
+
+  it('extracts scoped third-party packages', () => {
+    expect(
+      getBlockingRouteErrorDetails(
+        createSyncIOError(
+          ROUTE,
+          'crypto.getRandomValues()',
+          'crypto',
+          '@scope/pkg'
+        )
+      )
+    ).toEqual({
+      type: 'sync-io',
+      cause: 'crypto.getRandomValues()',
+      thirdPartyPackage: '@scope/pkg',
+    })
+  })
 
   // The time-type factory always appends `elapsedTimeBullet` text containing
   // `Date.now()` regardless of which API the user actually called. If
@@ -530,6 +618,7 @@ describe('getBlockingRouteErrorDetails', () => {
       expect(getBlockingRouteErrorDetails(error)).toEqual({
         type: 'sync-io',
         cause: expectedCause,
+        thirdPartyPackage: null,
       })
     }
   )
@@ -678,7 +767,7 @@ describe('card sets for all error families', () => {
   it('unrendered-segment', () => {
     expect(
       getCards('unrendered-segment', 'runtime').map((card) => card.id)
-    ).toEqual(['render-the-dropped-segment', 'skip-validation-on-the-segment'])
+    ).toEqual(['render-the-segment', 'skip-validation-on-the-segment'])
   })
 
   it('link-prefetch-partial', () => {
@@ -689,6 +778,48 @@ describe('card sets for all error families', () => {
       'use-the-default-prefetch',
       'disable-validation-on-this-route',
     ])
+  })
+
+  it.each<[SyncIOApiType, string]>([
+    ['time', 'Date.now()'],
+    ['random', 'Math.random()'],
+    ['crypto', 'crypto.randomUUID()'],
+  ])('distinguishes server and client sync IO fixes for %s', (type, cause) => {
+    const serverCards = getCards('sync-io', 'runtime', cause)
+    expect(serverCards[0].snippets).toContainEqual({
+      text: 'await io()',
+      highlight: true,
+    })
+    const clientExample = serverCards
+      .find((card) => card.group === 'client')
+      ?.snippets.map(({ text }) => text)
+      .join('\n')
+    expect(clientExample).toMatch(
+      /<Suspense fallback=.*>\s+<\w+ \/>\s+<\/Suspense>/
+    )
+
+    for (const factory of [createSyncIOError, createSyncIORuntimeError]) {
+      const message = factory(ROUTE, cause, type).message
+      expect(message).toContain('`await io()` before this read')
+      expect(message).toContain(
+        'Client Component and wrap it in a parent `<Suspense>` boundary'
+      )
+    }
+
+    const clientCards = getCards('sync-io-client', 'runtime', cause)
+    expect(clientCards[0]).toMatchObject({
+      id: 'wrap-in-or-move-into-suspense',
+      group: 'stream',
+    })
+    const handler = clientCards
+      .find((card) => card.group === 'defer')
+      ?.snippets.map(({ text }) => text)
+      .join('\n')
+      .match(/onClick=\{\(\) => \{([^}]+)\}/)?.[1]
+    expect(handler).toContain(cause)
+    expect(createSyncIOClientError(ROUTE, cause, type).message).toContain(
+      '[stream] Wrap the Client Component in `<Suspense fallback={...}>`'
+    )
   })
 
   it('sync-io math', () => {
@@ -758,24 +889,6 @@ describe('card sets for all error families', () => {
 })
 
 describe('getUnrenderedSegmentErrorDetails', () => {
-  function createUnrenderedSegmentError(
-    route: string,
-    files: string[] = []
-  ): Error {
-    let message = `Route "${route}": Could not validate that a segment in your UI has instant navigation.`
-    if (files.length > 0) {
-      const label = files.length === 1 ? 'Dropped segment' : 'Dropped segments'
-      message +=
-        `\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.` +
-        `\n\n${label}:\n${files.map((p) => `  ${p}`).join('\n')}` +
-        `\n\nWays to fix this:` +
-        `\n  - [render] Render the dropped segment` +
-        `\n  - [ignore] Set \`export const instant = false\` on the dropped segment to skip validation` +
-        `\n\nLearn more: https://nextjs.org/docs/messages/instant-unrendered-segment`
-    }
-    return new Error(message)
-  }
-
   it('parses route and a single unrendered segment file', () => {
     const error = createUnrenderedSegmentError(ROUTE, ['app/example/page.tsx'])
     expect(getUnrenderedSegmentErrorDetails(error)).toEqual({
@@ -860,12 +973,6 @@ describe('getLinkPrefetchPartialErrorDetails', () => {
 })
 
 describe('isInstantNavigationError', () => {
-  function createUnrenderedSegmentError(route: string): Error {
-    return new Error(
-      `Route "${route}": Could not validate that a segment in your UI has instant navigation.\n\nDropped segment:\n  app/example/page.tsx`
-    )
-  }
-
   it('returns true for navigation-phase blocking-route errors', () => {
     expect(
       isInstantNavigationError(createRuntimeBodyErrorInNavigation(ROUTE))
@@ -879,9 +986,11 @@ describe('isInstantNavigationError', () => {
   })
 
   it('returns true for unrendered-segment errors', () => {
-    expect(isInstantNavigationError(createUnrenderedSegmentError(ROUTE))).toBe(
-      true
-    )
+    expect(
+      isInstantNavigationError(
+        createUnrenderedSegmentError(ROUTE, ['app/example/page.tsx'])
+      )
+    ).toBe(true)
   })
 
   it('returns true for link-prefetch-partial warnings', () => {

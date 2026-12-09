@@ -84,7 +84,10 @@ import {
 } from './turbopack-bootstrap-script'
 import { stripInternalQueries } from '../internal-utils'
 import { getRenderedSearch } from '../../shared/lib/router/utils/querystring'
-import { NEXT_ROUTER_STALE_TIME_HEADER } from '../../client/components/app-router-headers'
+import {
+  NEXT_PRELUDE_METADATA_HEADER,
+  NEXT_ROUTER_STALE_TIME_HEADER,
+} from '../../client/components/app-router-headers'
 import { AppStage } from '../../client/components/segment-cache/types'
 import { createMetadataContext } from '../../lib/metadata/metadata-context'
 import {
@@ -120,16 +123,17 @@ import {
   runWithRequestInsightsIdentity,
 } from '../lib/trace/request-insights-identity'
 import { getTracer, SpanStatusCode } from '../lib/trace/tracer'
+import type { Span } from '../lib/trace/tracer'
 import {
   getActiveLocalSpan,
   isLocalSpanRecordingEnabled,
   traceLocalSpan,
 } from '../lib/trace/local-span-recorder'
 import {
-  importRequestInsightSpans,
   isRequestInsightsEnabled,
   startRequestInsight,
 } from '../lib/trace/request-insights'
+import { importRequestInsightSpans } from '../lib/trace/import-request-insight-spans'
 import { FlightRenderResult } from './flight-render-result'
 import {
   createReactServerErrorHandler,
@@ -4842,6 +4846,8 @@ function runDevValidationInBackground(
   validationGeneration: DevValidationGeneration
 ): void {
   const validationAbortSignal = validationGeneration.signal
+  // The render's span, active while the render schedules the validation.
+  const renderSpanContext = getTracer().getActiveScopeSpan()?.spanContext()
 
   void consoleAsyncStorage
     .run({ dim: true }, async () => {
@@ -4862,167 +4868,173 @@ function runDevValidationInBackground(
         return
       }
 
-      return runInstantInsightsWithTracing(ctx, async (runSpan) => {
-        // Read whether the streamed render errored only now that it has fully
-        // settled.
-        const devRenderDidError = getDevRenderDidError()
+      return runInDevValidationTrace(ctx, renderSpanContext, () =>
+        runInstantInsightsWithTracing(ctx, async (runSpan) => {
+          // Read whether the streamed render errored only now that it has fully
+          // settled.
+          const devRenderDidError = getDevRenderDidError()
 
-        const [instantInputs, staticInputs] = await runSpan(
-          AppRenderSpan.instantInsightsPrepareValidation,
-          'Prepare validation inputs',
-          async () => {
-            const lazyInputs = await prepareValidationInputs(
-              prefetchMode,
-              navigationKind,
-              result,
-              requestStore,
-              validationDebugChannel,
-              ctx,
-              prerenderResumeDataCache,
-              createRequestStore,
-              getPayload,
-              onError,
-              validationAbortSignal
-            )
-
-            // If we need to do multiple renders, do them in parallel.
-            // `runValidationInDev` currently needs `instantInputs` eagerly
-            // right before using `staticInputs` for static shell validation,
-            // so there's no point delaying one of the renders.
-            // We bail out (after logging an error during
-            // `resolveLazyDevValidationInputs`) if sync IO or invalid dynamic
-            // errors happen in either.
-            return Promise.all([
-              lazyInputs.instantInputs
-                ? resolveLazyDevValidationInputs(lazyInputs.instantInputs, ctx)
-                : null,
-              resolveLazyDevValidationInputs(lazyInputs.staticInputs, ctx),
-            ])
-          }
-        )
-        if (
-          instantInputs === VALIDATION_BAILOUT ||
-          staticInputs === VALIDATION_BAILOUT
-        ) {
-          return
-        }
-
-        // A newer render may have superseded this work while we prepared the
-        // validation inputs above (which can itself render).
-        if (validationAbortSignal.aborted) {
-          logValidationAborted(ctx)
-          return
-        }
-
-        return runSpan(
-          AppRenderSpan.instantInsightsRunValidation,
-          'Run validation',
-          async () => {
-            // Hand the whole validation to the worker when one is installed. It
-            // runs on a worker thread (off the main thread), emits its own
-            // lifecycle markers, logs code frames on its piped stdio, and
-            // returns the overlay Flight bytes for the main thread to forward.
-            // The worker is absent when `experimental.devValidationWorker` is
-            // false, and validation runs in-process instead.
-            const devValidationWorker = getDevValidationWorker()
-
-            if (devValidationWorker) {
-              const runValidationSpan = getActiveLocalSpan()
-              const runValidationSpanContext = runValidationSpan?.spanContext()
-              const requestInsightsIdentity = getRequestInsightsIdentity()
-              const snapshot = await buildDevValidationSnapshot(
-                ctx,
-                instantInputs,
-                staticInputs,
+          const [instantInputs, staticInputs] = await runSpan(
+            AppRenderSpan.instantInsightsPrepareValidation,
+            'Prepare validation inputs',
+            async () => {
+              const lazyInputs = await prepareValidationInputs(
                 prefetchMode,
-                fallbackRouteParams,
-                devRenderDidError
-              )
-
-              const workerResult = await devValidationWorker(
-                snapshot,
-                validationAbortSignal,
-                {
-                  captureLocalSpans: Boolean(
-                    runValidationSpanContext && requestInsightsIdentity
-                  ),
-                }
-              )
-
-              // A newer navigation may have superseded this validation while
-              // the worker ran; don't surface stale insights for a page the user
-              // left.
-              if (!validationAbortSignal.aborted) {
-                if (
-                  workerResult.localSpans &&
-                  runValidationSpanContext &&
-                  requestInsightsIdentity
-                ) {
-                  importRequestInsightSpans(
-                    requestInsightsIdentity,
-                    runValidationSpanContext,
-                    workerResult.localSpans
-                  )
-                  if (workerResult.localSpans.droppedSpanCount > 0) {
-                    runValidationSpan?.setAttribute(
-                      'next.request_insights.omitted_spans',
-                      workerResult.localSpans.droppedSpanCount
-                    )
-                  }
-                }
-
-                const chunks = workerResult.chunks
-                if (!chunks) {
-                  return
-                }
-                const { sendErrorsToBrowser } = ctx.renderOpts
-                if (!sendErrorsToBrowser) {
-                  throw new InvariantError(
-                    'Expected `sendErrorsToBrowser` to be defined in renderOpts.'
-                  )
-                }
-                sendErrorsToBrowser(
-                  createNodeStreamFromChunks(chunks),
-                  ctx.htmlRequestId
-                )
-              }
-            } else {
-              // In-process path, taken when `experimental.devValidationWorker`
-              // is false or no worker is installed (e.g. during a build).
-              // Validation computes the errors; the caller delivers them to the
-              // dev overlay. `runWithDevValidationLogging` encloses both the
-              // render and the delivery in the test-mode lifecycle markers so
-              // tests that assert the delivered error between
-              // `validation_start` and `validation_end` capture it.
-              await runWithDevValidationLogging(
+                navigationKind,
+                result,
+                requestStore,
+                validationDebugChannel,
                 ctx,
-                validationAbortSignal,
-                async () => {
-                  const validationErrors = await runValidationInDev(
-                    prefetchMode,
-                    instantInputs,
-                    staticInputs,
-                    toValidationRenderContext(ctx),
-                    fallbackRouteParams,
-                    devRenderDidError,
-                    validationAbortSignal
-                  )
+                prerenderResumeDataCache,
+                createRequestStore,
+                getPayload,
+                onError,
+                validationAbortSignal
+              )
 
-                  if (
-                    validationErrors !== undefined &&
-                    !validationAbortSignal.aborted
-                  ) {
-                    await logMessagesAndSendErrorsToBrowser(
-                      validationErrors,
+              // If we need to do multiple renders, do them in parallel.
+              // `runValidationInDev` currently needs `instantInputs` eagerly
+              // right before using `staticInputs` for static shell validation,
+              // so there's no point delaying one of the renders.
+              // We bail out (after logging an error during
+              // `resolveLazyDevValidationInputs`) if sync IO or invalid dynamic
+              // errors happen in either.
+              return Promise.all([
+                lazyInputs.instantInputs
+                  ? resolveLazyDevValidationInputs(
+                      lazyInputs.instantInputs,
                       ctx
                     )
-                  }
-                }
-              )
+                  : null,
+                resolveLazyDevValidationInputs(lazyInputs.staticInputs, ctx),
+              ])
             }
+          )
+          if (
+            instantInputs === VALIDATION_BAILOUT ||
+            staticInputs === VALIDATION_BAILOUT
+          ) {
+            return
           }
-        )
-      })
+
+          // A newer render may have superseded this work while we prepared the
+          // validation inputs above (which can itself render).
+          if (validationAbortSignal.aborted) {
+            logValidationAborted(ctx)
+            return
+          }
+
+          return runSpan(
+            AppRenderSpan.instantInsightsRunValidation,
+            'Run validation',
+            async () => {
+              // Hand the whole validation to the worker when one is installed. It
+              // runs on a worker thread (off the main thread), emits its own
+              // lifecycle markers, logs code frames on its piped stdio, and
+              // returns the overlay Flight bytes for the main thread to forward.
+              // The worker is absent when `experimental.devValidationWorker` is
+              // false, and validation runs in-process instead.
+              const devValidationWorker = getDevValidationWorker()
+
+              if (devValidationWorker) {
+                const runValidationSpan = getActiveLocalSpan()
+                const runValidationSpanContext =
+                  runValidationSpan?.spanContext()
+                const requestInsightsIdentity = getRequestInsightsIdentity()
+                const snapshot = await buildDevValidationSnapshot(
+                  ctx,
+                  instantInputs,
+                  staticInputs,
+                  prefetchMode,
+                  fallbackRouteParams,
+                  devRenderDidError
+                )
+
+                const workerResult = await devValidationWorker(
+                  snapshot,
+                  validationAbortSignal,
+                  {
+                    captureLocalSpans: Boolean(
+                      runValidationSpanContext && requestInsightsIdentity
+                    ),
+                  }
+                )
+
+                // A newer navigation may have superseded this validation while
+                // the worker ran; don't surface stale insights for a page the user
+                // left.
+                if (!validationAbortSignal.aborted) {
+                  if (
+                    workerResult.localSpans &&
+                    runValidationSpanContext &&
+                    requestInsightsIdentity
+                  ) {
+                    importRequestInsightSpans(
+                      requestInsightsIdentity,
+                      runValidationSpanContext,
+                      workerResult.localSpans
+                    )
+                    if (workerResult.localSpans.droppedSpanCount > 0) {
+                      runValidationSpan?.setAttribute(
+                        'next.request_insights.omitted_spans',
+                        workerResult.localSpans.droppedSpanCount
+                      )
+                    }
+                  }
+
+                  const chunks = workerResult.chunks
+                  if (!chunks) {
+                    return
+                  }
+                  const { sendErrorsToBrowser } = ctx.renderOpts
+                  if (!sendErrorsToBrowser) {
+                    throw new InvariantError(
+                      'Expected `sendErrorsToBrowser` to be defined in renderOpts.'
+                    )
+                  }
+                  sendErrorsToBrowser(
+                    createNodeStreamFromChunks(chunks),
+                    ctx.htmlRequestId
+                  )
+                }
+              } else {
+                // In-process path, taken when `experimental.devValidationWorker`
+                // is false or no worker is installed (e.g. during a build).
+                // Validation computes the errors; the caller delivers them to the
+                // dev overlay. `runWithDevValidationLogging` encloses both the
+                // render and the delivery in the test-mode lifecycle markers so
+                // tests that assert the delivered error between
+                // `validation_start` and `validation_end` capture it.
+                await runWithDevValidationLogging(
+                  ctx,
+                  validationAbortSignal,
+                  async () => {
+                    const validationErrors = await runValidationInDev(
+                      prefetchMode,
+                      instantInputs,
+                      staticInputs,
+                      toValidationRenderContext(ctx),
+                      fallbackRouteParams,
+                      devRenderDidError,
+                      validationAbortSignal
+                    )
+
+                    if (
+                      validationErrors !== undefined &&
+                      !validationAbortSignal.aborted
+                    ) {
+                      await logMessagesAndSendErrorsToBrowser(
+                        validationErrors,
+                        ctx
+                      )
+                    }
+                  }
+                )
+              }
+            }
+          )
+        })
+      )
     })
     // The catch keeps a failed render, or anything thrown inside validation,
     // from surfacing as an unhandled rejection.
@@ -5071,6 +5083,38 @@ function runWithoutInstantInsightsSpan<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   return fn()
+}
+
+/**
+ * Runs the background dev validation of a render in a trace of its own, as
+ * the children of a new root span (`validate route (app) <page>`) with a link
+ * to the render's span. The validation runs after the response has finished,
+ * so its spans would otherwise outlive the request's spans they'd be the
+ * children of. The span ends when `fn` settles, with an error status if it
+ * rejects.
+ *
+ * With Request Insights, the validation already runs in a local trace isolated
+ * from OpenTelemetry (see `runInstantInsightsWithTracing`), so nothing changes.
+ */
+function runInDevValidationTrace<T>(
+  ctx: AppRenderContext,
+  renderSpanContext: ReturnType<Span['spanContext']> | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  const tracer = getTracer()
+  if (isRequestInsightsEnabled() || !tracer.isOpenTelemetryEnabled()) {
+    return fn()
+  }
+  return tracer.trace(
+    AppRenderSpan.devValidation,
+    {
+      spanName: `validate route (app) ${ctx.pagePath}`,
+      root: true,
+      links: renderSpanContext ? [{ context: renderSpanContext }] : undefined,
+      attributes: { 'next.route': ctx.pagePath },
+    },
+    fn
+  )
 }
 
 async function runInstantInsightsWithTracing<T>(
@@ -5485,11 +5529,7 @@ function shouldUseCachedNavigations(
   renderOpts: RenderOpts,
   requestStore: RequestStore
 ): boolean {
-  return (
-    renderOpts.cacheComponents &&
-    renderOpts.experimental.cachedNavigations === true &&
-    !requestStore.draftMode.isEnabled
-  )
+  return renderOpts.cacheComponents && !requestStore.draftMode.isEnabled
 }
 
 async function getPrefetchingModeForPage(
@@ -8015,7 +8055,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'browser-bailout'
                     )
                   }
                 }
@@ -8062,7 +8103,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'error'
                     )
                   }
                 }
@@ -8966,6 +9008,7 @@ async function continueStaticPrerenderWithInlinedData(
       getServerInsertedHTML,
       getServerInsertedMetadata,
       deploymentId,
+      nonce,
     })
   }
 
@@ -9045,8 +9088,6 @@ async function prerenderToStream(
     subresourceIntegrityManifest,
     cacheComponents,
   } = renderOpts
-
-  const { cachedNavigations } = renderOpts.experimental
 
   const renderFlightStream = process.env.__NEXT_USE_NODE_STREAMS
     ? renderToNodeFlightStream
@@ -9731,11 +9772,8 @@ async function prerenderToStream(
         }
       )
 
-      let staleTimeIterable: StaleTimeIterable | undefined
-      if (cachedNavigations) {
-        staleTimeIterable = new StaleTimeIterable()
-        finalServerPayload.s = staleTimeIterable
-      }
+      const staleTimeIterable = new StaleTimeIterable()
+      finalServerPayload.s = staleTimeIterable
 
       // Embed the runtime data access tracking in the payload so
       // collectSegmentData can replay it per stage. Only needed when the
@@ -9771,13 +9809,11 @@ async function prerenderToStream(
         isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
       })
 
-      if (staleTimeIterable !== undefined) {
-        trackStaleTime(
-          finalServerPrerenderStore,
-          staleTimeIterable,
-          selectStaleTime
-        )
-      }
+      trackStaleTime(
+        finalServerPrerenderStore,
+        staleTimeIterable,
+        selectStaleTime
+      )
 
       const streamState = createStreamPendingState()
       // On-demand failures need the chunks emitted when React aborts to
@@ -9911,9 +9947,7 @@ async function prerenderToStream(
           // into the stream. The timing here is important: both were
           // included in the Flight payload, but they can only be serialized
           // at the very end, after all the components have finished.
-          if (staleTimeIterable !== undefined) {
-            staleTimeIterable.close()
-          }
+          staleTimeIterable.close()
           finishPrerenderDataTracking(prerenderDataTracking)
           finishAccumulatingVaryParams(varyParamsAccumulator)
 
@@ -9950,18 +9984,14 @@ async function prerenderToStream(
       reactServerRenderChunks = collectedChunks.allChunks
 
       metadata.flightData = Buffer.concat(
-        cachedNavigations
-          ? prependIsPartialByteToChunks(
-              reactServerResult.asChunks(),
-              resultIsPartial
-            )
-          : reactServerResult.asChunks()
+        prependIsPartialByteToChunks(
+          reactServerResult.asChunks(),
+          resultIsPartial
+        )
       )
 
       // collectSegmentData needs the raw flight data without the marker byte.
-      const flightData = cachedNavigations
-        ? metadata.flightData.subarray(1)
-        : metadata.flightData
+      const flightData = metadata.flightData.subarray(1)
 
       if (process.env.NEXT_PRIVATE_DEBUG_RUNTIME_DATA) {
         const {
@@ -10133,6 +10163,11 @@ async function prerenderToStream(
           serverDynamicTracking,
           allowEmptyStaticShell
         )
+      }
+
+      if (dynamicValidation.hasDynamicMetadata && !preludeIsEmpty) {
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
       }
 
       const getServerInsertedHTML = makeGetServerInsertedHTML({
@@ -10483,7 +10518,7 @@ async function prerenderToStream(
       )
       reactServerPrerenderResultIsDynamic = false
       metadata.flightData = Buffer.concat(
-        cachedNavigations
+        cacheComponents
           ? prependIsPartialByteToChunks(reactServerRenderChunks, false)
           : reactServerRenderChunks
       )
@@ -10769,6 +10804,11 @@ async function prerenderToStream(
           )
           throw new StaticGenBailoutError()
         }
+
+        // The recovery payload omits metadata and viewport from its HTML head.
+        // Bots that require a complete head must bypass this cached shell.
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
 
         const getServerInsertedHTML = makeGetServerInsertedHTML({
           polyfills,
@@ -11392,7 +11432,7 @@ function isBypassingCachesInDev(
 
 function WarnForBypassCachesInDev({ route }: { route: string }) {
   warnOnce(
-    `Route ${route} is rendering with server caches disabled. For this navigation, Component Metadata in React DevTools will not accurately reflect what is statically prerenderable and runtime prefetchable. See more info here: https://nextjs.org/docs/messages/cache-bypass-in-dev`
+    `Route ${route} is rendering with server caches disabled. Next.js skips Instant Navigation validation for this request, so you won't see its errors or insights. Component Metadata in React DevTools cannot reliably show which parts of the route Next.js can prerender or prefetch at runtime. Learn more: https://nextjs.org/docs/messages/cache-bypass-in-dev`
   )
   return null
 }

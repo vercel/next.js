@@ -5,9 +5,10 @@
 //! - `unsafe impl NonLocalValue for Ty` (unless `contains_unresolved_vcs` is passed).
 //! - `impl turbo_tasks::TaskInput for Ty` with a field-walking `is_transient` (any contained `Vc`
 //!   field can carry transience). By default `is_resolved` returns `true` and `resolve_input`
-//!   returns a `CloneReady` future (8 bytes per awaitee). When `contains_unresolved_vcs` is set,
-//!   the macro instead emits field-walking `is_resolved` and `resolve_input` — correct for types
-//!   that hold a `Vc<T>` somewhere.
+//!   returns a `CloneReady` future (8 bytes per awaitee), and `MAY_NEED_RESOLVE` is `false`. When
+//!   `contains_unresolved_vcs` is set, the macro instead emits field-walking `is_resolved` and
+//!   `resolve_input` (and sets `MAY_NEED_RESOLVE = true`) — correct for types that hold a `Vc<T>`
+//!   somewhere.
 //!
 //! Two usages:
 //!
@@ -190,6 +191,8 @@ pub fn task_input(args: TokenStream, input: TokenStream) -> TokenStream {
                 #(#existing_predicates,)*
                 #(#generic_type_params: turbo_tasks::TaskInput,)*
             {
+                const MAY_NEED_RESOLVE: bool = true;
+
                 #[allow(non_snake_case)]
                 #[allow(unreachable_code)] // can occur for enums with no variants
                 fn is_resolved(&self) -> bool {
@@ -230,6 +233,9 @@ pub fn task_input(args: TokenStream, input: TokenStream) -> TokenStream {
                 #(#existing_predicates,)*
                 #(#generic_type_params: turbo_tasks::TaskInput + turbo_tasks::NonLocalValue,)*
             {
+                // `NonLocalValue` (asserted below) guarantees there are no unresolved `Vc`s.
+                const MAY_NEED_RESOLVE: bool = false;
+
                 #[allow(non_snake_case)]
                 #[allow(unreachable_code)]
                 fn is_transient(&self) -> bool {

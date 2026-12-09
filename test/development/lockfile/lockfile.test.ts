@@ -3,7 +3,6 @@ import execa from 'execa'
 import fs from 'fs'
 import path from 'path'
 import stripAnsi from 'strip-ansi'
-import { retry } from 'next-test-utils'
 
 describe('lockfile', () => {
   const { next, isTurbopack, isRspack } = nextTestSetup({
@@ -32,12 +31,6 @@ describe('lockfile', () => {
         appUrl: expect.any(String),
         startedAt: expect.any(Number),
       })
-
-      const journalPath = path.join(distDir, 'request-insights.ndjson')
-      await retry(() => {
-        expect(fs.readFileSync(journalPath, 'utf-8').length).toBeGreaterThan(0)
-      })
-      const recordedHistory = fs.readFileSync(journalPath, 'utf-8')
 
       // Try to start another dev server - should fail with helpful error
       const { stdout, stderr, exitCode } = await execa(
@@ -93,9 +86,6 @@ describe('lockfile', () => {
       expect(output).not.toContain('using available port')
       expect(output.match(/- Local:/g)).toHaveLength(1)
       expect(exitCode).toBe(1)
-      expect(
-        fs.readFileSync(journalPath, 'utf-8').startsWith(recordedHistory)
-      ).toBe(true)
 
       // Make sure the other instance of `next dev` didn't mess anything up
       await browser.refresh()

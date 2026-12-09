@@ -62,7 +62,6 @@ let initialServerDataFlushed = false
 // lets go of the chunks when it's done.
 let initialServerDataChunks: Array<Uint8Array> | null =
   process.env.__NEXT_CACHE_COMPONENTS &&
-  process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS &&
   !instantTestStaticFetch &&
   // @ts-expect-error
   !window.__NEXT_CLIENT_RESUME

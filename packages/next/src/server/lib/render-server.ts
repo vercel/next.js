@@ -24,6 +24,8 @@ export type ServerInitResult = {
   cacheComponents: boolean
   // Whether partial prefetching is enabled
   partialPrefetching?: boolean
+  // Whether to advertise the development server's MCP endpoint
+  mcpServer?: boolean
   // Whether AGENTS.md auto-generation is enabled (default true)
   agentRules?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)
@@ -32,6 +34,9 @@ export type ServerInitResult = {
   agentUpgrade: boolean | undefined
   // Whether the development server memory threshold restart is enabled
   devMemoryThresholdRestart: boolean
+  // The route table for Switchyard (switchyard.ts),
+  // built from what the router loaded
+  getSwitchyardRouteTable?: () => import('./switchyard-route-table').SwitchyardRouteTable
 }
 
 let initializations: Record<string, Promise<ServerInitResult> | undefined> = {}

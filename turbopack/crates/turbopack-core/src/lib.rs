@@ -36,12 +36,14 @@ pub mod raw_output;
 pub mod rebase;
 pub mod reference;
 pub mod reference_type;
+pub mod renamed_source;
 pub mod resolve;
 pub mod server_fs;
 pub mod source;
 pub mod source_map;
 pub mod source_pos;
 pub mod source_transform;
+pub mod source_with_turbopack_module_type;
 pub mod target;
 pub mod update_instruction;
 mod utils;
@@ -66,5 +68,5 @@ pub static SOURCE_URL_PROTOCOL: RcStr = rcstr!(SOURCE_URL_PROTOCOL_STR);
 
 #[doc(hidden)]
 pub mod __private {
-    pub use turbo_tasks::FxIndexMap;
+    pub use turbo_tasks::OrderedAutoMap;
 }

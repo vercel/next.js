@@ -26,7 +26,7 @@ pub fn update_cell(
     task_id: TaskId,
     cell: CellId,
     content: CellContent,
-    updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+    updated_key_hashes: Option<SmallVec<[u32; 2]>>,
     content_hash: Option<CellHash>,
     #[cfg(feature = "verify_determinism")] verification_mode: VerificationMode,
     #[cfg(not(feature = "verify_determinism"))] _verification_mode: VerificationMode,
@@ -272,8 +272,11 @@ fn invalidate_cell_dependents(
                 Some(key) if !key.is_provisional() => {
                     let in_outdated =
                         dependent.outdated_cell_dependencies_keyed_contains(&(cell_ref, key));
-                    let in_current = !in_outdated
-                        && dependent.cell_dependencies_keyed_contains(&(cell_ref, key));
+                    let in_current = !in_outdated && {
+                        // See the keyless case below.
+                        dependent.cell_dependencies_keyed_inflate();
+                        dependent.cell_dependencies_keyed_contains(&(cell_ref, key))
+                    };
                     (in_outdated, in_current)
                 }
                 Some(_) => {
@@ -286,8 +289,18 @@ fn invalidate_cell_dependents(
                 }
                 None => {
                     let in_outdated = dependent.outdated_cell_dependencies_contains(&cell_ref);
-                    let in_current =
-                        !in_outdated && dependent.cell_dependencies_contains(&cell_ref);
+                    let in_current = !in_outdated && {
+                        // A completed task keeps its dependencies in a flat `EdgeSet`, where
+                        // lookups are linear scans. A task that read many cells is looked up once
+                        // per changed cell until it starts executing again (which copies them to
+                        // the outdated dependencies), so this is quadratic when many of them
+                        // change at once. Inflate the set to a hash table on the first lookup
+                        // instead (sets of up to 32 elements stay flat). It stays inflated until
+                        // the task completes again, also when the dependency turns out to be
+                        // removed or the task doesn't execute soon.
+                        dependent.cell_dependencies_inflate();
+                        dependent.cell_dependencies_contains(&cell_ref)
+                    };
                     (in_outdated, in_current)
                 }
             };
@@ -303,6 +316,9 @@ fn invalidate_cell_dependents(
                 // cell dependency has been read, so the task needs to be made stale
                 // (which implies dirty).
                 make_stale = true;
+                // The other keys can't change the outcome (the dirty cause below is built from
+                // all `keys`), so they aren't checked.
+                break;
             }
             // Otherwise the cell dependency has been removed, so the task doesn't depend
             // on this key anymore and it doesn't contribute to the invalidation.
@@ -395,7 +411,7 @@ mod invalidate_cell_dependents_tests {
         }
     }
 
-    fn hash(k: u64) -> Option<CellKey> {
+    fn hash(k: u32) -> Option<CellKey> {
         Some(CellKey::hash(k))
     }
 
@@ -434,8 +450,8 @@ mod invalidate_cell_dependents_tests {
     /// Dependency state of the dependent task before the invalidation.
     #[derive(Default)]
     struct Setup {
-        current_keys: Vec<u64>,
-        outdated_keys: Vec<u64>,
+        current_keys: Vec<u32>,
+        outdated_keys: Vec<u32>,
         current_unkeyed: bool,
         current_provisional: Vec<u32>,
     }
@@ -627,14 +643,16 @@ mod invalidate_cell_dependents_tests {
             let _ = dependent.add_cell_dependencies_keyed((cell_ref(), CellKey::provisional(0)));
         }
 
-        tt.backend().refine_provisional_cell_dependency(
-            task(CELL_TASK),
-            cell_ref().cell,
-            task(DEPENDENT),
-            0,
-            [1u64],
-            &tt,
-        );
+        tt.backend()
+            .refine_provisional_cell_dependency(
+                task(CELL_TASK),
+                cell_ref().cell,
+                task(DEPENDENT),
+                0,
+                [CellKey::hash(1)],
+                &tt,
+            )
+            .unwrap();
 
         let mut ctx = ExecuteContext::new(&tt);
         let dependent = ctx.task(task(DEPENDENT), TaskDataCategory::All);

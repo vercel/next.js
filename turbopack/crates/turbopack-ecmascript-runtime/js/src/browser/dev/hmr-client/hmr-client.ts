@@ -263,11 +263,15 @@ function mergeChunkUpdates(
   updateA: ChunkUpdate,
   updateB: ChunkUpdate
 ): ChunkUpdate | undefined {
-  if (
-    (updateA.type === 'added' && updateB.type === 'deleted') ||
-    (updateA.type === 'deleted' && updateB.type === 'added')
-  ) {
+  if (updateA.type === 'added' && updateB.type === 'deleted') {
     return undefined
+  }
+
+  if (updateB.type === 'added' && updateA.type !== 'added') {
+    // The page may have the chunk with its old content, so reload it. A batch
+    // can also contain the updates of other tabs' subscriptions, so the same
+    // updates can arrive twice.
+    return { type: 'total' }
   }
 
   if (updateB.type === 'total') {

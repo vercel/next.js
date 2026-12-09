@@ -76,7 +76,6 @@ describe('middleware-src', () => {
           // Static export does not support Cache Components. Disable the
           // dependent cached navigations flag too, since CI enables both.
           cacheComponents: false,
-          experimental: { cachedNavigations: false },
         },
         skipStart: true,
       })

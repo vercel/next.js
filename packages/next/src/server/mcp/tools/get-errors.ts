@@ -37,7 +37,7 @@ export function registerGetErrorsTool(
     'get_errors',
     {
       description:
-        'Get the current error state from the Next.js dev server, including Next.js global errors (e.g., next.config validation), browser runtime errors, and build errors with source-mapped stack traces',
+        'Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Warnings about invalid next.config options are available even when no browser is connected.',
       inputSchema: {},
     },
     async (_request) => {
@@ -47,13 +47,15 @@ export function registerGetErrorsTool(
       try {
         const connectionCount = getActiveConnectionCount()
         if (connectionCount === 0) {
+          const output = await formatErrors(new Map(), NextInstanceErrorState)
           return {
             content: [
               {
                 type: 'text',
                 text: JSON.stringify({
+                  ...output,
                   error:
-                    'No browser sessions connected. Please open your application in a browser to retrieve error state.',
+                    'No browser sessions connected. Open the app in a browser to include errors from its dev overlay.',
                 }),
               },
             ],

@@ -90,7 +90,7 @@ There are two tiers:
   opposed to another host that deploys through `NEXT_TEST_DEPLOY_SCRIPT_PATH`
   to test its adapter), specialized CI variants
   (`adapter`, `nodeMiddleware`, `standaloneOutput`, `turbopackDev`,
-  `turbopackBuild`), plus `FIXME` / `TODO`, which are always false.
+  `turbopackBuild`, `switchyardBinary`), plus `FIXME` / `TODO`, which are always false.
 
   Gate on `vercel` rather than `deploy` when the reason is specific to Vercel
   (its payload limit, image CDN, `x-vercel-*` headers), so other platforms
@@ -106,9 +106,8 @@ Lazy conditions read the resolved config and never `process.env`, because
 `__NEXT_CACHE_COMPONENTS=true` (the `--experimental` shard) is only applied when
 the fixture has not set `cacheComponents` itself, and because resolution implies
 flags a fixture never mentions — `cacheComponents: true` alone turns on
-`experimental.ppr` and `experimental.cachedNavigations`. A gate therefore stays
-correct when a fixture's config changes or a CI shard's env var starts or stops
-applying.
+`experimental.ppr`. A gate therefore stays correct when a fixture's config
+changes or a CI shard's env var starts or stops applying.
 
 Add conditions freely; the guidance for doing so is at the top of
 `conditions.ts`.

@@ -7,7 +7,6 @@ const nextConfig: NextConfig = {
   // runtime-cached, regardless of any per-segment `prefetch` config.
   partialPrefetching: true,
   experimental: {
-    cachedNavigations: true,
     prefetchInlining: false,
     exposeTestingApiInProductionBuild: true,
     optimisticRouting: true,

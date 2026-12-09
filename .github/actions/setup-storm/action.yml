@@ -1,0 +1,57 @@
+name: 'Setup Storm'
+description: 'Installs a pinned Storm release via bin with SHA-256-verified bootstrap and caching'
+inputs:
+  setup-bin-version:
+    description: 'Pinned setup-bin npm package version'
+    required: false
+    default: '0.4.0'
+  setup-bin-sha256:
+    description: 'Expected SHA-256 checksum of the setup-bin npm tarball'
+    required: false
+    default: 'e6832a22b6177156d86afa29ceeda52a638945d911d7b2f9c9dcde2542658ee1'
+  storm-commit:
+    description: 'Pinned 40-character Storm release commit verified by bin'
+    required: false
+    default: '05edae3f4d34e0a06495a1e0193dab187d26c8c5'
+
+runs:
+  using: 'composite'
+  steps:
+    - id: bin_cache
+      name: Restore cached bin and storm
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: |
+          ~/.bin-manager
+          ~/.cache/bin-manager
+        key: bin-storm-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.setup-bin-version }}-${{ inputs.storm-commit }}
+
+    - name: Provision storm via bin
+      shell: bash
+      env:
+        BIN_CACHE_HIT: ${{ steps.bin_cache.outputs.cache-hit }}
+        SETUP_BIN_VERSION: ${{ inputs.setup-bin-version }}
+        SETUP_BIN_SHA256: ${{ inputs.setup-bin-sha256 }}
+        STORM_COMMIT: ${{ inputs.storm-commit }}
+      run: |
+        set -euo pipefail
+        if [ "$BIN_CACHE_HIT" = "true" ] && "$HOME/.bin-manager/bin/storm" --version >/dev/null 2>&1; then
+          echo "Using cached storm binary at $HOME/.bin-manager/bin/storm"
+        else
+          if [ ! -x "$HOME/.bin-manager/bin/bin" ]; then
+            tmp_dir="$(mktemp -d)"
+            trap 'rm -rf "$tmp_dir"' EXIT
+            tgz="$tmp_dir/setup-bin.tgz"
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$tgz" \
+              "https://registry.npmjs.org/setup-bin/-/setup-bin-${SETUP_BIN_VERSION}.tgz"
+            if ! echo "${SETUP_BIN_SHA256}  ${tgz}" | sha256sum --check --status; then
+              echo "::error::Checksum mismatch for setup-bin-${SETUP_BIN_VERSION}.tgz"
+              exit 1
+            fi
+            tar -xzf "$tgz" -C "$tmp_dir"
+            node "$tmp_dir/package/bin/setup-bin.js"
+          fi
+          "$HOME/.bin-manager/bin/bin" install "storm@${STORM_COMMIT}"
+        fi
+        "$HOME/.bin-manager/bin/storm" --version
+        echo "$HOME/.bin-manager/bin" >> "$GITHUB_PATH"
