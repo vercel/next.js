@@ -54,6 +54,10 @@ import {
 } from './on-demand-entry-handler'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { normalizePathSep } from '../../shared/lib/page-path/normalize-path-sep'
+import {
+  getRouteFromErrorFile,
+  selectCompilationErrorsForPage,
+} from './compilation-errors'
 import getRouteFromEntrypoint from '../get-route-from-entrypoint'
 import {
   difference,
@@ -197,34 +201,52 @@ function findEntryModule(
   }
 }
 
-function erroredPages(compilation: webpack.Compilation) {
-  const failedPages: { [page: string]: WebpackError[] } = {}
-  for (const error of compilation.errors) {
-    if (!error.module) {
-      continue
-    }
-
+function getErrorRoute(
+  error: WebpackError,
+  compilation: webpack.Compilation
+): string | null {
+  if (error.module) {
     const entryModule = findEntryModule(error.module, compilation)
     const { name } = entryModule
-    if (!name) {
-      continue
+    if (name) {
+      // Only pages have to be reloaded
+      const enhancedName = getRouteFromEntrypoint(name, true)
+
+      if (enhancedName) {
+        return enhancedName
+      }
     }
-
-    // Only pages have to be reloaded
-    const enhancedName = getRouteFromEntrypoint(name)
-
-    if (!enhancedName) {
-      continue
-    }
-
-    if (!failedPages[enhancedName]) {
-      failedPages[enhancedName] = []
-    }
-
-    failedPages[enhancedName].push(error)
   }
 
-  return failedPages
+  // Module resolution errors are not attached to a module, but they carry the
+  // file that requested the missing module.
+  return getRouteFromErrorFile((error as { file?: string }).file)
+}
+
+function erroredPages(compilation: webpack.Compilation) {
+  const errorsByRoute = new Map<string, WebpackError[]>()
+  const unattributedErrors: WebpackError[] = []
+
+  for (const error of compilation.errors) {
+    const route = getErrorRoute(error, compilation)
+
+    if (!route) {
+      // Errors that cannot be attributed to a route concern the whole
+      // compilation, e.g. a broken config or a failed plugin.
+      unattributedErrors.push(error)
+      continue
+    }
+
+    const routeErrors = errorsByRoute.get(route)
+
+    if (routeErrors) {
+      routeErrors.push(error)
+    } else {
+      errorsByRoute.set(route, [error])
+    }
+  }
+
+  return { errorsByRoute, unattributedErrors }
 }
 
 export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
@@ -1786,12 +1808,15 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
   public async getCompilationErrors(page: string) {
     const getErrors = ({ compilation }: webpack.Stats) => {
-      const failedPages = erroredPages(compilation)
-      const normalizedPage = normalizePathSep(page)
-      // If there is an error related to the requesting page we display it instead of the first error
-      return failedPages[normalizedPage]?.length > 0
-        ? failedPages[normalizedPage]
-        : compilation.errors
+      const { errorsByRoute, unattributedErrors } = erroredPages(compilation)
+
+      // Errors of another page must not fail this request, otherwise a single
+      // page with a broken module graph makes every page answer 500.
+      return selectCompilationErrorsForPage({
+        page: normalizePathSep(page),
+        errorsByRoute,
+        unattributedErrors,
+      })
     }
 
     if (this.clientError) {

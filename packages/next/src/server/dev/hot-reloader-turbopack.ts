@@ -88,6 +88,8 @@ import {
 } from '../lib/router-utils/setup-dev-bundler'
 import { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import { findPagePathData } from './on-demand-entry-handler'
+import { normalizePathSep } from '../../shared/lib/page-path/normalize-path-sep'
+import { selectCompilationErrorsForPage } from './compilation-errors'
 import type { RouteDefinition } from '../route-definitions/route-definition'
 import {
   type EntryKey,
@@ -2282,49 +2284,60 @@ export async function createHotReloaderTurbopack(
     },
     async start() {},
     async getCompilationErrors(page) {
-      const appEntryKey = getEntryKey('app', 'server', page)
-      const pagesEntryKey = getEntryKey('pages', 'server', page)
+      type Issue = Parameters<typeof formatIssue>[0]
 
-      const topLevelIssues = currentTopLevelIssues.values()
+      const issuesByRoute = new Map<string, Issue[]>()
+      // Issues that are not tied to a single page: the top-level issues and the
+      // entries that are compiled once and rendered for every request.
+      const sharedIssues: Issue[] = [...currentTopLevelIssues.values()]
 
-      const thisEntryIssues =
-        currentEntryIssues.get(appEntryKey) ??
-        currentEntryIssues.get(pagesEntryKey)
+      for (const [entryKey, entryIssues] of currentEntryIssues) {
+        if (entryIssues.size === 0) {
+          continue
+        }
 
-      if (thisEntryIssues !== undefined && thisEntryIssues.size > 0) {
-        // If there is an error related to the requesting page we display it instead of the first error
-        return [...topLevelIssues, ...thisEntryIssues.values()]
-          .map((issue) => {
-            const formattedIssue = formatIssue(issue)
-            if (issue.severity === 'warning') {
-              printNonFatalIssue(issue)
-              return null
-            } else if (isWellKnownError(issue)) {
-              Log.error(formattedIssue)
-            }
+        const { type, page: entryPage } = splitEntryKey(entryKey)
+        const issues = [...entryIssues.values()]
 
-            return new Error(formattedIssue)
-          })
-          .filter((error) => error !== null)
-      }
+        if (type === 'root') {
+          // Middleware and instrumentation entries are shared by every page.
+          sharedIssues.push(...issues)
+          continue
+        }
 
-      // Otherwise, return all errors across pages
-      const errors = []
-      for (const issue of topLevelIssues) {
-        if (issue.severity !== 'warning') {
-          errors.push(new Error(formatIssue(issue)))
+        const route = normalizePathSep(entryPage)
+        const routeIssues = issuesByRoute.get(route)
+
+        if (routeIssues) {
+          routeIssues.push(...issues)
+        } else {
+          issuesByRoute.set(route, issues)
         }
       }
-      for (const entryIssues of currentEntryIssues.values()) {
-        for (const issue of entryIssues.values()) {
-          if (issue.severity !== 'warning') {
-            const message = formatIssue(issue)
-            errors.push(new Error(message))
-          } else {
-            printNonFatalIssue(issue)
-          }
+
+      // Issues of another page's entry must not fail this request, otherwise a
+      // single page with a broken module graph makes every page answer 500.
+      const selectedIssues = selectCompilationErrorsForPage({
+        page: normalizePathSep(page),
+        errorsByRoute: issuesByRoute,
+        unattributedErrors: sharedIssues,
+      })
+
+      const errors: Error[] = []
+      for (const issue of selectedIssues) {
+        if (issue.severity === 'warning') {
+          printNonFatalIssue(issue)
+          continue
         }
+
+        const formattedIssue = formatIssue(issue)
+        if (isWellKnownError(issue)) {
+          Log.error(formattedIssue)
+        }
+
+        errors.push(new Error(formattedIssue))
       }
+
       return errors
     },
     async invalidate({ reloadAfterInvalidation }) {
