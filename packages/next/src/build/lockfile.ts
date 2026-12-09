@@ -102,6 +102,8 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
  * - If we fail to ever release the lockfile, the operating system will clean up
  *   the lock and file descriptor upon process exit.
  */
+let warnedLockingUnsupported = false
+
 export class Lockfile {
   /**
    * The underlying `Lockfile` object returned by the native bindings.
@@ -145,9 +147,14 @@ export class Lockfile {
       if (result.type === 'error') {
         const error = new LockfileError(result.error)
         if (result.error.unsupported) {
-          Log.warn(
-            `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
-          )
+          // Lockfiles can be acquired repeatedly (e.g. the types lock on
+          // every dev type regeneration), so only warn once per process.
+          if (!warnedLockingUnsupported) {
+            warnedLockingUnsupported = true
+            Log.warn(
+              `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
+            )
+          }
           return new Lockfile(bindings, undefined)
         }
         throw error
