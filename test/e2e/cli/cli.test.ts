@@ -866,24 +866,31 @@ describe('CLI Usage', () => {
 
     test('Allow retry if default port is already in use', async () => {
       let output = ''
-      let one: { child: ChildProcess; exit: Promise<any> } | undefined
-      let two: { child: ChildProcess; exit: Promise<any> } | undefined
+      let dev: { child: ChildProcess; exit: Promise<any> } | undefined
+
+      // Hold the default port with something that is not this project's dev
+      // server: a second `next dev` in the same directory is turned away by
+      // the dev server lock before it announces a port.
+      const blocker = http.createServer()
+      await new Promise<void>((resolve) => {
+        // If the port is already taken, whatever holds it does the same job.
+        blocker.once('error', () => resolve())
+        blocker.listen(3000, () => resolve())
+      })
 
       try {
-        one = await launchDevServer(['dev', next.testDir], {})
-        two = await launchDevServer(['dev', next.testDir], {
+        dev = await launchDevServer(['dev', next.testDir], {
           onStderr(msg) {
             output += stripAnsi(msg)
           },
         })
       } finally {
-        if (one) {
-          await killApp(one.child).catch(console.error)
-          await one.exit.catch(() => {})
+        if (dev) {
+          await killApp(dev.child).catch(console.error)
+          await dev.exit.catch(() => {})
         }
-        if (two) {
-          await killApp(two.child).catch(console.error)
-          await two.exit.catch(() => {})
+        if (blocker.listening) {
+          await new Promise((resolve) => blocker.close(resolve))
         }
       }
 
