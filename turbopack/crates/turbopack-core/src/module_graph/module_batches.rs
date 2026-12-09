@@ -24,7 +24,7 @@ use crate::{
     module::Module,
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::{ChunkGroup, ChunkGroupKey},
+        chunk_group_info::{ChunkGroup, ChunkGroupKey, is_isolated_merged_chunk_group_with_tag},
         module_batch::{ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup, ModuleOrBatch},
         traced_di_graph::{TracedDiGraph, iter_neighbors_rev},
     },
@@ -257,7 +257,8 @@ type PreBatchIndex = usize;
 enum PreBatchItem {
     ParallelModule(ResolvedVc<Box<dyn Module>>),
     ParallelReference(PreBatchIndex),
-    NonParallelEdge(ChunkingType, ResolvedVc<Box<dyn Module>>),
+    /// A non-parallel edge to a module. The flag is true for a self-reference.
+    NonParallelEdge(ChunkingType, ResolvedVc<Box<dyn Module>>, bool),
 }
 
 struct PreBatch {
@@ -350,6 +351,7 @@ impl PreBatches {
                     state.items.push(PreBatchItem::NonParallelEdge(
                         ty.without_inherit_async(),
                         module,
+                        parent_info.is_some_and(|(parent, _)| parent == module),
                     ));
                     return Ok(GraphTraversalAction::Exclude);
                 }
@@ -512,6 +514,7 @@ pub async fn compute_module_batches(
                 continue;
             }
             let mut merged_modules: FxHashMap<ChunkingType, FxIndexSet<_>> = FxHashMap::default();
+            let chunk_group_key = chunk_group.key();
             let mut stack = ordered_entries[i]
                 .as_ref()
                 .map_or_else(
@@ -540,8 +543,23 @@ pub async fn compute_module_batches(
                                 break;
                             }
                         }
-                        PreBatchItem::NonParallelEdge(chunking_type, module) => {
-                            if chunking_type.is_merged() {
+                        PreBatchItem::NonParallelEdge(chunking_type, module, is_self_reference) => {
+                            // An isolated merged self-reference doesn't create a nested merged
+                            // group from the merged group it is an entry of (see
+                            // `isolated_merged_chunk_group_parents` in `chunk_group_info`).
+                            let is_nested_self_reference = *is_self_reference
+                                && matches!(
+                                    chunking_type,
+                                    ChunkingType::Isolated {
+                                        merge_tag: Some(merge_tag),
+                                        ..
+                                    } if is_isolated_merged_chunk_group_with_tag(
+                                        &chunk_group_key,
+                                        merge_tag,
+                                    )
+                                )
+                                && chunk_group.entries().any(|entry| entry == *module);
+                            if chunking_type.is_merged() && !is_nested_self_reference {
                                 merged_modules
                                     .entry(chunking_type.clone())
                                     .or_default()
@@ -602,7 +620,7 @@ pub async fn compute_module_batches(
                             .or_default()
                             .push(idx);
                     }
-                    PreBatchItem::NonParallelEdge(ty, module) => {
+                    PreBatchItem::NonParallelEdge(ty, module, _) => {
                         if !pre_batches.entries.contains_key(module) {
                             pre_batches.single_module_entries.insert(*module);
                         }
@@ -761,6 +779,7 @@ pub async fn compute_module_batches(
                                 hoisted: false,
                             },
                             module,
+                            false,
                         )
                     }
                 } else {
@@ -963,7 +982,7 @@ pub async fn compute_module_batches(
                             },
                         );
                     }
-                    PreBatchItem::NonParallelEdge(ty, module) => {
+                    PreBatchItem::NonParallelEdge(ty, module, _) => {
                         if matches!(ty, ChunkingType::Emitted { .. }) {
                             // they are handled via collected_modules now
                             continue;

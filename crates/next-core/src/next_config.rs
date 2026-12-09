@@ -1233,6 +1233,9 @@ pub struct ExperimentalConfig {
     #[serde(rename = "turbopackLazyDynamicImportsSSR")]
     turbopack_lazy_dynamic_imports_ssr: Option<bool>,
     turbopack_import_type_bytes: Option<bool>,
+    /// Runs Cache Components dev validation on a worker thread (Turbopack only). Defaults to
+    /// true.
+    dev_validation_worker: Option<bool>,
     /// Disable automatic configuration of the sass loader.
     #[serde(default)]
     turbopack_use_builtin_sass: Option<bool>,
@@ -2850,6 +2853,16 @@ impl NextConfig {
                     .experimental
                     .turbopack_lazy_dynamic_imports_ssr
                     .unwrap_or(true),
+        )
+    }
+
+    /// Whether RSC chunks for client reference proxies should be emitted, so that the dev
+    /// validation worker can decode Flight payloads that reference client components which live
+    /// outside of the RSC entry chunks (e.g. behind a dynamic `import()`). Development only.
+    #[turbo_tasks::function]
+    pub async fn client_reference_rsc_chunks(&self, next_mode: NextMode) -> Vc<bool> {
+        Vc::cell(
+            next_mode.is_development() && self.experimental.dev_validation_worker.unwrap_or(true),
         )
     }
 
