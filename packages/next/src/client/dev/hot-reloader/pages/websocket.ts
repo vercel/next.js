@@ -33,6 +33,8 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
   function init() {
     if (source) source.close()
 
+    const socketUrl = `${getSocketUrl(options.assetPrefix)}${options.path}`
+
     function handleOnline() {
       logQueue.onSocketReady(source)
       reconnections = 0
@@ -79,7 +81,7 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
       reconnections++
 
       if (!hasConnected) {
-        reportInitialHmrConnectionFailure()
+        reportInitialHmrConnectionFailure(socketUrl)
       }
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
       if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
@@ -93,9 +95,7 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
       timer = setTimeout(init, reconnections > 5 ? 5000 : 1000)
     }
 
-    const url = getSocketUrl(options.assetPrefix)
-
-    source = new window.WebSocket(`${url}${options.path}`)
+    source = new window.WebSocket(socketUrl)
     source.onopen = handleOnline
     source.onerror = handleDisconnect
     source.onclose = handleDisconnect

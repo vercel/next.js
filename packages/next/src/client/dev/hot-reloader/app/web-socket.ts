@@ -59,9 +59,8 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       webSocket.close()
     }
 
-    const newWebSocket = new window.WebSocket(
-      `${getSocketUrl(assetPrefix)}/_next/hmr?id=${self.__next_r}`
-    )
+    const socketUrl = `${getSocketUrl(assetPrefix)}/_next/hmr?id=${self.__next_r}`
+    const newWebSocket = new window.WebSocket(socketUrl)
 
     newWebSocket.binaryType = 'arraybuffer'
 
@@ -136,7 +135,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
       reconnections++
 
       if (!hasConnected) {
-        reportInitialHmrConnectionFailure()
+        reportInitialHmrConnectionFailure(socketUrl)
       }
 
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.

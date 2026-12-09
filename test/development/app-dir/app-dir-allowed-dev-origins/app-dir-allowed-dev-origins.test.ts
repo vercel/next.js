@@ -108,4 +108,41 @@ describe('app-dir-allowed-dev-origins', () => {
     expect(diagnostics[0].message).toContain('allowedDevOrigins')
     expect(next.cliOutput).toContain(`from "${host}"`)
   })
+
+  it('does not blame allowedDevOrigins when HMR fails for another reason', async () => {
+    // The page's host is allowed, but the socket never opens, as with a proxy
+    // that doesn't forward WebSocket upgrades.
+    const browser = await next.browser('/', {
+      baseUrl: `http://127.0.0.1:${next.appPort}`,
+      async beforePageLoad(page) {
+        await page.routeWebSocket(/\/_next\/hmr/, (clientSocket) => {
+          clientSocket.close()
+        })
+      },
+    })
+
+    await retry(async () => {
+      const logs = await browser.log()
+      expect(
+        logs.filter(
+          (log) =>
+            log.source === 'warning' && log.message.includes(HMR_DIAGNOSTIC)
+        )
+      ).toHaveLength(1)
+    })
+
+    const logs = await browser.log()
+    expect(
+      logs.some(
+        (log) => log.source === 'error' && log.message.includes(HMR_DIAGNOSTIC)
+      )
+    ).toBe(false)
+    expect(
+      logs.some(
+        (log) =>
+          log.message.includes(HMR_DIAGNOSTIC) &&
+          log.message.includes('allowedDevOrigins')
+      )
+    ).toBe(false)
+  })
 })
