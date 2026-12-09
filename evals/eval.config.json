@@ -11,7 +11,7 @@
     "timeout": 1800
   },
   "agent-047-adopt-cache-components": {
-    "skills": ["next-cache-components-adoption"],
+    "skills": ["next-cache-components-adoption", "next-dev-loop"],
     "publish": false,
     "timeout": 1800
   },
