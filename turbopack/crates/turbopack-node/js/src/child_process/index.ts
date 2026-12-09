@@ -21,12 +21,9 @@ export type Ipc<TIncoming, TOutgoing> = {
 const CONNECT_FAILED_EXIT_CODE = 69
 
 function createIpc<TIncoming, TOutgoing>(
-  port: number
+  path: string
 ): Ipc<TIncoming, TOutgoing> {
-  const socket = createConnection({
-    port,
-    host: '127.0.0.1',
-  })
+  const socket = createConnection({ path })
 
   // If we never connect there is nobody to report errors to, so exit right
   // away with a dedicated exit code. This must be synchronous: other handlers
@@ -61,7 +58,6 @@ function createIpc<TIncoming, TOutgoing>(
 
   socket.once('connect', () => {
     socket.off('error', onConnectError)
-    socket.setNoDelay(true)
     socket.on('data', (chunk) => reader.push(chunk))
   })
   // When the socket is closed, this process is no longer needed.
@@ -127,9 +123,7 @@ function createIpc<TIncoming, TOutgoing>(
   }
 }
 
-const PORT = process.argv[2]
-
-export const IPC = createIpc<unknown, unknown>(parseInt(PORT, 10))
+export const IPC = createIpc<unknown, unknown>(process.argv[2])
 
 process.on('uncaughtException', (err) => {
   IPC.sendError(err)

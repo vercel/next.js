@@ -13,7 +13,7 @@ bench = false
 default = ["process_pool"]
 # enable "HMR" for embedded assets
 dynamic_embed_contents = ["turbo-tasks-fs/dynamic_embed_contents"]
-process_pool = ["tokio/full"]
+process_pool = ["dep:interprocess", "dep:rand", "dep:tempfile", "tokio/full"]
 worker_pool = [
   "tokio/macros",
   "tokio/rt",
@@ -60,6 +60,15 @@ turbopack-ecmascript = { workspace = true }
 turbopack-resolve = { workspace = true }
 napi = { workspace = true, features = ["error_anyhow"], optional = true }
 napi-derive = { workspace = true, optional = true }
+
+[target.'cfg(any(unix, windows))'.dependencies]
+interprocess = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+rand = { workspace = true, optional = true }
 
 [dev-dependencies]
 rustc-hash = { workspace = true }

@@ -1,18 +1,17 @@
 // Minimal Node.js worker that implements the turbopack-node pool wire protocol.
-// Used by pool.rs integration tests.
+// Used by the Rust process pool tests.
 //
 // Wire protocol:
 //   - Messages are framed as [u32 BE length][payload bytes]
 //   - The ready signal is a 0-length message
-//   - After each TCP send, write "TURBOPACK_OUTPUT_D\n" to both stdout and stderr
+//   - After each send, write "TURBOPACK_OUTPUT_D\n" to both stdout and stderr
 //     to signal the Rust side that console output for this operation is done.
 
 const net = require('node:net')
 
-const port = parseInt(process.argv[2], 10)
+const path = process.argv[2]
 
-const socket = net.createConnection({ port, host: '127.0.0.1' }, () => {
-  socket.setNoDelay(true)
+const socket = net.createConnection({ path }, () => {
   // Send empty ready signal (0-length message).
   const readyBuf = Buffer.alloc(4)
   readyBuf.writeUInt32BE(0, 0)

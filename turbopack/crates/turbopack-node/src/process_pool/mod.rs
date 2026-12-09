@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use futures::join;
+use interprocess::local_socket::tokio::{Stream, prelude::*};
 use owo_colors::OwoColorize;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -19,7 +20,6 @@ use tokio::{
         AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Stderr,
         Stdout, stderr, stdout,
     },
-    net::{TcpListener, TcpStream},
     process::{Child, ChildStderr, ChildStdout, Command},
     select,
     time::{sleep, timeout},
@@ -39,16 +39,19 @@ use crate::{
     idle_heap_queue::IdleHeapQueue,
     idle_timeout::spawn_idle_reaper,
     pool_stats::NodeJsPoolStats,
+    process_pool::local_ipc::WorkerListener,
     source_map::apply_source_mapping,
     worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
 };
+
+mod local_ipc;
 
 #[cfg(test)]
 mod tests;
 
 struct NodeJsPoolProcess {
     child: Option<Child>,
-    connection: TcpStream,
+    connection: Stream,
     stdout_handler: OutputStreamHandler<ChildStdout, Stdout>,
     stderr_handler: OutputStreamHandler<ChildStderr, Stderr>,
     /// Shared ring buffer of recent stdout lines; lives independently of
@@ -89,8 +92,8 @@ impl PartialEq for NodeJsPoolProcess {
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Exit code used by the child process when it cannot connect to the port we
-/// listen on (see `js/src/child_process/index.ts`).
+/// Exit code used by the child process when it cannot connect to the local IPC
+/// endpoint (see `js/src/child_process/index.ts`).
 const CONNECT_FAILED_EXIT_CODE: i32 = 69;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -320,17 +323,15 @@ impl NodeJsPoolProcess {
         debug: bool,
     ) -> Result<Self> {
         let guard = duration_span!("Node.js process startup", blocking = false);
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .context("binding to a port")?;
-        let port = listener.local_addr().context("getting port")?.port();
+        let ipc =
+            WorkerListener::bind().context("creating local IPC listener for Node.js worker")?;
         let mut cmd = Command::new("node");
         cmd.current_dir(cwd);
         if debug {
             cmd.arg("--inspect-brk");
         }
         cmd.arg(entrypoint);
-        cmd.arg(port.to_string());
+        cmd.arg(&ipc.path);
         cmd.env_clear();
         cmd.env(
             "PATH",
@@ -382,8 +383,8 @@ impl NodeJsPoolProcess {
             Ok((clean(stdout)?, clean(stderr)?))
         }
 
-        let (connection, _) = select! {
-            connection = listener.accept() => connection.context("accepting connection")?,
+        let connection = select! {
+            connection = ipc.listener.accept() => connection.context("accepting local IPC connection")?,
             status = child.wait() => {
                 match status {
                     Ok(status) => {
@@ -406,7 +407,8 @@ impl NodeJsPoolProcess {
                 bail!("timed out waiting for the Node.js process to connect ({timeout:?} timeout)\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
             },
         };
-        connection.set_nodelay(true)?;
+        // The worker already has its own stream; no new connections are needed.
+        drop(ipc);
 
         let child_stdout = BufReader::new(child.stdout.take().unwrap());
         let child_stderr = BufReader::new(child.stderr.take().unwrap());

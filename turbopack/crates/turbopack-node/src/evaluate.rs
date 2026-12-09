@@ -440,11 +440,11 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
-/// A Node.js process could not connect back to us over the loopback interface.
+/// A Node.js process could not connect back to us over local IPC.
 ///
 /// Backends return this when acquiring a worker operation so that it can be
 /// reported as an actionable issue. This is not a bug in the evaluated code and
-/// retrying will not help, it usually means a sandbox blocks local networking.
+/// retrying will not help.
 #[derive(Debug)]
 pub(crate) struct NodeJsConnectError {
     /// The error output of the child process, which contains the reason the
@@ -1020,7 +1020,7 @@ impl Issue for NodeJsConnectIssue {
     async fn description(&self) -> Result<Option<StyledString>> {
         let mut first_line = vec![StyledString::Text(rcstr!(
             "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
-             processes that communicate with it over a loopback TCP connection, but the child \
+             processes that communicate with it over a local socket or named pipe, but the child \
              process was unable to connect"
         ))];
 
@@ -1034,8 +1034,8 @@ impl Issue for NodeJsConnectIssue {
             StyledString::Code(self.stderr.clone()),
             StyledString::Line(vec![
                 StyledString::Text(rcstr!(
-                    "This is likely caused by a sandbox or firewall that blocks connections. \
-                     Allow local connections, or run this code using worker threads by setting "
+                    "Check whether your environment allows Unix domain sockets or named pipes, or \
+                     run this code using worker threads by setting "
                 )),
                 StyledString::Code(rcstr!(
                     "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"

@@ -292,6 +292,8 @@ image = { version = "0.25.8", default-features = false }
 imagesize = { version = "0.15.0", default-features = false }
 indexmap = "2.14.0"
 indoc = "2.0.0"
+# 2.4.6+ expects AsyncFd::register_with_interest, which our Tokio version lacks.
+interprocess = { version = "=2.4.5", features = ["tokio"] }
 itertools = "0.10.5"
 libc = "0.2.186"
 lightningcss = { version = "1.0.0-alpha.72", features = [
