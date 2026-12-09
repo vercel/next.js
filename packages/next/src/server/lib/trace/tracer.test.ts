@@ -427,6 +427,47 @@ describe('local span recording', () => {
     registerLocalSpanRecorder()
   })
 
+  it.each([
+    { scope: 'main process', sinkOnly: false },
+    { scope: 'validation worker', sinkOnly: true },
+  ])('routes a scoped sink in the $scope', ({ sinkOnly }) => {
+    process.env.NEXT_OTEL_VERBOSE = '1'
+    const startSpan = installRecordingOtelProvider()
+    const records: SpanStoreRecord[] = []
+    registerLocalSpanRecorder({ sinkOnly })
+
+    try {
+      runWithLocalSpanSink(
+        (span) => records.push(span),
+        () => {
+          getTracer().trace(
+            BaseServerSpan.handleRequest,
+            { spanName: 'request' },
+            () => {
+              getTracer().startSpan(AppRenderSpan.getBodyResult).end()
+            }
+          )
+          getTracer().trace(
+            RouterSpan.invokeRender,
+            { spanName: 'router handoff', localOnly: true },
+            () => undefined
+          )
+        }
+      )
+    } finally {
+      registerLocalSpanRecorder()
+    }
+
+    expect(records.map(({ name }) => name)).toEqual([
+      AppRenderSpan.getBodyResult,
+      'request',
+      'router handoff',
+    ])
+    expect(startSpan.mock.calls.map(([name]) => name)).toEqual(
+      sinkOnly ? [] : ['request', AppRenderSpan.getBodyResult]
+    )
+  })
+
   it('records non-vanilla trace and wrapped spans for request insights', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
 

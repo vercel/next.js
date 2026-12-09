@@ -40,8 +40,11 @@ export function createRequestInsightsSpanProcessor() {
 
   return {
     onStart(span: OpenTelemetryReadableSpan, _parentContext: unknown): void {
-      // Next.js spans are already recorded by the local span recorder.
-      if (typeof span.attributes['next.span_type'] === 'string') {
+      // Next.js request and tooling spans already have their own local paths.
+      if (
+        typeof span.attributes['next.span_type'] === 'string' ||
+        typeof span.attributes['next.tooling.id'] === 'number'
+      ) {
         return
       }
       const record =
