@@ -135,7 +135,7 @@ Use for a short note written for coding agents. It ships in the bundled docs and
 </AgentsOnly>
 ```
 
-State a fact or link to a visible page. One short note per page, block-level, no headings inside. See "Guidance for coding agents" in `docs/04-community/01-contribution-guide.mdx`.
+State a fact or link to a visible page. One short note per page, block-level, no headings inside. Add one only where agents get a task wrong without it.
 
 ### Image Component
 
