@@ -1,0 +1,49 @@
+/* Every branch composes the same shared class of another module. */
+.b0 {
+  composes: all from './leaf.module.css';
+}
+.b1 {
+  composes: all from './leaf.module.css';
+}
+.b2 {
+  composes: all from './leaf.module.css';
+}
+.b3 {
+  composes: all from './leaf.module.css';
+}
+.b4 {
+  composes: all from './leaf.module.css';
+}
+.b5 {
+  composes: all from './leaf.module.css';
+}
+.b6 {
+  composes: all from './leaf.module.css';
+}
+.b7 {
+  composes: all from './leaf.module.css';
+}
+.b8 {
+  composes: all from './leaf.module.css';
+}
+.b9 {
+  composes: all from './leaf.module.css';
+}
+.b10 {
+  composes: all from './leaf.module.css';
+}
+.b11 {
+  composes: all from './leaf.module.css';
+}
+.b12 {
+  composes: all from './leaf.module.css';
+}
+.b13 {
+  composes: all from './leaf.module.css';
+}
+.b14 {
+  composes: all from './leaf.module.css';
+}
+.b15 {
+  composes: all from './leaf.module.css';
+}
