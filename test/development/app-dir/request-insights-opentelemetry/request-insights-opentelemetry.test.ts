@@ -1,24 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry, toggleDevToolsIndicatorPopover } from 'next-test-utils'
-
-type Attributes = Record<string, string | number | boolean>
-
-type RequestInsight = {
-  requestId: string
-  kind?: 'request' | 'instant-insights'
-  route: string
-  spans: Array<{
-    name?: string
-    category: 'nextjs' | 'application' | 'opentelemetry'
-    traceId?: string
-    spanId?: string
-    parentSpanId?: string
-    durationMs?: number
-    attributes?: Attributes
-    events?: Array<{ name: string; attributes?: Attributes }>
-    links?: Array<{ traceId: string; spanId: string; attributes?: Attributes }>
-  }>
-}
+import type { RequestInsightsSnapshot } from 'next/dist/shared/lib/request-insights'
 
 // 1.x reports the parent as `parentSpanId`, 2.x as `parentSpanContext`.
 describe.each([
@@ -36,7 +18,7 @@ describe.each([
   async function getOtelSpanRequest() {
     const { requests } = (await next
       .fetch('/_next/development/request-insights')
-      .then((response) => response.json())) as { requests: RequestInsight[] }
+      .then((response) => response.json())) as RequestInsightsSnapshot
     const request = requests.find(
       (candidate) =>
         candidate.route === '/api/otel-span' &&
@@ -114,12 +96,8 @@ describe.each([
         (span) => span.spanId === redis?.parentSpanId
       )
       expect(parent?.attributes?.['next.span_type']).toEqual(expect.any(String))
-    })
-  })
 
-  it('does not record Next.js spans twice', async () => {
-    await retry(async () => {
-      const request = await getOtelSpanRequest()
+      // Next.js spans must not be recorded a second time by the SDK processor.
       const otelSpanNames = request.spans
         .filter((span) => span.category === 'opentelemetry')
         .map((span) => span.name)
