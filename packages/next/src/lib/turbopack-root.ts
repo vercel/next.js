@@ -43,13 +43,9 @@ export function getTurbopackProjectPath(
       realRootPath !== rootPath &&
       isPathInside(realRootPath, projectDir)
     ) {
-      const difference =
-        realRootPath.toLowerCase() === rootPath.toLowerCase()
-          ? `differs from its resolved path "${realRootPath}" only in casing`
-          : `resolves to "${realRootPath}" through a symbolic link`
       message +=
-        `\n\nThe root directory "${rootPath}" ${difference}. ` +
-        'Symbolic links are not supported in `turbopack.root` / `outputFileTracingRoot`; the root must be given as its resolved path. ' +
+        `\n\nThe root directory "${rootPath}" resolves to "${realRootPath}" through a symbolic link. ` +
+        'Symbolic links are not supported in `turbopack.root` / `outputFileTracingRoot`. ' +
         `Use the resolved path instead, e.g. \`turbopack: { root: fs.realpathSync(...) }\`.`
     }
 
