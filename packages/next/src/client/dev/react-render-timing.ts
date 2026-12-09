@@ -1,6 +1,7 @@
 import { NEXT_REQUEST_ID_HEADER } from '../components/app-router-headers'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../server/dev/hot-reloader-types'
 import type { ReactTimingRecord } from '../../shared/lib/react-debug-timing'
+import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../shared/lib/request-insights'
 import {
   copyBrowserReactTimingRecord,
   isBrowserReactTimingRecord,
@@ -21,6 +22,7 @@ let nextDecoderId = 0
 // roots or responses. Bound the number of pending decoders as well as records.
 const pending = new Set<() => void>()
 let pendingOverflow = false
+const dropped = new Map<string, string>()
 
 export function setReactTimingSender(
   sender: ((message: string) => boolean | void) | undefined
@@ -32,6 +34,28 @@ export function setReactTimingSender(
       console.warn(
         '[Request Insights] Some React timings were dropped while the development connection was unavailable.'
       )
+    }
+    for (const [requestId, decoderId] of dropped) {
+      try {
+        if (
+          sender(
+            JSON.stringify({
+              event: HMR_MESSAGE_SENT_TO_SERVER.REACT_DEBUG_TIMINGS,
+              requestId,
+              decoderId,
+              partial: true,
+              records: [],
+            })
+          ) === false
+        ) {
+          sendMessage = undefined
+          return
+        }
+      } catch {
+        sendMessage = undefined
+        return
+      }
+      dropped.delete(requestId)
     }
     for (const flush of [...pending]) flush()
   }
@@ -57,6 +81,14 @@ export function createBrowserReactTiming(
         records.length = 0
         partial = true
         pendingOverflow = true
+        if (requestId && !dropped.has(requestId)) {
+          // shortcut: retain 500 offline markers, revisit if request history grows.
+          if (dropped.size >= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS) {
+            const oldest = dropped.keys().next().value
+            if (oldest !== undefined) dropped.delete(oldest)
+          }
+          dropped.set(requestId, decoderId)
+        }
       } else {
         pending.add(flush)
       }
