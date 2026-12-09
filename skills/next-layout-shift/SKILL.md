@@ -44,22 +44,35 @@ lay nothing out, so they report nothing.
 
 A route with no report at both widths has no Suspense shift on load.
 
+A fast local load can reveal content before you see its fallback. Throttle the
+network and disable the cache in the browser when you also want to watch the
+page assemble.
+
 ## Fix
 
 Make the fallback take the space its content will take.
 
 - Build the fallback from the content's own layout: the same container,
-  padding, gap and line height, and the number of rows a typical response
-  has. Rendering the real component in a loading state keeps the two from
-  drifting apart.
+  padding, gap and line height. Rendering the real component in a loading
+  state keeps the two from drifting apart.
+- Give a list fallback the number of rows a typical response has: the page
+  size, or the count from the last visit.
+- Include every line a typical item has, such as a description or tags.
 - Size a text placeholder to the line height, not the font size.
 - When the content's height is not known ahead of time, reserve it on the
   container with `min-height` or `aspect-ratio`.
-- Fix the shared component or `loading.tsx`, not each page that uses it.
+- Group shifts by cause. Several reports with the same fallback are usually
+  one component: fix it or `loading.tsx` once, not each page that uses it.
+- When a filter, sort or page change replaces a list with its fallback, keep
+  the previous content on screen while the next loads: update inside
+  `startTransition` and show a pending state from `useTransition`.
 - Do not hide, fade or delay the content, and do not remove the boundary. The
   page gets slower and the content still moves.
 - For a shift that was decided on, put `data-nextjs-allow-layout-shift` on
   the fallback or an ancestor, with the reason as its value.
+
+Movement the user asked for, at the moment they asked, is not a shift: an
+accordion opening, a row expanding, an item being added. Leave it.
 
 ## Confirm
 
@@ -68,9 +81,17 @@ that `suspenseLayoutShifts()` returns `[]` for the route in a test.
 
 ## Not covered
 
-Web fonts, images without dimensions, content that changes size after an
-interaction, and client-side navigations are not reported. Say which of these
-you did not check.
+Only streamed Suspense boundaries are reported. Check these by hand, or say
+that you did not:
+
+- **Fonts and images:** use `next/font` and give `next/image` a `width` and
+  `height`, or a sized parent with `fill`.
+- **After an interaction:** a validation message that pushes the submit button
+  down, a button whose label changes width (Save, Saving), a counter or price
+  whose digits change width (`font-variant-numeric: tabular-nums`), a hover or
+  selected state that adds a border or bold text, a dialog that removes the
+  page scrollbar (`scrollbar-gutter: stable`).
+- **Client-side navigations:** a boundary revealed after a `<Link>` click.
 
 Report each shift with its route, width, boundary, heights before and after
 the fix, and the file changed.
