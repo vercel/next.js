@@ -533,7 +533,7 @@ There are two types of sessions:
 To create and manage stateless sessions, there are a few steps you need to follow:
 
 1. Generate a secret key, which will be used to sign your session, and store it as an [environment variable](/docs/app/guides/environment-variables).
-2. Write logic to encrypt/decrypt session data using a session management library.
+2. Write logic to sign, and if needed encrypt, session data using a session management library.
 3. Manage cookies using the Next.js [`cookies`](/docs/app/api-reference/functions/cookies) API.
 
 In addition to the above, consider adding functionality to [update (or refresh)](#updating-or-refreshing-sessions) the session when the user returns to the application, and [delete](#deleting-the-session) the session when the user logs out.
@@ -560,9 +560,11 @@ You can then reference this key in your session management logic:
 const secretKey = process.env.SESSION_SECRET
 ```
 
-#### 2. Encrypting and decrypting sessions
+#### 2. Signing and encrypting sessions
 
-Next, you can use your preferred [session management library](#session-management-libraries) to encrypt and decrypt sessions. Continuing from the previous example, we'll use [Jose](https://www.npmjs.com/package/jose) and React's [`server-only`](https://www.npmjs.com/package/server-only) package to ensure that your session management logic is only executed on the server.
+A stateless session can be **signed**, which makes it tamper-evident but leaves the payload readable by anyone who has the cookie, or **encrypted**, which also hides the payload. Both are shown below.
+
+Next, you can use your preferred [session management library](#session-management-libraries) to sign sessions. Continuing from the previous example, we'll use [Jose](https://www.npmjs.com/package/jose) and React's [`server-only`](https://www.npmjs.com/package/server-only) package to ensure that your session management logic is only executed on the server.
 
 ```tsx filename="app/lib/session.ts" switcher
 import 'server-only'
@@ -622,6 +624,103 @@ export async function decrypt(session) {
 > **Tips**:
 >
 > - The payload should contain the **minimum**, unique user data that'll be used in subsequent requests, such as the user's ID, role, etc. It should not contain personally identifiable information like phone number, email address, credit card information, etc, or sensitive data like passwords.
+
+##### Encrypting the session payload
+
+The helpers above sign the payload, so its contents can still be read by anyone who has the cookie. If the payload has to stay hidden, encrypt it with an authenticated cipher such as AES-GCM, which also refuses to decrypt a payload that was modified. The helpers keep the same signature, so the rest of this guide applies unchanged.
+
+```ts filename="app/lib/session.ts" switcher
+import 'server-only'
+import { SessionPayload } from '@/app/lib/definitions'
+
+async function getKey() {
+  const secret = new TextEncoder().encode(process.env.SESSION_SECRET)
+  const digest = await crypto.subtle.digest('SHA-256', secret)
+
+  return crypto.subtle.importKey('raw', digest, 'AES-GCM', false, [
+    'encrypt',
+    'decrypt',
+  ])
+}
+
+export async function encrypt(payload: SessionPayload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = new TextEncoder().encode(JSON.stringify(payload))
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    await getKey(),
+    data
+  )
+
+  return Buffer.concat([Buffer.from(iv), Buffer.from(ciphertext)]).toString(
+    'base64url'
+  )
+}
+
+export async function decrypt(session: string | undefined = '') {
+  try {
+    const raw = Buffer.from(session, 'base64url')
+    const iv = raw.subarray(0, 12)
+    const ciphertext = raw.subarray(12)
+    const data = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      await getKey(),
+      ciphertext
+    )
+
+    return JSON.parse(new TextDecoder().decode(data)) as SessionPayload
+  } catch (error) {
+    console.log('Failed to decrypt session')
+  }
+}
+```
+
+```js filename="app/lib/session.js" switcher
+import 'server-only'
+
+async function getKey() {
+  const secret = new TextEncoder().encode(process.env.SESSION_SECRET)
+  const digest = await crypto.subtle.digest('SHA-256', secret)
+
+  return crypto.subtle.importKey('raw', digest, 'AES-GCM', false, [
+    'encrypt',
+    'decrypt',
+  ])
+}
+
+export async function encrypt(payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = new TextEncoder().encode(JSON.stringify(payload))
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    await getKey(),
+    data
+  )
+
+  return Buffer.concat([Buffer.from(iv), Buffer.from(ciphertext)]).toString(
+    'base64url'
+  )
+}
+
+export async function decrypt(session = '') {
+  try {
+    const raw = Buffer.from(session, 'base64url')
+    const iv = raw.subarray(0, 12)
+    const ciphertext = raw.subarray(12)
+    const data = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      await getKey(),
+      ciphertext
+    )
+
+    return JSON.parse(new TextDecoder().decode(data))
+  } catch (error) {
+    console.log('Failed to decrypt session')
+  }
+}
+```
+
+> **Good to know**: The initialization vector is stored in front of the ciphertext. AES-GCM refuses to decrypt a payload that was modified, so there is no need to sign the session as well.
 
 #### 3. Setting cookies (recommended options)
 
