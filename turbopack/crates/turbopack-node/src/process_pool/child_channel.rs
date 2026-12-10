@@ -7,10 +7,10 @@
 //!   (not stdin, which is the null device), so processes that the child spawns with inherited stdin
 //!   can't read from it.
 //! - On Windows this is a duplex named pipe with a unique name, configured like the pipes Rust's
-//!   standard library creates for [`Stdio::piped`] (a first and only instance that rejects remote
-//!   clients), but readable and writable from both ends. A child process only inherits the standard
-//!   handles, so it gets the pipe as its stdin. Once it has opened it, it replaces fd 0 with the
-//!   null device, for the same reason as above.
+//!   standard library creates for [`Stdio::piped`](std::process::Stdio::piped) (a first and only
+//!   instance that rejects remote clients), but readable and writable from both ends. A child
+//!   process only inherits the standard handles, so it gets the pipe as its stdin. Once it has
+//!   opened it, it replaces fd 0 with the null device, for the same reason as above.
 //!
 //! Previously we used TCP which is trivially cross platform and simple but this interferes with
 //! some sandboxing mechanisms and thus wasn't reliable. Replacing stdin with a pipe keeps things
@@ -100,9 +100,11 @@ pub(crate) async fn spawn(mut cmd: Command) -> Result<(Child, Connection)> {
         static SPAWN_LOCK: Mutex<()> = Mutex::new(());
         let _guard = SPAWN_LOCK.lock();
         set_cloexec(child_end.as_fd(), false).context("making the socket inheritable")?;
-        cmd.spawn()
+        let child = cmd.spawn();
+        // Close our copy while still holding the lock, so that the next spawn can't inherit it.
+        drop(child_end);
+        child
     };
-    drop(child_end);
     drop(cmd);
     Ok((child.context("spawning node pooled process")?, parent))
 }

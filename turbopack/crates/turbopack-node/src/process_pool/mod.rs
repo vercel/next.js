@@ -104,16 +104,6 @@ static MARKER: &[u8] = b"TURBOPACK_OUTPUT_";
 /// before completing a recv.
 const RECENT_OUTPUT_LINES: usize = 100;
 
-/// How long a new process may take to send its ready signal, i.e. to boot Node.js, load the
-/// evaluated module and run its `init` (e.g. loading PostCSS plugins). Several processes often
-/// start at the same time while the build keeps the CPU busy, so this is generous. Not applied in
-/// debug mode, where the process waits for a debugger to attach.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The most memory [`NodeJsPoolProcess::recv`] reserves up front for a packet. Larger packets grow
-/// their buffer as the data arrives.
-const MAX_PREALLOCATED_PACKET_LEN: usize = 16 * 1024 * 1024;
-
 /// How long [`NodeJsPoolProcess::recv`] still reads from the channel after the process exited, for
 /// a message that the process sent right before exiting.
 const EXITED_PROCESS_GRACE_PERIOD: Duration = Duration::from_secs(1);
@@ -393,22 +383,7 @@ impl NodeJsPoolProcess {
         drop(guard);
 
         let guard = duration_span!("Node.js initialization", blocking = false);
-        let ready_signal = if debug {
-            process.recv().await?
-        } else {
-            match timeout(READY_TIMEOUT, process.recv()).await {
-                Ok(ready_signal) => ready_signal?,
-                Err(_) => {
-                    // Dropping `process` on return kills the child.
-                    return Err(process
-                        .diagnostic_recv_error(anyhow!(
-                            "timed out waiting for the Node.js process to start \
-                             ({READY_TIMEOUT:?} timeout)"
-                        ))
-                        .await);
-                }
-            }
-        };
+        let ready_signal = process.recv().await?;
 
         if !ready_signal.is_empty() {
             bail!(
@@ -451,24 +426,10 @@ impl NodeJsPoolProcess {
                 .context("reading packet length")?
                 .try_into()
                 .context("storing packet length")?;
-            // Don't trust the length for the allocation: if anything else wrote to the channel, it
-            // could be garbage. The buffer grows as the data arrives instead.
-            let mut packet_data = Vec::with_capacity(packet_len.min(MAX_PREALLOCATED_PACKET_LEN));
-            let read_len = with_timeout(
-                debug,
-                true,
-                (&mut *connection)
-                    .take(packet_len as u64)
-                    .read_to_end(&mut packet_data),
-            )
-            .await
-            .context("reading packet data")?;
-            if read_len != packet_len {
-                bail!(
-                    "reading packet data: the channel closed after {read_len} of {packet_len} \
-                     bytes"
-                );
-            }
+            let mut packet_data = vec![0; packet_len];
+            with_timeout(debug, true, connection.read_exact(&mut packet_data))
+                .await
+                .context("reading packet data")?;
             Ok::<_, anyhow::Error>(packet_data.into())
         };
         let recv_future = async move {
