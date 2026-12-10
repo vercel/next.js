@@ -3,18 +3,30 @@ import {
   completeRequestInsight,
   getRequestInsightsSnapshot,
   recordRequestInsightFetch,
+  recordRequestInsightMatchedRoute,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
   startRequestInsight,
   subscribeRequestInsights,
 } from './request-insights'
 import { importRequestInsightSpans } from './import-request-insight-spans'
-import { recordSpan } from './span-store'
+import {
+  recordSpan as recordStoreSpan,
+  type SpanStoreRecord,
+} from './span-store'
 import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
+import {
+  createRequestInsightDelta,
+  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  type RequestInsightDelta,
+} from '../../../shared/lib/request-insights'
+
+function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
+  recordStoreSpan({ category: 'application', ...span })
+}
 
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
@@ -38,6 +50,88 @@ describe('request insights', () => {
     restoreEnv('__NEXT_REQUEST_INSIGHTS', originalRequestInsights)
     restoreEnv('__NEXT_DEV_SERVER', originalDevServer)
     clearRequestInsightsForTest()
+  })
+
+  it.each(['before', 'after'])(
+    'prefers the router match when recorded %s a fallback span',
+    (order) => {
+      const requestId = 'rewritten-request'
+      const route = '/legacy/[slug]'
+      const url = '/catalog/missing'
+      const updates: RequestInsightDelta[] = []
+      let spanOffset = 0
+      const unsubscribe = subscribeRequestInsights((insight) => {
+        const delta = createRequestInsightDelta(insight, spanOffset, 0)
+        spanOffset += delta.spans.length
+        updates.push(delta)
+      })
+
+      try {
+        startRequestInsight({ requestId })
+        if (order === 'before') {
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(getRequestInsightsSnapshot().requests).toEqual([])
+          expect(updates).toEqual([])
+        }
+
+        recordSpan({
+          name: 'render fallback',
+          requestId,
+          route: '/_not-found',
+          url,
+        })
+        if (order === 'after') {
+          expect(updates[0].route).toBe('/_not-found')
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(updates[1]).toMatchObject({
+            requestId,
+            route,
+            url,
+            spanOffset: 1,
+            spans: [],
+          })
+        } else {
+          expect(updates[0].route).toBe(route)
+        }
+
+        recordSpan({
+          name: 'another fallback span',
+          requestId,
+          route: '/_not-found',
+        })
+        expect(updates.at(-1)?.route).toBe(route)
+        expect(getRequestInsightsSnapshot().requests).toEqual([
+          expect.objectContaining({ requestId, route, url }),
+        ])
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it('ignores route selection after the request ends without a row', () => {
+    const requestId = 'untraced-request'
+    startRequestInsight({ requestId })
+    completeRequestInsight({ requestId })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'late fallback span', requestId, route: '/_not-found' })
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
+  })
+
+  it('does not apply a router match to an Instant Insights render', () => {
+    const requestId = 'validation'
+    const parentRequestId = 'rewritten-request'
+    startRequestInsight({ requestId, parentRequestId, route: '/validation' })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'validation span', requestId })
+    expect(getRequestInsightsSnapshot().requests).toEqual([
+      expect.objectContaining({
+        kind: 'instant-insights',
+        requestId,
+        parentRequestId,
+        route: '/validation',
+      }),
+    ])
   })
 
   it('derives request history from local span records', () => {
@@ -185,6 +279,7 @@ describe('request insights', () => {
         spans: [
           {
             name: 'worker root',
+            category: 'application',
             timestamp: 1,
             traceId: 'worker-trace',
             spanId: 'worker-root',
@@ -192,6 +287,7 @@ describe('request insights', () => {
           },
           {
             name: 'worker child',
+            category: 'application',
             timestamp: 2,
             traceId: 'worker-trace',
             spanId: 'worker-child',
@@ -203,6 +299,7 @@ describe('request insights', () => {
           },
           {
             name: 'worker orphan',
+            category: 'application',
             timestamp: 3,
             traceId: 'worker-trace',
             spanId: 'worker-orphan',
@@ -895,6 +992,75 @@ describe('request insights', () => {
       })
     )
     expect(JSON.stringify(getRequestInsightsSnapshot())).not.toContain(secret)
+  })
+
+  it('drops URL credentials and query strings from OpenTelemetry spans', () => {
+    process.env.__NEXT_DEV_SERVER = 'true'
+    startRequestInsight({ requestId: 'req_otel_urls' })
+    const url = 'https://user:pass@api.example.com/v1?api_key=secret'
+
+    recordStoreSpan({
+      category: 'opentelemetry',
+      name: `fetch GET ${url}`,
+      requestId: 'req_otel_urls',
+      startTime: 100,
+      durationMs: 5,
+      attributes: {
+        'url.full': url,
+        'url.query': 'api_key=secret',
+        'http.target': '/v1?api_key=secret',
+        'db.statement': 'SELECT * FROM users WHERE id = ?',
+      },
+      events: [
+        {
+          name: `request ${url}`,
+          timestamp: 101,
+          attributes: { 'url.full': url, 'url.query': 'api_key=secret' },
+        },
+      ],
+      links: [
+        {
+          traceId: 'linked_trace',
+          spanId: 'linked_span',
+          attributes: { 'http.target': '/v1?api_key=secret', urls: [url] },
+        },
+      ],
+      error: { type: 'FetchError', message: `failed ${url}` },
+    })
+
+    const snapshot = getRequestInsightsSnapshot()
+    expect(snapshot.requests[0].spans[0]).toMatchObject({
+      name: 'fetch GET https://api.example.com/v1?query=redacted',
+      attributes: {
+        'url.full': 'https://api.example.com/v1?query=redacted',
+        'url.query': 'redacted',
+        'http.target': '/v1?query=redacted',
+        'db.statement': 'SELECT * FROM users WHERE id = ?',
+      },
+      events: [
+        {
+          name: 'request https://api.example.com/v1?query=redacted',
+          attributes: {
+            'url.full': 'https://api.example.com/v1?query=redacted',
+            'url.query': 'redacted',
+          },
+        },
+      ],
+      links: [
+        {
+          attributes: {
+            'http.target': '/v1?query=redacted',
+            urls: ['https://api.example.com/v1?query=redacted'],
+          },
+        },
+      ],
+      error: {
+        type: 'FetchError',
+        message: 'failed https://api.example.com/v1?query=redacted',
+      },
+    })
+    expect(JSON.stringify(snapshot)).not.toContain('api_key=secret')
+    expect(JSON.stringify(snapshot)).not.toContain('user:pass')
   })
 
   it('only exposes bounded URLs without query payloads', () => {
