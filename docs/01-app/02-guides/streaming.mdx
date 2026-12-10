@@ -132,6 +132,16 @@ For a boundary around the document body, an empty fallback means accepting a bla
 
 Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
 
+### When a fallback shows around static content
+
+Fully static content inside a `<Suspense>` boundary is normally part of the first paint, and the fallback is not rendered. On a page with a lot of HTML, React may instead render the fallback in place and put the boundary's content later in the same document, so the browser has something to paint before all of the HTML arrives. Prerendered pages behave the same way, because their HTML is produced by the same renderer.
+
+The fallback only becomes visible if the browser paints before it has received and parsed the content, which is more likely on a slow connection or a slow device. In that case, the visitor sees the loading state you designed for the boundary while the rest of its HTML is on the way. React then holds the content back so that boundaries that are ready around the same time [are revealed together](https://react.dev/reference/react/Suspense#caveats). It reveals content at most once every 300ms, so the fallback stays on screen for at least that long.
+
+Only the HTML of a direct visit behaves this way. A client-side navigation renders from the [component payload](#the-component-payload), so static content inside a boundary appears without a fallback.
+
+To check a boundary around static content, throttle the network in your browser's developer tools and reload the page. If that boundary's fallback shows, React placed its content later in the document. See [LCP](#lcp-largest-contentful-paint) for where to place content that has to be in the first paint.
+
 ### Parallel streaming with sibling boundaries
 
 When multiple components perform async work (fetching data, reading from a database), wrap each one in its own `<Suspense>` boundary. Each boundary streams independently as its async work completes, in whatever order that happens, without blocking each other:
@@ -595,7 +605,7 @@ Without streaming, the server waits for all data before sending any HTML, so TTF
 
 If your LCP element (a hero image, a main heading, a product photo) is inside a Suspense boundary, it can't paint until that boundary's content is swapped in. The element then depends on the work the server does to render it, not on your initial server response time. Revealing it costs something on the client too, because React streams a small inline script alongside the boundary's HTML and the content only appears once that script runs.
 
-Data fetching is not the only reason a boundary delays your LCP element. React also holds back a large boundary, because sending its HTML takes time. This happens even when nothing inside the boundary suspends, including when the content is prerendered. See [what activates a Suspense boundary](https://react.dev/reference/react/Suspense#what-activates-a-suspense-boundary).
+Data fetching is not the only reason a boundary delays your LCP element. On a page with a lot of HTML, a fallback may also [show around static content](#when-a-fallback-shows-around-static-content). See [what activates a Suspense boundary](https://react.dev/reference/react/Suspense#what-activates-a-suspense-boundary) in the React docs.
 
 > **Good to know:** As a rule of thumb, if there's a Suspense boundary, React might use it. Under a slow network or a busy CPU, concurrent rendering can fall back to it even when you didn't expect it. Adding a boundary means accepting that, so don't add one you don't need.
 
