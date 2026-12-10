@@ -98,7 +98,7 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0 && !options.all) {
     return printAndExit(
-      `Pass the routes to check, such as next check /dashboard, or --all for every route. ${BUILD_REMINDER}`
+      `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
     )
   }
   const projectDir = getProjectDir(directory)
