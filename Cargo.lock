@@ -10138,6 +10138,7 @@ dependencies = [
  "futures",
  "futures-retry",
  "indoc",
+ "libc",
  "napi",
  "napi-derive",
  "owo-colors",

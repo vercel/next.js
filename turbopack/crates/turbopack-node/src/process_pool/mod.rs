@@ -20,6 +20,7 @@ use tokio::{
         Stdout, stderr, stdout,
     },
     process::{Child, ChildStderr, ChildStdout, Command},
+    select,
     time::timeout,
 };
 use turbo_rcstr::{RcStr, rcstr};
@@ -108,6 +109,14 @@ const RECENT_OUTPUT_LINES: usize = 100;
 /// start at the same time while the build keeps the CPU busy, so this is generous. Not applied in
 /// debug mode, where the process waits for a debugger to attach.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The most memory [`NodeJsPoolProcess::recv`] reserves up front for a packet. Larger packets grow
+/// their buffer as the data arrives.
+const MAX_PREALLOCATED_PACKET_LEN: usize = 16 * 1024 * 1024;
+
+/// How long [`NodeJsPoolProcess::recv`] still reads from the channel after the process exited, for
+/// a message that the process sent right before exiting.
+const EXITED_PROCESS_GRACE_PERIOD: Duration = Duration::from_secs(1);
 
 /// A bounded ring buffer of recent lines from a child stream. Shared with the
 /// owning [`NodeJsPoolProcess`] so that the post-mortem code on a recv failure
@@ -319,9 +328,6 @@ impl NodeJsPoolProcess {
         debug: bool,
     ) -> Result<Self> {
         let guard = duration_span!("Node.js process startup", blocking = false);
-        let (connection, child_channel) = child_channel::create()
-            .await
-            .context("creating the IPC channel to the Node.js process")?;
         let mut cmd = Command::new("node");
         cmd.current_dir(cwd);
         if debug {
@@ -342,13 +348,9 @@ impl NodeJsPoolProcess {
         cmd.envs(env);
         cmd.stderr(Stdio::piped());
         cmd.stdout(Stdio::piped());
-        cmd.stdin(child_channel);
         cmd.kill_on_drop(true);
 
-        let mut child = cmd.spawn().context("spawning node pooled process")?;
-        // `cmd` still holds our copy of the child's end of the channel. Close it, so that reads
-        // from `connection` see EOF if the child exits, e.g. when it crashes during startup.
-        drop(cmd);
+        let (mut child, connection) = child_channel::spawn(cmd).await?;
 
         let child_stdout = BufReader::new(child.stdout.take().unwrap());
         let child_stderr = BufReader::new(child.stderr.take().unwrap());
@@ -442,17 +444,57 @@ impl NodeJsPoolProcess {
             }
         }
         let debug = self.debug;
-        let recv_future = async move {
-            let packet_len = with_timeout(debug, false, connection.read_u32())
+        let child = self.child.as_mut();
+        let read_packet = async move {
+            let packet_len: usize = with_timeout(debug, false, connection.read_u32())
                 .await
                 .context("reading packet length")?
                 .try_into()
                 .context("storing packet length")?;
-            let mut packet_data = vec![0; packet_len];
-            with_timeout(debug, true, connection.read_exact(&mut packet_data))
-                .await
-                .context("reading packet data")?;
+            // Don't trust the length for the allocation: if anything else wrote to the channel, it
+            // could be garbage. The buffer grows as the data arrives instead.
+            let mut packet_data = Vec::with_capacity(packet_len.min(MAX_PREALLOCATED_PACKET_LEN));
+            let read_len = with_timeout(
+                debug,
+                true,
+                (&mut *connection)
+                    .take(packet_len as u64)
+                    .read_to_end(&mut packet_data),
+            )
+            .await
+            .context("reading packet data")?;
+            if read_len != packet_len {
+                bail!(
+                    "reading packet data: the channel closed after {read_len} of {packet_len} \
+                     bytes"
+                );
+            }
             Ok::<_, anyhow::Error>(packet_data.into())
+        };
+        let recv_future = async move {
+            let Some(child) = child else {
+                return read_packet.await;
+            };
+            tokio::pin!(read_packet);
+            select! {
+                biased;
+                result = &mut read_packet => result,
+                status = child.wait() => {
+                    // A message that the process sent before exiting is still buffered in the
+                    // channel. Otherwise the channel usually closes with the process, but processes
+                    // it spawned can keep it open, so don't wait for that.
+                    match timeout(EXITED_PROCESS_GRACE_PERIOD, &mut read_packet).await {
+                        Ok(result) => result,
+                        Err(_) => Err(match status {
+                            Ok(status) => anyhow!(
+                                "the Node.js process exited with {status} without sending a message"
+                            ),
+                            Err(err) => anyhow::Error::new(err)
+                                .context("waiting for the Node.js process to exit"),
+                        }),
+                    }
+                }
+            }
         };
         let (result, stdout, stderr) = join!(
             recv_future,

@@ -1,5 +1,7 @@
+import { closeSync, openSync } from 'node:fs'
 import { Socket } from 'node:net'
-import { Readable, Writable } from 'node:stream'
+import { devNull } from 'node:os'
+import { Writable } from 'node:stream'
 import { structuredError } from '../error'
 import { PacketReader } from './packet-reader'
 
@@ -10,26 +12,46 @@ export type Ipc<TIncoming, TOutgoing> = {
   sendReady(): Promise<void>
 }
 
-function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
-  // The parent passes a bidirectional channel as our stdin: a socket pair on
-  // Unix, and a duplex named pipe on Windows (see `process_pool/child_channel.rs`).
-  // Unlike a loopback TCP connection, this works in sandboxes that block local
-  // networking, and is private to this process.
-  const socket = new Socket({ fd: 0, readable: true, writable: true })
+/**
+ * Names the file descriptor of the channel to the parent.
+ *
+ * Keep in sync with `IPC_FD_ENV` in `process_pool/child_channel.rs`.
+ */
+const IPC_FD_ENV = 'TURBOPACK_IPC_FD'
 
-  // fd 0 now carries our protocol, so make sure that code we run (e.g. a
-  // loader) can't read from it through `process.stdin`. It gets an empty
-  // stream instead, as if stdin was `/dev/null`.
-  const emptyStdin = new Readable({
-    read() {
-      this.push(null)
-    },
-  })
-  Object.defineProperty(process, 'stdin', {
-    configurable: true,
-    enumerable: true,
-    get: () => emptyStdin,
-  })
+/**
+ * Opens the bidirectional channel that the parent passes us: a socket pair on
+ * Unix, and a duplex named pipe on Windows (see `process_pool/child_channel.rs`).
+ * Unlike a loopback TCP connection, this works in sandboxes that block local
+ * networking, and is private to this process.
+ */
+function openChannel(): Socket {
+  const fd = Number(process.env[IPC_FD_ENV])
+  // Processes we spawn don't get the channel, so they shouldn't see this.
+  delete process.env[IPC_FD_ENV]
+  if (!Number.isInteger(fd) || fd < 0) {
+    throw new Error(
+      `${IPC_FD_ENV} must be set to the file descriptor of the channel to the parent process`
+    )
+  }
+
+  const socket = new Socket({ fd, readable: true, writable: true })
+
+  if (fd === 0) {
+    // On Windows the channel is our stdin, the only handle we can inherit
+    // besides stdout and stderr. libuv now reads from a private, non-inheritable
+    // duplicate of it, so replace fd 0 with the null device. Processes that
+    // code we run (e.g. a loader) spawns with inherited stdin then get the null
+    // device as well, rather than the channel.
+    closeSync(0)
+    openSync(devNull, 'r')
+  }
+
+  return socket
+}
+
+function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
+  const socket = openChannel()
 
   /**
    * A writable stream that writes to the socket.

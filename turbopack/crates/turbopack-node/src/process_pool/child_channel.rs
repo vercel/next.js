@@ -1,21 +1,28 @@
-//! A private, bidirectional IPC channel to a Node.js child process, passed to the child as its
-//! stdin.
+//! A private, bidirectional IPC channel to a Node.js child process, passed to the child as an
+//! inherited file descriptor. The child finds it through the [`IPC_FD_ENV`] environment variable
+//! and opens it as a duplex `net.Socket` (see `js/src/child_process/index.ts`).
 //!
 //! - On Unix this is a `socketpair(2)`. libuv creates `stdio: 'pipe'` handles the same way, so
-//!   environments that can run Node.js tooling at all allow it.
+//!   environments that can run Node.js tooling at all allow it. The child gets it as an extra fd
+//!   (not stdin, which is the null device), so processes that the child spawns with inherited stdin
+//!   can't read from it.
 //! - On Windows this is a duplex named pipe with a unique name, configured like the pipes Rust's
 //!   standard library creates for [`Stdio::piped`] (a first and only instance that rejects remote
-//!   clients), but readable and writable from both ends.
-//!
-//! The child opens fd 0 as a duplex `net.Socket` (see `js/src/child_process/index.ts`).
+//!   clients), but readable and writable from both ends. A child process only inherits the standard
+//!   handles, so it gets the pipe as its stdin. Once it has opened it, it replaces fd 0 with the
+//!   null device, for the same reason as above.
 //!
 //! Previously we used TCP which is trivially cross platform and simple but this interferes with
 //! some sandboxing mechanisms and thus wasn't reliable. Replacing stdin with a pipe keeps things
 //! private and somewhat simple.
 
-use std::process::Stdio;
+use anyhow::{Context, Result};
+use tokio::process::{Child, Command};
 
-use anyhow::Result;
+/// The environment variable that tells the child which file descriptor the channel is.
+///
+/// Keep in sync with `js/src/child_process/index.ts`.
+const IPC_FD_ENV: &str = "TURBOPACK_IPC_FD";
 
 /// The parent's end of the channel.
 #[cfg(unix)]
@@ -25,42 +32,94 @@ pub(crate) type Connection = tokio::net::UnixStream;
 #[cfg(windows)]
 pub(crate) type Connection = tokio::net::windows::named_pipe::NamedPipeServer;
 
-/// Creates a channel, returning the parent's end and the child's end to pass as its stdin.
+/// Spawns `cmd` with a channel, and returns the child and the parent's end of the channel.
 ///
-/// The returned [`Stdio`] must be dropped once the child is spawned (e.g. by dropping the
-/// `Command`). Otherwise the parent keeps the child's end open, and reads from the [`Connection`]
-/// won't see EOF when the child exits.
+/// This configures the child's stdin. The parent's copy of the child's end is closed before this
+/// returns, so that reads from the [`Connection`] see EOF when the child exits.
 #[cfg(unix)]
-pub(crate) async fn create() -> Result<(Connection, Stdio)> {
-    use std::os::fd::OwnedFd;
+pub(crate) async fn spawn(mut cmd: Command) -> Result<(Child, Connection)> {
+    use std::{
+        os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+        process::Stdio,
+    };
 
-    use anyhow::Context;
+    use parking_lot::Mutex;
 
-    // Both ends are close-on-exec. Spawning dups the child's end onto fd 0, which clears that flag
-    // for the child only, so it can't leak into other processes spawned concurrently.
-    let (parent, child) =
+    /// Sets or clears the close-on-exec flag of `fd`.
+    fn set_cloexec(fd: BorrowedFd<'_>, cloexec: bool) -> std::io::Result<()> {
+        // SAFETY: `fd` is a valid, open file descriptor for the duration of these calls.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = if cloexec {
+            flags | libc::FD_CLOEXEC
+        } else {
+            flags & !libc::FD_CLOEXEC
+        };
+        // SAFETY: As above.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, flags) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    // Both ends are close-on-exec.
+    let (parent, child_end) =
         std::os::unix::net::UnixStream::pair().context("creating a socket pair")?;
     parent
         .set_nonblocking(true)
         .context("making the socket non-blocking")?;
     let parent = Connection::from_std(parent).context("registering the socket")?;
-    Ok((parent, Stdio::from(OwnedFd::from(child))))
+
+    let mut child_end = OwnedFd::from(child_end);
+    if child_end.as_raw_fd() <= 2 {
+        // Only possible if this process closed its own stdio. Spawning replaces fds 0-2 in the
+        // child, so move the channel out of their way.
+        // SAFETY: `child_end` is a valid, open file descriptor.
+        let fd = unsafe { libc::fcntl(child_end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("duplicating the socket");
+        }
+        // SAFETY: `fcntl` returned a new file descriptor that nothing else owns.
+        child_end = unsafe { OwnedFd::from_raw_fd(fd) };
+    }
+
+    // Passing the channel at its current fd number, rather than moving it to a fixed one, needs no
+    // `pre_exec` hook. Such a hook would make the standard library `fork` this (possibly very
+    // large) process instead of using `posix_spawn`.
+    cmd.stdin(Stdio::null());
+    cmd.env(IPC_FD_ENV, child_end.as_raw_fd().to_string());
+
+    let child = {
+        // The child only inherits the channel if it isn't close-on-exec. While it isn't, every
+        // process spawned by this one inherits it, so serialize our own spawns to keep processes
+        // from holding the channels of others open. Other spawns in this process could still
+        // inherit it in this short window, which can only keep the channel open after the child
+        // exits (see `NodeJsPoolProcess::recv`).
+        static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = SPAWN_LOCK.lock();
+        set_cloexec(child_end.as_fd(), false).context("making the socket inheritable")?;
+        cmd.spawn()
+    };
+    drop(child_end);
+    drop(cmd);
+    Ok((child.context("spawning node pooled process")?, parent))
 }
 
-/// Creates a channel, returning the parent's end and the child's end to pass as its stdin.
+/// Spawns `cmd` with a channel, and returns the child and the parent's end of the channel.
 ///
-/// The returned [`Stdio`] must be dropped once the child is spawned (e.g. by dropping the
-/// `Command`). Otherwise the parent keeps the child's end open, and reads from the [`Connection`]
-/// won't see EOF when the child exits.
+/// This configures the child's stdin. The parent's copy of the child's end is closed before this
+/// returns, so that reads from the [`Connection`] see EOF when the child exits.
 #[cfg(windows)]
-pub(crate) async fn create() -> Result<(Connection, Stdio)> {
+pub(crate) async fn spawn(mut cmd: Command) -> Result<(Child, Connection)> {
     use std::{
         fs::OpenOptions,
         os::windows::{fs::OpenOptionsExt, io::OwnedHandle},
+        process::Stdio,
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use anyhow::Context;
     use tokio::net::windows::named_pipe::{PipeMode, ServerOptions};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
@@ -87,7 +146,7 @@ pub(crate) async fn create() -> Result<(Connection, Stdio)> {
     // associated with one I/O completion port, and the child's libuv needs to associate it with
     // its own. It has to be overlapped for libuv to do concurrent reads and writes on it. Spawning
     // duplicates it as an inheritable handle, so it doesn't need to be inheritable here.
-    let child = OpenOptions::new()
+    let child_end = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(FILE_FLAG_OVERLAPPED)
@@ -100,5 +159,10 @@ pub(crate) async fn create() -> Result<(Connection, Stdio)> {
         .await
         .context("connecting the named pipe")?;
 
-    Ok((server, Stdio::from(OwnedHandle::from(child))))
+    cmd.stdin(Stdio::from(OwnedHandle::from(child_end)));
+    cmd.env(IPC_FD_ENV, "0");
+    let child = cmd.spawn();
+    // `cmd` holds our copy of the child's end.
+    drop(cmd);
+    Ok((child.context("spawning node pooled process")?, server))
 }
