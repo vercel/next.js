@@ -663,16 +663,12 @@ program
 program
   .command('check')
   .description(
-    'Requests the given routes from the dev server and a headless browser, reports the errors of each, then runs a production build.'
+    'Requests the given routes from the dev server and a headless browser, and reports the errors of each.'
   )
-  .argument(
-    '[routes...]',
-    'Paths to check, such as /dashboard. Only the build runs when omitted.'
-  )
+  .argument('[routes...]', 'Paths to check, such as /dashboard.')
   .option('--all', 'Checks every route of the application.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
-  .option('--no-build', 'Skips the production build at the end.')
   .option(
     '--no-browser',
     'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'

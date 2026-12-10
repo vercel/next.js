@@ -22,7 +22,6 @@ import { bold, green, red, yellow } from '../lib/picocolors'
 export type NextCheckOptions = {
   url?: string
   json?: boolean
-  build?: boolean
   browser?: boolean
   all?: boolean
 }
@@ -62,14 +61,12 @@ type RouteResult = {
 
 export type CheckResult = {
   ok: boolean
-  /** `not used`: no route was given, so only the build ran. */
-  devServer: 'running' | 'started' | 'not used'
+  devServer: 'running' | 'started'
   routes: RouteResult[]
   buildErrors: string[]
   configErrors: unknown[]
   /** Server errors that no checked route was rendering. */
   otherErrors: { name: string; message: string }[]
-  build: 'passed' | 'failed' | 'skipped'
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
 }
@@ -82,13 +79,16 @@ const SETTLE_READS = 12
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
+const BUILD_REMINDER =
+  'Run next build before you finish: it checks the whole app.'
+
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
- * loads each in a headless browser, reports what was recorded for each, then
- * runs a production build, which reports the compile and prerender errors of
- * every route. Uses the running dev server of the project, or starts one for
- * the duration of the check. Without a route only the build runs: requesting
- * every route from a dev server compiles them one by one, so that is opt-in
+ * loads each in a headless browser and reports what was recorded for each.
+ * Uses the running dev server of the project, or starts one for the duration
+ * of the check. It does not build: the production build is what checks the
+ * whole app, and the result ends with a reminder to run it. Requesting every
+ * route from a dev server compiles them one by one, so that is opt-in
  * (`--all`).
  */
 export async function nextCheck(
@@ -96,58 +96,42 @@ export async function nextCheck(
   routes: string[],
   directory: string | undefined
 ): Promise<void> {
+  if (routes.length === 0 && !options.all) {
+    return printAndExit(
+      `Pass the routes to check, such as next check /dashboard, or --all for every route. ${BUILD_REMINDER}`
+    )
+  }
   const projectDir = getProjectDir(directory)
-  let result: CheckResult = {
-    ok: true,
-    devServer: 'not used',
-    routes: [],
-    buildErrors: [],
-    configErrors: [],
-    otherErrors: [],
-    build: 'skipped',
-    browser: 'skipped',
+  let started: ChildProcess | undefined
+  let devServerUrl = options.url
+    ? parseUrl(options.url)
+    : await findDevServer(projectDir)
+  // A dev server that has only just started may not have written its lockfile.
+  for (
+    const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
+    !devServerUrl && Date.now() < deadline;
+
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    devServerUrl = await findDevServer(projectDir)
   }
 
-  if (routes.length > 0 || options.all) {
-    let started: ChildProcess | undefined
-    let devServerUrl = options.url
-      ? parseUrl(options.url)
-      : await findDevServer(projectDir)
-    // A dev server that has only just started may not have written its lockfile.
-    for (
-      const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
-      !devServerUrl && Date.now() < deadline;
-
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      devServerUrl = await findDevServer(projectDir)
-    }
-
-    if (!devServerUrl) {
-      started = startDevServer(projectDir)
-      devServerUrl = await waitForDevServer(projectDir, started)
-    }
-
-    try {
-      result = await checkRoutes(
-        devServerUrl,
-        options.all ? undefined : routes,
-        started ? 'started' : 'running',
-        path.dirname(await lockfilePath(projectDir)),
-        options.browser === false ? null : findBrowser(projectDir)
-      )
-    } finally {
-      started?.kill()
-    }
+  if (!devServerUrl) {
+    started = startDevServer(projectDir)
+    devServerUrl = await waitForDevServer(projectDir, started)
   }
 
-  if (options.build === false) {
-    result.build = 'skipped'
-  } else {
-    // The build's own output is the report: it is not captured.
-    const passed = await runBuild(projectDir, !!options.json)
-    result.build = passed ? 'passed' : 'failed'
-    result.ok = result.ok && passed
+  let result: CheckResult
+  try {
+    result = await checkRoutes(
+      devServerUrl,
+      options.all ? undefined : routes,
+      started ? 'started' : 'running',
+      path.dirname(await lockfilePath(projectDir)),
+      options.browser === false ? null : findBrowser(projectDir)
+    )
+  } finally {
+    started?.kill()
   }
 
   if (options.json) {
@@ -284,7 +268,6 @@ async function checkRoutes(
     buildErrors,
     configErrors,
     otherErrors,
-    build: 'skipped',
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
   }
 }
@@ -670,22 +653,6 @@ async function waitForDevServer(
   )
 }
 
-function runBuild(projectDir: string, quiet: boolean): Promise<boolean> {
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      [process.argv[1], 'build', projectDir],
-      {
-        // With --json, stdout is the result: the build's output goes to stderr.
-        stdio: quiet ? ['ignore', process.stderr, process.stderr] : 'inherit',
-        env: process.env,
-      }
-    )
-    child.once('exit', (code) => resolve(code === 0))
-    child.once('error', () => resolve(false))
-  })
-}
-
 function parseUrl(value: string): URL {
   try {
     const url = new URL(value)
@@ -720,14 +687,6 @@ function printResult(result: CheckResult) {
   if (result.configErrors.length > 0) {
     line(yellow('-'), `${result.configErrors.length} next.config warning(s)`)
   }
-  line(
-    result.build === 'failed'
-      ? red('✗')
-      : result.build === 'passed'
-        ? green('✓')
-        : yellow('-'),
-    `next build ${result.build}`
-  )
   console.log(
     result.ok
       ? green('\nNo errors found.')
@@ -738,9 +697,5 @@ function printResult(result: CheckResult) {
       'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
     )
   }
-  if (result.build === 'skipped') {
-    console.log(
-      'Build skipped. Run next build to check the whole app before you finish.'
-    )
-  }
+  console.log(BUILD_REMINDER)
 }
