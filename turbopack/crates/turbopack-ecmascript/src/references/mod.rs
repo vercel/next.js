@@ -773,6 +773,7 @@ async fn analyze_ecmascript_module_internal(
         source_map,
         source_mapping_url,
         program_source: _,
+        source_content: _,
     } = &*parsed
     else {
         let code_generation = analysis.finalize_code_gens().await?;

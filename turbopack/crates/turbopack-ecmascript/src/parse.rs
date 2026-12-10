@@ -36,7 +36,7 @@ use turbo_tasks_fs::{FileContent, FileSystemPath, rope::Rope};
 use turbo_tasks_hash::hash_xxh3_hash64;
 use turbopack_core::{
     SOURCE_URL_PROTOCOL_STR,
-    asset::Asset,
+    asset::{Asset, AssetContent},
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     source::Source,
     source_map::{structured::StructuredSourceMap, utils::add_default_ignore_list},
@@ -163,6 +163,13 @@ pub enum ParseResult {
         /// error.
         #[turbo_tasks(debug_ignore)]
         program_source: Rope,
+        /// The file content cell `program_source` was read from, if it is still that cell's
+        /// current content: the module's source map can reference it instead of embedding an
+        /// escaped copy of the source text (see
+        /// [`turbopack_core::source_map::structured::SplitSourceMap::new_with_source_contents`]).
+        /// `None` when the source was parsed from other bytes (e.g. the last successful source in
+        /// `failsafe_parse`).
+        source_content: Option<ResolvedVc<FileContent>>,
     },
     Unparsable {
         messages: Option<Vec<RcStr>>,
@@ -179,7 +186,6 @@ pub enum ParseResult {
 /// map, i.e. whether every module that ended up in `mappings` had an original sourcemap.
 /// Each original map is paired with the parsed file it describes. This is required when composing
 /// maps for merged modules; the map's optional `file` field is not a reliable module identifier.
-#[instrument(level = "info", name = "generate source map", skip_all)]
 pub fn generate_js_source_map<'a>(
     files_map: &impl Files,
     mappings: &[(BytePos, LineCol)],
@@ -188,6 +194,32 @@ pub fn generate_js_source_map<'a>(
     inline_sources_content: bool,
     names: &FxHashMap<BytePos, Atom>,
 ) -> Result<StructuredSourceMap> {
+    Ok(generate_js_source_map_with_sources(
+        files_map,
+        mappings,
+        original_source_maps,
+        original_source_maps_complete,
+        inline_sources_content,
+        names,
+        &[],
+    )?
+    .0)
+}
+
+/// Like [`generate_js_source_map`], but also returns, for each `sourcesContent` entry, the file in
+/// `sources` holding exactly that entry's text, see
+/// [`StructuredSourceMap::from_swc_map_with_sources`]. `sources` are the parsed sources' texts
+/// with the file content cells they were read from.
+#[instrument(level = "info", name = "generate source map", skip_all)]
+pub fn generate_js_source_map_with_sources<'a>(
+    files_map: &impl Files,
+    mappings: &[(BytePos, LineCol)],
+    original_source_maps: impl IntoIterator<Item = (Option<&'a FileName>, &'a Rope)>,
+    original_source_maps_complete: bool,
+    inline_sources_content: bool,
+    names: &FxHashMap<BytePos, Atom>,
+    sources: &[(Rope, ResolvedVc<FileContent>)],
+) -> Result<(StructuredSourceMap, Vec<Option<ResolvedVc<FileContent>>>)> {
     let original_source_maps = original_source_maps.into_iter().collect::<Vec<_>>();
 
     let fast_path_single_original_source_map =
@@ -209,7 +241,7 @@ pub fn generate_js_source_map<'a>(
         // We don't convert sourcemap::SourceMap into raw_sourcemap::SourceMap because we don't
         // need to adjust mappings
         add_default_ignore_list(&mut new_mappings);
-        StructuredSourceMap::from_swc_map(new_mappings)
+        StructuredSourceMap::from_swc_map_with_sources(new_mappings, sources)
     } else if fast_path_single_original_source_map {
         let (_, original_map) = original_source_maps.into_iter().next().unwrap();
         let bytes = original_map.to_bytes();
@@ -221,8 +253,12 @@ pub fn generate_js_source_map<'a>(
         // add_default_ignore_list(&mut map);
         let map = map.into_raw_sourcemap();
         // The fallback covers raw maps with fields the structured form does not know.
-        StructuredSourceMap::from_serialize(&map)
-            .or_else(|_| StructuredSourceMap::from_json_slice(&serde_json::to_vec(&map)?))
+        // The original map's contents are kept as they are (not the parsed source's text).
+        Ok((
+            StructuredSourceMap::from_serialize(&map)
+                .or_else(|_| StructuredSourceMap::from_json_slice(&serde_json::to_vec(&map)?))?,
+            Vec::new(),
+        ))
     } else {
         let source_map_bytes = original_source_maps
             .into_iter()
@@ -305,7 +341,7 @@ pub fn generate_js_source_map<'a>(
 
         add_default_ignore_list(&mut map);
 
-        StructuredSourceMap::from_swc_map(map)
+        StructuredSourceMap::from_swc_map_with_sources(map, sources)
     }
 }
 
@@ -410,15 +446,20 @@ async fn parse_internal(
             .cell());
         }
     };
-    let Some(file) = content.as_file_content() else {
-        return Ok(ParseResult::Unparsable { messages: None }.cell());
+    let file_cell = match &*content {
+        AssetContent::File(file_cell) => *file_cell,
+        AssetContent::Composed(composed) => composed.content().to_resolved().await?,
+        AssetContent::Redirect(..) => {
+            return Ok(ParseResult::Unparsable { messages: None }.cell());
+        }
     };
-    Ok(match &*file.await? {
+    Ok(match &*file_cell.await? {
         FileContent::NotFound => ParseResult::NotFound.cell(),
         FileContent::Content(file) => {
             let transforms = &*transforms.await?;
             match parse_file_content(
                 file.content().clone(),
+                Some(file_cell),
                 fs_path,
                 ident,
                 source_ident.query.clone(),
@@ -447,6 +488,7 @@ async fn parse_internal(
 
 async fn parse_file_content(
     program_source: Rope,
+    source_content: Option<ResolvedVc<FileContent>>,
     fs_path: &FileSystemPath,
     ident: &str,
     query: RcStr,
@@ -693,6 +735,7 @@ async fn parse_file_content(
                 source_map,
                 source_mapping_url: source_mapping_url.map(|s| s.into()),
                 program_source,
+                source_content,
             })
         },
         |f, cx| GLOBALS.set(globals_ref, || HANDLER.set(&handler, || f.poll(cx))),
@@ -844,6 +887,7 @@ pub async fn parse_from_rope(
     let transforms = &*transforms.await?;
     parse_file_content(
         rope,
+        None,
         &ident_ref.path,
         ident,
         query,
