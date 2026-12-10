@@ -1791,8 +1791,8 @@ export interface ExperimentalConfig {
   /**
    * In development, warn in the browser console when a streamed Suspense
    * boundary's content has a different height than its fallback and moves
-   * the content after it. With `logging.browserToTerminal`, the warning also
-   * shows in the terminal.
+   * the content after it. Next.js forwards the warning to the terminal by
+   * default. Configure forwarding with `logging.browserToTerminal`.
    *
    * @default false
    */
