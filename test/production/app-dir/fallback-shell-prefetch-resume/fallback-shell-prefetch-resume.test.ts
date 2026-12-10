@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 
 // This test synthesizes an adapter invocation using private runtime
 // switches; it does not exercise the deployed platform proxy.
@@ -10,6 +11,22 @@ describe('fallback shell prefetch resume', () => {
       NEXT_PRIVATE_TEST_HEADERS: '1',
       NEXT_PRIVATE_MINIMAL_MODE: '1',
     },
+  })
+
+  it('renders an ungenerated catch-all route after a client navigation', async () => {
+    // Exercises the same blocking prefetch through public Link/browser
+    // behavior, without synthesizing adapter headers.
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/')
+
+    await browser.elementByCss('#listing-link').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('h1').text()).toBe('listing')
+    })
+
+    expect(next.cliOutput.slice(outputIndex)).not.toContain(
+      'postponed state should not be provided when fallback params are provided'
+    )
   })
 
   it('resumes a blocking prefetch against a fallback PPR shell', async () => {
