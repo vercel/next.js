@@ -143,7 +143,8 @@ describe('loadConfig', () => {
       const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
         customConfig: {
           experimental: {
-            turbopackPluginRuntimeStrategy: 'forceWorkerThreads' as any,
+            turbopackPluginRuntimeStrategy:
+              'forceWorkerThreads' as unknown as 'workerThreads',
           },
         },
       })
