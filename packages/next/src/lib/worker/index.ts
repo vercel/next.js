@@ -436,15 +436,16 @@ export class Worker {
     }
   }
 
-  callOnAvailableWorkers<T>(
+  probeExistingWorkers<T>(
     method: string,
+    timeoutMs: number,
     ...args: unknown[]
-  ): Promise<Map<number, T>> {
+  ): Promise<Map<number, T | undefined>> {
     if (!this._pool) {
       throw new Error('Worker is shut down, no more calls can be done to it')
     }
-    return this._pool.dispatchToAvailableWorkers(method, args) as Promise<
-      Map<number, T>
+    return this._pool.probeExistingWorkers(method, args, timeoutMs) as Promise<
+      Map<number, T | undefined>
     >
   }
 

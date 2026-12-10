@@ -643,22 +643,6 @@ describe('runAdaptiveStaticGeneration', () => {
     )
   })
 
-  it('reports per-page heap above the worker baseline', async () => {
-    const worker = new FakeWorker(0, {
-      memory: () => ({ heapUsed: 300 * MB, postGcHeap: 100 * MB }),
-    })
-    const result = await worker.step({
-      sessionId: 'session-1',
-      slot: 0,
-      phase: 'initial',
-      session: {} as AdaptiveSessionInput,
-      submit: [{ id: 0, exportPath: exportPaths(1)[0] }],
-      wait: 'drained',
-      limits: { maxConcurrency: 1, rssLimit: undefined },
-    })
-    expect(result.results.map((r) => r.heapPerPage)).toEqual([200 * MB])
-  })
-
   it('honors a configured max concurrency', async () => {
     const workers = [new FakeWorker(0, { renderMs: () => 5 })]
     const { promise } = run(workers, exportPaths(50), { maxConcurrency: 3 })

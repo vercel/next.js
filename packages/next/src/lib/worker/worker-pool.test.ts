@@ -331,18 +331,19 @@ describe('WorkerPool', () => {
       pool.shutdownNow()
     })
 
-    it('spawns one worker on first dispatch', () => {
+    it('spawns one worker on first dispatch', async () => {
       const pool = new WorkerPool({
         workerPath: '/fake/worker.js',
         maxWorkers: 4,
       })
-      pool.dispatch('testMethod', [])
+      const call = pool.dispatch('testMethod', [])
       expect(spawnedProcesses).toHaveLength(1)
       expect(pool.getWorkerCount()).toBe(1)
       pool.shutdownNow()
+      await expect(call).rejects.toThrow('Worker pool closed')
     })
 
-    it('probes available workers by slot without replacing a worker that exits', async () => {
+    it('probes existing workers by slot without replacing a worker that exits', async () => {
       const pool = new WorkerPool({
         workerPath: '/fake/worker.js',
         maxWorkers: 4,
@@ -356,17 +357,114 @@ describe('WorkerPool', () => {
       replyOk(worker, renderCall[1] as number, 'rendered')
       await render
 
-      const probe = pool.dispatchToAvailableWorkers('probe', [])
+      const probe = pool.probeExistingWorkers('probe', [], 1000)
       const [method, requestId, name] = worker.sent.at(-1)!
       expect([method, name]).toEqual([CHILD_MESSAGE_CALL, 'probe'])
       replyOk(worker, requestId as number, 'sample')
       await expect(probe).resolves.toEqual(new Map([[2, 'sample']]))
 
-      const probeBeforeExit = pool.dispatchToAvailableWorkers('probe', [])
+      const probeBeforeExit = pool.probeExistingWorkers('probe', [], 1000)
       worker.emit('exit', null, 'SIGKILL')
       await expect(probeBeforeExit).resolves.toEqual(new Map())
       expect(spawnedProcesses).toHaveLength(1)
       pool.shutdownNow()
+    })
+
+    it('probes a spare worker still booting after analysis finishes', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 4,
+      })
+      try {
+        const first = pool.dispatch('analyzeFirst', [])
+        const ready = latestProcess()
+        replyReady(ready)
+        const second = pool.dispatch('analyzeSecond', [])
+        // The second call starts a worker, but the first worker frees up and
+        // accepts it before the spare announces readiness.
+        const booting = latestProcess()
+        expect(spawnedProcesses.length).toBe(2)
+        for (const method of ['analyzeFirst', 'analyzeSecond']) {
+          const call = ready.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL && m[2] === method
+          )!
+          replyOk(ready, call[1] as number, method)
+        }
+        await Promise.all([first, second])
+
+        const probe = pool.probeExistingWorkers('probe', [], 1000)
+        expect(
+          booting.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+        ).toHaveLength(0)
+        const readyCall = ready.sent.at(-1)!
+        expect(readyCall[2]).toBe('probe')
+        replyOk(ready, readyCall[1] as number, 'ready sample')
+        replyReady(booting)
+        const bootingCall = booting.sent.at(-1)!
+        expect(bootingCall[2]).toBe('probe')
+        replyOk(booting, bootingCall[1] as number, 'booted sample')
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, 'ready sample'],
+            [1, 'booted sample'],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
+    it('reports workers that miss the probe deadline and releases probe capacity', async () => {
+      jest.useFakeTimers()
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 3,
+      })
+      try {
+        const render = pool.dispatch('render', [], 0)
+        const ready = latestProcess()
+        replyReady(ready)
+        const renderCall = ready.sent.at(-1)!
+        replyOk(ready, renderCall[1] as number, 'rendered')
+        await render
+
+        const queuedRender = pool.dispatch('queuedRender', [], 1)
+        void queuedRender.catch(() => {})
+        const booting = latestProcess()
+        const probe = pool.probeExistingWorkers('probe', [], 250)
+        const probeCall = ready.sent.at(-1)!
+        expect(probeCall[2]).toBe('probe')
+        await jest.advanceTimersByTimeAsync(250)
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, undefined],
+            [1, undefined],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+
+        // Both workers accept ordinary work, including a worker whose probe
+        // has already been abandoned.
+        const followup = pool.dispatch('followup', [], 0)
+        void followup.catch(() => {})
+        const followupCall = ready.sent.at(-1)!
+        expect(followupCall[2]).toBe('followup')
+        replyOk(ready, probeCall[1] as number, 'late sample')
+        replyOk(ready, followupCall[1] as number, 'done')
+        await expect(followup).resolves.toBe('done')
+        replyReady(booting)
+        const bootingCalls = booting.sent.filter(
+          (m) => m[0] === CHILD_MESSAGE_CALL
+        )
+        expect(bootingCalls.map((call) => call[2])).toEqual(['queuedRender'])
+        replyOk(booting, bootingCalls[0][1] as number, 'done')
+        await expect(queuedRender).resolves.toBe('done')
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+        jest.useRealTimers()
+      }
     })
 
     it('reuses existing worker when it has capacity', () => {

@@ -5,6 +5,7 @@ import { PassThrough } from 'stream'
 import type { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import path from 'path'
+import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
@@ -131,6 +132,8 @@ interface PoolWorker {
   handle: WorkerHandle
   /** Map of in-flight request IDs to their resolve/reject callbacks */
   activeRequests: Map<number, PendingRequest>
+  /** Probes waiting for a booting or busy worker to have capacity. */
+  availabilityWaiters?: Set<() => void>
   /** Current lifecycle state of this worker */
   state: WorkerState
   /** Timestamp of last activity on this worker (used for timeout detection) */
@@ -378,31 +381,66 @@ export class WorkerPool {
     })
   }
 
-  /** Call workers with available capacity without queuing work or spawning. */
-  async dispatchToAvailableWorkers(
+  /**
+   * Probe the workers that already exist, waiting briefly for capacity.
+   * Workers that exit are omitted. Live workers without a sample by the
+   * deadline are included with an undefined result.
+   */
+  async probeExistingWorkers(
     method: string,
-    args: unknown[]
+    args: unknown[],
+    timeoutMs: number
   ): Promise<Map<number, unknown>> {
     const results = new Map<number, unknown>()
-    await Promise.all(
-      [...this._availableWorkers].map(async (worker) => {
-        try {
-          const result = await new Promise<unknown>((resolve, reject) => {
-            this._sendCall(worker, method, args, resolve, reject)
-          })
-          if (this._allWorkers.has(worker)) {
-            results.set(worker.slot, result)
-          }
-        } catch (error) {
-          // A worker can exit during a probe. There is no sample to keep and
-          // no reason to replace it until a regular dispatch needs it.
-          if (this._allWorkers.has(worker) && !this._ending) {
-            throw error
-          }
-        }
-      })
+    if (this._ending) return results
+    const workers = [...this._allWorkers]
+    const samples = await Promise.all(
+      workers.map((worker) =>
+        this._probeWorker(worker, method, args, timeoutMs)
+      )
     )
+    if (!this._ending) {
+      for (const [i, worker] of workers.entries()) {
+        if (this._allWorkers.has(worker)) {
+          results.set(worker.slot, samples[i])
+        }
+      }
+    }
     return results
+  }
+
+  private async _probeWorker(
+    worker: PoolWorker,
+    method: string,
+    args: unknown[],
+    timeoutMs: number
+  ): Promise<unknown> {
+    const { promise, resolve, reject } = createPromiseWithResolvers<unknown>()
+    let requestId: number | undefined
+    const onAvailable = () => {
+      if (this._ending || !this._availableWorkers.has(worker)) return
+      worker.availabilityWaiters?.delete(onAvailable)
+      requestId = this._sendCall(worker, method, args, resolve, reject)
+    }
+    const waiters = (worker.availabilityWaiters ??= new Set())
+    const timer = setTimeout(() => resolve(undefined), timeoutMs)
+    waiters.add(onAvailable)
+
+    try {
+      onAvailable()
+      return await promise
+    } catch (error) {
+      // Exit during a probe doesn't warrant retrying it on a new worker.
+      if (this._allWorkers.has(worker) && !this._ending) throw error
+    } finally {
+      clearTimeout(timer)
+      waiters.delete(onAvailable)
+      // Ignore a late sample and release capacity for rendering.
+      if (requestId !== undefined && worker.activeRequests.delete(requestId)) {
+        this._markAvailableIfRunning(worker)
+        this._drainQueue(worker)
+      }
+    }
   }
 
   /** Returns the merged stdout stream from all worker processes */
@@ -788,7 +826,7 @@ export class WorkerPool {
     args: unknown[],
     resolve: (value: unknown) => void,
     reject: (error: unknown) => void
-  ): void {
+  ): number {
     const requestId = this._nextRequestId++
     worker.activeRequests.set(requestId, { resolve, reject })
     this._reportActivity(worker)
@@ -822,6 +860,7 @@ export class WorkerPool {
       }
       reject(error)
     }
+    return requestId
   }
 
   // ---------------------------------------------------------------------------
@@ -1104,7 +1143,7 @@ export class WorkerPool {
   // Internal: task queue
   // ---------------------------------------------------------------------------
 
-  /** Drain as many queued tasks as a single worker can accept */
+  /** Drain queued tasks first, then use any remaining capacity for probes. */
   private _drainQueue(worker: PoolWorker): void {
     while (
       this._taskQueue.length > 0 &&
@@ -1114,9 +1153,12 @@ export class WorkerPool {
       const index = this._taskQueue.findIndex(
         (task) => task.slot === undefined || task.slot === worker.slot
       )
-      if (index === -1) return
+      if (index === -1) break
       const [task] = this._taskQueue.splice(index, 1)
       this._sendCall(worker, task.method, task.args, task.resolve, task.reject)
+    }
+    if (this._availableWorkers.has(worker)) {
+      worker.availabilityWaiters?.forEach((onAvailable) => onAvailable())
     }
   }
 

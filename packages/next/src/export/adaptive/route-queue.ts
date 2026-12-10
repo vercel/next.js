@@ -13,22 +13,16 @@
  *    picks the owned route with the most remaining work and takes chunks
  *    from the end of its remaining pages, so the owner keeps going in order
  *    from the front.
- * 4. Every route tracks the average render time and memory of its pages.
- * 5. Heavy-route limit (optional): while one worker renders a route known
- *    to be heavy, other workers don't start another heavy route as long as
- *    light routes are waiting. A route with several pages left and no
- *    measurements yet gets a one-page probe first, so a heavy route isn't
- *    claimed blind.
+ * 4. Every route tracks the average render time of its pages.
  *
  * This class is pure and has no timers, so it can be unit tested directly.
  */
 
 export type RouteTask = { id: number; route: string }
 
-export type RouteCost = {
+type RouteCost = {
   pages: number
   avgMs: number
-  avgHeapBytes: number | undefined
 }
 
 type Route<T extends RouteTask> = {
@@ -38,35 +32,13 @@ type Route<T extends RouteTask> = {
   /** Not yet handed out, sorted by id. */
   pending: T[]
   owner: number | undefined
-  inFlight: number
   cost: RouteCost
-  /** Id of the single-page probe of this route that is in flight, if any. */
-  probe: number | undefined
-  /** When the current owner claimed it, to break ties between heavy routes. */
-  claimSeq: number
-}
-
-export type RouteQueueOptions = {
-  heavyRouteLimit: boolean
 }
 
 export type TakeResult<T> = {
   tasks: T[]
   placement: string
 }
-
-/** A route is heavy when its pages take this many times the median route... */
-const HEAVY_FACTOR = 3
-/** ...and at least this long. */
-const HEAVY_MIN_MS = 1000
-/** Same for memory per page, when it's known. */
-const HEAVY_MIN_HEAP_BYTES = 64 * 1024 * 1024
-/** Samples needed before a route can be called heavy. */
-const HEAVY_MIN_SAMPLES = 1
-/** Measured routes needed for a meaningful median. */
-const MEDIAN_MIN_ROUTES = 3
-/** Probe unmeasured routes with at least this many pages left. */
-const PROBE_MIN_PAGES = 4
 
 function median(values: number[]): number | undefined {
   if (values.length === 0) return undefined
@@ -95,21 +67,10 @@ export class RouteQueue<T extends RouteTask> {
   private unclaimedNeedsSort = false
   private readonly owned = new Map<number, Route<T>>()
   private pendingCount = 0
-  private claims = 0
-  /** Medians over measured routes, recomputed after a page completes. */
-  private medians:
-    | {
-        routes: number
-        ms: number | undefined
-        heap: number | undefined
-        heaps: number
-      }
-    | undefined
+  /** Median render time over measured routes, recomputed after a page completes. */
+  private unmeasuredRouteMs: number | undefined
 
-  constructor(
-    tasks: readonly T[],
-    private readonly options: RouteQueueOptions
-  ) {
+  constructor(tasks: readonly T[]) {
     for (const task of [...tasks].sort((a, b) => a.id - b.id)) {
       this.routeFor(task.route).pending.push(task)
       this.pendingCount++
@@ -126,10 +87,7 @@ export class RouteQueue<T extends RouteTask> {
         order: this.routes.size,
         pending: [],
         owner: undefined,
-        inFlight: 0,
-        cost: { pages: 0, avgMs: 0, avgHeapBytes: undefined },
-        probe: undefined,
-        claimSeq: 0,
+        cost: { pages: 0, avgMs: 0 },
       }
       this.routes.set(name, route)
     }
@@ -149,73 +107,15 @@ export class RouteQueue<T extends RouteTask> {
     return this.routes.get(route)?.owner
   }
 
-  /** Whether `route` is known to be heavy compared to the other routes. */
-  isHeavy(name: string): boolean {
-    const route = this.routes.get(name)
-    if (!route || route.cost.pages < HEAVY_MIN_SAMPLES) return false
-    const medians = this.getMedians()
-    if (medians.routes < MEDIAN_MIN_ROUTES || medians.ms === undefined) {
-      return false
-    }
-    if (
-      route.cost.avgMs >= HEAVY_MIN_MS &&
-      route.cost.avgMs >= HEAVY_FACTOR * medians.ms
-    ) {
-      return true
-    }
-    return (
-      route.cost.avgHeapBytes !== undefined &&
-      medians.heap !== undefined &&
-      medians.heaps >= MEDIAN_MIN_ROUTES &&
-      route.cost.avgHeapBytes >= HEAVY_MIN_HEAP_BYTES &&
-      route.cost.avgHeapBytes >= HEAVY_FACTOR * medians.heap
-    )
-  }
-
-  private getMedians() {
-    if (!this.medians) {
-      const measured = [...this.routes.values()].filter((r) => r.cost.pages > 0)
-      const heaps = measured
-        .map((r) => r.cost.avgHeapBytes)
-        .filter((h): h is number => h !== undefined)
-      this.medians = {
-        routes: measured.length,
-        ms: median(measured.map((r) => r.cost.avgMs)),
-        heap: median(heaps),
-        heaps: heaps.length,
-      }
-    }
-    return this.medians
-  }
-
-  /**
-   * Another worker is rendering a known heavy route right now. When this
-   * worker owns a heavy route too (both were claimed before either was known
-   * to be heavy), only the later claim yields, so the two workers don't both
-   * set their routes aside.
-   */
-  private heavyElsewhere(slot: number): boolean {
-    const own = this.owned.get(slot)
-    const ownSeq =
-      own && this.isHeavy(own.name) ? own.claimSeq : Number.POSITIVE_INFINITY
-    for (const route of this.owned.values()) {
-      if (
-        route.owner !== slot &&
-        route.claimSeq < ownSeq &&
-        (route.pending.length > 0 || route.inFlight > 0) &&
-        this.isHeavy(route.name)
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
   private remainingWork(route: Route<T>): number {
-    return (
-      route.pending.length *
-      (route.cost.pages > 0 ? route.cost.avgMs : (this.getMedians().ms ?? 1))
-    )
+    if (route.cost.pages > 0) return route.pending.length * route.cost.avgMs
+    this.unmeasuredRouteMs ??=
+      median(
+        [...this.routes.values()]
+          .filter((r) => r.cost.pages > 0)
+          .map((r) => r.cost.avgMs)
+      ) ?? 1
+    return route.pending.length * this.unmeasuredRouteMs
   }
 
   /**
@@ -226,87 +126,35 @@ export class RouteQueue<T extends RouteTask> {
     count = Math.max(1, count)
     if (this.pendingCount === 0) return { tasks: [], placement: 'none' }
 
-    const limit = this.options.heavyRouteLimit && this.heavyElsewhere(slot)
-
-    // 2a. Keep going on our own route, unless the heavy-route limit says to
-    // set it aside for light routes.
+    // 2a. Keep going on our own route.
     const own = this.owned.get(slot)
-    if (own && own.pending.length > 0) {
-      if (
-        !limit ||
-        !this.isHeavy(own.name) ||
-        ![...this.unclaimed].some((r) => !this.isHeavy(r.name))
-      ) {
+    if (own) {
+      if (own.pending.length > 0) {
         return this.fromFront(own, count, 'route')
       }
-      this.release(slot)
-    } else if (own) {
-      this.release(slot)
+      own.owner = undefined
+      this.owned.delete(slot)
     }
 
     // 2b. Claim a route nobody is rendering.
-    let pick = this.firstClaimable()
+    const pick = this.firstClaimable()
     if (pick) {
-      if (limit) {
-        // Keep this worker on light routes while a heavy one renders
-        // elsewhere. Routes being probed are skipped unless nothing else is
-        // left.
-        const light = [...this.unclaimed].filter((r) => !this.isHeavy(r.name))
-        pick = light.find((r) => r.probe === undefined) ?? light[0] ?? pick
-        if (
-          !this.isHeavy(pick.name) &&
-          pick.cost.pages === 0 &&
-          pick.probe === undefined &&
-          pick.pending.length >= PROBE_MIN_PAGES
-        ) {
-          // Unmeasured and big: render one page to learn its cost before
-          // committing a worker to it.
-          const probe = this.fromFront(pick, 1, 'probe')
-          pick.probe = probe.tasks[0].id
-          return probe
-        }
-      }
-      if (!(limit && this.isHeavy(pick.name) && this.lightOwned(slot))) {
-        this.unclaimed.delete(pick)
-        pick.owner = slot
-        pick.claimSeq = ++this.claims
-        this.owned.set(slot, pick)
-        return this.fromFront(pick, count, 'claim')
-      }
-      // Only heavy routes are unclaimed, but light pages still wait on
-      // routes other workers own: help those instead of starting a second
-      // heavy route.
+      this.unclaimed.delete(pick)
+      pick.owner = slot
+      this.owned.set(slot, pick)
+      return this.fromFront(pick, count, 'claim')
     }
 
     // 3. Everything left is owned by someone else: help the route with the
-    // most remaining work, from the end. With the heavy-route limit, help
-    // light routes first.
+    // most remaining work, from the end.
     const helpable = [...this.owned.values()]
       .filter((r) => r.pending.length > 0 && r.owner !== slot)
       .sort((a, b) => a.order - b.order)
-    const pool =
-      limit && helpable.some((r) => !this.isHeavy(r.name))
-        ? helpable.filter((r) => !this.isHeavy(r.name))
-        : helpable
-    let best = pool[0]
-    for (const route of pool) {
+    let best = helpable[0]
+    for (const route of helpable) {
       if (this.remainingWork(route) > this.remainingWork(best)) best = route
     }
     return this.fromEnd(best, count, 'help')
-  }
-
-  /** Some light route owned by another worker still has pages waiting. */
-  private lightOwned(slot: number): boolean {
-    for (const route of this.owned.values()) {
-      if (
-        route.pending.length > 0 &&
-        route.owner !== slot &&
-        !this.isHeavy(route.name)
-      ) {
-        return true
-      }
-    }
-    return false
   }
 
   private firstClaimable(): Route<T> | undefined {
@@ -336,15 +184,6 @@ export class RouteQueue<T extends RouteTask> {
     }
   }
 
-  private release(slot: number) {
-    const own = this.owned.get(slot)
-    if (own && own.owner === slot) {
-      own.owner = undefined
-      this.markClaimable(own)
-    }
-    this.owned.delete(slot)
-  }
-
   private fromFront(route: Route<T>, count: number, placement: string) {
     const tasks = route.pending.splice(0, count)
     this.handOut(route, tasks.length)
@@ -360,7 +199,6 @@ export class RouteQueue<T extends RouteTask> {
   }
 
   private handOut(route: Route<T>, n: number) {
-    route.inFlight += n
     this.pendingCount -= n
     if (route.pending.length === 0) this.unclaimed.delete(route)
   }
@@ -369,44 +207,18 @@ export class RouteQueue<T extends RouteTask> {
   giveBack(tasks: readonly T[]) {
     for (const task of tasks) {
       const route = this.routeFor(task.route)
-      route.inFlight = Math.max(0, route.inFlight - 1)
-      this.endProbe(route, task)
       insertSorted(route.pending, task)
       if (route.owner === undefined) this.markClaimable(route)
       this.pendingCount++
     }
   }
 
-  /** A page left the queue for good (it will run elsewhere, e.g. isolated). */
-  forget(task: T) {
-    const route = this.routeFor(task.route)
-    route.inFlight = Math.max(0, route.inFlight - 1)
-    this.endProbe(route, task)
-  }
-
-  /** A page finished; update its route's running averages. */
-  complete(task: T, ms: number | undefined, heapBytes: number | undefined) {
-    const route = this.routeFor(task.route)
-    route.inFlight = Math.max(0, route.inFlight - 1)
-    this.endProbe(route, task)
+  /** A page finished; update its route's average render time. */
+  complete(task: T, ms: number | undefined) {
     if (ms === undefined || !Number.isFinite(ms)) return
-    this.medians = undefined
-    const cost = route.cost
+    this.unmeasuredRouteMs = undefined
+    const cost = this.routeFor(task.route).cost
     cost.pages++
     cost.avgMs += (ms - cost.avgMs) / cost.pages
-    if (heapBytes !== undefined && Number.isFinite(heapBytes)) {
-      cost.avgHeapBytes =
-        cost.avgHeapBytes === undefined
-          ? heapBytes
-          : cost.avgHeapBytes + (heapBytes - cost.avgHeapBytes) / cost.pages
-    }
-  }
-
-  /**
-   * Only the probe page itself ends a probe: another page of the same route
-   * finishing or coming back says nothing about the probe.
-   */
-  private endProbe(route: Route<T>, task: T) {
-    if (route.probe === task.id) route.probe = undefined
   }
 }

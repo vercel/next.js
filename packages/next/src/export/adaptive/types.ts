@@ -81,17 +81,7 @@ export type AdaptiveStepResult = {
   workerId: string
   /** The worker has no state for this session; resend with `session`. */
   needsSession?: boolean
-  results: Array<
-    {
-      id: number
-      /**
-       * Heap in use above the worker's baseline, divided by pages in flight
-       * when this page finished: a rough per-page memory cost for route
-       * statistics. Unset until the worker has a baseline estimate.
-       */
-      heapPerPage?: number
-    } & ExportPagesResult[number]
-  >
+  results: Array<{ id: number } & ExportPagesResult[number]>
   /** Submitted pages the worker did not accept. */
   refused: number[]
   status: AdaptiveWorkerStatus

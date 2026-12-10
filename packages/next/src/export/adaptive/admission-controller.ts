@@ -93,8 +93,6 @@ export type AdmissionState = {
   memoryUsage: number
   /** Estimated heap per in-flight page, in bytes. */
   memoryPerPage: number | undefined
-  /** Estimated heap with no pages in flight, in bytes. */
-  baselineHeap: number | undefined
   eventLoopUtilization: number
 }
 
@@ -136,7 +134,6 @@ export class AdmissionController {
       saturated: this.saturated,
       memoryUsage: this.memoryUsage,
       memoryPerPage: this.memoryPerPage,
-      baselineHeap: this.baselineHeap,
       eventLoopUtilization: this.lastEventLoopUtilization,
     }
   }

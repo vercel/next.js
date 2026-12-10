@@ -803,11 +803,32 @@ async function exportAppImpl(
       // picks its own concurrency from its event loop utilization and memory
       // headroom. See `export/adaptive/orchestrator.ts`.
       // Analysis and earlier export phases can leave memory in workers this
-      // phase doesn't use. Probe the ready pool without filling empty slots.
-      const workerMemory =
-        await worker.callOnAvailableWorkers<AdaptiveWorkerMemory>(
-          'getStaticWorkerMemoryUsage'
-        )
+      // phase doesn't use. Probe existing workers, including those still booting.
+      const samples = await worker.probeExistingWorkers<AdaptiveWorkerMemory>(
+        'getStaticWorkerMemoryUsage',
+        250
+      )
+      // A container limit can be larger than the machine's memory.
+      const machineMemoryLimit = Math.min(
+        getConstrainedMemory() ?? Infinity,
+        os.totalmem()
+      )
+      const idleWorkerCount = [...samples.keys()].filter(
+        (slot) => slot >= numWorkers
+      ).length
+      // Reserve one share of memory for each worker that missed the deadline.
+      // An active slot replaces this estimate when it reports actual usage.
+      const estimatedWorkerMemory =
+        machineMemoryLimit / Math.max(1, numWorkers + idleWorkerCount)
+      const workerMemory = new Map(
+        [...samples].map(([slot, sample]) => [
+          slot,
+          sample ?? {
+            allocated: estimatedWorkerMemory,
+            rss: estimatedWorkerMemory,
+          },
+        ])
+      )
       const idleMemory = { allocated: 0, rss: 0 }
       for (const [slot, usage] of workerMemory) {
         if (slot >= numWorkers) {
@@ -848,11 +869,7 @@ async function exportAppImpl(
         numSlots: numWorkers,
         chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
         maxConcurrency: getAdaptiveStaticGenerationMaxConcurrency(nextConfig),
-        // A container limit can be larger than the machine's memory.
-        machineMemoryLimit: Math.min(
-          getConstrainedMemory() ?? Infinity,
-          os.totalmem()
-        ),
+        machineMemoryLimit,
         memory: nextConfig.experimental.workerThreads
           ? {
               mode: 'threads',

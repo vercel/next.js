@@ -65,15 +65,18 @@ Module._load = function (request, parent, isMain) {
             },
           })
           record({ kind: 'pool', pool, size: options.maxWorkers })
-          const probe = this.callOnAvailableWorkers.bind(this)
+          const probe = this.probeExistingWorkers.bind(this)
           let round = 0
-          this.callOnAvailableWorkers = async (method, ...args) => {
-            const samples = await probe(method, ...args)
-            if (method === 'getStaticWorkerMemoryUsage') {
-              round++
-              for (const [slot, sample] of samples) {
-                record({ kind: 'probe', pool, round, slot, ...sample })
-              }
+          this.probeExistingWorkers = async (method, timeoutMs, ...args) => {
+            if (method !== 'getStaticWorkerMemoryUsage') {
+              return probe(method, timeoutMs, ...args)
+            }
+            // This fixture checks measured allocations. The WorkerPool unit
+            // tests exercise the short deadline using a fake clock.
+            const samples = await probe(method, 5000, ...args)
+            round++
+            for (const [slot, sample] of samples) {
+              record({ kind: 'probe', pool, round, slot, ...sample })
             }
             return samples
           }

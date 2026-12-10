@@ -42,6 +42,8 @@ type Task = {
   fromRouteQueue: boolean
 }
 
+type WorkerMemoryUsage = Pick<AdaptiveWorkerMemory, 'allocated' | 'rss'>
+
 type Slot = {
   index: number
   busy: boolean
@@ -50,7 +52,7 @@ type Slot = {
   sessionReady: boolean
   workerId: string | undefined
   status: AdaptiveWorkerStatus | undefined
-  initialMemory: AdaptiveWorkerMemory | undefined
+  initialMemory: WorkerMemoryUsage | undefined
   consecutiveErrors: number
   recentWorkerExits: number[]
 }
@@ -70,8 +72,8 @@ export type AdaptiveOrchestratorOptions = {
   /** Memory available to the whole build (container limit or total RAM). */
   machineMemoryLimit: number
   memory: {
-    /** Samples from workers already alive before the first dispatch. */
-    initialWorkers?: ReadonlyMap<number, AdaptiveWorkerMemory>
+    /** Accounted memory for workers already alive before the first dispatch. */
+    initialWorkers?: ReadonlyMap<number, WorkerMemoryUsage>
     /** Parent RSS in process mode; whole-process RSS in thread mode. */
     getRss: () => number
     /** Allocations retained by pool workers outside this phase's slots. */
@@ -92,8 +94,6 @@ export type AdaptiveOrchestratorOptions = {
   ) => Promise<AdaptiveStepResult>
   /** Times a page may be retried after crashing a worker. */
   maxCrashRetries?: number
-  /** See "heavy-route limit" in `route-queue.ts`. */
-  heavyRouteLimit?: boolean
   log?: (message: string) => void
   /** Clock for how long memory stays high; defaults to `Date.now`. */
   now?: () => number
@@ -137,7 +137,6 @@ export function runAdaptiveStaticGeneration(
     memory,
     callStep,
     maxCrashRetries = 2,
-    heavyRouteLimit = false,
     log = () => {},
     now = Date.now,
   } = options
@@ -156,7 +155,7 @@ export function runAdaptiveStaticGeneration(
     fromRouteQueue: false,
   }))
   const tasks = new Map<number, Task>(allTasks.map((task) => [task.id, task]))
-  const routeQueue = new RouteQueue<Task>(allTasks, { heavyRouteLimit })
+  const routeQueue = new RouteQueue<Task>(allTasks)
   /** Pages retried after a crash; each runs alone. */
   const retryQueue: Task[] = []
   const pendingCount = () => routeQueue.size + retryQueue.length
@@ -259,7 +258,6 @@ export function runAdaptiveStaticGeneration(
     const requeue = (task: Task, placement: string) => {
       task.placement = placement
       if (task.isolate) {
-        if (task.fromRouteQueue) routeQueue.forget(task)
         task.fromRouteQueue = false
         // Retried pages go first so they don't become the tail.
         retryQueue.unshift(task)
@@ -405,14 +403,14 @@ export function runAdaptiveStaticGeneration(
             workerOutstanding.add(task.id)
           }
         }
-        for (const { id, heapPerPage, ...pageResult } of result.results) {
+        for (const { id, ...pageResult } of result.results) {
           for (const set of outstanding.values()) set.delete(id)
           if (results[id] !== undefined) continue
           results[id] = pageResult
           const task = tasks.get(id)
           if (task?.fromRouteQueue) {
             task.fromRouteQueue = false
-            routeQueue.complete(task, pageResult.result?.duration, heapPerPage)
+            routeQueue.complete(task, pageResult.result?.duration)
           }
           remaining--
         }
@@ -438,8 +436,10 @@ export function runAdaptiveStaticGeneration(
         return
       }
 
-      // POSIX reports a killed child by signal, Windows as exit code 1.
-      // Node reports a terminated worker thread by exit code.
+      // POSIX reports a killed child by signal. On Windows, exit code 1 can
+      // mean either a kill or an uncaught exception. Allow bounded retries
+      // in both cases so killed workers can be recovered. Node reports a
+      // terminated worker thread by exit code as well.
       const recoverable =
         memory.mode === 'threads' ||
         (err.signal !== null && err.signal !== 'SIGINT') ||

@@ -57,9 +57,7 @@ export class AdaptiveWorkerSession {
   private readonly queue: AdaptiveTaskInput[] = []
   private running = 0
   private runningIsolated = false
-  private completed: Array<
-    { id: number; heapPerPage?: number } & ExportPagesResult[number]
-  > = []
+  private completed: AdaptiveStepResult['results'] = []
   private fatalError: { error: unknown } | undefined
   private cancelled = false
   private waiters = new Set<() => void>()
@@ -223,7 +221,6 @@ export class AdaptiveWorkerSession {
         (result) => {
           this.completed.push({
             id: task.id,
-            heapPerPage: this.heapPerPage(),
             ...result,
           })
         },
@@ -237,18 +234,6 @@ export class AdaptiveWorkerSession {
         this.pump()
         this.notify()
       })
-  }
-
-  /**
-   * Heap above the worker's baseline, shared by the pages in flight: a rough
-   * per-page memory cost for route statistics. Without a baseline estimate
-   * yet, the whole heap would make every page look heavy, so report nothing.
-   */
-  private heapPerPage(): number | undefined {
-    const heapUsed = this.memory?.heapUsed
-    const baseline = this.controller.state.baselineHeap
-    if (heapUsed === undefined || baseline === undefined) return undefined
-    return Math.max(0, heapUsed - baseline) / Math.max(1, this.running)
   }
 
   private notify(): void {
