@@ -97,9 +97,6 @@ use crate::{
 /// the operation will be parallelized.
 const DEPENDENT_TASKS_DIRTY_PARALLELIZATION_THRESHOLD: usize = 10000;
 
-/// The base aggregation number given to session dependent tasks (static or marked at runtime).
-const SESSION_DEPENDENT_AGGREGATION_NUMBER: u32 = u32::MAX >> 2;
-
 /// The minimum useful quantum of GC work: how much a pass always does before it will honour an
 /// interrupt.  GC holds an operation lock and so we can block concurrent operations.  Interruption
 /// ensures we are responsive and this ensures a minimum amount of progress.
@@ -2130,6 +2127,7 @@ impl TurboTasksBackend {
                         &mut ctx,
                     );
                 } else if native_fn.is_session_dependent && self.should_track_dependencies() {
+                    const SESSION_DEPENDENT_AGGREGATION_NUMBER: u32 = u32::MAX >> 2;
                     AggregationUpdateQueue::run(
                         AggregationUpdateJob::UpdateAggregationNumber {
                             task_id,
@@ -2470,7 +2468,6 @@ impl TurboTasksBackend {
         has_provisional_reads: bool,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
-        session_dependent: bool,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> Option<TaskPriority> {
         // Task completion is a 3 step process:
@@ -2526,23 +2523,6 @@ impl TurboTasksBackend {
                 &mut ctx, task_id,
             );
         }
-        // Tasks that are session dependent at runtime (`turbo_tasks::mark_session_dependent()`)
-        // get the same aggregation number as statically session dependent tasks, which receive it
-        // on creation. This keeps restoring them as cheap as restoring static ones.
-        if session_dependent && self.should_track_dependencies() && !task_id.is_transient() {
-            let aggregation_number =
-                get_aggregation_number(&ctx.task(task_id, TaskDataCategory::Meta));
-            if aggregation_number < SESSION_DEPENDENT_AGGREGATION_NUMBER {
-                AggregationUpdateQueue::run(
-                    AggregationUpdateJob::UpdateAggregationNumber {
-                        task_id,
-                        base_aggregation_number: SESSION_DEPENDENT_AGGREGATION_NUMBER,
-                        distance: None,
-                    },
-                    &mut ctx,
-                );
-            }
-        }
         // Only checked for executions with `keyed_reader()` or `lazy_reader()` reads, so other
         // tasks don't pay for it.
         debug_assert!(
@@ -2576,7 +2556,6 @@ impl TurboTasksBackend {
             #[cfg(feature = "verify_determinism")]
             stateful,
             has_invalidator,
-            session_dependent,
         ) {
             Ok(r) => r,
             Err(stale_priority) => {
@@ -2651,18 +2630,13 @@ impl TurboTasksBackend {
         cell_counters: &AutoMap<ValueTypeId, u32, BuildHasherDefault<FxHasher>, 8>,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
-        session_dependent: bool,
     ) -> Result<TaskExecutionCompletePrepareResult, TaskPriority> {
         let mut task = ctx.task(task_id, TaskDataCategory::All);
         let is_recomputation = task.is_dirty().is_none();
         // Without dependency tracking, the SessionDependent dirty state is never read (no session
-        // restore), so skip the work. A task is session dependent if its function is statically
-        // marked as such, or if the execution called `turbo_tasks::mark_session_dependent()`.
+        // restore), so skip the work
         let is_session_dependent = self.should_track_dependencies()
-            && match task.get_task_type() {
-                TaskTypeRef::Cached(tt) => session_dependent || tt.native_fn().is_session_dependent,
-                _ => false,
-            };
+            && matches!(task.get_task_type(), TaskTypeRef::Cached(tt) if tt.native_fn().is_session_dependent);
         let Some(in_progress) = task.get_in_progress_mut() else {
             panic!("Task execution completed, but task is not in progress: {task:#?}");
         };
@@ -4263,7 +4237,6 @@ impl Backend for TurboTasksBackend {
         has_provisional_reads: bool,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
-        session_dependent: bool,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Option<TaskPriority> {
         self.task_execution_completed(
@@ -4274,7 +4247,6 @@ impl Backend for TurboTasksBackend {
             #[cfg(feature = "verify_determinism")]
             stateful,
             has_invalidator,
-            session_dependent,
             turbo_tasks,
         )
     }

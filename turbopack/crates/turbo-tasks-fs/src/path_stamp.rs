@@ -1,12 +1,12 @@
 //! Metadata-based ("mtime") validation of [`DiskFileSystem`][crate::DiskFileSystem] reads.
 //!
-//! By default, `DiskFileSystem::read`, `read_link` and `raw_read_dir` are session dependent: after
-//! restoring the persistent cache, they are re-executed, which reads the full content of every
-//! file and directory that was read before.
+//! By default, `DiskFileSystem::read`, `read_link` and `raw_read_dir` depend on
+//! [`Completion::session_dependent`]: after restoring the persistent cache, they are re-executed,
+//! which reads the full content of every file and directory that was read before.
 //!
 //! When enabled with the `TURBO_ENGINE_FS_MTIME_NODE_MODULES` environment variable, these
-//! operations on paths inside a `node_modules` directory are not session dependent. Instead, they
-//! depend on a session dependent metadata task (see [`PathStamp`]), which only `stat`s the path.
+//! operations on paths inside a `node_modules` directory depend on a session dependent metadata
+//! task (see [`PathStamp`]) instead, which only `stat`s the path.
 //! After a restore, the operation is usually only re-executed if the metadata changed. Metadata
 //! errors, untracked symlink resolution, and paths that changed in the previous session still cause
 //! the operation to be re-executed.
@@ -23,7 +23,7 @@ use std::{
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
-use turbo_tasks::{NonLocalValue, Vc};
+use turbo_tasks::{Completion, NonLocalValue, Vc};
 
 /// The environment variable that enables metadata-based validation for paths in `node_modules`.
 ///
@@ -95,20 +95,20 @@ fn has_node_modules_segment(path: &str) -> bool {
 
 /// Decides how the current execution of a read operation for `path` is validated after
 /// restoring the persistent cache. Returns `true` if the operation should depend on a
-/// [`PathStamp`] instead of being session dependent. Otherwise, the current execution is marked as
-/// session dependent.
+/// [`PathStamp`]. Otherwise, the operation depends on [`Completion::session_dependent`], so it is
+/// re-executed after a restore.
 ///
 /// Must be called within the task of the read operation.
 pub(crate) async fn use_path_stamp(path: &str) -> Result<bool> {
-    // Only reads that can be reused across sessions need to depend on the tracked flag. Disabled
-    // reads are session dependent, so they re-execute after a restore anyway.
+    // Only reads that can be reused across sessions need to depend on the tracked flag. Other reads
+    // are re-executed after a restore anyway.
     if has_node_modules_segment(path)
         && mtime_node_modules_setting()
         && *mtime_node_modules_enabled().await?
     {
         Ok(true)
     } else {
-        turbo_tasks::mark_session_dependent();
+        Completion::session_dependent().await?;
         Ok(false)
     }
 }
@@ -163,7 +163,7 @@ pub(crate) enum PathStamp {
         session_recomputations: u32,
     },
     /// The metadata couldn't be read, or doesn't contain a modification time. The read operation
-    /// can't be validated with metadata and has to be session dependent.
+    /// can't be validated with metadata and falls back to [`Completion::session_dependent`].
     Unknown,
 }
 
@@ -405,6 +405,7 @@ mod restore_tests {
             } => Some(raw.to_string()),
             _ => None,
         };
+        // DETERMINISM: The entry names are sorted below.
         let dir = match &*fs.raw_read_dir(root.join("node_modules/pkg/dir")?).await? {
             RawDirectoryContent::Entries(entries) => {
                 let mut names: Vec<String> = entries.keys().map(|name| name.to_string()).collect();

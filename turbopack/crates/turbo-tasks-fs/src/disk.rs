@@ -1066,8 +1066,8 @@ impl DiskFileSystem {
 }
 
 /// Validates the current execution of a read operation of `kind` on `fs_path` with a
-/// [`PathStamp`] instead of making it session dependent. Must be called within the read operation's
-/// task, after [`use_path_stamp`] returned `true`.
+/// [`PathStamp`] instead of depending on [`Completion::session_dependent`]. Must be called within
+/// the read operation's task, after [`use_path_stamp`] returned `true`.
 async fn depend_on_path_stamp(
     fs: ResolvedVc<DiskFileSystem>,
     fs_path: &FileSystemPath,
@@ -1076,14 +1076,15 @@ async fn depend_on_path_stamp(
     let stamp = fs.path_stamp(fs_path.clone(), kind).await?;
     if stamp.is_unknown() {
         // The metadata can't prove that nothing changed, fall back to re-executing the operation.
-        turbo_tasks::mark_session_dependent();
+        Completion::session_dependent().await?;
     }
     Ok(())
 }
 
 #[turbo_tasks::value_impl]
 impl FileSystem for DiskFileSystem {
-    // Session dependent, unless validated with a `PathStamp`, see `use_path_stamp`.
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
     #[turbo_tasks::function(fs)]
     async fn read(self: ResolvedVc<Self>, fs_path: FileSystemPath) -> Result<Vc<FileContent>> {
         let use_stamp = use_path_stamp(&fs_path.path).await?;
@@ -1122,7 +1123,8 @@ impl FileSystem for DiskFileSystem {
         Ok(content.cell())
     }
 
-    // Session dependent, unless validated with a `PathStamp`, see `use_path_stamp`.
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
     #[turbo_tasks::function(fs)]
     async fn raw_read_dir(
         self: ResolvedVc<Self>,
@@ -1225,7 +1227,8 @@ impl FileSystem for DiskFileSystem {
         Ok(RawDirectoryContent::new(entries))
     }
 
-    // Session dependent, unless validated with a `PathStamp`, see `use_path_stamp`.
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
     #[turbo_tasks::function(fs)]
     async fn read_link(self: ResolvedVc<Self>, fs_path: FileSystemPath) -> Result<Vc<LinkContent>> {
         let use_stamp = use_path_stamp(&fs_path.path).await?;
@@ -1283,7 +1286,7 @@ impl FileSystem for DiskFileSystem {
             // symlink in the path). This performs session-dependent IO to resolve the fs root
             // path, which can't be validated with a `PathStamp`.
             if target_fs_path.is_none() {
-                turbo_tasks::mark_session_dependent();
+                Completion::session_dependent().await?;
                 target_fs_path = this
                     .resolve_path_ancestry_slow_path(self, &target_sys_path)
                     .await?;
@@ -1356,7 +1359,7 @@ impl FileSystem for DiskFileSystem {
                 resolved
             } else {
                 // Untracked, session-dependent IO, see above.
-                turbo_tasks::mark_session_dependent();
+                Completion::session_dependent().await?;
                 let absolute_target = this
                     .to_sys_path_raw(&fs_path.parent())
                     .join(&target_sys_path)
