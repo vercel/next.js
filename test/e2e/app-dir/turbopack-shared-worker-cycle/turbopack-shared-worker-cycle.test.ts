@@ -27,9 +27,11 @@ describe('SharedWorker cycles', () => {
       })
     })
   } else {
+    // In deploy mode, `next.start()` deploys and builds remotely, which takes
+    // longer than the default timeout.
     it('fails the build with an error instead of hanging', async () => {
       await expect(next.start()).rejects.toThrow()
       expect(next.cliOutput).toContain('SharedWorker cycles are not supported')
-    })
+    }, 240_000)
   }
 })
