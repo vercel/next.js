@@ -1121,3 +1121,9 @@ export declare function workerCreationFailed(
   workerId: number,
   reason: string
 ): boolean
+/**
+ * Called when a worker thread that was already ready exits, e.g. because it called
+ * `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+ * discards it. Does nothing for a worker that was terminated.
+ */
+export declare function workerExited(workerId: number): void

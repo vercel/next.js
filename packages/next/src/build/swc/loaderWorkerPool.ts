@@ -9,7 +9,7 @@ function describeError(error: unknown) {
 
 type LoaderWorkerBindings = Pick<
   typeof import('./generated-native'),
-  'registerWorkerScheduler' | 'workerCreationFailed'
+  'registerWorkerScheduler' | 'workerCreationFailed' | 'workerExited'
 >
 
 export async function runLoaderWorkerPool(
@@ -61,7 +61,18 @@ export async function runLoaderWorkerPool(
         }
       })
       worker.on('exit', (code) => {
-        reportCreationFailure(`exited with code ${code} before it was ready`)
+        if (
+          reportCreationFailure(`exited with code ${code} before it was ready`)
+        ) {
+          return
+        }
+        // A ready worker that exits on its own, e.g. by calling
+        // `process.exit()`, must not be used anymore. A terminated worker is
+        // no longer tracked, so its exit is ignored.
+        if (loaderWorkers.get(workerId) === worker) {
+          loaderWorkers.delete(workerId)
+          bindings.workerExited(workerId)
+        }
       })
     },
     ({ workerId }) => {

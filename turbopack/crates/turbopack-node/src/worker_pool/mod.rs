@@ -22,7 +22,8 @@ use crate::{
     worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
     worker_pool::{
         operation::{
-            TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
+            TaskChannels, WorkerOperation, WorkerOptions, is_worker_alive, terminate_pool_worker,
+            terminate_worker,
         },
         worker_thread::create_worker,
     },
@@ -71,8 +72,12 @@ impl WorkerThreadPool {
         let cwd: RcStr = cwd.to_string_lossy().into();
         let filename: RcStr = entrypoint.to_string_lossy().into();
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
-        let state =
-            PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
+        let state = PoolStateOwner::new(
+            worker_options.clone(),
+            terminate_pool_worker,
+            is_worker_alive,
+            pool_options,
+        );
         let concurrency = if debug { 1 } else { concurrency };
         let permits = WorkerPermits::new(state.stats.clone(), concurrency);
         EvaluatePool::new(

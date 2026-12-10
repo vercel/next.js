@@ -50,6 +50,7 @@ function setup() {
     reason: string
     handled: boolean
   }> = []
+  const exited: number[] = []
 
   const bindings = {
     registerWorkerScheduler(
@@ -63,6 +64,9 @@ function setup() {
       const handled = pending.delete(workerId)
       failures.push({ workerId, reason, handled })
       return handled
+    },
+    workerExited(workerId: number) {
+      exited.push(workerId)
     },
   }
 
@@ -78,6 +82,7 @@ function setup() {
   const options = { filename: '/pool-a/worker.js', cwd: '/pool-a' }
   return {
     failures,
+    exited,
     create(workerId: number, poolOptions = options) {
       pending.add(workerId)
       creator!({ workerId, options: poolOptions })
@@ -118,12 +123,31 @@ describe('runLoaderWorkerPool', () => {
     pool.terminate(4)
     expect(worker.terminate).toHaveBeenCalledTimes(1)
 
-    // Its exit after termination is not a creation failure.
+    // Its exit after termination is not a creation failure, nor reported as
+    // an exit of a ready worker.
     worker.emit('exit', 1)
     expect(pool.failures).toEqual([
       { workerId: 4, reason: expect.any(String), handled: false },
     ])
+    expect(pool.exited).toEqual([])
   })
+
+  it.each([0, 1])(
+    'reports an exit with code %i of a ready worker and stops tracking it',
+    (code) => {
+      const pool = setup()
+      const worker = pool.create(9)
+      pool.ready(9)
+
+      worker.emit('exit', code)
+
+      expect(pool.exited).toEqual([9])
+      expect(pool.failures.filter((failure) => failure.handled)).toEqual([])
+      // The worker is gone, so terminating it is a no-op.
+      pool.terminate(9)
+      expect(worker.terminate).not.toHaveBeenCalled()
+    }
+  )
 
   it('reports an error before the worker is ready and stops tracking it', () => {
     const pool = setup()
@@ -157,6 +181,7 @@ describe('runLoaderWorkerPool', () => {
           handled: true,
         },
       ])
+      expect(pool.exited).toEqual([])
       pool.terminate(2)
       expect(worker.terminate).not.toHaveBeenCalled()
     }

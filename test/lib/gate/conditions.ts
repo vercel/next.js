@@ -262,6 +262,13 @@ export const conditions: Record<string, Condition> = {
     'URLs are normalized to a trailing slash',
     (config) => config.trailingSlash
   ),
+  turbopackWorkerThreads: lazyCondition(
+    'Turbopack runs webpack loaders in worker threads; false when the ' +
+      'fixture asks for them but Next.js falls back to child processes on an ' +
+      'affected Node.js version',
+    (config) =>
+      config.experimental?.turbopackPluginRuntimeStrategy === 'workerThreads'
+  ),
 }
 
 export function isDeclared(name: string): boolean {

@@ -1,34 +1,49 @@
 //! The channels of messages from Rust to the worker threads.
 //!
 //! A worker's channel is opened when its creation is registered, before the worker is launched,
-//! and closed when the worker is terminated or its creation fails. A receive never opens a
-//! channel, so a worker that was already terminated can't recreate its channel: it receives `None`
-//! and stops receiving.
+//! and closed when the worker is terminated, exits on its own, or its creation fails. A receive
+//! never opens a channel, so a worker that was already terminated can't recreate its channel: it
+//! receives `None` and stops receiving.
 
-use std::sync::Arc;
+use std::{pin::pin, sync::Arc};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::Result;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::sync::{
-    Mutex as AsyncMutex,
+    Mutex as AsyncMutex, Notify,
     mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
 use crate::{
+    evaluate::WorkerExitedError,
     ids::{TaskId, WorkerId},
+    task_channels::TaskChannel,
     worker_creation::{CreationWaiter, PendingCreations},
 };
 
 /// A message to a worker: `(task_id, data)`.
 pub(crate) type WorkerMessage = (TaskId, Bytes);
 
+/// Receives the next message from the task `task`, which runs on `worker`. Fails with a
+/// [`WorkerExitedError`] if the worker exits or is terminated first, instead of waiting forever. A
+/// message that was already delivered is still received.
+pub(crate) async fn recv_task_message(task: &TaskChannel, worker: &WorkerChannel) -> Result<Bytes> {
+    tokio::select! {
+        biased;
+        message = task.recv() => message,
+        () = worker.closed() => Err(WorkerExitedError.into()),
+    }
+}
+
 /// The channel of messages to one worker thread.
 pub(crate) struct WorkerChannel {
     /// `None` once the channel is closed.
     sender: Mutex<Option<UnboundedSender<WorkerMessage>>>,
     receiver: AsyncMutex<UnboundedReceiver<WorkerMessage>>,
+    /// Notified when the channel is closed.
+    closed: Notify,
 }
 
 impl WorkerChannel {
@@ -37,25 +52,39 @@ impl WorkerChannel {
         Self {
             sender: Mutex::new(Some(sender)),
             receiver: AsyncMutex::new(receiver),
+            closed: Notify::new(),
         }
     }
 
-    /// Fails once the channel is closed.
+    /// Fails with a [`WorkerExitedError`] once the channel is closed.
     pub(crate) fn send(&self, message: WorkerMessage) -> Result<()> {
         let sender = self.sender.lock();
         let Some(sender) = sender.as_ref() else {
-            bail!("the worker was terminated");
+            return Err(WorkerExitedError.into());
         };
-        sender
-            .send(message)
-            .map_err(|_| anyhow!("the worker was terminated"))
+        sender.send(message).map_err(|_| WorkerExitedError.into())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.sender.lock().is_none()
+    }
+
+    /// Completes once the channel is closed: the worker exited or is being terminated.
+    pub(crate) async fn closed(&self) {
+        let mut notified = pin!(self.closed.notified());
+        // Registers for the notification before checking, so a close in between isn't missed.
+        notified.as_mut().enable();
+        if self.is_closed() {
+            return;
+        }
+        notified.await;
     }
 
     /// Returns `None` once the channel is closed, also to a receive that is already waiting, and
     /// also instead of a message that was sent before the channel was closed.
     async fn recv(&self) -> Option<WorkerMessage> {
         let message = self.receiver.lock().await.recv().await?;
-        if self.sender.lock().is_none() {
+        if self.is_closed() {
             // Closed while this receive was waiting: the worker is being terminated.
             return None;
         }
@@ -65,6 +94,7 @@ impl WorkerChannel {
     fn close(&self) {
         // The receiver holds no sender, so dropping this one ends the channel.
         self.sender.lock().take();
+        self.closed.notify_waiters();
     }
 }
 
@@ -133,8 +163,21 @@ impl WorkerChannels {
         handled
     }
 
+    /// Handles the exit of a worker thread that was already ready, e.g. because it called
+    /// `process.exit()`: closes its channel, which fails the operations waiting on the worker.
+    /// Does nothing if the worker was already terminated.
+    pub(crate) fn worker_exited(&self, id: WorkerId) {
+        self.close(id);
+    }
+
+    /// Whether the worker `id` can still be used: its channel is open.
+    pub(crate) fn is_open(&self, id: WorkerId) -> bool {
+        self.channels.lock().contains_key(&id)
+    }
+
     /// Removes and closes the channel of the worker `id`: its waiting and later receives return
-    /// `None`, also instead of messages that were already sent, and sends to it fail.
+    /// `None`, also instead of messages that were already sent, sends to it fail, and
+    /// [`WorkerChannel::closed`] completes.
     pub(crate) fn close(&self, id: WorkerId) {
         if let Some(channel) = self.channels.lock().remove(&id) {
             channel.close();
@@ -161,18 +204,37 @@ impl WorkerChannels {
 #[cfg(test)]
 mod tests {
     use std::{
+        future::Future,
         pin::pin,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Wake, Waker},
     };
 
     use bytes::Bytes;
     use futures::{FutureExt, poll};
 
-    use super::{WorkerChannels, WorkerMessage};
+    use super::{WorkerChannels, WorkerMessage, recv_task_message};
     use crate::{
+        evaluate::WorkerExitedError,
         ids::{TaskId, WorkerId},
+        task_channels::TaskChannelMap,
         worker_creation::PendingCreations,
     };
+
+    /// Records whether it was woken.
+    #[derive(Default)]
+    struct RecordingWaker {
+        woken: AtomicBool,
+    }
+
+    impl Wake for RecordingWaker {
+        fn wake(self: Arc<Self>) {
+            self.woken.store(true, Ordering::SeqCst);
+        }
+    }
 
     /// The workers whose thread termination was scheduled, and whether their channel was already
     /// closed at that point.
@@ -358,5 +420,83 @@ mod tests {
         let channels = WorkerChannels::default();
         assert_eq!(recv_now(&channels, WorkerId(42)), None);
         assert_eq!(channels.len(), 0);
+    }
+
+    /// Creates a worker and waits until it's ready.
+    async fn ready_worker(s: &Setup) -> WorkerId {
+        let waiter = s.channels.register_creation(&s.pending, "pool").unwrap();
+        let id = waiter.id();
+        s.pending.created(id);
+        waiter.wait().await.unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn an_exit_fails_a_task_waiting_for_its_worker() {
+        let s = setup();
+        let id = ready_worker(&s).await;
+        let worker = s.channels.get(id).unwrap();
+        let tasks = Arc::new(TaskChannelMap::default());
+        let task = tasks.open(TaskId(1));
+        worker.send(message(1)).unwrap();
+
+        let mut reply = pin!(recv_task_message(&task, &worker));
+        let waker = Arc::new(RecordingWaker::default());
+        let task_waker = Waker::from(waker.clone());
+        let mut task_context = Context::from_waker(&task_waker);
+        assert!(reply.as_mut().poll(&mut task_context).is_pending());
+        // The worker thread exits in the middle of the task, which wakes the waiting task.
+        s.channels.worker_exited(id);
+        assert!(waker.woken.load(Ordering::SeqCst));
+
+        let Poll::Ready(Err(error)) = reply.as_mut().poll(&mut task_context) else {
+            panic!("the task should fail");
+        };
+        assert!(error.is::<WorkerExitedError>());
+        assert!(!s.channels.is_open(id));
+        assert!(worker.send(message(2)).is_err());
+        // It's not terminated: the thread is gone already.
+        assert!(s.terminated().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_task_on_a_worker_that_already_exited_fails_right_away() {
+        let s = setup();
+        let id = ready_worker(&s).await;
+        let worker = s.channels.get(id).unwrap();
+        s.channels.worker_exited(id);
+
+        let tasks = Arc::new(TaskChannelMap::default());
+        let task = tasks.open(TaskId(1));
+        assert!(
+            recv_task_message(&task, &worker)
+                .now_or_never()
+                .expect("the receive should not wait")
+                .unwrap_err()
+                .is::<WorkerExitedError>()
+        );
+        assert!(
+            worker
+                .send(message(1))
+                .unwrap_err()
+                .is::<WorkerExitedError>()
+        );
+        assert!(s.channels.get(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reply_sent_before_the_exit_is_still_received() {
+        let s = setup();
+        let id = ready_worker(&s).await;
+        let worker = s.channels.get(id).unwrap();
+        let tasks = Arc::new(TaskChannelMap::default());
+        let task = tasks.open(TaskId(1));
+
+        assert!(tasks.send(TaskId(1), Bytes::from_static(b"end")));
+        s.channels.worker_exited(id);
+        let reply = recv_task_message(&task, &worker)
+            .now_or_never()
+            .expect("the receive should not wait");
+        assert_eq!(reply.unwrap(), "end");
     }
 }

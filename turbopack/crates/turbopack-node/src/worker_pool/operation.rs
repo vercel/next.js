@@ -4,15 +4,15 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use turbo_rcstr::RcStr;
 
 use crate::{
-    evaluate::Operation,
+    evaluate::{Operation, WorkerExitedError},
     ids::{TaskId, WorkerId},
     task_channels::{TaskChannel, TaskChannelMap},
-    worker_channels::{WorkerChannel, WorkerChannels},
+    worker_channels::{WorkerChannel, WorkerChannels, recv_task_message},
     worker_permits::OperationPermits,
     worker_pool::worker_thread,
     worker_pool_state::{PoolState, PoolWorker},
@@ -71,6 +71,12 @@ pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_
     let _ = terminate_worker(worker_options.clone(), worker_id);
 }
 
+/// [`IsAlive`](crate::worker_pool_state::IsAlive) for pool states: a worker is alive until it exits
+/// on its own or is terminated, which closes its channel.
+pub(super) fn is_worker_alive(worker_id: WorkerId) -> bool {
+    WORKER_POOL_OPERATION.worker_channels.is_open(worker_id)
+}
+
 /// Pre-allocated channels for a single task's communication.
 /// Holds Arc references to avoid HashMap lookups during send/recv.
 pub(super) struct TaskChannels {
@@ -86,7 +92,8 @@ impl TaskChannels {
     /// The task channel is open until this is dropped, so the JS worker can respond.
     pub(super) fn new(task_id: TaskId, worker_id: WorkerId) -> Result<Self> {
         let Some(worker_channel) = WORKER_POOL_OPERATION.worker_channels.get(worker_id) else {
-            bail!("worker {worker_id} was terminated");
+            // The worker exited after it was handed to this operation.
+            return Err(WorkerExitedError.into());
         };
 
         let task_channel = WORKER_POOL_OPERATION.task_channels.open(task_id);
@@ -105,10 +112,9 @@ impl TaskChannels {
             .context("failed to send message to worker")
     }
 
-    /// Receive message from worker (JS Worker -> Rust)
+    /// Receive message from worker (JS Worker -> Rust). Fails if the worker exits first.
     async fn recv_from_worker(&self) -> Result<Bytes> {
-        self.task_channel
-            .recv()
+        recv_task_message(&self.task_channel, &self.worker_channel)
             .await
             .context("failed to recv task message")
     }

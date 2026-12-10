@@ -453,6 +453,32 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
+/// The worker an operation was running on exited, or was terminated, before the operation
+/// finished.
+///
+/// The evaluated code may already have run partly, so the operation is not retried on another
+/// worker: it fails instead.
+#[derive(Debug)]
+pub(crate) struct WorkerExitedError;
+
+impl std::fmt::Display for WorkerExitedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The worker thread exited, or was terminated, before the task finished"
+        )
+    }
+}
+
+impl std::error::Error for WorkerExitedError {}
+
+impl WorkerExitedError {
+    /// Whether there is a [`WorkerExitedError`] anywhere in the cause chain of `err`.
+    fn is_in(err: &anyhow::Error) -> bool {
+        err.chain().any(|cause| cause.is::<Self>())
+    }
+}
+
 struct PoolErrorHandler;
 
 /// Number of attempts before we start slowing down the retry.
@@ -464,7 +490,8 @@ impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        if attempt >= MAX_ATTEMPTS {
+        // An operation whose worker exited is not replayed on another worker.
+        if attempt >= MAX_ATTEMPTS || WorkerExitedError::is_in(&err) {
             RetryPolicy::ForwardError(err)
         } else if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
@@ -545,7 +572,7 @@ pub(crate) async fn custom_evaluate(
     // worker. So we retry picking workers from the pools until we succeed
     // sending the job.
 
-    let (mut operation, _) = FutureRetry::new(
+    let operation = FutureRetry::new(
         async || {
             let mut operation = pool.operation().await?;
             operation
@@ -557,8 +584,19 @@ pub(crate) async fn custom_evaluate(
         },
         PoolErrorHandler,
     )
-    .await
-    .map_err(|(e, _)| e)?;
+    .await;
+    let mut operation = match operation {
+        Ok((operation, _)) => operation,
+        Err((err, _)) => {
+            if WorkerExitedError::is_in(&err) {
+                // The worker exited after it was picked for this operation, so the operation
+                // fails like one whose worker exits while it runs.
+                emit_operation_failure(&evaluate_context, &err, &pool).await?;
+                return Ok(Vc::cell(None));
+            }
+            return Err(err);
+        }
+    };
 
     // The evaluation sent an initial intermediate value without completing. We'll
     // need to spawn a new thread to continually pull data out of the process,
@@ -721,9 +759,43 @@ async fn emit_crash<T: EvaluateContext>(
     pool: &EvaluatePool,
     reason: &str,
 ) -> Result<()> {
+    emit_stopped(evaluate_context, pool, "Node.js subprocess crashed", reason).await
+}
+
+/// Reports an operation whose Node.js subprocess crashed or whose worker thread exited (or that
+/// failed with some other IPC error) before it sent a response. Converts it into a synthesized
+/// issue with whatever diagnostic context the pool managed to capture, so the user sees a real
+/// error message instead of an internal turbo-tasks execution-failed cascade.
+async fn emit_operation_failure<T: EvaluateContext>(
+    evaluate_context: &T,
+    err: &anyhow::Error,
+    pool: &EvaluatePool,
+) -> Result<()> {
+    let runtime = if WorkerExitedError::is_in(err) {
+        "Node.js worker thread exited"
+    } else {
+        "Node.js subprocess crashed"
+    };
+    emit_stopped(
+        evaluate_context,
+        pool,
+        runtime,
+        &PrettyPrintError(err).to_string(),
+    )
+    .await
+}
+
+/// Emits the issue for [`emit_crash`] and [`emit_operation_failure`]: `{runtime} while evaluating
+/// …: {reason}`.
+async fn emit_stopped<T: EvaluateContext>(
+    evaluate_context: &T,
+    pool: &EvaluatePool,
+    runtime: &str,
+    reason: &str,
+) -> Result<()> {
     let message = match evaluate_context.crash_context_prefix() {
-        Some(prefix) => format!("Node.js subprocess crashed while evaluating {prefix}: {reason}"),
-        None => format!("Node.js subprocess crashed while evaluating: {reason}"),
+        Some(prefix) => format!("{runtime} while evaluating {prefix}: {reason}"),
+        None => format!("{runtime} while evaluating: {reason}"),
     };
     let synthetic = StructuredError::from_message("Error".to_string(), message);
     evaluate_context.emit_error(synthetic, pool).await
@@ -744,13 +816,7 @@ async fn pull_operation<T: EvaluateContext>(
         let bytes = match recv_result {
             Ok(bytes) => bytes,
             Err(err) => {
-                // The Node.js subprocess crashed (or some other IPC failure
-                // closed the connection) before sending a response. Convert
-                // this into a synthesized issue with whatever diagnostic
-                // context the pool managed to capture, so the user sees a
-                // real error message instead of an internal turbo-tasks
-                // execution-failed cascade.
-                emit_crash(evaluate_context, pool, &PrettyPrintError(&err).to_string()).await?;
+                emit_operation_failure(evaluate_context, &err, pool).await?;
                 operation.disallow_reuse();
                 return Ok(None);
             }
@@ -940,5 +1006,27 @@ impl Issue for EvaluationIssue {
 
     fn source(&self) -> Option<IssueSource> {
         Some(self.source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+    use futures_retry::{ErrorHandler, RetryPolicy};
+
+    use super::{PoolErrorHandler, WorkerExitedError};
+
+    #[test]
+    fn an_operation_whose_worker_exited_is_not_retried() {
+        let err = anyhow::Error::new(WorkerExitedError).context("failed to send");
+        assert!(matches!(
+            PoolErrorHandler.handle(1, err),
+            RetryPolicy::ForwardError(_)
+        ));
+        // Unlike other errors, e.g. a worker that was already broken before it was used.
+        assert!(matches!(
+            PoolErrorHandler.handle(1, anyhow!("the process died before it was used")),
+            RetryPolicy::Repeat
+        ));
     }
 }

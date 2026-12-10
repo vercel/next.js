@@ -117,6 +117,18 @@ fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
     )
 }
 
+/// Called when a worker thread that was already ready exits, e.g. because it called
+/// `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+/// discards it. Does nothing for a worker that was terminated.
+// Allow dead_code for test builds where napi exports are not entry points
+#[allow(dead_code)]
+#[napi]
+fn worker_exited(worker_id: u32) {
+    WORKER_POOL_OPERATION
+        .worker_channels
+        .worker_exited(WorkerId(worker_id));
+}
+
 /// Stops the thread of the worker `worker_id`. Use
 /// [`terminate_worker`](super::operation::terminate_worker) instead, which also closes its channel.
 pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: WorkerId) {

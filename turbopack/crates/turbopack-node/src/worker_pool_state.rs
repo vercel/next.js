@@ -3,6 +3,10 @@
 //! This has no N-API dependency, so that it can be unit tested without a Node.js environment.
 //! Terminating a worker is left to the caller: the functions here only return the ids of the
 //! workers that need to be terminated.
+//!
+//! A worker thread can also exit on its own. Such a dead worker is discarded the next time the
+//! pool touches it: when it's returned after an operation, or popped as an idle worker. It's
+//! removed from the stats exactly once, like a worker that is terminated.
 
 use std::{ops::Deref, sync::Arc, time::Duration};
 
@@ -40,6 +44,9 @@ impl PoolWorker {
     }
 }
 
+/// Whether a worker is still alive, i.e. didn't exit on its own and wasn't terminated.
+pub(crate) type IsAlive = fn(WorkerId) -> bool;
+
 /// The state of one worker-thread pool.
 pub(crate) struct PoolState {
     /// The idle workers, handing out the one that has spent the most time in operations first.
@@ -47,6 +54,7 @@ pub(crate) struct PoolState {
     pub(crate) stats: Arc<Mutex<NodeJsPoolStats>>,
     /// Lock order: `waiters` before `idle_workers`.
     waiters: Mutex<Waiters>,
+    is_alive: IsAlive,
 }
 
 #[derive(Default)]
@@ -58,24 +66,32 @@ struct Waiters {
 }
 
 impl Default for PoolState {
-    /// Creates an open pool without workers.
+    /// Creates an open pool without workers, whose workers never exit on their own.
     fn default() -> Self {
-        Self {
-            idle_workers: IdleHeapQueue::new(),
-            stats: Default::default(),
-            waiters: Default::default(),
-        }
+        Self::new(|_| true)
     }
 }
 
 impl PoolState {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn new(is_alive: IsAlive) -> Self {
+        Self {
+            idle_workers: IdleHeapQueue::new(),
+            stats: Default::default(),
+            waiters: Default::default(),
+            is_alive,
+        }
     }
 
-    /// Takes the idle worker that has spent the most time in operations, if there is one.
+    /// Takes the idle worker that has spent the most time in operations, if there is one. Dead
+    /// idle workers are discarded on the way.
     pub(crate) fn pop_idle(&self) -> Option<PoolWorker> {
-        self.idle_workers.try_pop()
+        loop {
+            let worker = self.idle_workers.try_pop()?;
+            if (self.is_alive)(worker.id) {
+                return Some(worker);
+            }
+            self.stats.lock().remove_worker();
+        }
     }
 
     /// Takes an idle worker if there is one, or registers `waiter` to receive the next worker
@@ -94,9 +110,14 @@ impl PoolState {
     /// A worker sent to a waiter counts as handed over: if the waiter is dropped without receiving
     /// it, [`IdleWaiter`] returns it again.
     ///
-    /// Returns the worker id back if the pool is closed: the caller must terminate the worker.
+    /// Returns the worker id back if the pool is closed: the caller must terminate the worker. A
+    /// dead worker is discarded instead.
     #[must_use]
     pub(crate) fn return_worker(&self, mut worker: PoolWorker) -> Option<WorkerId> {
+        if !(self.is_alive)(worker.id) {
+            self.stats.lock().remove_worker();
+            return None;
+        }
         let mut waiters = self.waiters.lock();
         while let Some(waiter) = waiters.senders.pop() {
             // Fails if the waiting operation was canceled; try the next one then.
@@ -191,8 +212,13 @@ pub(crate) struct PoolStateOwner<K: Send + Sync + 'static> {
 impl<K: Clone + Send + Sync + 'static> PoolStateOwner<K> {
     /// Creates a new pool state, and starts the task that terminates its expired idle workers.
     /// Must be called within a Tokio runtime.
-    pub(crate) fn new(key: K, terminate: TerminateWorker<K>, options: NodePoolOptions) -> Self {
-        let state = Arc::new(PoolState::new());
+    pub(crate) fn new(
+        key: K,
+        terminate: TerminateWorker<K>,
+        is_alive: IsAlive,
+        options: NodePoolOptions,
+    ) -> Self {
+        let state = Arc::new(PoolState::new(is_alive));
         spawn_idle_reaper(&state, options, {
             let key = key.clone();
             move |expired: Vec<WorkerId>| {
@@ -316,6 +342,24 @@ mod tests {
         ids.into_iter().map(WorkerId).collect()
     }
 
+    /// Every worker is alive.
+    const ALIVE: IsAlive = |_| true;
+
+    /// The workers that exited on their own. Each test uses its own worker ids.
+    static DEAD: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    fn exit(id: u32) {
+        DEAD.lock().push(id);
+    }
+
+    fn alive_unless_exited(id: WorkerId) -> bool {
+        !DEAD.lock().contains(&id.0)
+    }
+
+    fn workers_in_stats(state: &PoolState) -> u32 {
+        state.stats.lock().snapshot().workers
+    }
+
     /// Never expires anything within a test.
     const NO_TIMEOUT: NodePoolOptions = NodePoolOptions {
         idle_timeout: Duration::from_secs(3600),
@@ -343,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn drop_terminates_idle_workers() {
-        let owner = PoolStateOwner::new(1, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(1, record_termination, ALIVE, NO_TIMEOUT);
         let state = Arc::clone(&owner);
 
         assert_eq!(state.return_worker(fresh(10)), None);
@@ -357,7 +401,7 @@ mod tests {
 
     #[tokio::test]
     async fn return_after_drop_terminates_worker() {
-        let owner = PoolStateOwner::new(2, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(2, record_termination, ALIVE, NO_TIMEOUT);
         let state = Arc::clone(&owner);
 
         drop(owner);
@@ -369,7 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn return_hands_worker_to_waiter() {
-        let owner = PoolStateOwner::new(3, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(3, record_termination, ALIVE, NO_TIMEOUT);
         let state: &Arc<PoolState> = &owner;
 
         let (canceled_tx, canceled_rx) = oneshot::channel();
@@ -386,7 +430,7 @@ mod tests {
 
     #[test]
     fn invested_time_survives_reuse() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         assert_eq!(state.return_worker(worker(1, 40)), None);
         assert_eq!(state.return_worker(worker(2, 30)), None);
         // Both workers are reused; worker 2 comes back with more total time than worker 1.
@@ -403,8 +447,8 @@ mod tests {
 
     #[tokio::test]
     async fn drop_does_not_affect_other_pool() {
-        let owner_a = PoolStateOwner::new(4, record_termination, NO_TIMEOUT);
-        let owner_b = PoolStateOwner::new(5, record_termination, NO_TIMEOUT);
+        let owner_a = PoolStateOwner::new(4, record_termination, ALIVE, NO_TIMEOUT);
+        let owner_b = PoolStateOwner::new(5, record_termination, ALIVE, NO_TIMEOUT);
         assert_eq!(owner_a.return_worker(fresh(40)), None);
         assert_eq!(owner_b.return_worker(fresh(50)), None);
 
@@ -416,7 +460,7 @@ mod tests {
 
     #[test]
     fn pop_hands_out_the_most_invested_worker_first() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         for worker in [worker(1, 10), worker(2, 30), worker(3, 20)] {
             assert_eq!(state.return_worker(worker), None);
         }
@@ -428,7 +472,7 @@ mod tests {
 
     #[test]
     fn expire_keeps_min_idle_most_invested() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         let options = NodePoolOptions {
             idle_timeout: Duration::from_secs(1),
             min_idle: 1,
@@ -461,7 +505,7 @@ mod tests {
 
     #[test]
     fn expire_after_close() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         assert_eq!(state.return_worker(fresh(1)), None);
         assert_eq!(state.close(), ids([1]));
         assert!(state.expire_idle(&NO_TIMEOUT, Instant::now()).is_none());
@@ -469,7 +513,7 @@ mod tests {
 
     #[test]
     fn expire_with_min_idle_zero_removes_every_expired_worker() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         let options = NodePoolOptions {
             idle_timeout: Duration::from_secs(1),
             min_idle: 0,
@@ -491,7 +535,7 @@ mod tests {
 
     #[test]
     fn reuse_restarts_worker_idle_time() {
-        let state = PoolState::new();
+        let state = PoolState::default();
         let options = NodePoolOptions {
             idle_timeout: Duration::from_millis(100),
             min_idle: 0,
@@ -519,7 +563,7 @@ mod tests {
             idle_timeout: Duration::from_millis(100),
             min_idle: 1,
         };
-        let owner = PoolStateOwner::new(6, record_termination, options);
+        let owner = PoolStateOwner::new(6, record_termination, ALIVE, options);
         let state: &Arc<PoolState> = &owner;
         assert_eq!(state.return_worker(worker(60, 50)), None);
         assert_eq!(state.return_worker(worker(61, 10)), None);
@@ -542,7 +586,7 @@ mod tests {
             idle_timeout: Duration::from_millis(50),
             min_idle: 0,
         };
-        let owner = PoolStateOwner::new(7, record_termination, options);
+        let owner = PoolStateOwner::new(7, record_termination, ALIVE, options);
         let weak = Arc::downgrade(&owner);
         assert_eq!(owner.return_worker(fresh(70)), None);
         drop(owner);
@@ -562,7 +606,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_waiter_returns_a_sent_worker() {
-        let owner = PoolStateOwner::new(8, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(8, record_termination, ALIVE, NO_TIMEOUT);
         let waiter = owner.pop_idle_or_waiter().unwrap_err();
         // Sent to the waiter, which is dropped without receiving it.
         assert_eq!(owner.return_worker(worker(80, 25)), None);
@@ -574,7 +618,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_waiter_hands_a_sent_worker_to_the_next_waiter() {
-        let owner = PoolStateOwner::new(9, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(9, record_termination, ALIVE, NO_TIMEOUT);
         let next = owner.pop_idle_or_waiter().unwrap_err();
         let dropped = owner.pop_idle_or_waiter().unwrap_err();
         // The latest waiter gets the worker first.
@@ -591,7 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_waiter_terminates_a_sent_worker_after_close() {
-        let owner = PoolStateOwner::new(10, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(10, record_termination, ALIVE, NO_TIMEOUT);
         let state = Arc::clone(&owner);
         add_worker_to_stats(&state);
         let waiter = owner.pop_idle_or_waiter().unwrap_err();
@@ -607,7 +651,7 @@ mod tests {
 
     #[tokio::test]
     async fn received_worker_is_not_returned_again() {
-        let owner = PoolStateOwner::new(11, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(11, record_termination, ALIVE, NO_TIMEOUT);
         let waiter = owner.pop_idle_or_waiter().unwrap_err();
         assert_eq!(owner.return_worker(fresh(110)), None);
         assert_eq!(waiter.recv().await, Ok(fresh(110)));
@@ -619,7 +663,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_acquire_returns_a_sent_worker() {
-        let owner = PoolStateOwner::new(12, record_termination, NO_TIMEOUT);
+        let owner = PoolStateOwner::new(12, record_termination, ALIVE, NO_TIMEOUT);
         let worker_permits = WorkerPermits::new(owner.stats.clone(), 2);
         // Blocks booting, so that the acquire can only wait for an idle worker.
         let blocker = worker_permits.clone();
@@ -646,5 +690,87 @@ mod tests {
         drop(acquire);
         assert_eq!(owner.pop_idle(), Some(worker(120, 15)));
         assert_eq!(owner.stats.lock().snapshot().queued_tasks, 0);
+    }
+
+    #[test]
+    fn pop_discards_a_worker_that_exited_while_idle() {
+        let state = PoolState::new(alive_unless_exited);
+        add_worker_to_stats(&state);
+        add_worker_to_stats(&state);
+        // The more warmed-up worker would be handed out first.
+        assert_eq!(state.return_worker(worker(130, 50)), None);
+        assert_eq!(state.return_worker(worker(131, 10)), None);
+        exit(130);
+
+        assert_eq!(state.pop_idle(), Some(worker(131, 10)));
+        assert_eq!(workers_in_stats(&state), 1);
+        assert_eq!(state.pop_idle(), None);
+        assert_eq!(workers_in_stats(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn acquire_waits_for_a_worker_when_every_idle_one_exited() {
+        let owner = PoolStateOwner::new(13, record_termination, alive_unless_exited, NO_TIMEOUT);
+        add_worker_to_stats(&owner);
+        add_worker_to_stats(&owner);
+        assert_eq!(owner.return_worker(fresh(132)), None);
+        exit(132);
+
+        // No live idle worker: the acquire waits for one, or boots one.
+        let waiter = owner.pop_idle_or_waiter().unwrap_err();
+        assert_eq!(workers_in_stats(&owner), 1);
+        assert_eq!(owner.return_worker(fresh(133)), None);
+        assert_eq!(waiter.recv().await, Ok(fresh(133)));
+        // A dead worker is discarded, not terminated: its thread is gone already.
+        assert_eq!(terminated(13), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_returned_worker_that_exited_is_discarded() {
+        let state = PoolState::new(alive_unless_exited);
+        add_worker_to_stats(&state);
+        add_worker_to_stats(&state);
+        // A waiting operation doesn't get the dead worker either.
+        let (tx, mut rx) = oneshot::channel();
+        assert_eq!(state.pop_idle_or_wait(tx), None);
+
+        exit(134);
+        assert_eq!(state.return_worker(worker(134, 20)), None);
+        assert_eq!(workers_in_stats(&state), 1);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.idle_workers(), Vec::<u32>::new());
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_exited_while_idle_is_removed_from_the_stats_once() {
+        let options = NodePoolOptions {
+            idle_timeout: Duration::from_secs(1),
+            min_idle: 0,
+        };
+        let state = PoolState::new(alive_unless_exited);
+        add_worker_to_stats(&state);
+        add_worker_to_stats(&state);
+        assert_eq!(state.return_worker(fresh(135)), None);
+        exit(135);
+        // Expired before anything popped it: removed from the stats here, and only here.
+        let ExpiredIdle { expired, .. } = state
+            .expire_idle(&options, Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(expired, ids([135]));
+        assert_eq!(workers_in_stats(&state), 1);
+        assert_eq!(state.pop_idle(), None);
+        assert_eq!(workers_in_stats(&state), 1);
+
+        // Same when the pool is closed first.
+        let owner = PoolStateOwner::new(14, record_termination, alive_unless_exited, NO_TIMEOUT);
+        let closed = Arc::clone(&owner);
+        add_worker_to_stats(&closed);
+        add_worker_to_stats(&closed);
+        assert_eq!(closed.return_worker(fresh(136)), None);
+        exit(136);
+        drop(owner);
+        assert_eq!(workers_in_stats(&closed), 1);
+        assert_eq!(closed.pop_idle(), None);
+        assert_eq!(workers_in_stats(&closed), 1);
     }
 }
