@@ -548,7 +548,11 @@ export async function collectBuildTraces({
               const manifestPath = path.join(
                 distDir,
                 'server',
-                isApp ? path.join('app', route) : entryName,
+                // Like the writer in `build/index.ts` and `RouteModule`, decode
+                // `%5F` (routable `_`-prefixed folders).
+                isApp
+                  ? path.join('app', route.replace(/%5F/g, '_'))
+                  : entryName,
                 PRERENDER_MANIFEST
               )
               curTracedFiles.add(
