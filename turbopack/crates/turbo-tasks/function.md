@@ -147,6 +147,44 @@ naturally re-execute when the session-dependent task they depend on produces a n
 
 [`OperationVc<T>`]: crate::OperationVc
 
+## Plain trait methods
+
+`#[turbo_tasks::plain_function]` replaces `#[turbo_tasks::function]` on a **trait method** that
+should run inside the calling task instead of in a task of its own. Calls still dispatch on the
+type behind a `Vc<Box<dyn Trait>>`, but the result isn't cached: every call runs the body, its reads
+become dependencies of the caller, and the cells it creates belong to the caller.
+
+Use it for a trait method that a task would only add overhead to, because its task would be keyed
+so narrowly (for example on the importing file) that it deduplicates nothing, while the work it
+delegates to is already cached by the tasks it calls.
+
+The signature rules are the same as for a task: arguments must be task inputs, `ResolvedVc`
+arguments are resolved before the body runs, and the return type is a `Vc`. Arguments an
+implementation ignores with a `_` prefix aren't resolved, so the caller doesn't depend on them. The
+exposed method is async instead, so callers `.await?` it to get the `Vc`:
+
+```ignore
+#[turbo_tasks::value_trait]
+pub trait AssetContext {
+    #[turbo_tasks::plain_function]
+    fn resolve_asset(self: Vc<Self>, request: Vc<Request>) -> Vc<ModuleResolveResult>;
+}
+
+#[turbo_tasks::value_impl]
+impl AssetContext for ModuleAssetContext {
+    #[turbo_tasks::plain_function]
+    async fn resolve_asset(self: Vc<Self>, request: Vc<Request>) -> Result<Vc<ModuleResolveResult>> {
+        // ...
+    }
+}
+
+let result: Vc<ModuleResolveResult> = asset_context.resolve_asset(request).await?;
+```
+
+The trait and every implementation must agree on which attribute they use, otherwise the
+signatures don't match and the impl doesn't compile. `plain_function` takes no arguments, since the
+options above all configure the task. Outside of traits, use a plain `async fn`.
+
 ## Methods and Self
 
 Tasks can be methods associated with a value or a trait implementation using the [`arbitrary_self_types` nightly compiler feature][self-types].
