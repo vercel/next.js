@@ -2,6 +2,12 @@ import { isNextDeploy, isNextStart, nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import type { NextDeployInstance } from '../../../lib/next-modes/next-deploy'
 
+// Pin the deployed fixture to the affected release while reproducing the
+// empty-shell resume failure, rather than the canary build used by default.
+if (isNextDeploy) {
+  process.env.NEXT_TEST_VERSION = '16.5.1'
+}
+
 describe('fallback shell prefetch resume', () => {
   const { next } = nextTestSetup({
     files: __dirname,
