@@ -3031,7 +3031,7 @@ impl Project {
     }
 
     /// The graphs that the client HMR chunk `chunk_name` was compiled with, for the import traces
-    /// of the issues of its updates. Only available in development, like [`Self::hmr_content`].
+    /// of the issues of its updates. Only available in development, like `hmr_content`.
     #[turbo_tasks::function]
     pub async fn hmr_module_graphs(self: Vc<Self>, chunk_name: RcStr) -> Result<Vc<ModuleGraphs>> {
         let Some(map) = self.await?.versioned_content_map else {
@@ -3041,8 +3041,7 @@ impl Project {
     }
 
     /// The graphs that the server HMR chunks of `entry_paths` were compiled with, for the import
-    /// traces of the issues of their snapshots. Only available in development, like
-    /// [`Self::hmr_content`].
+    /// traces of the issues of their snapshots. Only available in development, like `hmr_content`.
     #[turbo_tasks::function]
     pub async fn server_hmr_module_graphs(
         self: Vc<Self>,
