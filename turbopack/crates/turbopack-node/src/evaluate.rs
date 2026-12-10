@@ -456,8 +456,9 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
 /// The worker an operation was running on exited, or was terminated, before the operation
 /// finished.
 ///
-/// The evaluated code may already have run partly, so the operation is not retried on another
-/// worker: it fails instead.
+/// Before the evaluate message was sent to the worker, nothing reached it, so [`custom_evaluate`]
+/// retries the operation on another worker. Afterwards the evaluated code may already have run
+/// partly, so the operation is not replayed: it fails with an issue instead.
 #[derive(Debug)]
 pub(crate) struct WorkerExitedError;
 
@@ -490,8 +491,9 @@ impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        // An operation whose worker exited is not replayed on another worker.
-        if attempt >= MAX_ATTEMPTS || WorkerExitedError::is_in(&err) {
+        // A worker that exited is retried too: this only handles errors from before the evaluate
+        // message was sent, so nothing reached that worker.
+        if attempt >= MAX_ATTEMPTS {
             RetryPolicy::ForwardError(err)
         } else if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
@@ -589,8 +591,9 @@ pub(crate) async fn custom_evaluate(
         Ok((operation, _)) => operation,
         Err((err, _)) => {
             if WorkerExitedError::is_in(&err) {
-                // The worker exited after it was picked for this operation, so the operation
-                // fails like one whose worker exits while it runs.
+                // The attempts ran out, and the last one got a worker that exited before the
+                // evaluate message reached it. Fail like an operation whose worker exits while it
+                // runs.
                 emit_operation_failure(&evaluate_context, &err, &pool).await?;
                 return Ok(Vc::cell(None));
             }
@@ -801,6 +804,24 @@ async fn emit_stopped<T: EvaluateContext>(
     evaluate_context.emit_error(synthetic, pool).await
 }
 
+/// The outcome of [`send_reply`].
+#[derive(Debug)]
+enum ReplySent {
+    Sent,
+    /// The worker exited, so the reply couldn't be sent.
+    WorkerExited(anyhow::Error),
+}
+
+/// Sends the reply to a request from the evaluated code. Other send errors than a
+/// [`WorkerExitedError`] are returned as errors.
+async fn send_reply(operation: &mut dyn Operation, reply: Bytes) -> Result<ReplySent> {
+    match operation.send(reply).await {
+        Ok(()) => Ok(ReplySent::Sent),
+        Err(err) if WorkerExitedError::is_in(&err) => Ok(ReplySent::WorkerExited(err)),
+        Err(err) => Err(err),
+    }
+}
+
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
 async fn pull_operation<T: EvaluateContext>(
@@ -843,32 +864,27 @@ async fn pull_operation<T: EvaluateContext>(
                     .await?;
             }
             EvalJavaScriptIncomingMessage::Request { id, data } => {
-                match evaluate_context
+                let reply = match evaluate_context
                     .request(state, serde_json::from_value(data)?, pool)
                     .await
                 {
-                    Ok(response) => {
-                        operation
-                            .send(Bytes::from(serde_json::to_vec(
-                                &EvalJavaScriptOutgoingMessage::Result {
-                                    id,
-                                    error: None,
-                                    data: Some(serde_json::to_value(response)?),
-                                },
-                            )?))
-                            .await?;
-                    }
-                    Err(e) => {
-                        operation
-                            .send(Bytes::from(serde_json::to_vec(
-                                &EvalJavaScriptOutgoingMessage::Result {
-                                    id,
-                                    error: Some(PrettyPrintError(&e).to_string()),
-                                    data: None,
-                                },
-                            )?))
-                            .await?;
-                    }
+                    Ok(response) => EvalJavaScriptOutgoingMessage::Result {
+                        id,
+                        error: None,
+                        data: Some(serde_json::to_value(response)?),
+                    },
+                    Err(e) => EvalJavaScriptOutgoingMessage::Result {
+                        id,
+                        error: Some(PrettyPrintError(&e).to_string()),
+                        data: None,
+                    },
+                };
+                let reply = Bytes::from(serde_json::to_vec(&reply)?);
+                if let ReplySent::WorkerExited(err) = send_reply(&mut **operation, reply).await? {
+                    // The worker exited while we answered its request: fail like a receive.
+                    emit_operation_failure(evaluate_context, &err, pool).await?;
+                    operation.disallow_reuse();
+                    return Ok(None);
                 }
             }
         }
@@ -1011,22 +1027,121 @@ impl Issue for EvaluationIssue {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::anyhow;
+    use std::process::ExitStatus;
+
+    use anyhow::{Result, anyhow};
+    use bytes::Bytes;
     use futures_retry::{ErrorHandler, RetryPolicy};
 
-    use super::{PoolErrorHandler, WorkerExitedError};
+    use super::{
+        EvalJavaScriptOutgoingMessage, MAX_ATTEMPTS, Operation, PoolErrorHandler, ReplySent,
+        WorkerExitedError, send_reply,
+    };
+
+    fn worker_exited() -> anyhow::Error {
+        anyhow::Error::new(WorkerExitedError).context("failed to send message to worker")
+    }
 
     #[test]
-    fn an_operation_whose_worker_exited_is_not_retried() {
-        let err = anyhow::Error::new(WorkerExitedError).context("failed to send");
+    fn a_worker_that_exited_before_the_evaluate_message_is_retried() {
         assert!(matches!(
-            PoolErrorHandler.handle(1, err),
-            RetryPolicy::ForwardError(_)
+            PoolErrorHandler.handle(1, worker_exited()),
+            RetryPolicy::Repeat
         ));
-        // Unlike other errors, e.g. a worker that was already broken before it was used.
+        // Like other errors, e.g. a worker that was already broken before it was used.
         assert!(matches!(
             PoolErrorHandler.handle(1, anyhow!("the process died before it was used")),
             RetryPolicy::Repeat
         ));
+    }
+
+    #[test]
+    fn retrying_a_worker_that_exited_is_bounded() {
+        let RetryPolicy::ForwardError(err) = PoolErrorHandler.handle(MAX_ATTEMPTS, worker_exited())
+        else {
+            panic!("the last attempt should forward the error");
+        };
+        assert!(WorkerExitedError::is_in(&err));
+    }
+
+    /// An operation whose sends fail with the given error, recording the sent messages.
+    struct FailingSend {
+        error: Option<fn() -> anyhow::Error>,
+        sent: Vec<Bytes>,
+    }
+
+    #[async_trait::async_trait]
+    impl Operation for FailingSend {
+        async fn recv(&mut self) -> Result<Bytes> {
+            unreachable!()
+        }
+
+        async fn send(&mut self, data: Bytes) -> Result<()> {
+            match self.error {
+                Some(error) => Err(error()),
+                None => {
+                    self.sent.push(data);
+                    Ok(())
+                }
+            }
+        }
+
+        async fn wait_or_kill(&mut self) -> Result<ExitStatus> {
+            unreachable!()
+        }
+
+        fn disallow_reuse(&mut self) {
+            unreachable!()
+        }
+    }
+
+    fn reply(error: Option<&str>) -> Bytes {
+        Bytes::from(
+            serde_json::to_vec(&EvalJavaScriptOutgoingMessage::Result {
+                id: 1,
+                data: error.is_none().then(|| serde_json::json!("resolved")),
+                error: error.map(str::to_string),
+            })
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_a_worker_that_exited_reports_the_exit() {
+        // Both the response to a request and its error response.
+        for reply in [reply(None), reply(Some("cannot resolve"))] {
+            let mut operation = FailingSend {
+                error: Some(worker_exited),
+                sent: Vec::new(),
+            };
+            let ReplySent::WorkerExited(err) = send_reply(&mut operation, reply).await.unwrap()
+            else {
+                panic!("the exit should be reported");
+            };
+            assert!(WorkerExitedError::is_in(&err));
+        }
+    }
+
+    #[tokio::test]
+    async fn other_reply_errors_are_returned() {
+        let mut operation = FailingSend {
+            error: Some(|| anyhow!("the process crashed")),
+            sent: Vec::new(),
+        };
+        let err = send_reply(&mut operation, reply(None)).await.unwrap_err();
+        assert!(!WorkerExitedError::is_in(&err));
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_sent() {
+        let mut operation = FailingSend {
+            error: None,
+            sent: Vec::new(),
+        };
+        assert!(matches!(
+            send_reply(&mut operation, reply(None)).await.unwrap(),
+            ReplySent::Sent
+        ));
+        assert_eq!(operation.sent, [reply(None)]);
     }
 }
