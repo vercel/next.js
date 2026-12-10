@@ -24,6 +24,7 @@ export type NextCheckOptions = {
   json?: boolean
   build?: boolean
   browser?: boolean
+  all?: boolean
 }
 
 type ServerError = {
@@ -61,7 +62,8 @@ type RouteResult = {
 
 export type CheckResult = {
   ok: boolean
-  devServer: 'running' | 'started'
+  /** `not used`: no route was given, so only the build ran. */
+  devServer: 'running' | 'started' | 'not used'
   routes: RouteResult[]
   buildErrors: string[]
   configErrors: unknown[]
@@ -81,47 +83,62 @@ const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
 /**
- * `next check [route]`: requests every route of the app (or one) from the dev
- * server, reports what the dev server recorded for each, then runs a
- * production build. Uses the running dev server of the project, or starts one
- * for the duration of the check.
+ * `next check [routes...]`: requests the given routes from the dev server,
+ * loads each in a headless browser, reports what was recorded for each, then
+ * runs a production build, which reports the compile and prerender errors of
+ * every route. Uses the running dev server of the project, or starts one for
+ * the duration of the check. Without a route only the build runs: requesting
+ * every route from a dev server compiles them one by one, so that is opt-in
+ * (`--all`).
  */
 export async function nextCheck(
   options: NextCheckOptions,
-  route: string | undefined,
+  routes: string[],
   directory: string | undefined
 ): Promise<void> {
   const projectDir = getProjectDir(directory)
-  let started: ChildProcess | undefined
-  let devServerUrl = options.url
-    ? parseUrl(options.url)
-    : await findDevServer(projectDir)
-  // A dev server that has only just started may not have written its lockfile.
-  for (
-    const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
-    !devServerUrl && Date.now() < deadline;
-
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    devServerUrl = await findDevServer(projectDir)
+  let result: CheckResult = {
+    ok: true,
+    devServer: 'not used',
+    routes: [],
+    buildErrors: [],
+    configErrors: [],
+    otherErrors: [],
+    build: 'skipped',
+    browser: 'skipped',
   }
 
-  if (!devServerUrl) {
-    started = startDevServer(projectDir)
-    devServerUrl = await waitForDevServer(projectDir, started)
-  }
+  if (routes.length > 0 || options.all) {
+    let started: ChildProcess | undefined
+    let devServerUrl = options.url
+      ? parseUrl(options.url)
+      : await findDevServer(projectDir)
+    // A dev server that has only just started may not have written its lockfile.
+    for (
+      const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
+      !devServerUrl && Date.now() < deadline;
 
-  let result: CheckResult
-  try {
-    result = await checkRoutes(
-      devServerUrl,
-      route,
-      started ? 'started' : 'running',
-      path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir)
-    )
-  } finally {
-    started?.kill()
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      devServerUrl = await findDevServer(projectDir)
+    }
+
+    if (!devServerUrl) {
+      started = startDevServer(projectDir)
+      devServerUrl = await waitForDevServer(projectDir, started)
+    }
+
+    try {
+      result = await checkRoutes(
+        devServerUrl,
+        options.all ? undefined : routes,
+        started ? 'started' : 'running',
+        path.dirname(await lockfilePath(projectDir)),
+        options.browser === false ? null : findBrowser(projectDir)
+      )
+    } finally {
+      started?.kill()
+    }
   }
 
   if (options.build === false) {
@@ -143,13 +160,14 @@ export async function nextCheck(
 
 async function checkRoutes(
   devServerUrl: URL,
-  only: string | undefined,
+  /** `undefined`: every route of the app. */
+  only: string[] | undefined,
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined
 ): Promise<CheckResult> {
-  const routes = only ? [only] : await listRoutes(devServerUrl)
+  const routes = only ?? (await listRoutes(devServerUrl))
   const request = async (pathname: string) => {
     const url = new URL(pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
@@ -241,10 +259,12 @@ async function checkRoutes(
   for (const error of errors.serverErrors ?? []) {
     if (before.has(errorKey(error))) continue
     const entry = { name: error.name, message: error.message }
-    // A single path is a dynamic route's path: its errors carry the route.
-    const owner = only
-      ? results[0]
-      : results.find((r) => r.route === error.route)
+    // A path given for a dynamic route: its errors carry the route's pattern.
+    const owner =
+      results.find((r) => r.route === error.route) ??
+      results.find(
+        (r) => error.route !== null && matchesPattern(error.route, r.route)
+      )
     add(owner ? owner.errors : otherErrors, entry)
   }
 
@@ -267,6 +287,24 @@ async function checkRoutes(
     build: 'skipped',
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
   }
+}
+
+/** Whether `pathname` is a path of the dynamic route `pattern`. */
+function matchesPattern(pattern: string, pathname: string): boolean {
+  if (!pattern.includes('[')) return false
+  const source = pattern
+    .split('/')
+    .map((segment) =>
+      /^\[\[\.\.\..+\]\]$/.test(segment)
+        ? '.*'
+        : /^\[\.\.\..+\]$/.test(segment)
+          ? '.+'
+          : /^\[.+\]$/.test(segment)
+            ? '[^/]+'
+            : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    )
+    .join('/')
+  return new RegExp(`^${source}/?$`).test(pathname.split(/[?#]/)[0])
 }
 
 const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
@@ -701,6 +739,8 @@ function printResult(result: CheckResult) {
     )
   }
   if (result.build === 'skipped') {
-    console.log('Build skipped. Run next build before you finish.')
+    console.log(
+      'Build skipped. Run next build to check the whole app before you finish.'
+    )
   }
 }

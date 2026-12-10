@@ -16,9 +16,10 @@ describe('next check', () => {
     })
   })
 
-  it('reports the errors of every route and exits with an error', async () => {
+  it('with --all, reports the errors of every route and exits with an error', async () => {
     const result = await next.runCommand([
       'check',
+      '--all',
       '--no-build',
       '--no-browser',
     ])
@@ -39,8 +40,47 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Build skipped. Run next build before you finish.'
+      'Build skipped. Run next build to check the whole app before you finish.'
     )
+  })
+
+  it('without a route, does not use the dev server', async () => {
+    const result = await next.runCommand([
+      'check',
+      '--no-build',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.cliOutput)).toMatchObject({
+      devServer: 'not used',
+      routes: [],
+      build: 'skipped',
+    })
+  })
+
+  it('checks the routes it is given', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/throws',
+      '/blog/hello',
+      '--no-build',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/throws',
+        status: 500,
+        errors: [{ name: 'Error', message: 'Thrown while rendering' }],
+      },
+      { route: '/blog/hello', status: 200, errors: [] },
+    ])
   })
 
   it('checks one route and reports it as JSON', async () => {
@@ -81,10 +121,22 @@ describe('next check', () => {
   })
 
   it('reports what only a browser shows', async () => {
-    const result = await next.runCommand(['check', '--no-build', '--json'], {
-      // The test app has no Playwright of its own.
-      env: { CHROME_PATH: require('playwright').chromium.executablePath() },
-    })
+    const result = await next.runCommand(
+      [
+        'check',
+        '/client-error',
+        '/hydration',
+        '/console-warning',
+        '/streaming',
+        '/throws',
+        '--no-build',
+        '--json',
+      ],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
     const routes: { route: string; errors: any[]; warnings?: string[] }[] =
       JSON.parse(result.cliOutput).routes
     const route = (name: string) => routes.find((r) => r.route === name)!
