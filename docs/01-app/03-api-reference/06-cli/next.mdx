@@ -233,19 +233,20 @@ next check /dashboard --no-build
 
 The following options are available for the `next check` command:
 
-| Option        | Description                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------- |
-| `-h, --help`  | Show all available options.                                                                 |
-| `[route]`     | A path to check, such as `/dashboard`. If not provided, every route is checked.             |
-| `[directory]` | The directory of the application. If not provided, the current directory will be used.      |
-| `--no-build`  | Skips the production build at the end.                                                      |
-| `--json`      | Outputs the result as JSON.                                                                 |
-| `--url <url>` | The URL of the development server to check. By default, the project's server is discovered. |
+| Option        | Description                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `-h, --help`  | Show all available options.                                                                                |
+| `[route]`     | A path to check, such as `/dashboard`. If not provided, every route is checked.                            |
+| `[directory]` | The directory of the application. If not provided, the current directory will be used.                     |
+| `--no-build`  | Skips the production build at the end.                                                                     |
+| `--browser`   | Also loads each route in a headless browser. Reports hydration errors, client errors and console warnings. |
+| `--json`      | Outputs the result as JSON.                                                                                |
+| `--url <url>` | The URL of the development server to check. By default, the project's server is discovered.                |
 
 > **Good to know**:
 >
 > - A dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
-> - `next check` does not open a browser, so it does not report hydration errors or layout shifts.
+> - Hydration errors, client errors and console warnings are only reported with `--browser`. It uses the Chromium of the project's Playwright, an installed Chrome, or the browser at `CHROME_PATH`.
 
 ### `next upgrade` options
 

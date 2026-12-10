@@ -73,6 +73,38 @@ describe('next check', () => {
     ])
   })
 
+  it('reports what only a browser shows with --browser', async () => {
+    const result = await next.runCommand(
+      ['check', '--no-build', '--browser', '--json'],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
+    const routes: { route: string; errors: any[]; warnings?: string[] }[] =
+      JSON.parse(result.cliOutput).routes
+    const route = (name: string) => routes.find((r) => r.route === name)!
+
+    expect(result.code).toBe(1)
+    expect(route('/client-error').errors).toEqual([
+      { name: 'Error', message: 'Thrown in the browser' },
+    ])
+    expect(route('/hydration').errors).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining('Hydration failed'),
+      }),
+    ])
+    expect(route('/console-warning')).toMatchObject({
+      errors: [],
+      warnings: [expect.stringContaining('Warned in the browser')],
+    })
+    expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
+    // A server error is reported once, not again from the browser.
+    expect(route('/throws').errors).toEqual([
+      { name: 'Error', message: 'Thrown while rendering' },
+    ])
+  })
+
   it('does not request a path that resolves to another host', async () => {
     const result = await next.runCommand([
       'check',
