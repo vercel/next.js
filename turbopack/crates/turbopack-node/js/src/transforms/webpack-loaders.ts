@@ -9,7 +9,11 @@ import {
   parse as parseStackTrace,
 } from '../compiled/stacktrace-parser'
 import { structuredError, type StructuredError } from '../error'
-import { getReadEnvVariables, type TransformIpc } from './transforms'
+import {
+  getReadEnvVariables,
+  normalizeEmittedFileName,
+  type TransformIpc,
+} from './transforms'
 import {
   evaluateBundle,
   type ImportModuleResult,
@@ -232,7 +236,8 @@ const transform = (
                 'emitFile(name, content): content must be a string or Buffer'
               )
             }
-            emittedAssets.set(name, { file: name, content })
+            const file = normalizeEmittedFileName(name)
+            emittedAssets.set(file, { file, content })
           },
           utils: { absolutify, contextify, createHash },
           getOptions(schema?: any) {

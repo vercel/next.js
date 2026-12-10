@@ -2,6 +2,7 @@
  * Shared utilities for our 2 transform implementations.
  */
 
+import path from 'path'
 import type { Channel as Ipc } from '../types'
 import { type StructuredError } from '../error'
 import { type StackFrame } from '../compiled/stacktrace-parser'
@@ -79,4 +80,15 @@ process.env = new Proxy(originalEnv, {
 
 export function getReadEnvVariables(): string[] {
   return Array.from(readEnvVars)
+}
+
+export function normalizeEmittedFileName(name: string): string {
+  const queryIndex = name.indexOf('?')
+  if (queryIndex !== -1) {
+    name = name.slice(0, queryIndex)
+  }
+  if (path.sep !== '/') {
+    name = name.replaceAll(path.sep, '/')
+  }
+  return name.replace(/^\/+/, '')
 }

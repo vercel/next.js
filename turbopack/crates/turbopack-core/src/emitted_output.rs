@@ -1,6 +1,5 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use rustc_hash::FxHashSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexMap, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
@@ -73,10 +72,7 @@ pub async fn emitted_files_output_assets(
         .await?;
     let mut placed = Vec::new();
     for (vc, file) in &files {
-        let name = file.name.split('?').next().unwrap_or_default();
-        #[cfg(target_os = "windows")]
-        let name = name.replace('\\', "/");
-        let relative = name.trim_start_matches('/');
+        let relative = file.name.as_str();
         if relative.is_empty()
             || relative.ends_with('/')
             || matches!(relative.rsplit('/').next(), Some("." | ".."))
@@ -100,24 +96,11 @@ pub async fn emitted_files_output_assets(
         } else {
             path
         };
-        placed.push((path, file, *vc));
+        placed.push((path, *vc));
     }
-    let paths = placed
-        .iter()
-        .map(|(path, ..)| path.clone())
-        .collect::<FxHashSet<_>>();
     let own = placed
         .into_iter()
-        .filter(|(path, file, _)| {
-            let is_directory = paths
-                .iter()
-                .any(|other| other != path && other.is_inside_ref(path));
-            if is_directory {
-                emitted_file_issue(file, "is also the directory of another emitted file");
-            }
-            !is_directory
-        })
-        .map(async |(path, _, file)| {
+        .map(async |(path, file)| {
             Ok((
                 path.clone(),
                 ResolvedVc::upcast::<Box<dyn OutputAsset>>(

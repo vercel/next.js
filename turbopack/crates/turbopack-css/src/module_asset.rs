@@ -9,9 +9,11 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     chunk::{AsyncModuleInfo, ChunkableModule, ChunkingContext, ModuleChunkItemIdExt},
     context::{AssetContext, ProcessResult},
+    emitted_output::source_output_assets,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::{ModuleReference, ModuleReferences},
     reference_type::{CssReferenceSubType, ReferenceType},
     resolve::{origin::ResolveOrigin, parse::Request},
@@ -365,6 +367,26 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
             ..Default::default()
         }
         .cell())
+    }
+
+    #[turbo_tasks::function]
+    async fn chunk_item_output_assets(
+        self: Vc<Self>,
+        _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let source = match *self
+            .inner(ReferenceType::Css(CssReferenceSubType::Analyze))
+            .try_into_module()
+            .await?
+        {
+            Some(inner) => match *inner.source().await? {
+                Some(source) => source,
+                None => self.await?.source,
+            },
+            None => self.await?.source,
+        };
+        Ok(source_output_assets(*source))
     }
 }
 

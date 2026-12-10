@@ -10,7 +10,11 @@ import type { Processor } from 'postcss'
 import postcss from '@vercel/turbopack/postcss'
 // @ts-ignore
 import importedConfig from 'CONFIG'
-import { getReadEnvVariables, type TransformIpc } from './transforms'
+import {
+  getReadEnvVariables,
+  normalizeEmittedFileName,
+  type TransformIpc,
+} from './transforms'
 
 let processor: Processor | undefined
 
@@ -80,7 +84,14 @@ export default async function transform(
       : undefined,
   })
 
-  const assets = []
+  const emittedAssets = new Map<
+    string,
+    {
+      file: string
+      content: string | { binary: string }
+      sourceMap: string | undefined
+    }
+  >()
   const filePaths: string[] = []
   const buildFilePaths: string[] = []
   const directories: Array<[string, string]> = []
@@ -90,8 +101,9 @@ export default async function transform(
       case 'asset':
         // Like postcss-loader, which passes these messages to `emitFile()`.
         if (msg.file && msg.content) {
-          assets.push({
-            file: msg.file,
+          const file = normalizeEmittedFileName(msg.file)
+          emittedAssets.set(file, {
+            file,
             content: Buffer.isBuffer(msg.content)
               ? { binary: msg.content.toString('base64') }
               : msg.content,
@@ -131,6 +143,6 @@ export default async function transform(
   return {
     css,
     map: sourceMap ? JSON.stringify(map) : undefined,
-    assets,
+    assets: [...emittedAssets.values()],
   }
 }
