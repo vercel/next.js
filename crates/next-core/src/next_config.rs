@@ -2710,6 +2710,12 @@ impl NextConfig {
 
     #[turbo_tasks::function]
     pub fn turbopack_plugin_runtime_strategy(&self) -> Vc<TurbopackPluginRuntimeStrategy> {
+        // Next.js resolves the user-facing default (`'preferWorkerThreads'`) to a concrete
+        // strategy in `packages/next/src/server/config.ts`, where the Node.js version is known,
+        // so this fallback only applies when no value is passed. It stays on child processes
+        // because Rust cannot tell whether the host Node.js version is affected by
+        // https://github.com/nodejs/node/issues/65100.
+        //
         // Child processes cannot be spawned from inside wasm, so worker threads are the only
         // available runtime there.
         #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
