@@ -52,6 +52,8 @@ export function proxyNativeRequest(
   if (headers['content-length'] === undefined && hasBody) {
     headers['transfer-encoding'] = 'chunked'
   }
+  // Preserve a removed Host instead of substituting the Go worker address.
+  headers.host ??= ''
   headers['x-next-internal-go-token'] = target.token
   headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
   return new Promise<void>((resolve, reject) => {
@@ -62,6 +64,7 @@ export function proxyNativeRequest(
       method: req.method,
       path: url,
       headers,
+      setHost: false,
     })
     const cancel = () => {
       upstream.destroy()
