@@ -311,33 +311,30 @@ export class Telemetry {
     const child_process =
       require('child_process') as typeof import('child_process')
 
-    // we use spawnSync when debugging to ensure logs are piped
-    // correctly to stdout/stderr
-    const spawn = this.NEXT_TELEMETRY_DEBUG
-      ? child_process.spawnSync
-      : child_process.spawn
-
-    spawn(
-      process.execPath,
-      [
-        require.resolve('./detached-flush'),
-        mode,
-        this.projectDir,
-        eventsFile,
-        // Use the same directory as the batch file, without reloading user config.
-        this.distDir,
-      ],
-      {
-        detached: !this.NEXT_TELEMETRY_DEBUG,
+    const args = [
+      require.resolve('./detached-flush'),
+      mode,
+      this.projectDir,
+      eventsFile,
+      // Use the same directory as the batch file, without reloading user config.
+      this.distDir,
+    ]
+    if (this.NEXT_TELEMETRY_DEBUG) {
+      child_process.spawnSync(process.execPath, args, {
         windowsHide: true,
         shell: false,
-        ...(this.NEXT_TELEMETRY_DEBUG
-          ? {
-              stdio: 'inherit',
-            }
-          : {}),
-      }
-    )
+        stdio: 'inherit',
+      })
+    } else {
+      child_process
+        .spawn(process.execPath, args, {
+          detached: true,
+          windowsHide: true,
+          shell: false,
+          stdio: 'ignore',
+        })
+        .unref()
+    }
   }
 
   private submitRecord = async (

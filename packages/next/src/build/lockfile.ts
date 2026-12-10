@@ -32,6 +32,7 @@ export interface DevServerInfo {
   hostname: string
   appUrl: string
   startedAt: number
+  telemetryDisabled?: boolean
 }
 
 /**
