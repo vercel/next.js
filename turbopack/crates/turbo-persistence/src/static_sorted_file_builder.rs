@@ -1914,10 +1914,11 @@ mod tests {
         entries
     }
 
-    /// Lookup mappings carry `MADV_RANDOM` (`rr` in `VmFlags`) and no `MADV_SEQUENTIAL` (`sr`).
+    /// Lookup mappings carry `MADV_RANDOM` (`rr` in `VmFlags`) unless opted out, and no
+    /// `MADV_SEQUENTIAL` (`sr`).
     #[cfg(all(feature = "mmap", target_os = "linux", not(miri)))]
     #[test]
-    fn lookup_mmap_has_random_advice() -> Result<()> {
+    fn lookup_mmap_respects_random_advice_opt_out() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let entries = will_need_entries();
         let meta = write_sst(dir.path(), 1, &entries, MetaEntryFlags::default())?;
@@ -1934,7 +1935,8 @@ mod tests {
             .find_map(|line| line.strip_prefix("VmFlags:"))
             .expect("VmFlags line not found");
         let flags: Vec<&str> = flags.split_whitespace().collect();
-        assert!(flags.contains(&"rr"), "expected MADV_RANDOM, got {flags:?}");
+        let opted_out = std::env::var("TURBO_PERSISTENCE_SST_MMAP_RANDOM").as_deref() == Ok("0");
+        assert_eq!(flags.contains(&"rr"), !opted_out, "got {flags:?}");
         assert!(
             !flags.contains(&"sr"),
             "unexpected MADV_SEQUENTIAL, got {flags:?}"

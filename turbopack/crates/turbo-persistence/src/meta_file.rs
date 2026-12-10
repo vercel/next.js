@@ -380,8 +380,17 @@ impl MetaFile {
                 let mmap = unsafe { MmapOptions::new().map(file.file()) }
                     .context("Failed to mmap meta file")?;
                 #[cfg(unix)]
-                mmap.advise(memmap2::Advice::Random)
-                    .context("Failed to advise mmap")?;
+                {
+                    static RANDOM_ADVICE_ENABLED: std::sync::LazyLock<bool> =
+                        std::sync::LazyLock::new(|| {
+                            std::env::var_os("TURBO_PERSISTENCE_META_MMAP_RANDOM")
+                                .is_none_or(|value| value != "0")
+                        });
+                    if *RANDOM_ADVICE_ENABLED {
+                        mmap.advise(memmap2::Advice::Random)
+                            .context("Failed to advise mmap")?;
+                    }
+                }
                 advise_mmap_for_persistence(&mmap)?;
                 MetaFileBacking::Mmap(mmap)
             }

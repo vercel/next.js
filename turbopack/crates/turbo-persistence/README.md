@@ -331,6 +331,16 @@ is used (checksum verification and decompression). On Unix, the lookup mapping t
 If the system page size can't be determined, block hints are skipped, so `MADV_RANDOM` isn't applied
 either and the mapping keeps the default advice.
 
+Metadata file mappings also use `MADV_RANDOM` on Unix. To disable this advice independently for
+SST lookup or metadata mappings, set the corresponding environment variable before starting the
+process:
+
+- `TURBO_PERSISTENCE_SST_MMAP_RANDOM=0` skips `MADV_RANDOM` for SST lookup mappings.
+- `TURBO_PERSISTENCE_META_MMAP_RANDOM=0` skips `MADV_RANDOM` for metadata mappings.
+
+Only the exact value `0` disables the hint. Either or both variables can be set, and neither
+changes whether files are memory mapped or disables other advice such as `MADV_WILLNEED`.
+
 Compaction reads SST files through separate `MADV_SEQUENTIAL` mappings.
 
 The block offset table and the index block aren't read through either mapping: see
