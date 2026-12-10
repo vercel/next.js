@@ -2,6 +2,7 @@ import { FileRef, nextTestSetup } from 'e2e-utils'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { resetMtimes } from '../../../lib/reset-mtimes'
 
 /** One entry of the `NEXT_TURBOPACK_TASK_STATISTICS` JSON, per function. */
 interface TaskFunctionStatistics {
@@ -282,34 +283,11 @@ const env = {
 
 type Next = ReturnType<typeof nextTestSetup>['next']
 
-/**
- * Simulates a fresh git clone: sets the times of every file, directory and
- * symlink of the project to two seconds ago. Skips the build output and cache
- * (`.next`) and installed packages (`node_modules`).
- */
-async function resetMtimes(projectRoot: string) {
-  const time = new Date(Date.now() - 2_000)
-  async function visit(dir: string) {
-    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      if (entry.name === '.next' || entry.name === 'node_modules') continue
-      const entryPath = path.join(dir, entry.name)
-      if (entry.isSymbolicLink()) {
-        // The times of the symlink itself, not of its target.
-        await fs.lutimes(entryPath, time, time)
-        continue
-      }
-      if (entry.isDirectory()) await visit(entryPath)
-      await fs.utimes(entryPath, time, time)
-    }
-  }
-  await visit(projectRoot)
-  await fs.utimes(projectRoot, time, time)
-}
-
 async function buildWithTaskStatistics(
   next: Next,
   projectRoot: string
 ): Promise<{ cliOutput: string; stats: TaskStatistics }> {
+  // Simulate a fresh git clone before every build.
   await resetMtimes(projectRoot)
   // Outside of the project, so it isn't moved with it.
   const statsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-statistics-'))

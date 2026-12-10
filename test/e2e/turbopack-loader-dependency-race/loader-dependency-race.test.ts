@@ -2,6 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import fs from 'fs/promises'
 import path from 'path'
+import { resetMtimes } from '../../lib/reset-mtimes'
 
 // A webpack loader reports the files it read only after it finished. When such
 // a file changes in between, Turbopack must not keep (and persist) the output
@@ -47,28 +48,6 @@ describe('turbopack-loader-dependency-race', () => {
         `}\n`
     )
   }
-
-  /**
-   * Like a fresh git clone: sets the times of every file and directory of the
-   * project (but not of the build cache) to `time`.
-   */
-  async function resetMtimes(time: Date) {
-    async function visit(dir: string) {
-      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-        if (entry.name === '.next' || entry.name === 'node_modules') continue
-        const entryPath = path.join(dir, entry.name)
-        if (entry.isSymbolicLink()) {
-          await fs.lutimes(entryPath, time, time)
-          continue
-        }
-        if (entry.isDirectory()) await visit(entryPath)
-        await fs.utimes(entryPath, time, time)
-      }
-    }
-    await visit(next.testDir)
-    await fs.utimes(next.testDir, time, time)
-  }
-  const twoSecondsAgo = () => new Date(Date.now() - 2_000)
 
   afterAll(async () => {
     await fs.rm(syncDir(), { recursive: true, force: true })
@@ -310,7 +289,7 @@ describe('turbopack-loader-dependency-race', () => {
     await fs.writeFile(sidecars.dep(), '.dep-edited { color: green; }\n')
     await fs.writeFile(sidecars.ctx(), '.ctx-edited { color: green; }\n')
     await fs.writeFile(sidecars.gone(), '.gone-initial { color: blue; }\n')
-    await resetMtimes(twoSecondsAgo())
+    await resetMtimes(next.testDir)
 
     await build()
     const runs = await loaderRuns()
@@ -358,7 +337,7 @@ describe('turbopack-loader-dependency-race', () => {
     expect(versions(coldCss).gone).toEqual(['.gone-missing'])
 
     // A warm build doesn't run any loader, even in a fresh clone.
-    await resetMtimes(twoSecondsAgo())
+    await resetMtimes(next.testDir)
     await build()
     expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
     expect(await emittedCss()).toBe(coldCss)
@@ -373,12 +352,12 @@ describe('turbopack-loader-dependency-race', () => {
 
     // Like a fresh clone: same content, new mtimes. Once from a little while
     // ago, once from right now.
-    await resetMtimes(twoSecondsAgo())
+    await resetMtimes(next.testDir)
     await build()
     expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
     expect(await emittedCss()).toBe(coldCss)
 
-    await resetMtimes(new Date())
+    await resetMtimes(next.testDir, new Date())
     await build()
     expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
     expect(await emittedCss()).toBe(coldCss)
