@@ -9,11 +9,11 @@ related:
     - app/guides/environment-variables
 ---
 
-Use a [Route Handler](/docs/app/getting-started/route-handlers) to call a language model from an API endpoint and stream the response as text becomes available. The model call runs on the server, so the browser only needs to send the prompt.
+Use a [Route Handler](/docs/app/getting-started/route-handlers) to call a language model from an API endpoint and stream the response as text becomes available. The model call runs on the server, so the browser only needs to send the prompt. You can deploy the Route Handler to Vercel or another host that supports [Next.js streaming](/docs/app/guides/streaming#streaming-in-route-handlers).
 
-The [AI SDK](https://ai-sdk.dev) accepts a `provider/model` string to send the request through [AI Gateway](https://vercel.com/docs/ai-gateway). You can try a different model by changing that string. On Vercel, you can use your project's identity to authenticate requests without managing a provider API key.
+This example uses the [AI SDK](https://ai-sdk.dev) with [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). AI Gateway can use your project's identity on Vercel and accepts an API key on other hosts. To call a model provider directly, see the [Route Handler example that uses a provider SDK](/docs/app/api-reference/file-conventions/route#streaming).
 
-## Set up authentication
+## Authenticate with AI Gateway
 
 Install the AI SDK in your Next.js project. AI SDK 7 requires Node.js 22 or later.
 
@@ -31,7 +31,7 @@ npm install ai@7
 
   Local OIDC tokens expire after 12 hours. Pull the environment variables again and restart the dev server to refresh the token. If you expect to use OIDC, check for `AI_GATEWAY_API_KEY` in your local environment. The SDK uses that key first.
 
-- **On another host or in an unlinked local project**, create an [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) and set it as the server-side environment variable `AI_GATEWAY_API_KEY`.
+- **On another host or in an unlinked local project**, authenticate to AI Gateway with an [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys). Set it as the server-side environment variable `AI_GATEWAY_API_KEY`.
 
 ## Stream a response from a Route Handler
 
