@@ -17,7 +17,7 @@ export default function uploadTrace({
   sync?: boolean
 }) {
   const { NEXT_TRACE_UPLOAD_DEBUG } = process.env
-  const telemetry = new Telemetry({ distDir })
+  const telemetry = new Telemetry({ projectDir, distDir })
 
   // Note: cross-spawn is not used here as it causes
   // a new command window to appear when we don't want it to
