@@ -18,7 +18,6 @@ import { createAdmissionConfig } from '../export/adaptive/admission-controller'
 
 describe('loadConfig', () => {
   let loadConfig: typeof import('./config').default
-  let getAdaptiveStaticGenerationMaxConcurrency: typeof import('./config').getAdaptiveStaticGenerationMaxConcurrency
 
   beforeEach(async () => {
     // Reset the module cache to ensure each test gets a fresh config load
@@ -26,10 +25,7 @@ describe('loadConfig', () => {
     jest.resetModules()
 
     // Dynamically import the module after reset to get a fresh instance
-    const configModule = await import('./config')
-    loadConfig = configModule.default
-    getAdaptiveStaticGenerationMaxConcurrency =
-      configModule.getAdaptiveStaticGenerationMaxConcurrency
+    loadConfig = (await import('./config')).default
   })
 
   it.each([
@@ -48,10 +44,7 @@ describe('loadConfig', () => {
           },
         },
       })
-      const maxConcurrency = getAdaptiveStaticGenerationMaxConcurrency(config)
-      expect(config.experimental.staticGenerationMaxConcurrency).toBe(
-        configured ?? 8
-      )
+      const maxConcurrency = config.experimental.staticGenerationMaxConcurrency
       expect(maxConcurrency).toBe(configured)
       expect(createAdmissionConfig({ maxConcurrency }).maxConcurrency).toBe(
         maximum
@@ -78,7 +71,9 @@ describe('loadConfig', () => {
     { adaptive: true, adapterAdaptive: true, adapterCap: 8 },
     { adaptive: true, adapterAdaptive: true, adapterCap: undefined },
     { adaptive: false, adapterAdaptive: true, adapterCap: 8 },
+    { adaptive: false, adapterAdaptive: true, adapterCap: undefined },
     { adaptive: false, adapterAdaptive: false, adapterCap: undefined },
+    { adaptive: true, adapterAdaptive: false, adapterCap: undefined },
   ])(
     'honors adapter settings adaptive=$adapterAdaptive and cap=$adapterCap with adaptive initially $adaptive',
     async ({ adaptive, adapterAdaptive, adapterCap }) => {
@@ -111,10 +106,12 @@ describe('loadConfig', () => {
         expect(
           modifyConfig.mock.calls[0][0].experimental
             .staticGenerationMaxConcurrency
-        ).toBe(adaptive ? undefined : 8)
-        expect(config.experimental.staticGenerationMaxConcurrency).toBe(8)
-        expect(getAdaptiveStaticGenerationMaxConcurrency(config)).toBe(
-          adapterCap
+        ).toBeUndefined()
+        expect(config.experimental.staticGenerationAdaptive).toBe(
+          adapterAdaptive
+        )
+        expect(config.experimental.staticGenerationMaxConcurrency).toBe(
+          adapterCap ?? (adapterAdaptive ? undefined : 8)
         )
       } finally {
         jest.dontMock(adapterUrl)

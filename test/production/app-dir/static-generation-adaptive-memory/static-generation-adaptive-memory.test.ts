@@ -51,6 +51,10 @@ describe('static-generation-adaptive-memory', () => {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
+    // Report missing instrumentation before comparing individual measurements.
+    expect(new Set(observations.map(({ kind }) => kind))).toEqual(
+      new Set(['pool', 'spawn', 'probe', 'phase', 'step'])
+    )
     expect(observations.filter((entry) => entry.kind === 'pool')).toEqual([
       { kind: 'pool', pool: 1, size: 3 },
     ])

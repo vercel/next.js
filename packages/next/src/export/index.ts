@@ -46,9 +46,7 @@ import {
   FUNCTIONS_CONFIG_MANIFEST,
   PREVIEW_PROPS_MANIFEST,
 } from '../shared/lib/constants'
-import loadConfig, {
-  getAdaptiveStaticGenerationMaxConcurrency,
-} from '../server/config'
+import loadConfig from '../server/config'
 import type { ExportPathMap } from '../server/config-shared'
 import { parseMaxPostponedStateSize } from '../server/config-shared'
 import { eventCliSession } from '../telemetry/events'
@@ -865,7 +863,7 @@ async function exportAppImpl(
         // page-count limit allows would duplicate requests.
         numSlots: numWorkers,
         chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
-        maxConcurrency: getAdaptiveStaticGenerationMaxConcurrency(nextConfig),
+        maxConcurrency: nextConfig.experimental.staticGenerationMaxConcurrency,
         machineMemoryLimit,
         memory: nextConfig.experimental.workerThreads
           ? {

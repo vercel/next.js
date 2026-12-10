@@ -48,10 +48,6 @@ export interface ImgOptSafeModeConfig {
   nextImage: boolean
 }
 
-export const DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY = Symbol(
-  'defaultedStaticGenerationMaxConcurrency'
-)
-
 export type NextConfigComplete = Required<
   Omit<
     NextConfig,
@@ -76,7 +72,6 @@ export type NextConfigComplete = Required<
     | 'allowedDevOrigins'
     | 'adapterPath'
   > & {
-    [DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY]?: true
     images: Required<ImageConfigComplete>
     typescript: TypeScriptConfig
     configFile: string | undefined
