@@ -106,10 +106,11 @@ impl WorkerPoolOperation {
     }
 
     pub(super) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
-        let Some(channel) = self.task_routed_channel.lock().get(&message.task_id).cloned() else {
-            // The task already completed or was cancelled and its channel was dropped.
-            // Drop late messages rather than recreating an unread channel entry.
-            return Ok(());
+        let channel = {
+            let mut map = self.task_routed_channel.lock();
+            map.entry(message.task_id)
+                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
+                .clone()
         };
         channel
             .send_sync(message.data)
