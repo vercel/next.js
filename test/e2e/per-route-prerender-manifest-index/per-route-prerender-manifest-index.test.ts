@@ -1,8 +1,11 @@
 import { nextTestSetup } from 'e2e-utils'
 
-// Each route reads its own prerender manifest, in a directory named after
-// `normalizePagePath(route)`. Pages Router routes at or below `/index` are where
-// that name differs from the route, e.g. `/index` -> `pages/index/index/`.
+// Each route reads its own prerender manifest. Its file is named after the
+// route's entry leaf: `page_prerender-manifest.json` for Pages Router routes
+// and app pages, `route_prerender-manifest.json` for app route handlers. The
+// directory is named after `normalizePagePath(route)` for Pages Router routes,
+// which differs from the route at or below `/index`, e.g. `/index` ->
+// `pages/index/index/`.
 //
 // No dynamic route below `/index` (e.g. `pages/index/[slug]`): with Turbopack
 // its entry file is `pages/index/index/[slug].js`, which deployments can't find
@@ -24,6 +27,22 @@ describe('per-route-prerender-manifest-index', () => {
 
   it('serves /blog', async () => {
     await expectPage('/blog', 'blog index page')
+  })
+
+  it('serves an app page', async () => {
+    await expectPage('/app-page', 'app page')
+  })
+
+  it('serves an app route handler', async () => {
+    const res = await next.fetch('/app-handler')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('app handler')
+  })
+
+  it('serves a Pages Router API route', async () => {
+    const res = await next.fetch('/api/manifest-api')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ route: 'pages api' })
   })
 
   // A route's prerender manifest must not share a path with another route's

@@ -3,7 +3,7 @@ import { normalizeAppPath } from '../router/utils/app-paths'
 
 /**
  * The directory, relative to the server output directory (`.next/server`),
- * that holds the prerender manifest a route loads at runtime.
+ * that holds the manifests a route loads at runtime.
  *
  * These live in their own tree (`server/manifests`) rather than next to the
  * route's other output
@@ -13,13 +13,12 @@ import { normalizeAppPath } from '../router/utils/app-paths'
  *
  * - For `app`, `page` is the app page, e.g. `/(group)/foo/@slot/page`. All the
  *   app paths that serve the same route (a page and its parallel slots) share
- *   the manifest of the normalized route.
+ *   the directory of the normalized route.
  * - For `pages`, `page` must already be `normalizePagePath(route)`, which isn't
  *   idempotent (`/` -> `/index` -> `/index/index`).
  *
- * This must match `app_prerender_manifest_route_dir` and
- * `pages_prerender_manifest_route_dir` in
- * `crates/next-api/src/nft_json.rs`.
+ * This must match `app_prerender_manifest_path` and
+ * `pages_prerender_manifest_path` in `crates/next-api/src/nft_json.rs`.
  */
 export function getPrerenderManifestRouteDir(
   router: 'app' | 'pages',
@@ -35,10 +34,26 @@ export function getPrerenderManifestRouteDir(
 /**
  * The path, relative to `.next/server`, of the prerender manifest a route
  * loads at runtime. See `getPrerenderManifestRouteDir`.
+ *
+ * Like `page_client-reference-manifest.js`, the file is named after the leaf
+ * of the route's entry: `page_prerender-manifest.json` for app pages and all
+ * Pages Router routes, `route_prerender-manifest.json` for app route handlers.
+ * A route segment directory and a manifest file can then only share a path if
+ * a route segment is literally named like the manifest file (e.g. routes `/x`
+ * and `/x/page_prerender-manifest.json`).
  */
 export function getPrerenderManifestRoutePath(
   router: 'app' | 'pages',
   page: string
 ): string {
-  return `${getPrerenderManifestRouteDir(router, page)}/${PRERENDER_MANIFEST}`
+  let leaf = 'page'
+  if (router === 'app') {
+    leaf = page.slice(page.lastIndexOf('/') + 1)
+    if (leaf !== 'page' && leaf !== 'route') {
+      throw new Error(
+        `Invariant: expected an app page ending in /page or /route, got ${page}`
+      )
+    }
+  }
+  return `${getPrerenderManifestRouteDir(router, page)}/${leaf}_${PRERENDER_MANIFEST}`
 }

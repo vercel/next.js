@@ -101,7 +101,7 @@ import type { __ApiPreviewProps } from '../server/api-utils'
 import loadConfig from '../server/config'
 import type { BuildManifest } from '../server/get-page-files'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
-import { getPrerenderManifestRouteDir } from '../shared/lib/page-path/prerender-manifest-route-path'
+import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 import { getPagePath } from '../server/require'
 import * as ciEnvironment from '../server/ci-info'
 import {
@@ -865,11 +865,11 @@ async function writePrerenderManifest<
     PrerenderManifest | PrerenderManifestRuntime,
     'routes' | 'dynamicRoutes'
   >,
->(distDir: string, manifest: T): Promise<void> {
+>(manifestPath: string, manifest: T): Promise<void> {
   // Sort for deterministic outputs
   manifest.routes = sortPagesObject(manifest.routes)
   manifest.dynamicRoutes = sortPagesObject(manifest.dynamicRoutes)
-  await writeManifest(path.join(distDir, PRERENDER_MANIFEST), manifest)
+  await writeManifest(manifestPath, manifest)
 }
 async function writeClientSsgManifest(
   prerenderManifest: DeepReadonly<PrerenderManifest>,
@@ -3454,8 +3454,8 @@ export default async function build(
           dynamicRoutes: { [route: string]: DynamicPrerenderManifestRoute }
         }
       >()
-      // Keyed by the directory (relative to `.next/server`) of the manifest that
-      // the route loads at runtime, see `getPrerenderManifestRouteDir`.
+      // Keyed by the path (relative to `.next/server`) of the manifest that the
+      // route loads at runtime, see `getPrerenderManifestRoutePath`.
       //
       // For app routes, `page` is the app page: several of them can serve the
       // same route (a page and its parallel slots), and they share a single
@@ -3467,11 +3467,11 @@ export default async function build(
         pageType: 'app' | 'pages',
         page: string
       ) {
-        const manifestDir = getPrerenderManifestRouteDir(pageType, page)
-        let entry = prerenderRoutes.get(manifestDir)
+        const manifestPath = getPrerenderManifestRoutePath(pageType, page)
+        let entry = prerenderRoutes.get(manifestPath)
         if (!entry) {
           entry = { routes: {}, dynamicRoutes: {} }
-          prerenderRoutes.set(manifestDir, entry)
+          prerenderRoutes.set(manifestPath, entry)
         }
         return entry
       }
@@ -4968,7 +4968,10 @@ export default async function build(
         NextBuildContext.allowedRevalidateHeaderKeys =
           config.experimental.allowedRevalidateHeaderKeys
 
-        await writePrerenderManifest(distDir, prerenderManifest)
+        await writePrerenderManifest(
+          path.join(distDir, PRERENDER_MANIFEST),
+          prerenderManifest
+        )
         await writeManifest(
           path.join(distDir, SERVER_DIRECTORY, PREFETCH_HINTS),
           prefetchHints
@@ -4979,7 +4982,7 @@ export default async function build(
           locales: config.i18n?.locales,
         })
       } else {
-        await writePrerenderManifest(distDir, {
+        await writePrerenderManifest(path.join(distDir, PRERENDER_MANIFEST), {
           version: 4,
           routes: {},
           dynamicRoutes: {},
@@ -5001,30 +5004,26 @@ export default async function build(
       }
 
       // Write the per-route prerender manifests which are used by the Next.js runtime.
-      for (const [manifestDir, manifest] of prerenderRoutes) {
-        await mkdir(path.join(distDir, SERVER_DIRECTORY, manifestDir), {
-          recursive: true,
-        })
-        await writePrerenderManifest(
-          path.join(distDir, SERVER_DIRECTORY, manifestDir),
-          {
-            version: 4,
-            routes: Object.fromEntries(
-              Object.entries(manifest.routes).map(([route, value]) => [
-                route,
-                pickKeys(value, PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
-              ])
-            ),
-            dynamicRoutes: Object.fromEntries(
-              Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
-                route,
-                pickKeys(value, DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
-              ])
-            ),
-            // Populate with the global list of not-found routes.
-            notFoundRoutes,
-          } satisfies PrerenderManifestRuntime
-        )
+      for (const [manifestPath, manifest] of prerenderRoutes) {
+        const file = path.join(distDir, SERVER_DIRECTORY, manifestPath)
+        await mkdir(path.dirname(file), { recursive: true })
+        await writePrerenderManifest(file, {
+          version: 4,
+          routes: Object.fromEntries(
+            Object.entries(manifest.routes).map(([route, value]) => [
+              route,
+              pickKeys(value, PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+            ])
+          ),
+          dynamicRoutes: Object.fromEntries(
+            Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
+              route,
+              pickKeys(value, DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+            ])
+          ),
+          // Populate with the global list of not-found routes.
+          notFoundRoutes,
+        } satisfies PrerenderManifestRuntime)
       }
 
       await writeManifest(

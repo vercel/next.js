@@ -8,7 +8,9 @@ import { getPrerenderManifestRoutePath } from 'next/dist/shared/lib/page-path/pr
 
 type Outputs = Parameters<NextAdapter['onBuildComplete']>[0]['outputs']
 
-const PRERENDER_MANIFEST = 'prerender-manifest.json'
+// A route's manifest is named after the leaf of its entry (`page` or
+// `route`), like `page_client-reference-manifest.js`.
+const ROUTE_PRERENDER_MANIFEST = /^(page|route)_prerender-manifest\.json$/
 
 function walk(dir: string, files: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -23,7 +25,7 @@ function toPosix(file: string) {
   return file.replace(/\\/g, '/')
 }
 
-// Every route loads its own `prerender-manifest.json` at runtime, which the
+// Every route loads its own prerender manifest at runtime, which the
 // build writes after tracing. Each route's file trace must list the one that it
 // loads, also when the route's entry file isn't named after the route (routes
 // below a directory named `index`) and for automatically static pages, whose
@@ -63,23 +65,31 @@ describe('per-route-prerender-manifest', () => {
       files.filter(
         (file) =>
           /^(app|pages)\//.test(file) &&
-          path.posix.basename(file) === PRERENDER_MANIFEST
+          ROUTE_PRERENDER_MANIFEST.test(path.posix.basename(file))
+      )
+    ).toEqual([])
+    // The manifest files are named after the leaf of the entry, so that they
+    // can't share a name with the directory of a route segment named
+    // `prerender-manifest.json`.
+    expect(
+      files.filter(
+        (file) => path.posix.basename(file) === 'prerender-manifest.json'
       )
     ).toEqual([])
     expect(files).toEqual(
       expect.arrayContaining([
-        'manifests/app/prerender-manifest.json',
-        'manifests/app/index/handler/prerender-manifest.json',
-        'manifests/app/index/items/[slug]/prerender-manifest.json',
-        'manifests/pages/404/prerender-manifest.json',
-        'manifests/pages/api/index/[id]/prerender-manifest.json',
-        'manifests/pages/index/[slug]/prerender-manifest.json',
+        'manifests/app/page_prerender-manifest.json',
+        'manifests/app/index/handler/route_prerender-manifest.json',
+        'manifests/app/index/items/[slug]/page_prerender-manifest.json',
+        'manifests/pages/404/page_prerender-manifest.json',
+        'manifests/pages/api/index/[id]/page_prerender-manifest.json',
+        'manifests/pages/index/[slug]/page_prerender-manifest.json',
         // A literal segment with brackets isn't dynamic, so the page path
         // still gets the `/index` prefix.
-        'manifests/pages/index/index/foo[bar]/prerender-manifest.json',
-        'manifests/pages/index/index/foo/prerender-manifest.json',
-        'manifests/pages/index/index/prerender-manifest.json',
-        'manifests/pages/static/prerender-manifest.json',
+        'manifests/pages/index/index/foo[bar]/page_prerender-manifest.json',
+        'manifests/pages/index/index/foo/page_prerender-manifest.json',
+        'manifests/pages/index/index/page_prerender-manifest.json',
+        'manifests/pages/static/page_prerender-manifest.json',
       ])
     )
   })
@@ -119,14 +129,14 @@ describe('per-route-prerender-manifest', () => {
         fs.readFileSync(traceFile, 'utf8')
       )
       const tracedManifests = trace.files
-        .filter((f) => path.posix.basename(toPosix(f)) === PRERENDER_MANIFEST)
+        .filter((f) =>
+          ROUTE_PRERENDER_MANIFEST.test(path.posix.basename(toPosix(f)))
+        )
         .map((f) =>
           toPosix(
             path.relative(serverDir(), path.resolve(path.dirname(traceFile), f))
           )
         )
-        // The complete manifest is in `.next`, not `.next/server`.
-        .filter((f) => !f.startsWith('..'))
 
       const expected = expectedManifest(router, page)
       expect({ router, page, tracedManifests }).toEqual({
