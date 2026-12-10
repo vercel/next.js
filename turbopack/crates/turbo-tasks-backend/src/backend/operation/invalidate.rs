@@ -16,6 +16,9 @@ use crate::{
     data::{Dirtyness, InProgressState, InProgressStateInner},
 };
 
+/// The tasks an invalidation made dirty that need to be scheduled, with their priorities.
+pub type TasksToSchedule = SmallVec<[(TaskId, TaskPriority); 4]>;
+
 /// Invalidates `task_ids`. Callers must not pass duplicate ids (the bulk task access expects
 /// unique ids, and deduplicating here would cost every invalidation).
 pub fn invalidate(
@@ -23,6 +26,27 @@ pub fn invalidate(
     #[cfg(feature = "task_dirty_cause")] cause: TaskDirtyCause,
     mut ctx: ExecuteContext<'_>,
 ) {
+    let to_schedule = invalidate_without_scheduling(
+        task_ids,
+        #[cfg(feature = "task_dirty_cause")]
+        cause,
+        &mut ctx,
+    );
+    ctx.schedule_tasks(&to_schedule);
+}
+
+/// Like [`invalidate`], but returns the tasks to schedule instead of scheduling them. The new dirty
+/// state has been propagated to the aggregating uppers when this returns.
+///
+/// The tasks must be scheduled only after the dirty state of every task of the invalidation has
+/// been propagated. A scheduled task can start right away. Its reads that wait for the dirty state
+/// of an aggregating task (e.g. strongly consistent reads) must already see the other tasks dirtied
+/// by the same invalidation.
+pub fn invalidate_without_scheduling(
+    task_ids: impl IntoIterator<Item = TaskId>,
+    #[cfg(feature = "task_dirty_cause")] cause: TaskDirtyCause,
+    ctx: &mut ExecuteContext<'_>,
+) -> TasksToSchedule {
     // Debug builds collect the ids to check they are unique. Release builds stream them.
     #[cfg(debug_assertions)]
     let task_ids = {
@@ -38,7 +62,7 @@ pub fn invalidate(
     let mut queue = AggregationUpdateQueue::new();
     // The tasks to schedule are collected and handed to the scheduler as one batch, which takes
     // the scheduler's queue lock once instead of once per task.
-    let mut to_schedule: SmallVec<[_; 4]> = SmallVec::with_capacity(task_ids.size_hint().0);
+    let mut to_schedule = TasksToSchedule::with_capacity(task_ids.size_hint().0);
     // Tasks that no longer exist are skipped, there is nothing to invalidate. Tasks that are not
     // resident are restored from persistent storage in batches.
     ctx.for_each_try_task_all(task_ids, "invalidate", |mut task, ctx| {
@@ -56,8 +80,9 @@ pub fn invalidate(
             ));
         }
     });
-    ctx.schedule_tasks(&to_schedule);
-    queue.execute(&mut ctx);
+    // Propagate the new dirty state to the aggregating uppers before the tasks are scheduled.
+    queue.execute(ctx);
+    to_schedule
 }
 
 /// Requires the guard to be allocated with [`TaskDataCategory::All`]

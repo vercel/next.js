@@ -906,9 +906,9 @@ export interface ExperimentalConfig {
    *
    * `'workerThreads'` runs the same work in worker threads instead, which should
    * use less memory and CPU. It may become the default in a future version of
-   * Next.js. On Node.js 24.13.1 and newer, a Node.js teardown bug can abort the
-   * process when a native addon has a live Node-API threadsafe function as a
-   * worker exits. Next.js falls back to `'childProcesses'` on affected versions.
+   * Next.js. On affected Node.js versions, a teardown bug can abort the process
+   * when a native addon has a live Node-API threadsafe function as a worker
+   * exits. Next.js falls back to `'childProcesses'` on those versions.
    * See <https://github.com/nodejs/node/issues/65100>.
    *
    * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to

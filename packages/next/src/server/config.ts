@@ -1846,7 +1846,10 @@ function assignDefaultsAndValidate(
 
     if (!process.versions.bun && !process.versions.deno) {
       const nodeVersion = process.versions.node
-      const affectedNodeRange = '>=24.13.1'
+      // Node.js #55877 landed in 25.4.0 and was backported to 24.13.1.
+      // Node.js #65967 fixed the teardown crash in 26.14.0 and 27.0.0-alpha.0.1.0.
+      const affectedNodeRange =
+        '>=24.13.1 <25 || >=25.4.0 <26.14.0 || >=27.0.0-0 <27.0.0-alpha.0.1.0'
       if (
         semver.satisfies(nodeVersion, affectedNodeRange, {
           includePrerelease: true,
@@ -1856,7 +1859,7 @@ function assignDefaultsAndValidate(
           Log.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
               `'forceWorkerThreads'\` is enabled, bypassing protection ` +
-              `against a known potential crash in Node.js ${affectedNodeRange}.\n` +
+              `against a known potential crash in Node.js ${nodeVersion}.\n` +
               `A Node.js worker-thread teardown bug can abort the process ` +
               `when a native addon, such as fsevents, has a live Node-API ` +
               `threadsafe function as a worker exits.\n` +

@@ -83,7 +83,7 @@ In preference order:
 
 1. **[`next-dev-loop`](https://github.com/vercel/next.js/tree/canary/skills/next-dev-loop) — strongly preferred.** Cross-checks `/_next/mcp` against the live browser via `agent-browser` and surfaces both compile and runtime issues in one pass. The diagnostics (React tree, suspense boundaries, console + network) are richer than poking at `next dev` by hand.
 
-   Install it before starting the loop. Don't wait until you hit something `next dev` alone can't explain. It ships alongside this skill, so check whether it is already available first, and install it only if it is not:
+   Install it before starting the loop. Don't wait until you hit something `next dev` alone can't explain. It ships alongside this skill, so check whether it is already available first. If it is not, install it once you have consent (see below):
 
    ```bash
    npx skills add https://github.com/vercel/next.js/tree/canary/skills/next-dev-loop
@@ -93,9 +93,13 @@ In preference order:
 
    **Requires Turbopack.** If `package.json`'s `dev` script passes `--webpack`, flag it to the user and ask whether there's a reason to stay on webpack. If not, switch to Turbopack (the Next.js 16.3+ default). If they want to keep webpack, skip this install and use the [build-only loop](#the-loop-build-only-fallback) instead.
 
-   You don't need permission to install `next-dev-loop` itself. It's a tool, like installing a dev dependency. If a user is present, briefly tell them you're installing it for verification. In a non-interactive run (CI, dashboard, sandbox), install it without asking — "can't prompt the user" is not a reason to skip. The only legitimate skip is a real technical blocker: no network, no npm, read-only filesystem, a stated no-new-deps policy, or a webpack-only dev script. If you skip, name the specific blocker in your final report.
+   Installing `next-dev-loop` adds that skill's instructions to the project's agent configuration and doesn't change application code. It also needs the `agent-browser` CLI, which it installs globally with npm when missing, so mention both when you ask. Install it only when one of these holds:
+   - A user is present and agreed when you asked. Ask once, briefly, saying it's for runtime verification.
+   - The run's instructions or policy allow installing tooling, as is common for CI, dashboard, or sandbox runs.
 
-2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use only when `next-dev-loop` is genuinely blocked. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
+   Otherwise, don't install it. Use option 2 below if a browser tool is already installed, or option 3 if none is, and in your final report say why `next-dev-loop` wasn't used and what that path can't verify. Also skip it for a technical blocker: no network, no npm, a read-only filesystem, a stated no-new-deps policy, or a webpack-only dev script.
+
+2. **A browser you can drive yourself.** Playwright, `agent-browser` directly, any browser-automation tool. Use it when `next-dev-loop` isn't available: blocked for a technical reason, or not installed because you had no consent. Use a tool that's already installed; installing one (such as `agent-browser` or Playwright's browsers) needs the same consent as `next-dev-loop`. You'll miss the framework-side checks (`/_next/mcp`), so DOM assertions alone don't catch every regression — be more cautious about what you call "verified."
 
 3. **Build-only.** If you can't run a dev server at all, the build is your only signal. `○ (Static)` routes with no `<Suspense>` are fully verified by the build (nothing streamed to test). `◐ (Partial Prerender)` routes are only shell-verified — flag them when you report back.
 
@@ -179,7 +183,7 @@ Within a feature, walk top-down (layouts before pages, root layout first). Remov
 
 A passing build mid-walk doesn't mean the layout is clean. Removing a layout's opt-out while its descendant pages still have theirs keeps the build passing — each page shadows the inherited validation. The layout's actual blocking reads only surface once nothing below it shadows them. Don't call a feature done at the layout boundary.
 
-Use the **with-a-browser** loop unless a browser is genuinely unreachable. The [`next-dev-loop`](#verifying-each-fix-at-runtime) skill is the source of truth for what counts as "browser available" and how to install it.
+Use the **with-a-browser** loop unless a browser is genuinely unreachable. Without `next-dev-loop`, drive a browser directly with a tool that's already installed (option 2 in [verifying each fix at runtime](#verifying-each-fix-at-runtime)). Drop to build-only only when no such tool is available, and report which routes only the build verified. The `next-dev-loop` skill is the source of truth for what counts as "browser available."
 
 ### the loop, with a browser (preferred)
 
