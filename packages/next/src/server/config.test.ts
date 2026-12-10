@@ -70,7 +70,10 @@ describe('loadConfig', () => {
 
     function loadWithWorkerThreads(
       node: string,
-      strategy: 'workerThreads' | 'forceWorkerThreads' = 'workerThreads',
+      strategy:
+        | 'workerThreads'
+        | 'preferWorkerThreads'
+        | 'forceWorkerThreads' = 'workerThreads',
       runtime?: 'bun' | 'deno'
     ) {
       Object.defineProperty(process, 'versions', {
@@ -114,6 +117,27 @@ describe('loadConfig', () => {
       }
     })
 
+    it.each([
+      ['22.24.0', 'workerThreads'],
+      ['24.13.0', 'workerThreads'],
+      ['24.13.1', 'childProcesses'],
+      ['25.4.0', 'childProcesses'],
+      ['26.14.0', 'workerThreads'],
+      ['27.0.0-alpha.0.0.0', 'childProcesses'],
+      ['27.0.0-alpha.0.1.0', 'workerThreads'],
+    ])(
+      'with preferWorkerThreads on Node.js %s uses %s without warning',
+      async (node, expected) => {
+        const result = await loadWithWorkerThreads(node, 'preferWorkerThreads')
+        expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+          expected
+        )
+        expect(console.warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('turbopackPluginRuntimeStrategy')
+        )
+      }
+    )
+
     it('keeps forced worker threads on affected Node.js versions', async () => {
       const result = await loadWithWorkerThreads(
         '24.13.1',
@@ -127,14 +151,15 @@ describe('loadConfig', () => {
       )
     })
 
-    it.each(['bun', 'deno'] as const)(
-      'does not fall back on %s',
-      async (runtime) => {
-        const result = await loadWithWorkerThreads(
-          '24.13.1',
-          'workerThreads',
-          runtime
-        )
+    it.each([
+      ['bun', 'workerThreads'],
+      ['deno', 'workerThreads'],
+      ['bun', 'preferWorkerThreads'],
+      ['deno', 'preferWorkerThreads'],
+    ] as const)(
+      'does not fall back on %s with %s',
+      async (runtime, strategy) => {
+        const result = await loadWithWorkerThreads('24.13.1', strategy, runtime)
         expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
           'workerThreads'
         )

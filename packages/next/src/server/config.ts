@@ -1840,6 +1840,7 @@ function assignDefaultsAndValidate(
     result.experimental.turbopackPluginRuntimeStrategy
   if (
     pluginRuntimeStrategy === 'workerThreads' ||
+    pluginRuntimeStrategy === 'preferWorkerThreads' ||
     pluginRuntimeStrategy === 'forceWorkerThreads'
   ) {
     result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
@@ -1855,7 +1856,11 @@ function assignDefaultsAndValidate(
           includePrerelease: true,
         })
       ) {
-        if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+        if (pluginRuntimeStrategy === 'preferWorkerThreads') {
+          // Silently fall back: the user opted into worker threads only where
+          // they are known to be safe.
+          result.experimental.turbopackPluginRuntimeStrategy = 'childProcesses'
+        } else if (pluginRuntimeStrategy === 'forceWorkerThreads') {
           Log.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
               `'forceWorkerThreads'\` is enabled, bypassing protection ` +

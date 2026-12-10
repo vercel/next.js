@@ -923,12 +923,17 @@ export interface ExperimentalConfig {
    * exits. Next.js falls back to `'childProcesses'` on those versions.
    * See <https://github.com/nodejs/node/issues/65100>.
    *
+   * `'preferWorkerThreads'` uses worker threads on unaffected Node.js versions
+   * and silently uses `'childProcesses'` on affected versions, without logging
+   * a warning.
+   *
    * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to
    * abort on affected Node.js versions.
    */
   turbopackPluginRuntimeStrategy?:
     | 'workerThreads'
     | 'childProcesses'
+    | 'preferWorkerThreads'
     | 'forceWorkerThreads'
 
   /**
