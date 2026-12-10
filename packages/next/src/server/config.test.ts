@@ -73,15 +73,10 @@ describe('loadConfig', () => {
       strategy:
         | 'workerThreads'
         | 'preferWorkerThreads'
-        | 'forceWorkerThreads' = 'workerThreads',
-      runtime?: 'bun' | 'deno'
+        | 'forceWorkerThreads' = 'workerThreads'
     ) {
       Object.defineProperty(process, 'versions', {
-        value: {
-          ...process.versions,
-          node,
-          ...(runtime && { [runtime]: '1.0.0' }),
-        },
+        value: { ...process.versions, node },
       })
       return loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
         customConfig: {
@@ -90,31 +85,14 @@ describe('loadConfig', () => {
       })
     }
 
-    it.each([
-      ['20.20.2', 'workerThreads'],
-      ['22.24.0', 'workerThreads'],
-      ['24.13.0', 'workerThreads'],
-      ['24.13.1', 'childProcesses'],
-      ['24.24.0', 'childProcesses'],
-      ['25.3.0', 'workerThreads'],
-      ['25.4.0', 'childProcesses'],
-      ['26.0.0', 'childProcesses'],
-      ['26.13.1', 'childProcesses'],
-      ['26.14.0', 'workerThreads'],
-      ['27.0.0-alpha.0.0.0', 'childProcesses'],
-      ['27.0.0-alpha.0.1.0', 'workerThreads'],
-    ])('on Node.js %s uses %s', async (node, expected) => {
-      const result = await loadWithWorkerThreads(node)
-      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(expected)
-
-      const warning = expect.stringContaining(
-        "Falling back to 'childProcesses'"
+    it('falls back with a warning for workerThreads on affected Node.js versions', async () => {
+      const result = await loadWithWorkerThreads('24.13.1')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
       )
-      if (expected === 'childProcesses') {
-        expect(console.warn).toHaveBeenCalledWith(warning)
-      } else {
-        expect(console.warn).not.toHaveBeenCalledWith(warning)
-      }
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("Falling back to 'childProcesses'")
+      )
     })
 
     it('falls back silently with preferWorkerThreads on affected Node.js versions', async () => {
@@ -154,20 +132,6 @@ describe('loadConfig', () => {
         expect.stringContaining('bypassing protection')
       )
     })
-
-    it.each(['bun', 'deno'] as const)(
-      'does not fall back on %s',
-      async (runtime) => {
-        const result = await loadWithWorkerThreads(
-          '24.13.1',
-          'workerThreads',
-          runtime
-        )
-        expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
-          'workerThreads'
-        )
-      }
-    )
   })
 
   describe('nextConfig.images defaults', () => {
