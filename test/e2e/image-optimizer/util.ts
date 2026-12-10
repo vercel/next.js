@@ -17,7 +17,9 @@ import { nextTestSetup, isNextDev } from 'e2e-utils'
 import isAnimated from 'next/dist/compiled/is-animated'
 import type { NextInstance } from '../../lib/next-modes/base'
 
-function toQueryString(query: Record<string, any> | null | undefined): string {
+export function toQueryString(
+  query: Record<string, any> | null | undefined
+): string {
   if (!query) return ''
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query)) {
@@ -1815,5 +1817,38 @@ export const setupTests = (ctx: SetupTestsCtx) => {
       nextConfigImages: mergedImages,
       nextConfigExperimental: ctx.nextConfigExperimental,
     })
+  })
+}
+
+// These checks inspect local build errors and cannot run against a deployment.
+export function runImageConfigChecks(
+  configChecks: Array<{
+    name: string
+    config: string
+    expected: string | string[]
+  }>
+) {
+  describe('config checks', () => {
+    const { next } = nextTestSetup({
+      files: join(__dirname, 'app'),
+      skipStart: true,
+    })
+
+    for (const { name, config, expected } of configChecks) {
+      it(name, async () => {
+        const outputBefore = next.cliOutput.length
+        await next.patchFile('next.config.js', `module.exports = ${config}`)
+        await next.build()
+        const newOutput = next.cliOutput.slice(outputBefore)
+        const expectations = Array.isArray(expected) ? expected : [expected]
+        for (const exp of expectations) {
+          expect(newOutput).toContain(exp)
+        }
+        await next.patchFile(
+          'next.config.js',
+          '// prettier-ignore\nmodule.exports = {}'
+        )
+      })
+    }
   })
 }

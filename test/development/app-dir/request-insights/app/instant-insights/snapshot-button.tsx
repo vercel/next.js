@@ -26,7 +26,7 @@ export function EmitRequestInsightsSnapshot() {
             {
               requestId: 'synthetic-internal-request',
               kind: 'instant-insights',
-              source: 'instant-insights',
+              parentRequestId: 'synthetic-evicted-request',
               htmlRequestId: 'synthetic-internal-document',
               route: '/synthetic-internal',
               url: '/synthetic-internal',

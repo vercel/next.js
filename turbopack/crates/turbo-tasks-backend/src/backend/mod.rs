@@ -1,6 +1,7 @@
 mod activity;
 mod cell_data;
 mod counter_map;
+pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
 mod operation;
@@ -71,7 +72,8 @@ use crate::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
             OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
             compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, make_task_dirty_internal, prepare_new_children, update_cell,
+            get_uppers, invalidate, invalidate_without_scheduling, make_task_dirty_internal,
+            prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -1276,7 +1278,7 @@ impl TurboTasksBackend {
 
     /// Refines the [`CellKeyKind::Provisional`] dependency of `reader` on `cell` of `task_id`
     /// (created by a `Vc::keyed_reader()` or `Vc::lazy_reader()` read): it's replaced with
-    /// [`CellKeyKind::Hash`] dependencies on `key_hashes`. With no `key_hashes` (an unaccessed
+    /// [`CellKeyKind::Hash`] dependencies on `keys`. With no `keys` (an unaccessed
     /// `LazyReadRef`), it's removed.
     ///
     /// When the cell content is currently missing (e.g. while `update_cell` invalidates its
@@ -1296,7 +1298,7 @@ impl TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> Result<()> {
         if !self.should_track_dependencies() || reader == task_id {
@@ -1345,13 +1347,12 @@ impl TurboTasksBackend {
         //
         // Only a new forward edge needs its reverse edge, see `try_read_task_cell`. While the
         // reader is locked, its edges can't change, so the owner side can decide that from the
-        // reader side without changing it yet. This relies on `key_hashes` being distinct: the
+        // reader side without changing it yet. This relies on `keys` being distinct: the
         // forward edges are only added after the owner pass, so a duplicate key would push its
         // reverse edge twice.
         reader_task.cell_dependencies_keyed_inflate();
-        let key_hashes = key_hashes.into_iter();
-        for k in key_hashes.clone() {
-            let key = CellKey::hash(k);
+        let keys = keys.into_iter();
+        for key in keys.clone() {
             if !reader_task.outdated_cell_dependencies_keyed_contains(&(target, key))
                 && !reader_task.cell_dependencies_keyed_contains(&(target, key))
             {
@@ -1359,8 +1360,7 @@ impl TurboTasksBackend {
             }
         }
         drop(task);
-        for k in key_hashes {
-            let key = CellKey::hash(k);
+        for key in keys {
             if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key)) {
                 let _ = reader_task.add_cell_dependencies_keyed((target, key));
             }
@@ -2176,16 +2176,25 @@ impl TurboTasksBackend {
         // Large batches are invalidated in parallel chunks. The chunks may run on other threads,
         // which don't have the calling task's state, so its priority (the parent priority of the
         // dirty tasks) is read once here and passed to every chunk.
+        //
+        // The tasks of all chunks are scheduled together after every chunk has propagated its dirty
+        // state, so no invalidated task starts before the whole batch is visible in the aggregated
+        // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
-        parallel::for_each_chunk(tasks, |chunk| {
-            invalidate(
+        let to_schedule: Vec<_> = parallel::map_collect_chunked(tasks, |chunk| {
+            let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
+            invalidate_without_scheduling(
                 chunk.iter().copied(),
                 // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
-                self.execute_context_with_priority(turbo_tasks, current_task_priority),
-            );
+                &mut ctx,
+            )
         });
+        let to_schedule: Vec<_> = to_schedule.into_iter().flatten().collect();
+        if !to_schedule.is_empty() {
+            turbo_tasks.schedule_many(&to_schedule);
+        }
     }
 
     fn invalidate_tasks_set(
@@ -3771,7 +3780,7 @@ impl TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
@@ -4279,10 +4288,10 @@ impl Backend for TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()> {
-        self.refine_provisional_cell_dependency(task_id, cell, reader, id, key_hashes, turbo_tasks)
+        self.refine_provisional_cell_dependency(task_id, cell, reader, id, keys, turbo_tasks)
     }
 
     fn try_read_own_task_cell(
@@ -4349,7 +4358,7 @@ impl Backend for TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<Self>,

@@ -4357,6 +4357,7 @@ dependencies = [
  "turbopack-static",
  "turbopack-trace-utils",
  "turbopack-wasm",
+ "urlencoding",
 ]
 
 [[package]]
@@ -9775,6 +9776,7 @@ dependencies = [
  "num-bigint",
  "patricia_tree",
  "petgraph 0.8.3",
+ "preset_env_base",
  "ref-cast",
  "regex",
  "rstest",
@@ -9783,7 +9785,6 @@ dependencies = [
  "serde_json",
  "simd-utf16-len",
  "smallvec",
- "swc_core",
  "swc_sourcemap",
  "tempfile",
  "tokio",

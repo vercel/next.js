@@ -246,17 +246,17 @@ impl NextDynamicGraph {
                     let module_type = data.get(&module);
                     let parent_state = *state_map.get(&parent_module).unwrap();
 
-                    Ok(match module_type {
-                        Some(DynamicImportEntriesMapType::DynamicEntry(dynamic_entry)) => {
-                            result.push(DynamicImportEntryWithImporter {
-                                dynamic_entry: *dynamic_entry,
-                                parent_client_reference: parent_state.client_reference,
-                                async_module: parent_state.async_module,
-                            });
+                    if let Some(DynamicImportEntriesMapType::DynamicEntry(dynamic_entry)) =
+                        module_type
+                    {
+                        result.push(DynamicImportEntryWithImporter {
+                            dynamic_entry: *dynamic_entry,
+                            parent_client_reference: parent_state.client_reference,
+                            async_module: parent_state.async_module,
+                        });
+                    }
 
-                            state_map.insert(module, parent_state);
-                            GraphTraversalAction::Skip
-                        }
+                    Ok(match module_type {
                         Some(DynamicImportEntriesMapType::ClientReference(client_reference)) => {
                             // The client reference has its own chunk group.
                             state_map.insert(
@@ -272,7 +272,8 @@ impl NextDynamicGraph {
                             );
                             GraphTraversalAction::Continue
                         }
-                        None => {
+                        // `next/dynamic` imports can contain more `next/dynamic` imports.
+                        Some(DynamicImportEntriesMapType::DynamicEntry(_)) | None => {
                             // Keep the state of the first visit: the children are only traversed
                             // from there, and later visits (e.g. through a cycle) would otherwise
                             // add redundant nodes and change the state of pending children.

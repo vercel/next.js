@@ -8,7 +8,6 @@ const nextConfig: NextConfig = {
   htmlLimitedBots: /.*/,
   experimental: {
     optimisticRouting: true,
-    collapseAdapterRoutes: process.env.TEST_COLLAPSE_ADAPTER_ROUTES === 'true',
   },
 }
 

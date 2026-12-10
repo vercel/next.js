@@ -569,18 +569,6 @@ export interface ExperimentalConfig {
    * regardless of this flag.
    */
   coldCacheBadge?: boolean
-  /**
-   * Whether a build may serve several dynamic routes from one entry in the
-   * route table that it passes to an adapter. Several routes of an app can
-   * differ only in a part that a single pattern also matches, and one entry for
-   * them keeps the table smaller.
-   *
-   * A collapsed entry resolves each request to the same output as the entries
-   * that it replaces.
-   *
-   * @default true
-   */
-  collapseAdapterRoutes?: boolean
   useSkewCookie?: boolean
   /** @deprecated use top-level `cacheHandlers` instead */
   cacheHandlers?: NextConfig['cacheHandlers']
@@ -918,9 +906,9 @@ export interface ExperimentalConfig {
    *
    * `'workerThreads'` runs the same work in worker threads instead, which should
    * use less memory and CPU. It may become the default in a future version of
-   * Next.js. On Node.js 24.13.1 and newer, a Node.js teardown bug can abort the
-   * process when a native addon has a live Node-API threadsafe function as a
-   * worker exits. Next.js falls back to `'childProcesses'` on affected versions.
+   * Next.js. On affected Node.js versions, a teardown bug can abort the process
+   * when a native addon has a live Node-API threadsafe function as a worker
+   * exits. Next.js falls back to `'childProcesses'` on those versions.
    * See <https://github.com/nodejs/node/issues/65100>.
    *
    * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to
@@ -2566,7 +2554,6 @@ export const defaultConfig = Object.freeze({
     agentUpgrade: 'security',
     agentFeedback: false,
     coldCacheBadge: false,
-    collapseAdapterRoutes: true,
     devValidationWorker: true,
     useSkewCookie: false,
     cssChunking: true,

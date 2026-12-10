@@ -2530,7 +2530,6 @@ export async function handleBuildComplete({
 
     const dynamicRoutes: DynamicRouteItem[] = []
     const dynamicDataRoutes: DynamicRouteItem[] = []
-    const dynamicSegmentRoutes: DynamicRouteItem[] = []
 
     const getDestinationQuery = (routeKeys: Record<string, string>) => {
       const items = Object.entries(routeKeys ?? {})
@@ -2549,13 +2548,12 @@ export async function handleBuildComplete({
       },
     ]
 
-    // Without this collapse the loop below emits one entry per shell.
-    const fallbackShellRuns = config.experimental.collapseAdapterRoutes
-      ? collectFallbackShellRuns(
-          routesManifest.dynamicRoutes,
-          (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
-        )
-      : undefined
+    // Collapse runs of fallback shells so the loop below emits one entry per
+    // run instead of one entry per shell.
+    const fallbackShellRuns = collectFallbackShellRuns(
+      routesManifest.dynamicRoutes,
+      (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
+    )
     const escapedBasePath =
       config.basePath && config.basePath !== '/'
         ? escapeStringRegexp(path.posix.join('/', config.basePath))
@@ -2563,11 +2561,11 @@ export async function handleBuildComplete({
 
     for (const route of routesManifest.dynamicRoutes) {
       // An earlier entry in this loop serves this shell.
-      if (fallbackShellRuns?.replacedPages.has(route.page)) {
+      if (fallbackShellRuns.replacedPages.has(route.page)) {
         continue
       }
 
-      const fallbackShellRun = fallbackShellRuns?.byRepresentativePage.get(
+      const fallbackShellRun = fallbackShellRuns.byRepresentativePage.get(
         route.page
       )
 
@@ -2644,10 +2642,7 @@ export async function handleBuildComplete({
       // one case where they differ: it requires the bypass cookie on the
       // plain form, and not on the suffixed form. An entry holds one set of
       // conditions, so that case keeps a separate entry per form.
-      const canMergeSuffixedAndPlain =
-        config.experimental.collapseAdapterRoutes &&
-        hasAppPages &&
-        suffixedHas === plainHas
+      const canMergeSuffixedAndPlain = hasAppPages && suffixedHas === plainHas
 
       if (canMergeSuffixedAndPlain) {
         // One entry serves every form of a request for this page:
@@ -2709,29 +2704,9 @@ export async function handleBuildComplete({
         })
       }
 
-      // The entry above resolves a per-segment request on its own, because its
-      // suffix group accepts a segment path. A build that turns the collapse
-      // off emits a dedicated route for each segment, and the table lists those
-      // before that entry.
-      if (!config.experimental.collapseAdapterRoutes) {
-        for (const segmentRoute of route.prefetchSegmentDataRoutes || []) {
-          dynamicSegmentRoutes.push({
-            source: route.page,
-            sourceRegex: segmentRoute.source.replace(
-              '^',
-              () => `^${escapedBasePath}[/]?`
-            ),
-            destination: path.posix.join(
-              '/',
-              config.basePath,
-              segmentRoute.destination +
-                getDestinationQuery(segmentRoute.routeKeys)
-            ),
-            has: undefined,
-            missing: undefined,
-          })
-        }
-      }
+      // The entries above resolve a per-segment request on their own, because
+      // their suffix group accepts a segment path, so no dedicated route per
+      // segment is emitted.
     }
 
     const needsMiddlewareResolveRoutes =
@@ -2835,7 +2810,6 @@ export async function handleBuildComplete({
 
       const combinedDynamicRoutes = [
         ...dynamicDataRoutes,
-        ...dynamicSegmentRoutes,
         ...dynamicRoutes,
       ] satisfies Route[]
 
