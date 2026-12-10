@@ -1,5 +1,5 @@
 import { threadId as workerId, workerData } from 'worker_threads'
-import { structuredError } from '../error'
+import { getProperError, structuredError } from '../error'
 import type { Channel } from '../types'
 import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
 
@@ -13,6 +13,45 @@ const binding: Binding = require(
 
 binding.workerCreated(workerId)
 
+// The task that is currently being evaluated, so errors that escape it (an
+// unhandled rejection, a throw from a timer, or `process.exit()`) can be
+// reported for that task. Without this the worker dies or the error is lost,
+// and Turbopack waits for a response that never arrives.
+let currentTaskId: number | undefined
+
+function sendTaskMessage(taskId: number, message: object) {
+  // `sendTaskMessage` is synchronous, so the message is delivered even if the
+  // worker exits right after.
+  binding.sendTaskMessage({
+    taskId,
+    data: TEXT_ENCODER.encode(JSON.stringify(message)),
+  })
+}
+
+function reportEscapedError(err: unknown) {
+  const error = getProperError(err)
+  if (currentTaskId === undefined) {
+    console.error(error)
+    return
+  }
+  sendTaskMessage(currentTaskId, { type: 'error', ...structuredError(error) })
+}
+
+process.on('uncaughtException', reportEscapedError)
+process.on('unhandledRejection', reportEscapedError)
+
+const originalExit = process.exit
+process.exit = function exit(code?: number | string | null) {
+  if (currentTaskId !== undefined) {
+    const exitCode = code ?? process.exitCode ?? 0
+    sendTaskMessage(currentTaskId, {
+      type: 'crash',
+      message: `process.exit(${exitCode}) was called in a Node.js worker thread`,
+    })
+  }
+  return originalExit.call(process, code)
+} as typeof process.exit
+
 export const run = async (
   moduleFactory: () => Promise<{
     init?: () => Promise<void>
@@ -25,6 +64,7 @@ export const run = async (
   const queue: Array<{ taskId: number; args: string[] }> = []
 
   const run = async (taskId: number, args: string[]) => {
+    currentTaskId = taskId
     try {
       if (typeof getValue !== 'function') {
         const module = await moduleFactory()
@@ -55,6 +95,7 @@ export const run = async (
         ),
       })
     }
+    currentTaskId = undefined
     if (queue.length > 0) {
       const next = queue.shift()!
       run(next.taskId, next.args)
