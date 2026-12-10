@@ -2476,7 +2476,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId: GenerateRequestId = () => {
+const generateRenderRequestId = (): string => {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return crypto.randomUUID()
   } else {
@@ -5126,12 +5126,14 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
-    kind: 'instant-insights' as const,
+    requestId: generateRenderRequestId(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
-  startRequestInsight(identity)
+  startRequestInsight({
+    requestId: identity.requestId,
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+  })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
       {

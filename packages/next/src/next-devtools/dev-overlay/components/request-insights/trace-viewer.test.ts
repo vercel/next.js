@@ -1,10 +1,12 @@
 import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
+  type RequestInsightRelation,
+  type RequestInsightSource,
 } from '../../../shared/request-insights'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
-  getActiveRequestKey,
+  getActiveRequestId,
   getRequestInsightRowType,
   getRequestListEntries,
   isPageLoadRequest,
@@ -16,10 +18,15 @@ import {
   getTraceRange,
 } from './trace-viewer'
 
+type RequestOverrides = Partial<
+  Omit<RequestInsight, keyof RequestInsightRelation>
+>
+
 function createRequest(
-  overrides: Partial<RequestInsight> = {}
+  overrides: RequestOverrides & { source?: RequestInsightSource } = {}
 ): RequestInsight {
   return {
+    kind: 'request',
     requestId: 'request-1',
     source: 'unknown',
     htmlRequestId: 'html-1',
@@ -29,6 +36,18 @@ function createRequest(
     spans: [],
     fetches: [],
     ...overrides,
+  }
+}
+
+function createInstantInsights(
+  parentRequestId: string,
+  overrides: RequestOverrides = {}
+): RequestInsight {
+  return {
+    ...createRequest(overrides),
+    kind: 'instant-insights',
+    parentRequestId,
+    source: undefined,
   }
 }
 
@@ -49,34 +68,17 @@ describe('request insights trace viewer', () => {
     const selectedRequest = createRequest({ requestId: 'selected' })
     const newerRequest = createRequest({ requestId: 'newer' })
 
-    expect(getActiveRequestKey([selectedRequest], null)).toBe(
-      'request:selected'
-    )
+    expect(getActiveRequestId([selectedRequest], null)).toBe('selected')
     expect(
-      getActiveRequestKey([newerRequest, selectedRequest], 'request:selected')
-    ).toBe('request:selected')
-    expect(getActiveRequestKey([newerRequest], 'request:selected')).toBe(
-      'request:newer'
-    )
-  })
-
-  it('selects request and Instant Insights items independently', () => {
-    const request = createRequest({ requestId: 'shared' })
-    const instantInsights = createRequest({
-      requestId: 'shared',
-      kind: 'instant-insights',
-    })
-
-    expect(
-      getActiveRequestKey([request, instantInsights], 'instant-insights:shared')
-    ).toBe('instant-insights:shared')
+      getActiveRequestId([newerRequest, selectedRequest], 'selected')
+    ).toBe('selected')
+    expect(getActiveRequestId([newerRequest], 'selected')).toBe('newer')
   })
 
   it('hides internal records from the request list by default', () => {
     const request = createRequest({ requestId: 'shared' })
-    const instantInsights = createRequest({
-      requestId: 'shared',
-      kind: 'instant-insights',
+    const instantInsights = createInstantInsights('shared', {
+      requestId: 'shared-validation',
     })
 
     expect(getRequestListEntries([instantInsights, request], false)).toEqual([
@@ -87,13 +89,11 @@ describe('request insights trace viewer', () => {
   it('nests internal records under their owning request', () => {
     const newerRequest = createRequest({ requestId: 'newer' })
     const olderRequest = createRequest({ requestId: 'older' })
-    const newerInstantInsights = createRequest({
-      requestId: 'newer',
-      kind: 'instant-insights',
+    const newerInstantInsights = createInstantInsights('newer', {
+      requestId: 'newer-validation',
     })
-    const olderInstantInsights = createRequest({
-      requestId: 'older',
-      kind: 'instant-insights',
+    const olderInstantInsights = createInstantInsights('older', {
+      requestId: 'older-validation',
     })
 
     expect(
@@ -115,9 +115,8 @@ describe('request insights trace viewer', () => {
   })
 
   it('keeps internal records without a retained owner at the root', () => {
-    const instantInsights = createRequest({
-      requestId: 'orphan',
-      kind: 'instant-insights',
+    const instantInsights = createInstantInsights('orphan', {
+      requestId: 'orphan-validation',
     })
 
     expect(getRequestListEntries([instantInsights], true)).toEqual([
@@ -207,10 +206,8 @@ describe('request insights trace viewer', () => {
     ).toBe(false)
     expect(
       isPageLoadRequest(
-        createRequest({
+        createInstantInsights(initialRequestId, {
           requestId: initialRequestId,
-          source: 'instant-insights',
-          kind: 'instant-insights',
           spans: [htmlSpan],
         }),
         initialRequestId
@@ -219,8 +216,7 @@ describe('request insights trace viewer', () => {
   })
 
   it('shows the Instant Insights pipeline in the default trace', () => {
-    const request = createRequest({
-      kind: 'instant-insights',
+    const request = createInstantInsights('request-0', {
       spans: [
         {
           name: 'Instant Insights',
