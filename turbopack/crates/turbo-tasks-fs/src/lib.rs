@@ -17,6 +17,7 @@
 
 mod canonicalized_path_cache;
 mod cell_rope;
+mod completion_with_timestamps;
 mod content;
 mod created_dirs;
 mod disk;
@@ -52,6 +53,9 @@ use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, turbobail, turbo
 
 pub use crate::{
     cell_rope::{CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope},
+    completion_with_timestamps::{
+        CompletionWithTimestamps, GlobCompletionWithTimestamps, system_time_to_nanos,
+    },
     content::{
         File, FileContent, FileJsonContent, FileLine, FileLinesContent, FileMeta, LinkContent,
         LinkTarget, Permissions, PersistedFileContent, WriteLinkContent, WriteLinkTargetType,

@@ -486,6 +486,8 @@ pub(crate) trait EvaluateContext {
     }
     fn args(&self) -> &[EvaluateArg];
     fn cwd(&self) -> Vc<FileSystemPath>;
+    /// Called right before the evaluation is sent to the Node.js process.
+    fn evaluation_started(&self, _state: &mut Self::State) {}
     fn emit_error(
         &self,
         error: StructuredError,
@@ -540,6 +542,7 @@ pub(crate) async fn custom_evaluate(
     // TODO use a better way to decide that.
     let kill = !evaluate_context.keep_alive();
 
+    evaluate_context.evaluation_started(&mut state);
     // Workers in the pool could be in a bad state that we didn't detect yet.
     // The bad state might even be unnoticeable until we actually send the job to the
     // worker. So we retry picking workers from the pools until we succeed

@@ -1,0 +1,196 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Returned by [`DiskFileSystem::track_file_with_timestamps`][crate::DiskFileSystem]: a
+/// subscription to a file that also reports when the subscription started and the file's
+/// modification time at that point.
+///
+/// Like [`Completion`][turbo_tasks::Completion], it's never equal to itself, so it invalidates
+/// readers whenever the tracking task is executed again (i.e. on every event for the file).
+///
+/// External readers (for example a webpack loader running in Node.js) often report the files they
+/// read only after reading them. A file that changed between the read and the subscription would
+/// not cause an invalidation, so readers can use
+/// [`CompletionWithTimestamps::may_have_changed_since`] to detect that case.
+///
+/// All timestamps are nanoseconds since the Unix epoch.
+#[turbo_tasks::value(shared, cell = "new", eq = "manual")]
+#[derive(Debug)]
+pub struct CompletionWithTimestamps {
+    /// Modification time of the file when the tracking started, or `None` if it's not available
+    /// (e.g. the file doesn't exist).
+    pub mtime: Option<u64>,
+    /// When the tracking started, i.e. events before this point are not reported to readers.
+    pub listen_timestamp: u64,
+}
+
+/// File systems store modification times with different accuracies, from nanoseconds (e.g. ext4,
+/// APFS) over 100ns (NTFS) to whole seconds (e.g. HFS+, ext3) or even two seconds (FAT). They
+/// floor the actual modification time to that accuracy.
+const ACCURACIES_NS: [u64; 6] = [2_000_000_000, 1_000_000_000, 1_000_000, 1_000, 100, 1];
+
+/// Infers the accuracy of the file system from an observed modification time: the coarsest
+/// supported accuracy that the modification time is a multiple of. A modification time that
+/// happens to be a multiple of a coarser accuracy yields a too coarse accuracy, which only makes
+/// [`CompletionWithTimestamps::may_have_changed_since`] more conservative.
+pub(crate) fn infer_mtime_accuracy(mtime: u64) -> u64 {
+    ACCURACIES_NS
+        .into_iter()
+        .find(|accuracy| mtime.is_multiple_of(*accuracy))
+        .unwrap_or(1)
+}
+
+/// The latest point in time at which the file could actually have been modified, given that the
+/// file system floored the modification time to its (inferred) accuracy.
+pub(crate) fn round_to_accuracy(mtime: u64) -> u64 {
+    mtime.saturating_add(infer_mtime_accuracy(mtime) - 1)
+}
+
+impl CompletionWithTimestamps {
+    /// The latest point in time at which a change of the file might have gone unnoticed by readers:
+    /// a change is only unnoticed if it happened before the tracking started, and it can't have
+    /// happened after the (rounded up) modification time.
+    pub fn latest_untracked_change(&self) -> Option<u64> {
+        self.mtime
+            .map(|mtime| self.listen_timestamp.min(round_to_accuracy(mtime)))
+    }
+
+    /// Whether the file might have been changed at or after `started` without the reader having
+    /// been subscribed to that change. That is the case if the tracking only started after
+    /// `started` and the file was (possibly) modified after `started`.
+    ///
+    /// This is a heuristic based on modification times: tools that set modification times to the
+    /// past or clocks that are out of sync aren't detected.
+    pub fn may_have_changed_since(&self, started: u64) -> bool {
+        self.latest_untracked_change()
+            .is_some_and(|latest| started <= latest)
+    }
+}
+
+/// Returned by [`FileSystemPath::track_glob_with_timestamps`][crate::FileSystemPath]: tracks all
+/// files matching a glob like [`CompletionWithTimestamps`] does for a single file.
+///
+/// Like [`Completion`][turbo_tasks::Completion], it's never equal to itself.
+#[turbo_tasks::value(shared, cell = "new", eq = "manual")]
+#[derive(Debug)]
+pub struct GlobCompletionWithTimestamps {
+    /// The maximum of [`CompletionWithTimestamps::latest_untracked_change`] of all matched files.
+    pub latest_untracked_change: Option<u64>,
+}
+
+impl GlobCompletionWithTimestamps {
+    /// Whether any of the matched files might have been changed at or after `started` without the
+    /// reader having been subscribed to that change. See
+    /// [`CompletionWithTimestamps::may_have_changed_since`].
+    pub fn may_have_changed_since(&self, started: u64) -> bool {
+        self.latest_untracked_change
+            .is_some_and(|latest| started <= latest)
+    }
+}
+
+/// Converts a [`SystemTime`] to nanoseconds since the Unix epoch, as used by
+/// [`CompletionWithTimestamps`]. Times before the epoch are clamped to it.
+pub fn system_time_to_nanos(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |duration| {
+        duration.as_nanos().try_into().unwrap_or(u64::MAX)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: u64 = 1_000_000_000;
+    const MS: u64 = 1_000_000;
+
+    fn completion(mtime: Option<u64>, listen_timestamp: u64) -> CompletionWithTimestamps {
+        CompletionWithTimestamps {
+            mtime,
+            listen_timestamp,
+        }
+    }
+
+    #[test]
+    fn infers_accuracy() {
+        assert_eq!(infer_mtime_accuracy(1_700_000_000 * S + 123_456_789), 1);
+        assert_eq!(infer_mtime_accuracy(1_700_000_000 * S + 123_456_700), 100);
+        assert_eq!(infer_mtime_accuracy(1_700_000_000 * S + 123_456_000), 1_000);
+        assert_eq!(infer_mtime_accuracy(1_700_000_000 * S + 123 * MS), MS);
+        assert_eq!(infer_mtime_accuracy(1_700_000_001 * S), S);
+        assert_eq!(infer_mtime_accuracy(1_700_000_000 * S), 2 * S);
+    }
+
+    #[test]
+    fn rounds_up_to_the_end_of_the_accuracy() {
+        assert_eq!(round_to_accuracy(5 * S + 7), 5 * S + 7);
+        assert_eq!(round_to_accuracy(5 * S + 123 * MS), 5 * S + 124 * MS - 1);
+        assert_eq!(round_to_accuracy(5 * S), 6 * S - 1);
+        assert_eq!(round_to_accuracy(4 * S), 6 * S - 1);
+        assert_eq!(round_to_accuracy(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn old_file_did_not_change() {
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(!completion(Some(10 * S + 1), started + 1).may_have_changed_since(started));
+        // Just before the start, with nanosecond accuracy.
+        assert!(!completion(Some(started - 1), started + 1).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn file_modified_after_start_changed() {
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(completion(Some(started), started + 1).may_have_changed_since(started));
+        assert!(completion(Some(started + 7), started + 9).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn coarse_mtime_in_the_same_unit_changed() {
+        // Started at 1000.5s, the file system reports 1000s with 2s accuracy: the file might have
+        // been modified at 1001s.
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(completion(Some(1_000 * S), started + 1).may_have_changed_since(started));
+        // 1s accuracy.
+        assert!(completion(Some(1_001 * S), 1_001 * S + 4).may_have_changed_since(1_001 * S + 3));
+        // The previous unit is before the start.
+        assert!(!completion(Some(998 * S), started + 1).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn tracked_before_start_did_not_change() {
+        // The subscription already existed when the reader started, so it was invalidated by any
+        // change. This also makes re-executions converge.
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(!completion(Some(started + 5), started - 1).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn missing_mtime_did_not_change() {
+        assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S));
+    }
+
+    #[test]
+    fn readers_decide_independently() {
+        // Two readers started before the subscription was created, so both are affected.
+        let tracked = completion(Some(1_000 * S + 7), 1_000 * S + 9);
+        assert!(tracked.may_have_changed_since(1_000 * S + 1));
+        assert!(tracked.may_have_changed_since(1_000 * S + 5));
+        // A reader that started after the subscription existed is not.
+        assert!(!tracked.may_have_changed_since(1_000 * S + 10));
+    }
+
+    #[test]
+    fn glob_uses_the_latest_untracked_change() {
+        let started = 1_000 * S + 3;
+        let old = completion(Some(10 * S + 1), started + 1);
+        let changed = completion(Some(started + 5), started + 9);
+        let glob = |files: &[&CompletionWithTimestamps]| GlobCompletionWithTimestamps {
+            latest_untracked_change: files
+                .iter()
+                .filter_map(|file| file.latest_untracked_change())
+                .max(),
+        };
+        assert!(!glob(&[&old]).may_have_changed_since(started));
+        assert!(glob(&[&old, &changed]).may_have_changed_since(started));
+        assert!(!glob(&[]).may_have_changed_since(started));
+    }
+}
