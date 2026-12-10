@@ -1,0 +1,359 @@
+import path from 'path'
+import { spawn, type ChildProcess } from 'child_process'
+import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
+import { getProjectDir } from '../lib/get-project-dir'
+import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
+import loadConfig from '../server/config'
+import { printAndExit } from '../server/lib/utils'
+import { bold, green, red, yellow } from '../lib/picocolors'
+
+export type NextCheckOptions = {
+  url?: string
+  json?: boolean
+  build?: boolean
+}
+
+type ServerError = {
+  name: string
+  message: string
+  stack: string | null
+  timestamp: string
+  route: string | null
+}
+
+type ErrorsOutput = {
+  configErrors?: unknown[]
+  buildErrors?: { message: string }[]
+  serverErrors?: ServerError[]
+}
+
+type RouteResult = {
+  route: string
+  /** `null` when the request itself failed. */
+  status: number | null
+  /** Why the route was not requested, such as a dynamic segment. */
+  skipped?: string
+  errors: { name: string; message: string }[]
+}
+
+export type CheckResult = {
+  ok: boolean
+  devServer: 'running' | 'started'
+  routes: RouteResult[]
+  buildErrors: string[]
+  configErrors: unknown[]
+  /** Server errors that no checked route was rendering. */
+  otherErrors: { name: string; message: string }[]
+  build: 'passed' | 'failed' | 'skipped'
+}
+
+const DEV_SERVER_START_TIMEOUT_MS = 60_000
+const ROUTE_TIMEOUT_MS = 60_000
+const SETTLE_INTERVAL_MS = 750
+const SETTLE_READS = 12
+
+/**
+ * `next check [route]`: requests every route of the app (or one) from the dev
+ * server, reports what the dev server recorded for each, then runs a
+ * production build. Uses the running dev server of the project, or starts one
+ * for the duration of the check.
+ */
+export async function nextCheck(
+  options: NextCheckOptions,
+  route: string | undefined,
+  directory: string | undefined
+): Promise<void> {
+  const projectDir = getProjectDir(directory)
+  let started: ChildProcess | undefined
+  let devServerUrl = options.url
+    ? parseUrl(options.url)
+    : await findDevServer(projectDir)
+
+  if (!devServerUrl) {
+    started = startDevServer(projectDir)
+    devServerUrl = await waitForDevServer(projectDir, started)
+  }
+
+  let result: CheckResult
+  try {
+    result = await checkRoutes(
+      devServerUrl,
+      route,
+      started ? 'started' : 'running'
+    )
+  } finally {
+    started?.kill()
+  }
+
+  if (options.build === false) {
+    result.build = 'skipped'
+  } else {
+    // The build's own output is the report: it is not captured.
+    const passed = await runBuild(projectDir, !!options.json)
+    result.build = passed ? 'passed' : 'failed'
+    result.ok = result.ok && passed
+  }
+
+  if (options.json) {
+    console.log(JSON.stringify(result, null, 2))
+  } else {
+    printResult(result)
+  }
+  process.exit(result.ok ? 0 : 1)
+}
+
+async function checkRoutes(
+  devServerUrl: URL,
+  only: string | undefined,
+  devServer: CheckResult['devServer']
+): Promise<CheckResult> {
+  const routes = only ? [only] : await listRoutes(devServerUrl)
+  // Errors recorded before the check are not this check's findings.
+  const before = new Set(
+    (
+      (await callTool<ErrorsOutput>(devServerUrl, 'get_errors')).serverErrors ??
+      []
+    ).map(errorKey)
+  )
+
+  const results: RouteResult[] = []
+  for (const route of routes) {
+    if (route.includes('[')) {
+      results.push({
+        route,
+        status: null,
+        skipped: 'Dynamic route. Pass a path for it: next check /blog/hello',
+        errors: [],
+      })
+      continue
+    }
+    // One at a time, so the errors of one request are not attributed to another.
+    const status = await fetch(new URL(route, devServerUrl), {
+      headers: { Accept: 'text/html' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
+    }).then(
+      async (response) => {
+        // Read the whole stream: errors after the shell are part of the route.
+        await response.arrayBuffer().catch(() => {})
+        return response.status
+      },
+      () => null
+    )
+    results.push({ route, status, errors: [] })
+  }
+
+  // Dev validation of a route finishes after its response, and nothing says
+  // when: read until two reads in a row agree.
+  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+  for (let i = 0; i < SETTLE_READS; i++) {
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
+    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+    const settled =
+      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length
+    errors = next
+    if (settled && i > 0) break
+  }
+  const otherErrors: CheckResult['otherErrors'] = []
+  for (const error of errors.serverErrors ?? []) {
+    if (before.has(errorKey(error))) continue
+    const entry = { name: error.name, message: error.message }
+    const owner = results.find((r) => r.route === error.route)
+    if (owner) owner.errors.push(entry)
+    else otherErrors.push(entry)
+  }
+
+  const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
+  const configErrors = errors.configErrors ?? []
+  return {
+    ok:
+      buildErrors.length === 0 &&
+      otherErrors.length === 0 &&
+      results.every(
+        (r) =>
+          r.skipped !== undefined ||
+          (r.errors.length === 0 && r.status !== null && r.status < 500)
+      ),
+    devServer,
+    routes: results,
+    buildErrors,
+    configErrors,
+    otherErrors,
+    build: 'skipped',
+  }
+}
+
+const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
+
+async function listRoutes(devServerUrl: URL): Promise<string[]> {
+  const { appRouter = [], pagesRouter = [] } = await callTool<{
+    appRouter?: string[]
+    pagesRouter?: string[]
+  }>(devServerUrl, 'get_routes')
+  // Route handlers and API routes are requests with their own inputs: a GET
+  // without them says little, so only pages are checked.
+  return [...new Set([...appRouter, ...pagesRouter])]
+    .filter((route) => !route.startsWith('/api/') && route !== '/api')
+    .sort()
+}
+
+/** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
+async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
+  const response = await fetch(new URL('/_next/mcp', devServerUrl), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: `next-check-${name}`,
+      method: 'tools/call',
+      params: { name, arguments: {} },
+    }),
+  }).catch((error) =>
+    printAndExit(
+      `Could not reach the dev server at ${devServerUrl.origin}: ${error.message}`
+    )
+  )
+  const text = await response.text()
+  const data = text.match(/data: ({.*})/s)?.[1] ?? text
+  try {
+    const result = JSON.parse(JSON.parse(data).result.content[0].text)
+    if (typeof result?.error === 'string' && !('serverErrors' in result)) {
+      return printAndExit(`The dev server's ${name} failed: ${result.error}`)
+    }
+    return result
+  } catch {
+    return printAndExit(
+      `The dev server at ${devServerUrl.origin} did not answer ${name}. next check needs the dev server of the same Next.js version.`
+    )
+  }
+}
+
+async function lockfilePath(projectDir: string) {
+  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
+  return path.join(projectDir, config.distDir, 'lock')
+}
+
+async function findDevServer(projectDir: string): Promise<URL | undefined> {
+  const content = readLockfileContent(await lockfilePath(projectDir))
+  const info = content ? parseDevServerInfo(content) : undefined
+  if (!info || typeof info.appUrl !== 'string') return undefined
+  // A crashed server can leave a readable file after the OS releases its lock.
+  if (typeof info.pid === 'number') {
+    try {
+      process.kill(info.pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') return undefined
+    }
+  }
+  return parseUrl(info.appUrl)
+}
+
+function startDevServer(projectDir: string): ChildProcess {
+  // Port 0: any free port, so the check never collides with another server.
+  return spawn(
+    process.execPath,
+    [process.argv[1], 'dev', projectDir, '--port', '0'],
+    { stdio: ['ignore', 'pipe', 'pipe'], env: process.env }
+  )
+}
+
+async function waitForDevServer(
+  projectDir: string,
+  child: ChildProcess
+): Promise<URL> {
+  const deadline = Date.now() + DEV_SERVER_START_TIMEOUT_MS
+  let exited = false
+  // Kept to show why the dev server did not start. Reading also drains the pipes.
+  let output = ''
+  child.stdout?.on('data', (chunk) => (output += chunk))
+  child.stderr?.on('data', (chunk) => (output += chunk))
+  child.once('exit', () => (exited = true))
+  while (Date.now() < deadline && !exited) {
+    const url = await findDevServer(projectDir)
+    // The lockfile is written before the server accepts connections.
+    if (
+      url &&
+      (await fetch(new URL('/_next/mcp', url), { method: 'HEAD' }).then(
+        () => true,
+        () => false
+      ))
+    ) {
+      return url
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  child.kill()
+  return printAndExit(
+    `next check could not start a dev server.\n\n${output.trim()}`
+  )
+}
+
+function runBuild(projectDir: string, quiet: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [process.argv[1], 'build', projectDir],
+      {
+        // With --json, stdout is the result: the build's output goes to stderr.
+        stdio: quiet ? ['ignore', process.stderr, process.stderr] : 'inherit',
+        env: process.env,
+      }
+    )
+    child.once('exit', (code) => resolve(code === 0))
+    child.once('error', () => resolve(false))
+  })
+}
+
+function parseUrl(value: string): URL {
+  try {
+    const url = new URL(value)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url
+  } catch {}
+  return printAndExit(
+    `Invalid dev server URL "${value}". Pass a valid HTTP or HTTPS URL.`
+  )
+}
+
+function printResult(result: CheckResult) {
+  const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
+  console.log(
+    bold(
+      `\nnext check (${result.devServer === 'started' ? 'started a dev server' : 'using the running dev server'})`
+    )
+  )
+  for (const r of result.routes) {
+    if (r.skipped !== undefined) {
+      line(yellow('-'), `${r.route}  skipped: ${r.skipped}`)
+    } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
+      line(green('✓'), `${r.route}  ${r.status}`)
+    } else {
+      line(red('✗'), `${r.route}  ${r.status ?? 'request failed'}`)
+      for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
+    }
+  }
+  for (const message of result.buildErrors)
+    line(red('✗'), `build error\n${message}`)
+  for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)
+  if (result.configErrors.length > 0) {
+    line(yellow('-'), `${result.configErrors.length} next.config warning(s)`)
+  }
+  line(
+    result.build === 'failed'
+      ? red('✗')
+      : result.build === 'passed'
+        ? green('✓')
+        : yellow('-'),
+    `next build ${result.build}`
+  )
+  console.log(
+    result.ok
+      ? green('\nNo errors found.')
+      : red('\nErrors found. Fix them and run next check again.')
+  )
+  console.log(
+    'Not checked: what only a browser shows (hydration, layout shift, client errors).'
+  )
+}
