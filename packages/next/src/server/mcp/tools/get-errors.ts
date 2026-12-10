@@ -30,7 +30,8 @@ import { formatErrors, type FormattedErrorsOutput } from './utils/format-errors'
 import {
   createBrowserRequest,
   handleBrowserPageResponse,
-  DEFAULT_BROWSER_REQUEST_TIMEOUT_MS,
+  BEST_EFFORT_BROWSER_REQUEST_TIMEOUT_MS,
+  BEST_EFFORT_BROWSER_REQUEST_SETTLE_MS,
 } from './utils/browser-communication'
 import {
   NextInstanceErrorState,
@@ -215,7 +216,8 @@ async function getRoutesErrorState(
     HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
     sendHmrMessage,
     getActiveConnectionCount,
-    DEFAULT_BROWSER_REQUEST_TIMEOUT_MS
+    BEST_EFFORT_BROWSER_REQUEST_TIMEOUT_MS,
+    BEST_EFFORT_BROWSER_REQUEST_SETTLE_MS
   )
 
   // The error state for each route
