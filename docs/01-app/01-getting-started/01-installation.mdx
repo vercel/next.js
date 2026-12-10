@@ -468,10 +468,10 @@ To set this up, add a `"*"` entry to `"paths"`. It matches every import and look
 }
 ```
 
-> **Good to know**: The `"*"` entry replaces the `baseUrl` option, which [TypeScript 6 deprecates](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl). If you are removing `baseUrl`:
+> **Good to know**: The `"*"` entry replaces the `baseUrl` option, which [TypeScript 6 deprecates](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and TypeScript 7 removes. If you are removing `baseUrl`:
 >
 > - When `baseUrl` only served as a prefix for other `paths` entries, skip the `"*"` entry and add the prefix to each one, for example `"@/components/*": ["./src/components/*"]`.
-> - With webpack, `baseUrl` looked in `node_modules` first. A top-level file or folder in `./src` that shares a name with an installed package, such as `./src/utils` and a `utils` package, now takes precedence. Rename the local module to avoid the clash.
+> - With webpack, `baseUrl` looked in `node_modules` first. A top-level file or folder in `./src` that shares a name with an installed package, such as `./src/utils` and a `utils` package, now takes precedence. Rename the local module to avoid the conflict.
 
 ## Upgrade your Next.js app
 
