@@ -130,8 +130,12 @@ async function checkRoutes(
   prerenderManifestPath: string
 ): Promise<CheckResult> {
   const routes = only ? [only] : await listRoutes(devServerUrl)
-  const request = (pathname: string) =>
-    fetch(new URL(pathname, devServerUrl), {
+  const request = async (pathname: string) => {
+    const url = new URL(pathname, devServerUrl)
+    // A path such as `//example.com` resolves to another host: only the dev
+    // server is ever requested.
+    if (url.origin !== devServerUrl.origin) return null
+    return fetch(url, {
       headers: { Accept: 'text/html' },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
@@ -143,6 +147,7 @@ async function checkRoutes(
       },
       () => null
     )
+  }
 
   // The dev server works out a dynamic route's `generateStaticParams` paths
   // when the route is first requested, so ask for each one once.
@@ -343,9 +348,10 @@ async function findDevServer(projectDir: string): Promise<URL | undefined> {
 
 function startDevServer(projectDir: string): ChildProcess {
   // Port 0: any free port, so the check never collides with another server.
+  // Loopback only: the server exists for this check, not for the network.
   return spawn(
     process.execPath,
-    [process.argv[1], 'dev', projectDir, '--port', '0'],
+    [process.argv[1], 'dev', projectDir, '--port', '0', '-H', '127.0.0.1'],
     { stdio: ['ignore', 'pipe', 'pipe'], env: process.env }
   )
 }

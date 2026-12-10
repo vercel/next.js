@@ -73,6 +73,20 @@ describe('next check', () => {
     ])
   })
 
+  it('does not request a path that resolves to another host', async () => {
+    const result = await next.runCommand([
+      'check',
+      '//example.com/',
+      '--no-build',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      { route: '//example.com/', status: null, errors: [] },
+    ])
+  })
+
   it('does not report an error again that an earlier check reported', async () => {
     await next.runCommand(['check', '/throws', '--no-build'])
     const result = await next.runCommand([
