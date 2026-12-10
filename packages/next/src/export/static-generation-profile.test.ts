@@ -139,6 +139,7 @@ describe('StaticGenerationProfiler', () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
     if (originalEnv === undefined) {
       delete process.env[STATIC_GENERATION_PROFILE_ENV]
     } else {
@@ -166,6 +167,41 @@ describe('StaticGenerationProfiler', () => {
     const summary = summarizeStaticGenerationProfile(records)!
     expect(summary.perWorker[0].peakRss).toBeGreaterThan(0)
     expect(summary.perWorker[0].cpuActivePct).toBeGreaterThan(50)
+  })
+
+  it('samples between calls until the last page finishes', () => {
+    jest.useFakeTimers()
+    const call = profiler.beginCall(distDir)
+    const started = profiler.beginPage()
+    call.end('initial', 1)
+
+    jest.advanceTimersByTime(250)
+    expect(jest.getTimerCount()).toBe(1)
+    profiler.endPage(started, {
+      phase: 'initial',
+      page: '/p',
+      result: undefined,
+    })
+    expect(jest.getTimerCount()).toBe(0)
+
+    const records = readProfileRecords(getStaticGenerationProfileDir(distDir))
+    const callIndex = records.findIndex((record) => record.type === 'call')
+    expect(records.slice(callIndex + 1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'sample', inFlight: 1 }),
+        expect.objectContaining({ type: 'page', page: '/p' }),
+      ])
+    )
+
+    jest.advanceTimersByTime(250)
+    profiler.beginCall(distDir).end('final', 0)
+    expect(jest.getTimerCount()).toBe(0)
+    const finalRecords = readProfileRecords(
+      getStaticGenerationProfileDir(distDir)
+    )
+    expect(
+      finalRecords.slice(records.length).map((record) => record.type)
+    ).toEqual(['sample', 'call'])
   })
 
   it('counts fetch lookups that finish between calls exactly once', async () => {

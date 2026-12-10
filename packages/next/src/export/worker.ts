@@ -733,35 +733,35 @@ export async function exportPages(
     ? getStaticGenerationProfiler(true)
     : undefined
   const profiledCall = profiler?.beginCall(distDir)
-
-  await prepareExportWorker(nextConfig)
-
-  // If the fetch cache was enabled, we need to create an incremental
-  // cache instance for this page.
-  const incrementalCache = await createIncrementalCache(
-    getIncrementalCacheOptions(input)
-  )
-
-  renderOpts.incrementalCache = incrementalCache
-  profiler?.instrumentIncrementalCache(incrementalCache)
-
-  const maxConcurrency =
-    nextConfig.experimental.staticGenerationMaxConcurrency ?? 8
   const results: ExportPagesResult = []
-  const context: ExportPageContext = { input, renderOpts, phase, profiler }
-  const retryCount = nextConfig.experimental.staticGenerationRetryCount ?? 1
-  const exportOne = (exportPath: ExportPathEntry) =>
-    exportPageWithRetry(
-      context,
-      exportPath,
-      retryCount,
-      renderResumeDataCachesByPage[getExportPathPageKey(exportPath)],
-      placement
+
+  try {
+    await prepareExportWorker(nextConfig)
+
+    // If the fetch cache was enabled, we need to create an incremental
+    // cache instance for this page.
+    const incrementalCache = await createIncrementalCache(
+      getIncrementalCacheOptions(input)
     )
 
-  // With `staticGenerationAdaptive`, pages go through `exportPagesAdaptive`
-  // instead, which renders them in a rolling window of adaptive size.
-  try {
+    renderOpts.incrementalCache = incrementalCache
+    profiler?.instrumentIncrementalCache(incrementalCache)
+
+    const maxConcurrency =
+      nextConfig.experimental.staticGenerationMaxConcurrency ?? 8
+    const context: ExportPageContext = { input, renderOpts, phase, profiler }
+    const retryCount = nextConfig.experimental.staticGenerationRetryCount ?? 1
+    const exportOne = (exportPath: ExportPathEntry) =>
+      exportPageWithRetry(
+        context,
+        exportPath,
+        retryCount,
+        renderResumeDataCachesByPage[getExportPathPageKey(exportPath)],
+        placement
+      )
+
+    // With `staticGenerationAdaptive`, pages go through `exportPagesAdaptive`
+    // instead, which renders them in a rolling window of adaptive size.
     for (let i = 0; i < exportPaths.length; i += maxConcurrency) {
       const subset = exportPaths.slice(i, i + maxConcurrency)
 

@@ -1,5 +1,6 @@
 import { runAdaptiveStaticGeneration } from './orchestrator'
 import { WorkerExitError } from '../../lib/worker'
+import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import {
   AdaptiveWorkerSession,
   MAX_STEP_WAIT_MS,
@@ -20,6 +21,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 type FakeWorkerBehavior = {
   /** ms to render a page. */
   renderMs?: (path: string) => number
+  waitForRender?: () => Promise<void>
   /** Throwing from here simulates the worker process dying mid-page. */
   onPageStart?: (path: string, worker: FakeWorker) => void
   memory?: () => Partial<MemorySnapshot>
@@ -112,7 +114,8 @@ class FakeWorker {
             this.maxRunning = Math.max(this.maxRunning, this.running)
             try {
               this.behavior.onPageStart?.(task.exportPath.path, this)
-              await sleep(this.behavior.renderMs?.(task.exportPath.path) ?? 1)
+              await (this.behavior.waitForRender?.() ??
+                sleep(this.behavior.renderMs?.(task.exportPath.path) ?? 1))
               if (this.generation !== generation) {
                 // The process died; this render never reports back.
                 return new Promise<never>(() => {})
@@ -510,8 +513,9 @@ describe('runAdaptiveStaticGeneration', () => {
   )
 
   it('cancels queued exports on other workers when the build fails', async () => {
-    let buildFailed = false
-    let startedAfterFailure = 0
+    jest.useFakeTimers()
+    const finishRender = createPromiseWithResolvers<void>()
+    const onCancel = jest.fn()
     const workers = [
       new FakeWorker(0, {
         onPageStart: () => {
@@ -519,49 +523,44 @@ describe('runAdaptiveStaticGeneration', () => {
         },
       }),
       new FakeWorker(1, {
-        // Longer than a step may wait, so the cancel has to reach this worker
-        // while its first page is still rendering.
-        renderMs: () => MAX_STEP_WAIT_MS * 2,
-        onPageStart: () => {
-          if (buildFailed) startedAfterFailure++
-        },
+        waitForRender: () => finishRender.promise,
       }),
     ]
-    const cancelSteps: number[] = []
     const { promise } = run(
       workers,
       [...exportPaths(20, '/a'), ...exportPaths(20, '/b')],
       {
         maxConcurrency: 1,
-        // Fits the worker's capacity (one rendering, two prefetched), so it
+        // Fits the worker's capacity (one rendering, two queued), so it
         // accepts the whole chunk and its step waits instead of returning
         // refused pages right away.
         chunkSize: 3,
-        callStep: (slot, input) => {
-          if (input.cancel) cancelSteps.push(slot)
-          return workers[slot].step(input)
+        callStep: async (slot, input) => {
+          const result = await workers[slot].step(input)
+          if (slot === 1 && input.cancel) onCancel()
+          return result
         },
       }
     )
-    promise.catch(() => {
-      buildFailed = true
-    })
     await expect(promise).rejects.toThrow('boom')
     expect(workers[1].session!.status()).toMatchObject({
       running: 1,
       queued: 2,
     })
 
-    // Worker 1's step returns within `MAX_STEP_WAIT_MS`, before its first page
-    // finishes, and the cancel then drops the pages it had queued.
-    for (let i = 0; i < 100 && !cancelSteps.includes(1); i++) await sleep(10)
-    expect(cancelSteps).toContain(1)
-    await sleep(MAX_STEP_WAIT_MS * 2 + 100)
+    // Finish the in-flight step while keeping the page render blocked.
+    await jest.advanceTimersByTimeAsync(MAX_STEP_WAIT_MS)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(workers[1].session!.status()).toMatchObject({
+      running: 1,
+      queued: 0,
+    })
+    finishRender.resolve()
+    await jest.runAllTimersAsync()
     expect(workers[1].session!.status()).toMatchObject({
       running: 0,
       queued: 0,
     })
-    expect(startedAfterFailure).toBe(0)
     expect(workers[1].rendered.map((r) => r.path)).toEqual(['/b/0'])
   })
 

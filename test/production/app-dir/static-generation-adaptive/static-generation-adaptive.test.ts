@@ -1,4 +1,10 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
+import { join } from 'node:path'
+
+const sharedApp = join(
+  __dirname,
+  '../../../e2e/app-dir/static-generation-adaptive/app'
+)
 
 // Windows reports SIGKILL as exit code 1 rather than a signal.
 const workerKillMessage =
@@ -6,12 +12,19 @@ const workerKillMessage =
     ? 'Next.js static worker exited with code: 1 and signal: null'
     : 'Next.js static worker exited with code: null and signal: SIGKILL'
 
+// Inspect the local prerender manifest and simulate crashes in both local
+// worker backends. The generated HTML has its own deployable e2e suite.
 describe.each([
   ['child processes', false],
   ['worker threads', true],
 ])('static-generation-adaptive (%s)', (_name, workerThreads) => {
   const { next } = nextTestSetup({
-    files: __dirname,
+    files: {
+      'app/layout.tsx': new FileRef(join(sharedApp, 'layout.tsx')),
+      'app/page.tsx': new FileRef(join(sharedApp, 'page.tsx')),
+      'app/items': new FileRef(join(sharedApp, 'items')),
+      'app/crash-once': new FileRef(join(__dirname, 'app/crash-once')),
+    },
     nextConfig: {
       experimental: {
         staticGenerationAdaptive: true,
@@ -21,16 +34,12 @@ describe.each([
     },
   })
 
-  it('prerenders every page with the right content', async () => {
+  it('includes every generated page in the prerender manifest', async () => {
     const manifest = JSON.parse(
       await next.readFile('.next/prerender-manifest.json')
     )
     for (let i = 0; i < 60; i++) {
       expect(manifest.routes[`/items/${i}`]).toBeDefined()
-    }
-    for (const id of ['0', '39', '40', '59']) {
-      const $ = await next.render$(`/items/${id}`)
-      expect($('#item').text()).toBe(`item ${id}`)
     }
   })
 

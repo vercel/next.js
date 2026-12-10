@@ -208,6 +208,115 @@ describe('WorkerPool', () => {
       .mockClear()
   })
 
+  describe('pinned dispatch', () => {
+    it('runs queued calls only on their requested slot', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 3,
+        maxBootingWorkers: 2,
+      })
+      try {
+        const left = pool.dispatch('left', [], 0)
+        const right = pool.dispatch('right', [], 2)
+        const [leftWorker, rightWorker] = spawnedProcesses
+        replyReady(rightWorker)
+        replyReady(leftWorker)
+
+        for (const [worker, name] of [
+          [leftWorker, 'left'],
+          [rightWorker, 'right'],
+        ] as const) {
+          const calls = worker.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+          expect(calls).toHaveLength(1)
+          expect(calls[0][2]).toBe(name)
+          replyOk(worker, calls[0][1] as number, name)
+        }
+        await expect(Promise.all([left, right])).resolves.toEqual([
+          'left',
+          'right',
+        ])
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
+    it.each(['load error', 'spawn error', 'repeated exit before ready'])(
+      'starts another queued slot after a %s',
+      async (failure) => {
+        const pool = new WorkerPool({
+          workerPath: '/fake/worker.js',
+          maxWorkers: 3,
+          maxBootingWorkers: 1,
+        })
+        try {
+          const first = pool.dispatch('first', [], 0)
+          const healthy = latestProcess()
+          replyReady(healthy)
+          const firstCall = healthy.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL
+          )!
+          replyOk(healthy, firstCall[1] as number, 'ok')
+          await first
+
+          const failed = pool.dispatch('failed', [], 1)
+          const alsoFailed = pool.dispatch('alsoFailed', [], 1)
+          const waiting = pool.dispatch('waiting', [], 2)
+          const failures = Promise.allSettled([failed, alsoFailed])
+          void waiting.catch(() => {})
+          expect(spawnedProcesses).toHaveLength(2)
+          const broken = latestProcess()
+          if (failure === 'load error') {
+            replyLoadError(broken, 'Error', failure)
+          } else if (failure === 'spawn error') {
+            broken.emit('error', new Error(failure))
+          } else {
+            for (let i = 0; i < 3; i++) {
+              latestProcess().emit('exit', 1, null)
+            }
+          }
+
+          const expectedError =
+            failure === 'repeated exit before ready' ? WorkerExitError : Error
+          expect(await failures).toEqual([
+            { status: 'rejected', reason: expect.any(expectedError) },
+            { status: 'rejected', reason: expect.any(expectedError) },
+          ])
+          expect(spawnedProcesses).toHaveLength(
+            failure === 'repeated exit before ready' ? 5 : 3
+          )
+          const replacement = latestProcess()
+          replyReady(replacement)
+          const call = replacement.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL
+          )!
+          expect(call[2]).toBe('waiting')
+          replyOk(replacement, call[1] as number, 'completed')
+          await expect(waiting).resolves.toBe('completed')
+        } finally {
+          pool.shutdownNow()
+        }
+      }
+    )
+
+    it.each([-1, 3, 1.5])(
+      'rejects invalid slot %s without spawning',
+      async (slot) => {
+        const pool = new WorkerPool({
+          workerPath: '/fake/worker.js',
+          maxWorkers: 3,
+        })
+        try {
+          await expect(pool.dispatch('render', [], slot)).rejects.toThrow(
+            'Invalid worker slot'
+          )
+          expect(spawnedProcesses).toHaveLength(0)
+        } finally {
+          pool.shutdownNow()
+        }
+      }
+    )
+  })
+
   // -----------------------------------------------------------------------
   // Lazy spawning
   // -----------------------------------------------------------------------

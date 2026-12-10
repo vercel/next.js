@@ -989,9 +989,9 @@ export class WorkerPool {
    * A worker exited or timed out before PARENT_MESSAGE_READY. A booting
    * worker has no requests yet, so the calls waiting for it are still queued.
    * Replace it, up to MAX_CONSECUTIVE_BOOT_FAILURES times in a row. After
-   * that, stop respawning: queued tasks wait for a worker that is still alive
-   * (e.g. a healthy running one), or are rejected with `error` when none is
-   * left, so the caller (e.g. Worker's `maxRetries`) can decide what to do.
+   * that, reject calls pinned to the failed slot. When another worker is
+   * still alive, other pinned slots can boot and unpinned calls wait for an
+   * existing worker. When none is left, reject the rest of the queue.
    */
   private _handleBootFailure(slot: number, error: Error): void {
     this._consecutiveBootFailures++
@@ -1007,6 +1007,8 @@ export class WorkerPool {
       // Give a later dispatch (e.g. a retry) a fresh budget.
       this._consecutiveBootFailures = 0
       this._rejectQueueIfNoWorkers(error)
+    } else {
+      this._spawnForQueuedTasks('pinned')
     }
   }
 
@@ -1015,8 +1017,8 @@ export class WorkerPool {
    * setup() failure the worker can't serve any CALL, so reject its in-flight
    * requests with the load error, then remove and kill the worker. Queued
    * tasks are rejected too if no other worker is left to run them. Its exit
-   * is expected: it isn't reported via onWorkerExit or respawned. A later
-   * dispatch() spawns a fresh worker.
+   * is expected: it isn't reported via onWorkerExit. Calls pinned to the
+   * failed slot are rejected, while queued calls for other slots can boot.
    */
   private _handleLoadError(
     worker: PoolWorker,
@@ -1042,6 +1044,7 @@ export class WorkerPool {
     this._rejectQueueIfNoWorkers(error)
 
     worker.handle.forceKill()
+    this._spawnForQueuedTasks('pinned')
   }
 
   /**
@@ -1050,8 +1053,8 @@ export class WorkerPool {
    * Rejects in-flight requests, then removes and kills the worker. Its exit
    * is expected: it isn't reported via onWorkerExit or respawned, since the
    * error likely indicates a system-level problem that would affect new
-   * workers too. Queued tasks are rejected if no other worker is left to run
-   * them.
+   * workers too. Fail queued calls for this slot and allow other pinned slots
+   * to boot if the pool still has a worker.
    */
   private _handleSpawnError(worker: PoolWorker, error: Error): void {
     if (worker.state === WorkerState.SHUTTING_DOWN) {
@@ -1074,6 +1077,7 @@ export class WorkerPool {
     this._rejectQueueIfNoWorkers(error)
 
     worker.handle.forceKill()
+    this._spawnForQueuedTasks('pinned')
   }
 
   /** Calls pinned to a failed slot cannot be served by its siblings. */
@@ -1144,14 +1148,15 @@ export class WorkerPool {
    * maxBootingWorkers limits. Workers start in booting state; queued tasks
    * will be dispatched to them once they send PARENT_MESSAGE_READY.
    */
-  private _spawnForQueuedTasks(): void {
+  private _spawnForQueuedTasks(mode: 'all' | 'pinned' = 'all'): void {
     while (
       this._taskQueue.length > 0 &&
       !this._ending &&
       this._canSpawnWorker()
     ) {
       const task = this._taskQueue.find(
-        ({ slot }) => !this._hasWorkerInSlot(slot)
+        ({ slot }) =>
+          (mode === 'all' || slot !== undefined) && !this._hasWorkerInSlot(slot)
       )
       if (!task) return
       try {

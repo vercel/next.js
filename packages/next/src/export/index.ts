@@ -876,10 +876,6 @@ async function exportAppImpl(
           recordPageTraces(result.results)
           return result
         },
-        // Experimental knob, off by default while it's being measured: keep
-        // a second heavy route off other workers while light routes wait.
-        heavyRouteLimit:
-          process.env.__NEXT_STATIC_GENERATION_HEAVY_ROUTE_LIMIT === '1',
         log: (message) => Log.warn(message),
       })
     }

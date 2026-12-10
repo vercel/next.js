@@ -177,7 +177,10 @@ class StaticGenerationProfiler {
   private records: ProfileRecord[] = []
   private file: string | undefined
   private started = false
+  private activeCalls = 0
   private inFlight = 0
+  private samplingTimer: NodeJS.Timeout | undefined
+  private gcObserver: PerformanceObserver | undefined
   private fetchHits = 0
   private fetchMisses = 0
   private instrumentedCaches = new WeakSet<object>()
@@ -187,7 +190,7 @@ class StaticGenerationProfiler {
     return this.inFlight
   }
 
-  private start(distDir: string) {
+  private initialize(distDir: string) {
     if (this.started) return
     this.started = true
 
@@ -211,10 +214,14 @@ class StaticGenerationProfiler {
       heapSizeLimit: v8.getHeapStatistics().heap_size_limit,
       constrainedMemory: getConstrainedMemory(),
     })
+  }
+
+  private startSampling() {
+    if (this.samplingTimer) return
 
     this.lastElu = performance.eventLoopUtilization()
-    const interval = setInterval(() => this.sample(), SAMPLE_INTERVAL_MS)
-    interval.unref()
+    this.samplingTimer = setInterval(() => this.sample(), SAMPLE_INTERVAL_MS)
+    this.samplingTimer.unref()
 
     try {
       const observer = new PerformanceObserver((list) => {
@@ -230,9 +237,17 @@ class StaticGenerationProfiler {
         }
       })
       observer.observe({ entryTypes: ['gc'] })
+      this.gcObserver = observer
     } catch {
       // GC observation is best effort.
     }
+  }
+
+  private stopSampling() {
+    clearInterval(this.samplingTimer)
+    this.samplingTimer = undefined
+    this.gcObserver?.disconnect()
+    this.gcObserver = undefined
   }
 
   private sample() {
@@ -274,7 +289,9 @@ class StaticGenerationProfiler {
   beginCall(distDir: string): {
     end: (phase: StaticGenerationPhase, pages: number) => void
   } {
-    this.start(distDir)
+    this.initialize(distDir)
+    this.activeCalls++
+    this.startSampling()
     const start = Date.now()
     return {
       end: (phase, pages) => {
@@ -294,6 +311,11 @@ class StaticGenerationProfiler {
         })
         this.fetchHits = 0
         this.fetchMisses = 0
+        this.activeCalls--
+        // Adaptive pages can keep rendering after their scheduling call ends.
+        if (this.activeCalls === 0 && this.inFlight === 0) {
+          this.stopSampling()
+        }
         this.flush()
       },
     }
@@ -302,6 +324,7 @@ class StaticGenerationProfiler {
   beginPage(): { start: number; inFlightAtStart: number } {
     const inFlightAtStart = this.inFlight
     this.inFlight++
+    this.startSampling()
     return { start: Date.now(), inFlightAtStart }
   }
 
@@ -327,6 +350,11 @@ class StaticGenerationProfiler {
       inFlightAtStart: started.inFlightAtStart,
       placement: info.placement,
     })
+    if (this.activeCalls === 0 && this.inFlight === 0) {
+      this.sample()
+      this.stopSampling()
+      this.flush()
+    }
   }
 
   flush() {
