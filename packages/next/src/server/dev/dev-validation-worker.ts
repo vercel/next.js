@@ -1,6 +1,8 @@
+import { inspect } from 'util'
 import type { AppPageModule } from '../route-modules/app-page/module'
 import type {
   DevValidationWorkerMessage,
+  DevValidationWorkerError,
   DevValidationWorkerResult,
 } from '../app-render/dev-validation-worker-globals'
 import type { NodeJsPartialHmrUpdate } from '../../build/swc/types'
@@ -387,14 +389,15 @@ export async function runDevValidation(
   }
 
   try {
-    const chunks = collector
+    const result = collector
       ? await runWithLocalSpanSink(collector.record, () =>
           runDevValidationOperation(message, signal)
         )
       : await runDevValidationOperation(message, signal)
 
     return {
-      chunks,
+      chunks: result?.chunks ?? null,
+      errors: result?.errors,
       // Superseded validation is stale as a whole. Do not import a partial
       // worker trace for a page the user has already left.
       localSpans: signal.aborted ? null : (collector?.finish() ?? null),
@@ -419,7 +422,10 @@ export async function runDevValidation(
 async function runDevValidationOperation(
   message: DevValidationWorkerMessage,
   signal: AbortSignal
-): Promise<Uint8Array[] | null> {
+): Promise<{
+  chunks: Uint8Array[] | null
+  errors: DevValidationWorkerError[]
+} | null> {
   // Load the native SWC bindings and wire the code-frame renderer so the errors
   // logged below render with a source-mapped code frame, matching the
   // in-process dev output (the E2E tests snapshot the CLI text between the
@@ -499,5 +505,13 @@ async function runDevValidationOperation(
     return null
   }
 
-  return await serializeValidationErrorsToFlight(ComponentMod, errors)
+  return {
+    chunks: await serializeValidationErrorsToFlight(ComponentMod, errors),
+    errors: errors.map((error) => ({
+      name: error.name,
+      message: error.message,
+      // Source-mapped like the terminal output.
+      stack: inspect(error, { colors: false }),
+    })),
+  }
 }
