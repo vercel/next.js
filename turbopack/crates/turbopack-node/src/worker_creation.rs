@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::sync::oneshot;
@@ -138,7 +138,7 @@ impl<O: Clone> CreationWaiter<O> {
     pub(crate) async fn wait(mut self) -> Result<u32> {
         match (&mut self.receiver).await {
             Ok(Ok(worker_id)) => Ok(worker_id),
-            Ok(Err(reason)) => Err(anyhow!("The worker thread failed to start: {reason}")),
+            Ok(Err(reason)) => bail!("The worker thread failed to start: {reason}"),
             Err(_) => bail!("The worker thread creation was abandoned"),
         }
     }
