@@ -638,7 +638,8 @@
 
 .request-insights-params-tooltip,
 .request-insights-fetch-tooltip,
-.request-insights-trace-tooltip {
+.request-insights-trace-tooltip,
+.request-insights-rsc-payload-tooltip {
   --tooltip-background: var(--color-background-100);
 
   border: 1px solid var(--color-gray-alpha-400);
@@ -665,6 +666,13 @@
 .request-insights-trace-tooltip {
   text-align: left;
   white-space: pre-line;
+}
+
+.request-insights-rsc-payload-tooltip {
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  text-align: left;
+  white-space: normal;
 }
 
 .request-insights-error {
@@ -925,6 +933,20 @@
   text-transform: uppercase;
 }
 
+.request-insights-fetch.request-insights-rsc-boundary {
+  grid-template-columns: minmax(0, 1fr) 72px 72px 72px;
+}
+
+.request-insights-rsc-boundary-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.request-insights-rsc-boundary-summary {
+  color: var(--color-gray-800);
+}
+
 .request-insights-method {
   color: var(--color-gray-1000);
 }
@@ -1008,5 +1030,9 @@
 
   .request-insights-fetch > span:nth-child(n + 4) {
     display: none;
+  }
+
+  .request-insights-fetch.request-insights-rsc-boundary {
+    grid-template-columns: minmax(0, 1fr) 64px 64px;
   }
 }

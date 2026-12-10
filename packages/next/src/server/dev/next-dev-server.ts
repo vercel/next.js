@@ -28,7 +28,8 @@ import fs from 'fs'
 import { Worker } from '../../lib/worker/index'
 import { installUseCacheProbe } from './use-cache-probe-pool'
 import { installDevValidationWorker } from './dev-validation-worker-pool'
-import { join as pathJoin } from 'path'
+import { configureRscPayloadModulePathPrefix } from './rsc-payload-tap'
+import { join as pathJoin, relative as pathRelative } from 'path'
 import { PUBLIC_DIR_MIDDLEWARE_CONFLICT } from '../../lib/constants'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import {
@@ -282,6 +283,19 @@ export default class DevServer extends Server {
   protected async prepareImpl(): Promise<void> {
     setGlobal('distDir', this.distDir)
     setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
+    if (this.nextConfig.experimental.requestInsights) {
+      // Turbopack module ids are relative to the bundler root, which can be a
+      // monorepo root above the project. Show them relative to the project.
+      configureRscPayloadModulePathPrefix(
+        pathRelative(
+          this.nextConfig.turbopack?.root ||
+            this.nextConfig.outputFileTracingRoot ||
+            this.dir,
+          this.dir
+        )
+      )
+    }
+
     // Use existing telemetry instance from traceGlobals instead of creating a new one.
     // Creating a new instance would overwrite the existing one, causing any telemetry
     // events recorded to the original instance to be lost during cleanup/flush.

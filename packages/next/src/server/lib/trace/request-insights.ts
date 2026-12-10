@@ -6,6 +6,7 @@ import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightFetch,
+  type RequestInsightRscPayload,
   type RequestInsightProxyStatus,
   type RequestInsightRelation,
   type RequestInsightSource,
@@ -175,6 +176,31 @@ class InMemoryRequestInsightsStore {
     }
     this.recordFetchForInsight(insight, sanitizedFetch)
     this.notify(insight)
+  }
+
+  recordRscPayload(
+    identity: RequestInsightIdentity,
+    rscPayload: RequestInsightRscPayload
+  ): void {
+    if (!identity.requestId) {
+      return
+    }
+
+    const insight = this.getOrCreateRequest(identity, getCurrentTimestamp())
+    // Only the payload of the user's request is relevant, not that of an
+    // Instant Insights validation render.
+    if (!insight || insight.kind !== 'request') {
+      return
+    }
+    insight.rscPayload = rscPayload
+    this.notify(insight)
+  }
+
+  isInstantInsightsRender(requestId: string): boolean {
+    return (
+      this.activeRequests.get(requestId) !== undefined ||
+      this.requests.get(requestId)?.kind === 'instant-insights'
+    )
   }
 
   recordClassification(identity: RequestInsightIdentity): void {
@@ -462,6 +488,17 @@ export function recordRequestInsightFetch(
   fetch: RequestInsightFetch
 ): void {
   getRequestInsightsStore().recordFetch(identity, fetch)
+}
+
+export function recordRequestInsightRscPayload(
+  identity: RequestInsightIdentity,
+  rscPayload: RequestInsightRscPayload
+): void {
+  getRequestInsightsStore().recordRscPayload(identity, rscPayload)
+}
+
+export function isInstantInsightsRender(requestId: string): boolean {
+  return getRequestInsightsStore().isInstantInsightsRender(requestId)
 }
 
 export function recordRequestInsightSource(
