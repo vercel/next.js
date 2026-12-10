@@ -16,7 +16,7 @@ use crate::{
         ChunkItem, ChunkItemBatchGroup, ChunkItemBatchWithAsyncModuleInfo,
         ChunkItemWithAsyncModuleInfo, ChunkingConfig, ChunkingContext,
         chunking::{
-            ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext,
+            ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext, batch_group_sort_key,
             deterministic_grouping::deterministic_grouping, dev::expand_batches, item_sort_key,
             make_chunk,
         },
@@ -655,10 +655,11 @@ pub async fn make_production_chunks(
             span.record("chunks", heap.len());
 
             // Emit the chunks in a canonical order: by the smallest sort key of their items (see
-            // `item_sort_key`). The order of the heap's own iterator depends on the sizes of all
-            // candidates, so a size change of one chunk would reorder the chunk list of the chunk
-            // group, and with it every output that lists these chunks. A module is in at most one
-            // candidate, so the keys of the candidates are unique.
+            // `item_sort_key`), or of their batch groups when no item has a key (see
+            // `batch_group_sort_key`). The order of the heap's own iterator depends on the sizes
+            // of all candidates, so a size change of one chunk would reorder the chunk list of the
+            // chunk group, and with it every output that lists these chunks. A module is in at
+            // most one candidate, so the keys of the candidates are unique.
             let candidates = heap.into_vec();
             let keys = candidates
                 .iter()
@@ -671,12 +672,21 @@ pub async fn make_production_chunks(
                             smallest = Some(key);
                         }
                     }
+                    if smallest.is_none() {
+                        for batch_group in &candidate.batch_groups {
+                            if let Some(key) = batch_group_sort_key(**batch_group).await?
+                                && smallest.as_ref().is_none_or(|smallest| &key < smallest)
+                            {
+                                smallest = Some(key);
+                            }
+                        }
+                    }
                     Ok(smallest)
                 })
                 .try_join()
                 .await?;
             let mut candidates = keys.into_iter().zip(candidates).collect::<Vec<_>>();
-            // A candidate without a key has no code (only empty batches).
+            // Only a candidate without any keyed item or batch group keeps its heap order here.
             candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
 
             let mut total_size = 0;
