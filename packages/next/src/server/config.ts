@@ -1839,8 +1839,8 @@ function assignDefaultsAndValidate(
   const pluginRuntimeStrategy =
     result.experimental.turbopackPluginRuntimeStrategy
   if (
-    pluginRuntimeStrategy === 'workerThreads' ||
-    pluginRuntimeStrategy === 'forceWorkerThreads'
+    pluginRuntimeStrategy === 'auto' ||
+    pluginRuntimeStrategy === 'workerThreads'
   ) {
     result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
 
@@ -1855,10 +1855,10 @@ function assignDefaultsAndValidate(
           includePrerelease: true,
         })
       ) {
-        if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+        if (pluginRuntimeStrategy === 'workerThreads') {
           Log.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
-              `'forceWorkerThreads'\` is enabled, bypassing protection ` +
+              `'workerThreads'\` is enabled, bypassing protection ` +
               `against a known potential crash in Node.js ${nodeVersion}.\n` +
               `A Node.js worker-thread teardown bug can abort the process ` +
               `when a native addon, such as fsevents, has a live Node-API ` +

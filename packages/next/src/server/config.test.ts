@@ -68,9 +68,9 @@ describe('loadConfig', () => {
       jest.restoreAllMocks()
     })
 
-    function loadWithWorkerThreads(
+    function loadWithStrategy(
       node: string,
-      strategy: 'workerThreads' | 'forceWorkerThreads' = 'workerThreads'
+      strategy: 'auto' | 'workerThreads' | 'childProcesses' = 'auto'
     ) {
       Object.defineProperty(process, 'versions', {
         value: { ...process.versions, node },
@@ -82,8 +82,8 @@ describe('loadConfig', () => {
       })
     }
 
-    it('falls back silently for workerThreads on affected Node.js versions', async () => {
-      const result = await loadWithWorkerThreads('24.13.1')
+    it('falls back silently for auto on affected Node.js versions', async () => {
+      const result = await loadWithStrategy('24.13.1', 'auto')
       expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
         'childProcesses'
       )
@@ -119,16 +119,20 @@ describe('loadConfig', () => {
       )
     })
 
-    it('keeps forced worker threads on affected Node.js versions', async () => {
-      const result = await loadWithWorkerThreads(
-        '24.13.1',
-        'forceWorkerThreads'
-      )
+    it('forces worker threads on affected Node.js versions with a warning', async () => {
+      const result = await loadWithStrategy('24.13.1', 'workerThreads')
       expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
         'workerThreads'
       )
       expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('bypassing protection')
+      )
+    })
+
+    it('forces child processes on unaffected Node.js versions', async () => {
+      const result = await loadWithStrategy('22.24.0', 'childProcesses')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
       )
     })
   })
