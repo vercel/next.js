@@ -7,7 +7,7 @@ use turbopack_core::{
     reference_type::{CommonJsReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceType},
     resolve::{
         ModuleResolveResult, ResolveErrorMode, ResolveResult,
-        error::{handle_resolve_error, handle_resolve_source_error},
+        error::{handle_resolve_result, handle_resolve_source_error},
         options::{
             ConditionValue, ResolutionConditions, ResolveInPackage, ResolveIntoPackage,
             ResolveOptions,
@@ -161,14 +161,17 @@ async fn specific_resolve(
     error_mode: ResolveErrorMode,
     issue_source: Option<IssueSource>,
 ) -> Result<Vc<ModuleResolveResult>> {
-    let result = origin.asset_context().resolve_asset(
-        origin.origin_path(),
-        request,
-        options,
-        reference_type.clone(),
-    );
+    let result = origin
+        .asset_context()
+        .resolve_asset(
+            origin.origin_path(),
+            request,
+            options,
+            reference_type.clone(),
+        )
+        .await;
 
-    handle_resolve_error(
+    handle_resolve_result(
         result,
         reference_type,
         origin.origin_path(),

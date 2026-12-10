@@ -1062,7 +1062,7 @@ impl AssetContext for ModuleAssetContext {
         Ok(options.with_extended_import_map(*runtime_import_map))
     }
 
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_asset(
         self: Vc<Self>,
         origin_path: FileSystemPath,
