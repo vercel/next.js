@@ -89,6 +89,52 @@ async fn test_pool_single_operation() {
     .await;
 }
 
+/// A process that the worker spawns with inherited stdin (like a loader running a tool) must not
+/// get the channel: reading its stdin would steal messages, and never reach EOF.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_child_of_worker_inherits_empty_stdin() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut op = pool.operation().await.unwrap();
+
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            send_recv(&mut op, serde_json::json!({"readInheritedStdin": true})),
+        )
+        .await
+        .expect("reading the inherited stdin should reach EOF right away");
+        assert_eq!(resp.echo, serde_json::json!(0));
+    })
+    .await;
+}
+
+/// When the worker exits, `recv` fails right away, even if a process the worker spawned keeps the
+/// channel open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_recv_fails_when_worker_exits_with_channel_held_open() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut op = pool.operation().await.unwrap();
+
+        op.send(Bytes::from(
+            serde_json::to_vec(&serde_json::json!({"exitKeepingChannelOpen": true})).unwrap(),
+        ))
+        .await
+        .unwrap();
+        // The process keeping the channel open lives for 15s, and without detecting the exit,
+        // `recv` would wait for its 5 minute timeout.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), op.recv())
+            .await
+            .expect("recv should fail soon after the worker exits");
+        let err = result.expect_err("the worker exited without replying");
+        assert!(
+            format!("{err:?}").contains("without sending a message"),
+            "unexpected error: {err:?}"
+        );
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_pool_process_reuse() {
     run_once_without_cache_check(&REGISTRATION, async {
