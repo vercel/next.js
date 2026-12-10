@@ -10138,6 +10138,7 @@ dependencies = [
  "futures",
  "futures-retry",
  "indoc",
+ "libc",
  "napi",
  "napi-derive",
  "owo-colors",
@@ -10161,6 +10162,7 @@ dependencies = [
  "turbopack-core",
  "turbopack-ecmascript",
  "turbopack-resolve",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
