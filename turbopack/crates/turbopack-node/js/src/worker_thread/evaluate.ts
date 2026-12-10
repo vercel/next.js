@@ -6,12 +6,16 @@ import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
 if (!workerData.hasOwnProperty('bindingPath')) {
   throw new Error('bindingPath not set in loader worker thread')
 }
+if (typeof workerData.creationId !== 'number') {
+  throw new Error('creationId not set in loader worker thread')
+}
 
 const binding: Binding = require(
   /* turbopackIgnore: true */ workerData.bindingPath
 )
 
-binding.workerCreated(workerId)
+// Hands this worker to the request that created it.
+binding.workerCreated(workerData.creationId, workerId)
 
 // The task that is currently being evaluated, so errors that escape it (an
 // unhandled rejection, a throw from a timer, or `process.exit()`) can be

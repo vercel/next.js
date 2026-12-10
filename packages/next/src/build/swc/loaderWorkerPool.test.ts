@@ -1,0 +1,207 @@
+import { EventEmitter } from 'events'
+
+type NapiWorkerCreation = {
+  creationId: number
+  options: { filename: string; cwd: string }
+}
+type NapiWorkerTermination = {
+  options: { filename: string; cwd: string }
+  workerId: number
+}
+
+const mockWorkers: FakeWorker[] = []
+let mockNextThreadId = 1
+let mockConstructorError: Error | undefined
+
+class FakeWorker extends EventEmitter {
+  threadId = mockNextThreadId++
+  terminate = jest.fn(() => Promise.resolve(1))
+
+  constructor(
+    public filename: string,
+    public options: { workerData: Record<string, unknown> }
+  ) {
+    super()
+  }
+}
+
+jest.mock('worker_threads', () => ({
+  Worker: jest.fn().mockImplementation((filename, options) => {
+    if (mockConstructorError) {
+      const error = mockConstructorError
+      mockConstructorError = undefined
+      throw error
+    }
+    const worker = new FakeWorker(filename, options)
+    mockWorkers.push(worker)
+    return worker
+  }),
+}))
+
+/**
+ * Fake native bindings. Like the real ones, `workerCreationFailed` only handles
+ * a report for a creation that is still pending, i.e. whose worker has not
+ * reported itself as created yet.
+ */
+function setup() {
+  let creator: ((creation: NapiWorkerCreation) => void) | undefined
+  let terminator: ((termination: NapiWorkerTermination) => void) | undefined
+  const pending = new Set<number>()
+  const failures: Array<{
+    creationId: number
+    reason: string
+    handled: boolean
+  }> = []
+
+  const bindings = {
+    registerWorkerScheduler(
+      create: (creation: NapiWorkerCreation) => void,
+      terminate: (termination: NapiWorkerTermination) => void
+    ) {
+      creator = create
+      terminator = terminate
+    },
+    workerCreationFailed(creationId: number, reason: string) {
+      const handled = pending.delete(creationId)
+      failures.push({ creationId, reason, handled })
+      return handled
+    },
+  }
+
+  let runLoaderWorkerPool!: typeof import('./loaderWorkerPool').runLoaderWorkerPool
+  // A fresh module per test, so that tracked workers don't leak between tests.
+  jest.isolateModules(() => {
+    runLoaderWorkerPool = (
+      require('./loaderWorkerPool') as typeof import('./loaderWorkerPool')
+    ).runLoaderWorkerPool
+  })
+  runLoaderWorkerPool(bindings, '/binding.node')
+
+  const options = { filename: '/pool-a/worker.js', cwd: '/pool-a' }
+  return {
+    failures,
+    create(creationId: number, poolOptions = options) {
+      pending.add(creationId)
+      creator!({ creationId, options: poolOptions })
+      return mockWorkers[mockWorkers.length - 1]
+    },
+    /** What the worker thread does once its script has loaded. */
+    ready(creationId: number) {
+      pending.delete(creationId)
+    },
+    terminate(worker: FakeWorker, poolOptions = options) {
+      terminator!({ options: poolOptions, workerId: worker.threadId })
+    },
+  }
+}
+
+describe('runLoaderWorkerPool', () => {
+  beforeEach(() => {
+    mockWorkers.length = 0
+    mockConstructorError = undefined
+  })
+
+  it('passes the creation id to the worker and terminates it on request', () => {
+    const pool = setup()
+    const worker = pool.create(4)
+
+    expect(worker.filename).toBe('/pool-a/worker.js')
+    expect(worker.options.workerData).toEqual({
+      bindingPath: '/binding.node',
+      cwd: '/pool-a',
+      creationId: 4,
+    })
+
+    pool.ready(4)
+    pool.terminate(worker)
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+
+    // The worker is no longer tracked, so a second request is a no-op.
+    pool.terminate(worker)
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+
+    // Its exit after termination is not a creation failure.
+    worker.emit('exit', 1)
+    expect(pool.failures).toEqual([
+      { creationId: 4, reason: expect.any(String), handled: false },
+    ])
+  })
+
+  it('reports an error before the worker is ready and stops tracking it', () => {
+    const pool = setup()
+    const worker = pool.create(1)
+
+    worker.emit('error', new Error('Cannot find module'))
+
+    expect(pool.failures).toEqual([
+      {
+        creationId: 1,
+        reason: expect.stringContaining('Cannot find module'),
+        handled: true,
+      },
+    ])
+    pool.terminate(worker)
+    expect(worker.terminate).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1])(
+    'reports an exit with code %i before the worker is ready',
+    (code) => {
+      const pool = setup()
+      const worker = pool.create(2)
+
+      worker.emit('exit', code)
+
+      expect(pool.failures).toEqual([
+        {
+          creationId: 2,
+          reason: expect.stringContaining(`code ${code}`),
+          handled: true,
+        },
+      ])
+      pool.terminate(worker)
+      expect(worker.terminate).not.toHaveBeenCalled()
+    }
+  )
+
+  it('handles an error followed by an exit as a single failure', () => {
+    const pool = setup()
+    const worker = pool.create(3)
+
+    worker.emit('error', new Error('boom'))
+    worker.emit('exit', 1)
+
+    expect(pool.failures.filter((failure) => failure.handled)).toEqual([
+      { creationId: 3, reason: expect.stringContaining('boom'), handled: true },
+    ])
+  })
+
+  it('reports a throwing worker constructor instead of throwing', () => {
+    const pool = setup()
+    mockConstructorError = new Error('ERR_WORKER_PATH')
+
+    expect(() => pool.create(5)).not.toThrow()
+
+    expect(mockWorkers).toEqual([])
+    expect(pool.failures).toEqual([
+      {
+        creationId: 5,
+        reason: expect.stringContaining('ERR_WORKER_PATH'),
+        handled: true,
+      },
+    ])
+  })
+
+  it('rethrows an error of a worker that is already ready', () => {
+    const pool = setup()
+    const worker = pool.create(6)
+    pool.ready(6)
+
+    const error = new Error('uncaught in a ready worker')
+    expect(() => worker.emit('error', error)).toThrow(error)
+
+    // The ready worker is still tracked and can be terminated.
+    pool.terminate(worker)
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+  })
+})

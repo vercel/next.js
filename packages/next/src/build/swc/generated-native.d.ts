@@ -1072,6 +1072,8 @@ export interface NapiTaskMessage {
 }
 
 export interface NapiWorkerCreation {
+  /** Passed to the worker, which reports it back through `workerCreated`. */
+  creationId: number
   options: NapiWorkerOptions
 }
 
@@ -1096,4 +1098,18 @@ export declare function registerWorkerScheduler(
 
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
-export declare function workerCreated(workerId: number): void
+/** Called by a worker thread once it is ready, with the creation id it was created with. */
+export declare function workerCreated(
+  creationId: number,
+  workerId: number
+): void
+
+/**
+ * Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+ * `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+ * handled here. It is not for a worker that already reported itself as ready.
+ */
+export declare function workerCreationFailed(
+  creationId: number,
+  reason: string
+): boolean

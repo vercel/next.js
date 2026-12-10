@@ -1,7 +1,4 @@
-use std::{
-    collections::VecDeque,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use bytes::Bytes;
 use napi::{
@@ -10,13 +7,14 @@ use napi::{
     threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use parking_lot::Mutex;
-use tokio::sync::oneshot;
 use turbo_rcstr::RcStr;
 
-use crate::worker_pool::{
-    WorkerOptions,
-    operation::{TaskMessage, WORKER_POOL_OPERATION},
+use crate::{
+    worker_creation::PendingCreations,
+    worker_pool::{
+        WorkerOptions,
+        operation::{TaskMessage, WORKER_POOL_OPERATION},
+    },
 };
 
 type FatalThreadsafeFunction<T> = ThreadsafeFunction<
@@ -33,7 +31,9 @@ static WORKER_CREATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerCreation>> = O
 static WORKER_TERMINATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerTermination>> =
     OnceLock::new();
 
-static PENDING_CREATIONS: OnceLock<Mutex<VecDeque<oneshot::Sender<u32>>>> = OnceLock::new();
+/// The worker creation requests waiting for their worker thread to report itself.
+static PENDING_CREATIONS: LazyLock<Arc<PendingCreations<Arc<WorkerOptions>>>> =
+    LazyLock::new(|| PendingCreations::new(terminate_worker));
 
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
@@ -53,40 +53,49 @@ fn register_worker_scheduler(
         .map_err(|_| napi::Error::from_reason("Worker terminator already registered"))
 }
 
+/// Creates a worker thread for the pool `options` and waits until it is ready.
+///
+/// Cancelling the returned future doesn't leak the worker: it's terminated once it reports itself.
 pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<u32> {
-    let (tx, rx) = oneshot::channel();
+    let Some(creator) = WORKER_CREATOR.get() else {
+        anyhow::bail!("Worker creator not registered");
+    };
 
     let napi_options = (&options).into();
+    let waiter = PENDING_CREATIONS.register(options)?;
+    let creation_id = waiter.id();
 
-    {
-        let pending = PENDING_CREATIONS.get_or_init(|| Mutex::new(VecDeque::new()));
-        pending.lock().push_back(tx);
+    let status = creator.call(
+        NapiWorkerCreation {
+            creation_id,
+            options: napi_options,
+        },
+        ThreadsafeFunctionCallMode::NonBlocking,
+    );
+    if status != Status::Ok {
+        PENDING_CREATIONS.rollback(creation_id);
+        anyhow::bail!("Failed to schedule the creation of a worker thread: {status}");
     }
 
-    if let Some(creator) = WORKER_CREATOR.get() {
-        creator.call(
-            NapiWorkerCreation {
-                options: napi_options,
-            },
-            ThreadsafeFunctionCallMode::NonBlocking,
-        );
-    } else {
-        anyhow::bail!("Worker creator not registered");
-    }
-
-    let worker_id = rx.await?;
-    Ok(worker_id)
+    waiter.wait().await
 }
 
+/// Called by a worker thread once it is ready, with the creation id it was created with.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn worker_created(worker_id: u32) {
-    if let Some(pending) = PENDING_CREATIONS.get()
-        && let Some(tx) = pending.lock().pop_front()
-    {
-        let _ = tx.send(worker_id);
-    }
+fn worker_created(creation_id: u32, worker_id: u32) {
+    PENDING_CREATIONS.created(creation_id, worker_id);
+}
+
+/// Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+/// `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+/// handled here. It is not for a worker that already reported itself as ready.
+// Allow dead_code for test builds where napi exports are not entry points
+#[allow(dead_code)]
+#[napi]
+fn worker_creation_failed(creation_id: u32, reason: String) -> bool {
+    PENDING_CREATIONS.failed(creation_id, reason)
 }
 
 pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
@@ -103,6 +112,8 @@ pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
 
 #[napi(object)]
 struct NapiWorkerCreation {
+    /// Passed to the worker, which reports it back through `workerCreated`.
+    pub creation_id: u32,
     pub options: NapiWorkerOptions,
 }
 
