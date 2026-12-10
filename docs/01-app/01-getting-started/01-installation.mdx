@@ -422,9 +422,9 @@ See the [ESLint Plugin](/docs/app/api-reference/config/eslint) page for more inf
 
 ## Set up Absolute Imports and Module Path Aliases
 
-Next.js has in-built support for the `"paths"` and `"baseUrl"` options of `tsconfig.json` and `jsconfig.json` files.
+Next.js has in-built support for the `"paths"` option of `tsconfig.json` and `jsconfig.json` files.
 
-These options allow you to alias project directories to absolute paths, making it easier and cleaner to import modules. For example:
+This option allows you to alias project directories to absolute paths, making it easier and cleaner to import modules. For example:
 
 ```jsx
 // Before
@@ -434,33 +434,21 @@ import { Button } from '../../../components/button'
 import { Button } from '@/components/button'
 ```
 
-To configure absolute imports, add the `baseUrl` configuration option to your `tsconfig.json` or `jsconfig.json` file. For example:
+To configure an alias, add the `"paths"` option to your `tsconfig.json` or `jsconfig.json` file. For example, the following configuration maps `@/*` to `./src/*`, so `@/components/button` resolves to `./src/components/button`:
 
 ```json filename="tsconfig.json or jsconfig.json"
 {
   "compilerOptions": {
-    "baseUrl": "src/"
-  }
-}
-```
-
-In addition to configuring the `baseUrl` path, you can use the `"paths"` option to `"alias"` module paths.
-
-For example, the following configuration maps `@/components/*` to `components/*`:
-
-```json filename="tsconfig.json or jsconfig.json"
-{
-  "compilerOptions": {
-    "baseUrl": "src/",
     "paths": {
-      "@/styles/*": ["styles/*"],
-      "@/components/*": ["components/*"]
+      "@/*": ["./src/*"]
     }
   }
 }
 ```
 
-Each of the `"paths"` are relative to the `baseUrl` location.
+Each of the `"paths"` is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
+
+> **Good to know**: Previous versions of this guide used the `"baseUrl"` option. [TypeScript 6 deprecates `baseUrl`](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and `paths` don't need it. If your config uses `baseUrl` only as a prefix for `paths`, remove it and add the prefix to each `paths` entry instead, for example `"@/components/*": ["./src/components/*"]`.
 
 ## Upgrade your Next.js app
 
