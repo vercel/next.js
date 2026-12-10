@@ -9,3 +9,8 @@ error - [code gen] /turbopack/crates/turbopack-tests/tests/execution/turbopack/i
        6 | 
   
   expected `,` or `}` at line 3 column 26
+  
+  Import trace:
+    test:
+      ./turbopack/crates/turbopack-tests/tests/execution/turbopack/imports/json/input/invalid.json
+      ./turbopack/crates/turbopack-tests/tests/execution/turbopack/imports/json/input/index.js
