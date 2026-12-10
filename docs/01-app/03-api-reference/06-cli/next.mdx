@@ -240,6 +240,7 @@ The following options are available for the `next check` command:
 > **Good to know**:
 >
 > - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next check`, for the routes you give.
+> - A route that redirects is listed with its destination and is not checked. Pass the destination to check it.
 > - The browser is the Chromium of the project's Playwright, an installed Chrome, or the browser at `CHROME_PATH`.
 > - With `--all`, a dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
 
