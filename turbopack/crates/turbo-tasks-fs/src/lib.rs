@@ -32,6 +32,7 @@ mod mutex_map;
 mod null_fs;
 mod path;
 mod path_map;
+mod path_stamp;
 mod read_glob;
 mod retry;
 pub mod rope;
@@ -63,6 +64,7 @@ pub use crate::{
         FileSystemPath, FileSystemPathOption, RealPathError, RealPathErrorType,
         RealPathWithLinksResult, rebase,
     },
+    path_stamp::MTIME_NODE_MODULES_ENV_VAR,
     read_glob::ReadGlobResult,
     virtual_fs::VirtualFileSystem,
     watcher::{DiskWatcherConfig, DiskWatcherPathMatcher, DiskWatcherRecursiveMode},

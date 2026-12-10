@@ -457,6 +457,8 @@ pub trait Backend: Sized + Sync + Send {
         has_provisional_reads: bool,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
+        // The execution called `mark_session_dependent()`.
+        session_dependent: bool,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Option<TaskPriority>;
 

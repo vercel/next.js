@@ -909,6 +909,9 @@ struct CurrentTaskState {
     /// True if the current task uses an external invalidator
     has_invalidator: bool,
 
+    /// True if the current execution called [`mark_session_dependent`].
+    session_dependent: bool,
+
     /// True if we're in a top-level task (e.g. `.run_once(...)` or `.run(...)`).
     /// Eventually consistent reads are not allowed in top-level tasks.
     in_top_level_task: bool,
@@ -938,6 +941,7 @@ impl CurrentTaskState {
             #[cfg(feature = "verify_determinism")]
             stateful: false,
             has_invalidator: false,
+            session_dependent: false,
             in_top_level_task,
             cell_counters: Some(AutoMap::default()),
             local_tasks: LocalTaskTracker::new(),
@@ -956,6 +960,7 @@ impl CurrentTaskState {
             #[cfg(feature = "verify_determinism")]
             stateful: false,
             has_invalidator: false,
+            session_dependent: false,
             in_top_level_task,
             cell_counters: None,
             local_tasks: LocalTaskTracker::new(),
@@ -1821,6 +1826,7 @@ impl<B: Backend + 'static> TurboTasks<B> {
                 #[cfg(feature = "verify_determinism")]
                 stateful: current_task_state.stateful,
                 has_invalidator: current_task_state.has_invalidator,
+                session_dependent: current_task_state.session_dependent,
             }
         })
     }
@@ -2014,6 +2020,7 @@ impl<B: Backend> Executor<TurboTasks<B>, ScheduledTask, TaskPriority> for TurboT
                                     #[cfg(feature = "verify_determinism")]
                                     finished_state.stateful,
                                     finished_state.has_invalidator,
+                                    finished_state.session_dependent,
                                     &*this,
                                 );
                                 if leaked_provisional_read_refs {
@@ -2142,6 +2149,9 @@ struct FinishedTaskState {
 
     /// True if the task uses an external invalidator
     has_invalidator: bool,
+
+    /// True if the execution called [`mark_session_dependent`].
+    session_dependent: bool,
 }
 
 impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
@@ -2763,6 +2773,28 @@ pub fn mark_invalidator() {
             has_invalidator, ..
         } = &mut *cell.write().unwrap();
         *has_invalidator = true;
+    })
+}
+
+/// Marks the current task execution as session dependent.
+///
+/// This is the imperative equivalent of `#[turbo_tasks::function(session_dependent)]`, for tasks
+/// that only know at runtime whether their result depends on state outside of turbo-tasks' control
+/// (e.g. the filesystem). When the persistent cache is restored, the backend marks the task dirty,
+/// so it is re-executed in the new session when it's needed. Dependent tasks are only invalidated
+/// if the re-executed task produces a different result.
+///
+/// The marker only applies to the current execution: an execution that doesn't call this function
+/// isn't session dependent (unless the function is statically marked as `session_dependent`).
+///
+/// Must be called within a turbo-tasks context. It has no effect in top-level tasks (e.g.
+/// [`run_once`]), as those aren't cached.
+pub fn mark_session_dependent() {
+    CURRENT_TASK_STATE.with(|cell| {
+        let CurrentTaskState {
+            session_dependent, ..
+        } = &mut *cell.write().unwrap();
+        *session_dependent = true;
     })
 }
 
