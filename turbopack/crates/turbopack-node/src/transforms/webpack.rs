@@ -987,11 +987,10 @@ impl EvaluateContext for WebpackLoaderContext {
                         .into_iter()
                         .chain(directory_timestamps)
                         .any(|c| c)
-                        && let Some(invalidator) = turbo_tasks::get_invalidator()
                     {
                         // The loader might have read an outdated version of a dependency. Run it
                         // again, the dependencies are tracked now.
-                        invalidator.invalidate(&*turbo_tasks::turbo_tasks());
+                        turbo_tasks::invalidate_current_task();
                     }
                 }
             }

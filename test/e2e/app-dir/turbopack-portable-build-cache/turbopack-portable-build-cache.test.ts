@@ -118,8 +118,9 @@ describe('turbopack-portable-build-cache', () => {
   // │   │                   client component routes
   // │   ├── pages/          pages router page and API route
   // │   ├── proxy.js
-  // │   ├── loaders/        webpack loader, applied via `turbopack.rules`
-  // │   ├── lib/            `turbopack.resolveAlias` target
+  // │   ├── loaders/        webpack loaders, applied via `turbopack.rules`; one
+  // │   │                   reports file, context and missing dependencies
+  // │   ├── lib/            `turbopack.resolveAlias` target, loader dependencies
   // │   ├── jsconfig.json   `paths` alias into `packages/shared`
   // │   ├── linked → ../../packages/shared                  (relative symlink)
   // │   └── node_modules/@portable/ui → …/packages/ui       (workspace symlink)
@@ -183,6 +184,9 @@ describe('turbopack-portable-build-cache', () => {
       const html = await next.readFile('.next/server/app/index.html')
       for (const marker of [
         'loader-applied',
+        'file-dependency-read',
+        'context-dependency-read',
+        'missing-dependency-absent',
         'resolve-alias-applied',
         'jsconfig-paths-applied',
         'symlink-resolved',
@@ -245,6 +249,8 @@ describe('turbopack-portable-build-cache', () => {
          "turbo_tasks_env::uppercase_env_map",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
          "turbo_tasks_fs::disk::DiskFileSystem::track_file_with_timestamps",
+         "turbo_tasks_fs::read_glob::track_glob_with_timestamps",
+         "turbo_tasks_fs::read_glob::track_glob_with_timestamps_inner",
          "turbopack_node::evaluate::common_node_env",
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
          "turbopack_node::evaluate::evaluated_args_operation",

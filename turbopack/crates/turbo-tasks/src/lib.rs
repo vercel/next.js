@@ -99,7 +99,7 @@ pub use crate::{
     },
     invalidation::{
         InvalidationReason, InvalidationReasonKind, InvalidationReasonSet, Invalidator,
-        get_invalidator,
+        get_invalidator, invalidate_current_task,
     },
     join_iter_ext::{JoinIterExt, TryFlatJoinIterExt, TryJoinIterExt},
     manager::{
