@@ -140,5 +140,4 @@ tokio = { workspace = true, features = ["full"] }
 anyhow = { workspace = true }
 napi-build = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 vergen-gitcl = { workspace = true }

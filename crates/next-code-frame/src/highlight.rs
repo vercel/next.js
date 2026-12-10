@@ -762,19 +762,30 @@ const GO_TOKEN_RULES: &[(TokenKind, &str)] = &[
 /// - numbers include their unit (`10px`, `1.5em`, `50%`)
 /// - `#abc` / `#aabbcc` hex colors are numbers; other `#...` (id selectors) are not highlighted
 /// - identifiers (properties, selectors, values) are not highlighted, and may contain `-`
-/// - `//` line comments (SCSS / Sass / Less). Like the Sass and Less tokenizers, an unquoted `url(...)`
-///   is consumed as a single token first, so the `//` in `url(https://...)` is not a comment. Plain
-///   CSS has no `//` comments; since the rules are shared best-effort, a `//` elsewhere in plain CSS
-///   (e.g. in a custom property value like `--x: http://a`) is still highlighted as a comment.
+/// - strings end at an unescaped newline (LF, CR, CRLF or form feed: a CSS "bad string"), so an
+///   unclosed quote only affects its own line; an escaped newline continues the string, as does the
+///   one whitespace character (possibly a newline) that may terminate a hex escape like `\61`
+/// - only `/* */` comments: `//` is plain text, as in CSS (e.g. `url(https://...)`, `--x: http://a`).
+///   SCSS / Sass / Less `//` line comments are therefore not highlighted; telling them apart from
+///   `//` in values would need value-position state, which isn't tracked.
+/// - an unquoted `url(...)` body is one unhighlighted token, so digits and `#fragments` in a URL
+///   (`url(a/2x.png#fff)`) aren't highlighted as numbers or colors
 const CSS_TOKEN_RULES: &[(TokenKind, &str)] = &[
-    (TokenKind::String, STRING_RULE),
+    (
+        TokenKind::String,
+        concat!(
+            // A hex escape (1-6 ASCII hex digits, plus one optional whitespace terminator, which
+            // may be a newline), or any other escaped character (including a newline, CRLF as
+            // one).
+            r#""(?:[^"\\\r\n\x0C]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*"?"#,
+            r#"|'(?:[^'\\\r\n\x0C]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\r\n|(?s:.)))*'?"#,
+        ),
+    ),
     (TokenKind::BlockComment, BLOCK_COMMENT_RULE),
-    (TokenKind::LineComment, LINE_COMMENT_RULE),
     // An unquoted `url(...)`: no quotes, whitespace or unescaped `)` inside, optionally padded
     // with whitespace (including newlines). Quoted URLs are matched as `url` + a string instead.
-    // The closing `)` is optional (like the closing quote of `STRING_RULE`), so a URL cut off by
-    // the end of the scanned window still matches up to that edge instead of turning its `//`
-    // into a comment. Not highlighted (like other values).
+    // The closing `)` is optional (like the closing quote of a string), so a URL cut off by the
+    // end of the scanned window is still one token up to that edge.
     (
         TokenKind::PlainIdent,
         r#"(?i:url)\(\s*(?:[^)'"\s\\]|\\.)+(?:\s*\))?"#,
@@ -1836,6 +1847,19 @@ pub mod tests {
             .collect()
     }
 
+    /// `(span, token_type)` per line of `source`, with per-line span offsets.
+    fn spans_by_line(
+        source: &str,
+        line_range: Range<usize>,
+        language: Language,
+        visible_window: Option<(usize, usize)>,
+    ) -> Vec<Vec<(Range<usize>, TokenType)>> {
+        extract_highlights(&Lines::new(source), line_range, language, visible_window)
+            .iter()
+            .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
+            .collect()
+    }
+
     #[test]
     fn test_go_numbers() {
         use TokenType::Number;
@@ -1914,39 +1938,71 @@ pub mod tests {
     }
 
     #[test]
-    fn test_css_line_comments() {
-        use TokenType::{Comment, String};
-        // SCSS / Less `//` comments, so a quote in them doesn't start a string.
-        assert_eq!(
-            tokens("// don't nest", Language::Css),
-            vec![("// don't nest", Comment)]
-        );
-        // Unquoted URLs (any case, with escapes and padding) are not comments; quoted ones are
-        // strings.
+    fn test_css_double_slash_is_plain_text() {
+        use TokenType::{Comment, Number, String};
+        // `//` is never a comment: not in URLs (scheme-relative or not), custom properties, or
+        // SCSS / Less `//` comments (a known gap). Quoted URLs are still strings.
         assert_eq!(
             tokens(
-                "a { b: url(//cdn.x/a.png) URL( http://x/\\)y ); c: url('//q') } // it's",
+                "a { b: url(//cdn.x/a.png); --x: http://a; c: url('//q') } // see 1px",
                 Language::Css
             ),
-            vec![("'//q'", String), ("// it's", Comment)]
+            vec![("'//q'", String), ("1px", Number)]
         );
-        // An unclosed `url(` only covers its whitespace-free body, so a later `//` is still a
-        // comment...
-        assert_eq!(
-            tokens("a: url(x // y", Language::Css),
-            vec![("// y", Comment)]
-        );
-        // ...but a URL whose `)` is beyond the end of the source (or scanned window) is not a
-        // comment.
-        assert_eq!(tokens("a: url(https://x/y.png", Language::Css), vec![]);
         // A block comment is still a block comment, even with `//` inside.
         assert_eq!(
             tokens("/* a // b */ c", Language::Css),
             vec![("/* a // b */", Comment)]
         );
-        // The quote in a comment doesn't open a string that spans the following lines.
+    }
+
+    #[test]
+    fn test_css_unquoted_url_is_one_token() {
+        use TokenType::{Number, String};
+        // Digits, units and `#fragments` in an unquoted URL (any case, with escapes) are not
+        // numbers or colors; around it, values are highlighted as usual.
+        assert_eq!(
+            tokens(
+                "a { b: url(/img/1.png) URL(a/2x.png#fff) url(x\\)1.png); c: 2px #fff }",
+                Language::Css
+            ),
+            vec![("2px", Number), ("#fff", Number)]
+        );
+        // Padding is allowed, also across lines.
+        assert_eq!(
+            tokens("a: url( 1.png ) 1px", Language::Css),
+            vec![("1px", Number)]
+        );
+        let lines = spans_by_line(
+            "a { b: url(\n1.png\n); c: 1px }",
+            0..usize::MAX,
+            Language::Css,
+            None,
+        );
+        assert_eq!(lines, vec![vec![], vec![], vec![(6..9, Number)]]);
+        // Quoted URLs are strings, not part of the rule.
+        assert_eq!(
+            tokens("a: url('1.png') url(\"2.png\")", Language::Css),
+            vec![("'1.png'", String), ("\"2.png\"", String)]
+        );
+        // The body ends at whitespace, so an unclosed `url(` doesn't swallow later values...
+        assert_eq!(tokens("a: url(x 1px", Language::Css), vec![("1px", Number)]);
+        // ...and a URL whose `)` is beyond the scanned window is one token up to its edge.
+        let source = "a{b:url(/img/1.png#fff)}";
+        assert_eq!(
+            spans_by_line(source, 0..usize::MAX, Language::Css, Some((0, 15))),
+            vec![vec![]]
+        );
+        assert_eq!(tokens("a: url(/img/1.png", Language::Css), vec![]);
+    }
+
+    #[test]
+    fn test_css_strings_end_at_newline() {
+        use TokenType::String;
+        // An apostrophe in an (unhighlighted) SCSS `//` comment opens a string that ends with
+        // the line, instead of running to the next quote many lines later.
         let lines = extract_highlights(
-            &Lines::new("// don't nest\na { b: c }\nd { e: 'f' }"),
+            &Lines::new("// don't nest\na { b: 1px }\nd { e: 'f' }"),
             0..usize::MAX,
             Language::Css,
             None,
@@ -1957,11 +2013,16 @@ pub mod tests {
             .collect();
         assert_eq!(
             per_line,
-            vec![vec![(0..13, Comment)], vec![], vec![(7..10, String)]]
+            vec![
+                vec![(6..13, String)],
+                vec![(7..10, TokenType::Number)],
+                vec![(7..10, String)],
+            ]
         );
-        // An unquoted URL padded with newlines is still one URL token.
+        // An escaped newline continues the string onto the next line (a span continuing onto the
+        // next line includes the line's newline byte).
         let lines = extract_highlights(
-            &Lines::new("a { b: url(\nhttp://x/y\n); c: 1px }"),
+            &Lines::new("a { b: \"x\\\ny\" }"),
             0..usize::MAX,
             Language::Css,
             None,
@@ -1970,23 +2031,62 @@ pub mod tests {
             .iter()
             .map(|l| l.iter().map(|s| (s.start..s.end, s.token_type)).collect())
             .collect();
-        assert_eq!(
-            per_line,
-            vec![vec![], vec![], vec![(6..9, TokenType::Number)]]
-        );
-        // A long (e.g. minified) line truncated inside a URL: the scan stops at the visible
-        // window's edge, before the URL's `)`, and the visible `//` is still not a comment.
-        let source = "a{b:url(https://example.com/a.png)}";
-        let lines = extract_highlights(
-            &Lines::new(source),
-            0..usize::MAX,
-            Language::Css,
-            Some((0, 20)),
-        );
-        assert!(
-            lines.iter().flatten().all(|s| s.token_type != Comment),
-            "{lines:?}"
-        );
+        assert_eq!(per_line, vec![vec![(7..11, String)], vec![(0..2, String)]]);
+
+        // Every CSS newline form ends an unterminated string, for both quote kinds, and every
+        // escaped newline form (including CRLF) continues one. Either way, the string doesn't
+        // swallow the declaration after it.
+        for newline in ["\n", "\r\n", "\r", "\x0C"] {
+            for quote in ['"', '\''] {
+                let unterminated = format!("a {{ b: {quote}x{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&unterminated),
+                    vec![String, TokenType::Number],
+                    "unterminated {quote} with {newline:?}"
+                );
+                let continued = format!("a {{ b: {quote}x\\{newline}y{quote}; c: 1px }}");
+                assert_eq!(
+                    token_types(&continued),
+                    vec![String, TokenType::Number],
+                    "continued {quote} with {newline:?}"
+                );
+                // A hex escape's whitespace terminator may be a newline, which continues the
+                // string (`"\61\nb"` is `"ab"`)...
+                let hex = format!("a {{ b: {quote}\\61{newline}b{quote}; c: 1px }}");
+                assert_eq!(
+                    token_types(&hex),
+                    vec![String, TokenType::Number],
+                    "hex escape {quote} with {newline:?}"
+                );
+                // ...but only one: a second newline ends the string.
+                let hex_unterminated = format!("a {{ b: {quote}\\61{newline}{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&hex_unterminated),
+                    vec![String, TokenType::Number],
+                    "unterminated hex escape {quote} with {newline:?}"
+                );
+                // A non-ASCII digit isn't a hex digit, so its escape doesn't take a terminator.
+                let non_hex = format!("a {{ b: {quote}\\١{newline}c: 1px }}");
+                assert_eq!(
+                    token_types(&non_hex),
+                    vec![String, TokenType::Number],
+                    "escaped non-ASCII digit {quote} with {newline:?}"
+                );
+            }
+        }
+    }
+
+    /// The token types of CSS `source` across all lines, with consecutive `String`s (one string
+    /// split over several lines) merged.
+    fn token_types(source: &str) -> Vec<TokenType> {
+        let mut types: Vec<TokenType> =
+            extract_highlights(&Lines::new(source), 0..usize::MAX, Language::Css, None)
+                .iter()
+                .flatten()
+                .map(|s| s.token_type)
+                .collect();
+        types.dedup_by(|a, b| *a == TokenType::String && *b == TokenType::String);
+        types
     }
 
     #[test]

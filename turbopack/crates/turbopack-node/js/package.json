@@ -2,7 +2,7 @@
   "name": "@vercel/turbopack-node",
   "version": "0.0.0",
   "description": "turbopack node runtime",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "check": "tsc --noEmit"

@@ -33,7 +33,9 @@ use turbopack_ecmascript::{
 use turbopack_mdx::MdxTransform;
 use turbopack_node::{
     execution_context::ExecutionContext,
-    transforms::{postcss::PostCssTransform, webpack::WebpackLoaders},
+    transforms::{
+        postcss::PostCssTransform, rename::RenameSourceTransform, webpack::WebpackLoaders,
+    },
 };
 use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_wasm::source::WebAssemblySourceType;
@@ -66,8 +68,28 @@ pub(crate) fn package_import_map_from_context(
     import_map.cell()
 }
 
-#[turbo_tasks::function]
 pub(crate) fn webpack_loader_import_map(
+    loader_runner_package: Option<ResolvedVc<ImportMapping>>,
+    schema_utils_package: Option<ResolvedVc<ImportMapping>>,
+    context_path: Option<FileSystemPath>,
+) -> Vc<ImportMap> {
+    // Only include `context_path` in the task cache key when at least one package mapping is
+    // absent and must be resolved relative to it, so callers with explicit mappings share one
+    // ImportMap, evaluate AssetContext, and worker pool.
+    let context_path = if loader_runner_package.is_none() || schema_utils_package.is_none() {
+        context_path
+    } else {
+        None
+    };
+    webpack_loader_import_map_internal(
+        loader_runner_package.map(|mapping| *mapping),
+        schema_utils_package.map(|mapping| *mapping),
+        context_path,
+    )
+}
+
+#[turbo_tasks::function]
+fn webpack_loader_import_map_internal(
     loader_runner_package: Option<ResolvedVc<ImportMapping>>,
     schema_utils_package: Option<ResolvedVc<ImportMapping>>,
     context_path: Option<FileSystemPath>,
@@ -474,12 +496,8 @@ impl ModuleOptions {
             let execution_context =
                 execution_context.context("execution_context is required for webpack_loaders")?;
             let import_map = webpack_loader_import_map(
-                webpack_loaders_options
-                    .loader_runner_package
-                    .map(|mapping| *mapping),
-                webpack_loaders_options
-                    .schema_utils_package
-                    .map(|mapping| *mapping),
+                webpack_loaders_options.loader_runner_package,
+                webpack_loaders_options.schema_utils_package,
                 path.clone(),
             );
             let builtin_conditions = webpack_loaders_options
@@ -537,12 +555,22 @@ impl ModuleOptions {
                                     *webpack_loaders_options.target,
                                     webpack_loaders_options.mode.clone(),
                                     rule.rename_as.clone(),
+                                    // Every import of a matching file goes through these loaders.
+                                    false,
                                     resolve_options_context,
                                     ecmascript_source_map_generation_options.full,
                                     config_tracing_module_context(*execution_context),
                                 )
                                 .to_resolved()
                                 .await?,
+                            ),
+                        ])));
+                    } else if let Some(rename_as) = &rule.rename_as {
+                        effects.push(ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            ResolvedVc::upcast(
+                                RenameSourceTransform::new(rename_as.clone())
+                                    .to_resolved()
+                                    .await?,
                             ),
                         ])));
                     }
@@ -573,6 +601,10 @@ impl ModuleOptions {
                         effects.push(
                             module_type
                                 .into_effect(
+                                    ecma_preprocess,
+                                    main,
+                                    postprocess,
+                                    ecmascript_options_vc,
                                     environment,
                                     css_source_map_generation_options,
                                     lightningcss_features,
@@ -827,10 +859,7 @@ impl ModuleOptions {
 
             rules.extend([
                 ModuleRule::new_all(
-                    RuleCondition::any(vec![
-                        RuleCondition::ResourcePathEndsWith(".ts".to_string()),
-                        RuleCondition::ContentTypeStartsWith("application/typescript".to_string()),
-                    ]),
+                    RuleCondition::ResourcePathEndsWith(".ts".to_string()),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Typescript {
                         preprocess: ts_preprocess,
                         main,
@@ -1060,5 +1089,61 @@ impl ModuleOptions {
         }
 
         Ok(ModuleOptions::cell(ModuleOptions { rules }))
+    }
+}
+
+#[cfg(test)]
+mod webpack_loader_import_map_tests {
+    use anyhow::Result;
+    use turbo_rcstr::rcstr;
+    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+    use turbo_tasks_fs::{FileSystem, VirtualFileSystem};
+    use turbopack_core::resolve::{ExternalTraced, ExternalType, options::ImportMapping};
+
+    use super::webpack_loader_import_map;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_webpack_loader_import_map_ignores_unused_context_path() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async {
+            #[turbo_tasks::function(operation, root)]
+            async fn check_import_map_dedup() -> Result<()> {
+                let fs = VirtualFileSystem::new();
+                let path = fs.root().owned().await?;
+
+                let loader_runner = ImportMapping::External(
+                    Some(rcstr!("loader-runner")),
+                    ExternalType::CommonJs,
+                    ExternalTraced::Untraced,
+                )
+                .resolved_cell();
+                let schema_utils = ImportMapping::External(
+                    Some(rcstr!("schema-utils")),
+                    ExternalType::CommonJs,
+                    ExternalTraced::Untraced,
+                )
+                .resolved_cell();
+
+                let without_path =
+                    webpack_loader_import_map(Some(loader_runner), Some(schema_utils), None)
+                        .to_resolved()
+                        .await?;
+                let with_path =
+                    webpack_loader_import_map(Some(loader_runner), Some(schema_utils), Some(path))
+                        .to_resolved()
+                        .await?;
+
+                assert_eq!(without_path, with_path);
+                Ok(())
+            }
+
+            check_import_map_dedup().read_strongly_consistent().await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

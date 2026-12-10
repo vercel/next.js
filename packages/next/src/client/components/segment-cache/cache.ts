@@ -2727,10 +2727,7 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
       // need to buffer them. Use the incremental version to allow data to be
       // processed as it arrives. We only keep their bytes with Cached
       // Navigations.
-      if (
-        process.env.__NEXT_CACHE_COMPONENTS &&
-        process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS
-      ) {
+      if (process.env.__NEXT_CACHE_COMPONENTS) {
         responseChunks = []
       }
       const prefetchStream = createIncrementalPrefetchResponseStream(
@@ -3949,11 +3946,7 @@ export async function bufferAndWriteNavigationResponse(
         undefined
       )
     }
-  } else if (
-    process.env.__NEXT_CACHE_COMPONENTS &&
-    process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS &&
-    !isResponsePartial
-  ) {
+  } else if (process.env.__NEXT_CACHE_COMPONENTS && !isResponsePartial) {
     prefetchResponse = response
     isPartial = false
     staleAt = await resolveStaleAt(now, response.s)

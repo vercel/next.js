@@ -53,6 +53,95 @@ describe('loadConfig', () => {
     }
   )
 
+  describe('experimental.turbopackPluginRuntimeStrategy', () => {
+    const originalVersions = Object.getOwnPropertyDescriptor(
+      process,
+      'versions'
+    )!
+
+    beforeEach(() => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      Object.defineProperty(process, 'versions', originalVersions)
+      jest.restoreAllMocks()
+    })
+
+    function loadWithWorkerThreads(
+      node: string,
+      strategy: 'workerThreads' | 'forceWorkerThreads' = 'workerThreads',
+      runtime?: 'bun' | 'deno'
+    ) {
+      Object.defineProperty(process, 'versions', {
+        value: {
+          ...process.versions,
+          node,
+          ...(runtime && { [runtime]: '1.0.0' }),
+        },
+      })
+      return loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: { turbopackPluginRuntimeStrategy: strategy },
+        },
+      })
+    }
+
+    it.each([
+      ['20.20.2', 'workerThreads'],
+      ['22.24.0', 'workerThreads'],
+      ['24.13.0', 'workerThreads'],
+      ['24.13.1', 'childProcesses'],
+      ['24.24.0', 'childProcesses'],
+      ['25.3.0', 'workerThreads'],
+      ['25.4.0', 'childProcesses'],
+      ['26.0.0', 'childProcesses'],
+      ['26.13.1', 'childProcesses'],
+      ['26.14.0', 'workerThreads'],
+      ['27.0.0-alpha.0.0.0', 'childProcesses'],
+      ['27.0.0-alpha.0.1.0', 'workerThreads'],
+    ])('on Node.js %s uses %s', async (node, expected) => {
+      const result = await loadWithWorkerThreads(node)
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(expected)
+
+      const warning = expect.stringContaining(
+        "Falling back to 'childProcesses'"
+      )
+      if (expected === 'childProcesses') {
+        expect(console.warn).toHaveBeenCalledWith(warning)
+      } else {
+        expect(console.warn).not.toHaveBeenCalledWith(warning)
+      }
+    })
+
+    it('keeps forced worker threads on affected Node.js versions', async () => {
+      const result = await loadWithWorkerThreads(
+        '24.13.1',
+        'forceWorkerThreads'
+      )
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
+
+    it.each(['bun', 'deno'] as const)(
+      'does not fall back on %s',
+      async (runtime) => {
+        const result = await loadWithWorkerThreads(
+          '24.13.1',
+          'workerThreads',
+          runtime
+        )
+        expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+          'workerThreads'
+        )
+      }
+    )
+  })
+
   describe('nextConfig.images defaults', () => {
     it('should assign a `images.remotePatterns` when using assetPrefix', async () => {
       const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {

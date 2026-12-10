@@ -2667,6 +2667,15 @@ impl VisitAstPath for Analyzer<'_, '_> {
         self.add_early_return_always(ast_path);
     }
 
+    fn visit_throw_stmt<'ast: 'r, 'r>(
+        &mut self,
+        stmt: &'ast ThrowStmt,
+        ast_path: &mut AstNodePath<AstParentNodeRef<'r>>,
+    ) {
+        stmt.visit_children_with_ast_path(self, ast_path);
+        self.add_early_return_always(ast_path);
+    }
+
     fn visit_ident<'ast: 'r, 'r>(
         &mut self,
         ident: &'ast Ident,
@@ -3155,17 +3164,6 @@ impl VisitAstPath for Analyzer<'_, '_> {
         ast_path: &mut swc_core::ecma::visit::AstNodePath<'r>,
     ) {
         if node.is_type_only {
-            return;
-        }
-        // Exporting an imported binding is not a read of it: it is handled as a reexport with its
-        // own reference (see `visit_named_export` in `analyzer::imports`).
-        if let ModuleExportName::Ident(local) = &node.orig
-            && self
-                .eval_context
-                .imports
-                .get_binding(&local.to_id())
-                .is_some()
-        {
             return;
         }
         node.visit_children_with_ast_path(self, ast_path);
