@@ -28,7 +28,7 @@ The escalation tiers apply to documentation, skills, and other agent instruction
 - For substantial deletions or rewrites, compare the removed guidance with its replacement. A move or consolidation that preserves the decisions and safeguards doesn't escalate for size. If meaningful guidance has no verified replacement, request human review and name what was lost; don't invent a runtime bug to justify escalation.
 - Apply the same review to skills and other agent instructions. Changes to activation, permissions, consent, or stopping conditions require human review because they change what an agent will do. Explain that behavioral difference; a typo fix or rewording that preserves it is advisory.
 - Size prompts a closer look, not a verdict. A one-word change can alter correctness. Wording, repetition, section order, and presentation remain advisory when they preserve meaning.
-- These severities apply to every author. They take precedence over treating stale docs as style feedback. Security concerns follow the separate policy in [REVIEW.md](../../REVIEW.md#security-is-out-of-scope).
+- These severities apply even when the author owns the area. They take precedence over treating stale docs as style feedback. Security concerns follow the separate policy in [REVIEW.md](../../REVIEW.md#security-is-out-of-scope).
 
 ## Example (comment-only)
 
