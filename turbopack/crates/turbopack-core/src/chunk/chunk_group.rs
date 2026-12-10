@@ -10,7 +10,7 @@ use turbo_tasks::{
 };
 
 use super::{
-    ChunkItemWithAsyncModuleInfo, ChunkingContext, availability_info::AvailabilityInfo,
+    ChunkItem, ChunkItemWithAsyncModuleInfo, ChunkingContext, availability_info::AvailabilityInfo,
     chunking::make_chunks,
 };
 use crate::{
@@ -123,12 +123,7 @@ pub async fn make_chunk_group(
                     .as_chunk_item(*module_graph, *chunking_context, *entry_chunk_group)
                     .to_resolved()
                     .await?;
-                let chunk_type = chunk_item
-                    .into_trait_ref()
-                    .await?
-                    .ty()
-                    .to_resolved()
-                    .await?;
+                let chunk_type = chunk_item.ty().await?.to_resolved().await?;
                 Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                     ChunkItemWithAsyncModuleInfo {
                         chunk_item,
@@ -179,12 +174,7 @@ pub async fn make_chunk_group(
     let async_loader_chunk_items = async_loaders
         .iter()
         .map(async |&chunk_item| {
-            let chunk_type = chunk_item
-                .into_trait_ref()
-                .await?
-                .ty()
-                .to_resolved()
-                .await?;
+            let chunk_type = chunk_item.ty().await?.to_resolved().await?;
             Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                 ChunkItemWithAsyncModuleInfo {
                     chunk_item,
