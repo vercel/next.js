@@ -10137,6 +10137,7 @@ dependencies = [
  "either",
  "futures",
  "futures-retry",
+ "getrandom 0.3.3",
  "indoc",
  "napi",
  "napi-derive",
@@ -10161,6 +10162,7 @@ dependencies = [
  "turbopack-core",
  "turbopack-ecmascript",
  "turbopack-resolve",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

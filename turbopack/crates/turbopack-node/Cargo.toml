@@ -61,6 +61,10 @@ turbopack-resolve = { workspace = true }
 napi = { workspace = true, features = ["error_anyhow"], optional = true }
 napi-derive = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+getrandom = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 rustc-hash = { workspace = true }
 # `test-util` pauses time in tests.

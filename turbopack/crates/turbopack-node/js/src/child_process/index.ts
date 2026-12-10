@@ -1,6 +1,5 @@
-import { writeSync } from 'node:fs'
-import { createConnection } from 'node:net'
-import { Writable } from 'node:stream'
+import { Socket } from 'node:net'
+import { Readable, Writable } from 'node:stream'
 import { structuredError } from '../error'
 import { PacketReader } from './packet-reader'
 
@@ -11,32 +10,26 @@ export type Ipc<TIncoming, TOutgoing> = {
   sendReady(): Promise<void>
 }
 
-/**
- * Exit code used when we cannot connect to the parent process, so that it can
- * report an actionable error. Node.js reserves most small exit codes, so this
- * uses `EX_UNAVAILABLE` from sysexits.h.
- *
- * Keep in sync with `CONNECT_FAILED_EXIT_CODE` in `process_pool/mod.rs`.
- */
-const CONNECT_FAILED_EXIT_CODE = 69
+function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
+  // The parent passes a bidirectional channel as our stdin: a socket pair on
+  // Unix, and a duplex named pipe on Windows (see `process_pool/child_channel.rs`).
+  // Unlike a loopback TCP connection, this works in sandboxes that block local
+  // networking, and is private to this process.
+  const socket = new Socket({ fd: 0, readable: true, writable: true })
 
-function createIpc<TIncoming, TOutgoing>(
-  port: number
-): Ipc<TIncoming, TOutgoing> {
-  const socket = createConnection({
-    port,
-    host: '127.0.0.1',
+  // fd 0 now carries our protocol, so make sure that code we run (e.g. a
+  // loader) can't read from it through `process.stdin`. It gets an empty
+  // stream instead, as if stdin was `/dev/null`.
+  const emptyStdin = new Readable({
+    read() {
+      this.push(null)
+    },
   })
-
-  // If we never connect there is nobody to report errors to, so exit right
-  // away with a dedicated exit code. This must be synchronous: other handlers
-  // (the 'close' handler below, or `sendError` after failed writes) would
-  // otherwise race us and exit with a different code.
-  const onConnectError = (err: Error) => {
-    writeSync(process.stderr.fd, `${err.message}\n`)
-    process.exit(CONNECT_FAILED_EXIT_CODE)
-  }
-  socket.once('error', onConnectError)
+  Object.defineProperty(process, 'stdin', {
+    configurable: true,
+    enumerable: true,
+    get: () => emptyStdin,
+  })
 
   /**
    * A writable stream that writes to the socket.
@@ -58,12 +51,7 @@ function createIpc<TIncoming, TOutgoing>(
   })
 
   const reader = new PacketReader<TIncoming>()
-
-  socket.once('connect', () => {
-    socket.off('error', onConnectError)
-    socket.setNoDelay(true)
-    socket.on('data', (chunk) => reader.push(chunk))
-  })
+  socket.on('data', (chunk) => reader.push(chunk))
   // When the socket is closed, this process is no longer needed.
   // This might happen e. g. when parent process is killed or
   // node.js pool is garbage collected.
@@ -127,9 +115,7 @@ function createIpc<TIncoming, TOutgoing>(
   }
 }
 
-const PORT = process.argv[2]
-
-export const IPC = createIpc<unknown, unknown>(parseInt(PORT, 10))
+export const IPC = createIpc<unknown, unknown>()
 
 process.on('uncaughtException', (err) => {
   IPC.sendError(err)

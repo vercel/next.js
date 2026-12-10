@@ -19,10 +19,8 @@ use tokio::{
         AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Stderr,
         Stdout, stderr, stdout,
     },
-    net::{TcpListener, TcpStream},
     process::{Child, ChildStderr, ChildStdout, Command},
-    select,
-    time::{sleep, timeout},
+    time::timeout,
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexSet, ResolvedVc, Vc, duration_span};
@@ -34,21 +32,23 @@ use crate::pool_stats::PoolStatsSnapshot;
 use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
-    evaluate::{EvaluateOperation, EvaluatePool, NodeJsConnectError, Operation},
+    evaluate::{EvaluateOperation, EvaluatePool, Operation},
     format::FormattingMode,
     idle_heap_queue::IdleHeapQueue,
     idle_timeout::spawn_idle_reaper,
     pool_stats::NodeJsPoolStats,
+    process_pool::child_channel::Connection,
     source_map::apply_source_mapping,
     worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
 };
 
+mod child_channel;
 #[cfg(test)]
 mod tests;
 
 struct NodeJsPoolProcess {
     child: Option<Child>,
-    connection: TcpStream,
+    connection: Connection,
     stdout_handler: OutputStreamHandler<ChildStdout, Stdout>,
     stderr_handler: OutputStreamHandler<ChildStderr, Stderr>,
     /// Shared ring buffer of recent stdout lines; lives independently of
@@ -87,12 +87,6 @@ impl PartialEq for NodeJsPoolProcess {
     }
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Exit code used by the child process when it cannot connect to the port we
-/// listen on (see `js/src/child_process/index.ts`).
-const CONNECT_FAILED_EXIT_CODE: i32 = 69;
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct OutputEntry {
     data: Arc<[u8]>,
@@ -103,7 +97,6 @@ type SharedOutputSet = Arc<Mutex<FxIndexSet<(OutputEntry, u32)>>>;
 
 static GLOBAL_OUTPUT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static MARKER: &[u8] = b"TURBOPACK_OUTPUT_";
-static MARKER_STR: &str = "TURBOPACK_OUTPUT_";
 
 /// Maximum number of recent output lines retained per stream for diagnostic
 /// purposes — included in the error message when the subprocess crashes
@@ -320,17 +313,15 @@ impl NodeJsPoolProcess {
         debug: bool,
     ) -> Result<Self> {
         let guard = duration_span!("Node.js process startup", blocking = false);
-        let listener = TcpListener::bind("127.0.0.1:0")
+        let (connection, child_channel) = child_channel::create()
             .await
-            .context("binding to a port")?;
-        let port = listener.local_addr().context("getting port")?.port();
+            .context("creating the IPC channel to the Node.js process")?;
         let mut cmd = Command::new("node");
         cmd.current_dir(cwd);
         if debug {
             cmd.arg("--inspect-brk");
         }
         cmd.arg(entrypoint);
-        cmd.arg(port.to_string());
         cmd.env_clear();
         cmd.env(
             "PATH",
@@ -345,68 +336,13 @@ impl NodeJsPoolProcess {
         cmd.envs(env);
         cmd.stderr(Stdio::piped());
         cmd.stdout(Stdio::piped());
+        cmd.stdin(child_channel);
         cmd.kill_on_drop(true);
 
         let mut child = cmd.spawn().context("spawning node pooled process")?;
-
-        let timeout = if debug {
-            Duration::MAX
-        } else {
-            CONNECT_TIMEOUT
-        };
-
-        async fn get_output(child: &mut Child) -> Result<(String, String)> {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            child
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_end(&mut stdout)
-                .await?;
-            child
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_end(&mut stderr)
-                .await?;
-            fn clean(buffer: Vec<u8>) -> Result<String> {
-                Ok(String::from_utf8(buffer)?
-                    .lines()
-                    .filter(|line| {
-                        line.len() != MARKER_STR.len() + 1 && !line.starts_with(MARKER_STR)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"))
-            }
-            Ok((clean(stdout)?, clean(stderr)?))
-        }
-
-        let (connection, _) = select! {
-            connection = listener.accept() => connection.context("accepting connection")?,
-            status = child.wait() => {
-                match status {
-                    Ok(status) => {
-                        let (stdout, stderr) = get_output(&mut child).await?;
-                        if status.code() == Some(CONNECT_FAILED_EXIT_CODE) {
-                            return Err(NodeJsConnectError { stderr }.into());
-                        }
-                        bail!("node process exited before we could connect to it with {status}\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
-                    }
-                    Err(err) => {
-                        let _ = child.start_kill();
-                        let (stdout, stderr) = get_output(&mut child).await?;
-                        bail!("node process exited before we could connect to it: {err:?}\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
-                    },
-                }
-            },
-            _ = sleep(timeout) => {
-                let _ = child.start_kill();
-                let (stdout, stderr) = get_output(&mut child).await?;
-                bail!("timed out waiting for the Node.js process to connect ({timeout:?} timeout)\nProcess output:\n{stdout}\nProcess error output:\n{stderr}");
-            },
-        };
-        connection.set_nodelay(true)?;
+        // `cmd` still holds our copy of the child's end of the channel. Close it, so that reads
+        // from `connection` see EOF if the child exits, e.g. when it crashes during startup.
+        drop(cmd);
 
         let child_stdout = BufReader::new(child.stdout.take().unwrap());
         let child_stderr = BufReader::new(child.stderr.take().unwrap());
