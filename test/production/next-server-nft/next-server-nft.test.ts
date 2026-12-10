@@ -424,12 +424,12 @@ async function readNormalizedNFT(next, name) {
         )
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
-                [
-                  "page/react-loadable-manifest.json",
-                  "page_client-reference-manifest.js",
-                  "prerender-manifest.json",
-                ]
-              `)
+         [
+           "../../manifests/app/dynamic-read/prerender-manifest.json",
+           "page/react-loadable-manifest.json",
+           "page_client-reference-manifest.js",
+         ]
+        `)
       })
 
       it('should not trace too many files in next-minimal-server.js.nft.json', async () => {
@@ -561,9 +561,9 @@ async function readNormalizedNFT(next, name) {
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
          [
+           "../../manifests/app/dynamic-read/prerender-manifest.json",
            "page/react-loadable-manifest.json",
            "page_client-reference-manifest.js",
-           "prerender-manifest.json",
          ]
         `)
       })
@@ -607,17 +607,17 @@ async function readNormalizedNFT(next, name) {
            "./.next/server/app-paths-manifest.json",
            "./.next/server/app/_global-error/page/react-loadable-manifest.json",
            "./.next/server/app/_global-error/page_client-reference-manifest.js",
-           "./.next/server/app/_global-error/prerender-manifest.json",
            "./.next/server/app/_not-found/page/react-loadable-manifest.json",
            "./.next/server/app/_not-found/page_client-reference-manifest.js",
-           "./.next/server/app/_not-found/prerender-manifest.json",
            "./.next/server/app/dynamic-read/page/react-loadable-manifest.json",
            "./.next/server/app/dynamic-read/page_client-reference-manifest.js",
-           "./.next/server/app/dynamic-read/prerender-manifest.json",
            "./.next/server/app/page/react-loadable-manifest.json",
            "./.next/server/app/page_client-reference-manifest.js",
-           "./.next/server/app/prerender-manifest.json",
            "./.next/server/functions-config-manifest.json",
+           "./.next/server/manifests/app/_global-error/prerender-manifest.json",
+           "./.next/server/manifests/app/_not-found/prerender-manifest.json",
+           "./.next/server/manifests/app/dynamic-read/prerender-manifest.json",
+           "./.next/server/manifests/app/prerender-manifest.json",
            "./.next/server/middleware-build-manifest.js",
            "./.next/server/middleware-manifest.json",
            "./.next/server/next-font-manifest.js",

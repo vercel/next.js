@@ -196,7 +196,7 @@ impl Asset for NftJsonAsset {
             // the module graph and can't be discovered by tracing. They are also written after the
             // build has finished tracing, so there is no content to hash yet.
             //
-            // This has to match where `packages/next/src/build/index.ts` writes them.
+            // This has to match `getPrerenderManifestRouteDir` in Next.js.
             if let Some(page_name) = this.page_name.as_deref()
                 && let Some(route_dir) = prerender_manifest_route_dir(page_name)
             {
@@ -270,17 +270,18 @@ fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
 }
 
 /// The directory, relative to the server output directory (`.next/server`), of the per-route
-/// `prerender-manifest.json` that the route module for `page_name` loads at runtime. `page_name`
-/// is the entry's function name: `app/` or `pages/` followed by the route's source path, e.g.
-/// `app/(group)/foo/@slot/page` or `pages/blog/index`. Returns `None` for entries that don't load
-/// one.
+/// `prerender-manifest.json` that the route module for `page_name` loads at runtime. These live in
+/// their own `manifests/` tree, so that no route can write prerendered output to the same
+/// path. `page_name` is the entry's function name: `app/` or `pages/` followed by the route's
+/// source path, e.g. `app/(group)/foo/@slot/page` or `pages/blog/index`. Returns `None` for
+/// entries that don't load one.
 ///
 /// The directory is derived from the route rather than from the location of the entry file,
 /// because the two can differ (e.g. the entry of `pages/index/[slug]` is
 /// `pages/index/index/[slug].js`).
 ///
-/// This must match `getPrerenderRoutesEntry` in `packages/next/src/build/index.ts` and the
-/// manifest path in `RouteModule` (`packages/next/src/server/route-modules/route-module.ts`).
+/// This must match `getPrerenderManifestRouteDir`
+/// (`packages/next/src/shared/lib/page-path/prerender-manifest-route-path.ts`).
 fn prerender_manifest_route_dir(page_name: &str) -> Option<String> {
     if let Some(app_page) = page_name.strip_prefix("app/") {
         // Several app paths can serve the same route (a page and its parallel slots). They share
@@ -301,7 +302,7 @@ fn prerender_manifest_route_dir(page_name: &str) -> Option<String> {
             })
             .map(|(_, segment)| format!("/{}", segment.replace("%5F", "_")))
             .collect::<String>();
-        Some(format!("app{route}"))
+        Some(format!("manifests/app{route}"))
     } else if matches!(page_name, "pages/_app" | "pages/_document") {
         // Not route modules, they never load one.
         None
@@ -309,7 +310,7 @@ fn prerender_manifest_route_dir(page_name: &str) -> Option<String> {
         // Pages routes get one each, at `normalizePagePath(route)`.
         page_name.strip_prefix("pages/").map(|source| {
             format!(
-                "pages{}",
+                "manifests/pages{}",
                 normalize_page_path(pages_route(&format!("/{source}")))
             )
         })
