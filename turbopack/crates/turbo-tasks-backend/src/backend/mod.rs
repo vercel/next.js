@@ -2181,21 +2181,17 @@ impl TurboTasksBackend {
         // state, so no invalidated task starts before the whole batch is visible in the aggregated
         // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
-        let to_schedule = Mutex::new(Vec::new());
-        parallel::for_each_chunk(tasks, |chunk| {
+        let to_schedule: Vec<_> = parallel::map_collect_chunked(tasks, |chunk| {
             let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
-            let chunk_to_schedule = invalidate_without_scheduling(
+            invalidate_without_scheduling(
                 chunk.iter().copied(),
                 // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
                 &mut ctx,
-            );
-            if !chunk_to_schedule.is_empty() {
-                to_schedule.lock().extend(chunk_to_schedule);
-            }
+            )
         });
-        let to_schedule = to_schedule.into_inner();
+        let to_schedule: Vec<_> = to_schedule.into_iter().flatten().collect();
         if !to_schedule.is_empty() {
             turbo_tasks.schedule_many(&to_schedule);
         }
