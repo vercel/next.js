@@ -446,6 +446,8 @@ To configure an alias, add the `"paths"` option to your `tsconfig.json` or `jsco
 }
 ```
 
+You can also alias individual directories, for example `"@/components/*": ["./src/components/*"]`.
+
 Each `"paths"` entry is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
 
 ### Absolute imports without a prefix
