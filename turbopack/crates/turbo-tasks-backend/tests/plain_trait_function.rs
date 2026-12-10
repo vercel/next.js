@@ -13,10 +13,6 @@ use turbo_tasks_testing::{Registration, register, run_once};
 
 static REGISTRATION: Registration = register!();
 
-/// Counts executions of [`Square::area`], to tell plain function calls (every call runs the body)
-/// from task calls (cached).
-static SQUARE_AREA_CALLS: AtomicU32 = AtomicU32::new(0);
-
 #[turbo_tasks::value_trait]
 trait Shape {
     #[turbo_tasks::plain_function]
@@ -47,7 +43,6 @@ struct Square {
 impl Shape for Square {
     #[turbo_tasks::plain_function]
     async fn area(self: Vc<Self>, scale: u32) -> Result<Vc<u32>> {
-        SQUARE_AREA_CALLS.fetch_add(1, Ordering::SeqCst);
         let side = *self.await?.side.get();
         Ok(Vc::cell(side * side * scale))
     }
@@ -156,18 +151,37 @@ fn failing() -> Result<Vc<u32>> {
     anyhow::bail!("an unused argument was resolved")
 }
 
+/// Counts executions of [`Counted::count`], to tell plain function calls (every call runs the body)
+/// from task calls (cached). Only `not_cached` uses it: `cargo test` runs the tests of a binary in
+/// parallel threads, so a counter that other tests also bump would make the count flaky.
+static COUNT_CALLS: AtomicU32 = AtomicU32::new(0);
+
+#[turbo_tasks::value_trait]
+trait Count {
+    #[turbo_tasks::plain_function]
+    fn count(self: Vc<Self>) -> Vc<u32>;
+}
+
+#[turbo_tasks::value]
+struct Counted;
+
+#[turbo_tasks::value_impl]
+impl Count for Counted {
+    #[turbo_tasks::plain_function]
+    fn count(self: Vc<Self>) -> Vc<u32> {
+        Vc::cell(COUNT_CALLS.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn not_cached() {
     run_once(&REGISTRATION, || async {
-        let square = Square {
-            side: State::new(4),
-        }
-        .resolved_cell();
-        let before = SQUARE_AREA_CALLS.load(Ordering::SeqCst);
-        let area = *area_twice(square).read_strongly_consistent().await?;
-        assert_eq!(area, 32);
+        let before = COUNT_CALLS.load(Ordering::SeqCst);
+        count_twice(Counted.resolved_cell())
+            .read_strongly_consistent()
+            .await?;
         // A task call with the same arguments would have run the body once.
-        assert_eq!(SQUARE_AREA_CALLS.load(Ordering::SeqCst) - before, 2);
+        assert_eq!(COUNT_CALLS.load(Ordering::SeqCst) - before, 2);
         anyhow::Ok(())
     })
     .await
@@ -175,11 +189,12 @@ async fn not_cached() {
 }
 
 #[turbo_tasks::function(operation, root)]
-async fn area_twice(square: ResolvedVc<Square>) -> Result<Vc<u32>> {
-    let shape: Vc<Box<dyn Shape>> = Vc::upcast(*square);
-    let first = *shape.area(1).await?.await?;
-    let second = *shape.area(1).await?.await?;
-    Ok(Vc::cell(first + second))
+async fn count_twice(counted: ResolvedVc<Counted>) -> Result<Vc<()>> {
+    let counter: Vc<Box<dyn Count>> = Vc::upcast(*counted);
+    let first = *counter.count().await?.await?;
+    let second = *counter.count().await?.await?;
+    assert_eq!(second, first + 1);
+    Ok(Vc::cell(()))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
