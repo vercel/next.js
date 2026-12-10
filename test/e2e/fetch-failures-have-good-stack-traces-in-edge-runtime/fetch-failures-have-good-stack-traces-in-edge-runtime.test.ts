@@ -21,7 +21,8 @@ describe('fetch failures have good stack traces in edge runtime', () => {
         /at.+\/pages\/api\/unknown-domain.js/
       )
     } else if (isNextDev) {
-      expect(stripAnsi(next.cliOutput.slice(outputIndex))).toContain(
+      const output = stripAnsi(next.cliOutput.slice(outputIndex))
+      expect(output).toContain(
         '⨯ Error [TypeError]: fetch failed' +
           '\n    at anotherFetcher (src/fetcher.js:6:16)' +
           '\n    at fetcher (src/fetcher.js:2:16)' +
@@ -31,10 +32,10 @@ describe('fetch failures have good stack traces in edge runtime', () => {
           '\n> 6 |   return await fetch(...args)' +
           '\n    |                ^' +
           '\n  7 | }' +
-          '\n  8 |' +
-          // TODO(veil): Why double error?
-          '\n⨯ Error [TypeError]: fetch failed'
+          '\n  8 |'
       )
+      // The failed Edge request is logged once.
+      expect(output.split('⨯ Error [TypeError]: fetch failed')).toHaveLength(2)
 
       // Turbopack produces incorrect mappings in the sourcemap.
       await expect(browser).toDisplayRedbox(`
