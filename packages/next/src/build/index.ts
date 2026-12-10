@@ -567,86 +567,95 @@ function getPagesFallbackClassification(
 export type SubresourceIntegrityManifest = Record<string, string>
 export type PreviewPropsManifest = __ApiPreviewProps
 
-export type PrerenderManifestRouteRuntime =
-  // Needed in adapter/minimal mode and next start.
-  Pick<
-    PrerenderManifestRoute,
-    // Collecting page info: route kind and Cache Components/PPR configuration.
-    | 'renderingMode'
-    // Compile: the source page's route identity (see isRouteCacheOwner).
-    | 'srcRoute'
-    // Compile/collecting page info: derived from the output pathname and router kind,
-    // including paths returned by generateStaticParams/getStaticPaths.
-    | 'dataRoute'
-    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
-    | '_isEnsureStaticPage'
-  > &
-    // Only needed in next start mode.
-    Pick<
-      PrerenderManifestRoute,
-      // Prerendering: classifies the output as static or requiring dynamic/resume work.
-      | 'compute'
-      // Prerendering: classifies the emitted response as empty, initial, or complete.
-      | 'response'
-      // Prerendering: presence depends on whether a complete static RSC payload was emitted.
-      // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
-      | 'prefetchDataRoute'
-      // Prerendering: collected cache lifetimes, with route-config defaults.
-      | 'initialRevalidateSeconds'
-      // Prerendering: collected cache expiration, with the expireTime config fallback.
-      | 'initialExpireSeconds'
-    >
+// Needed in adapter/minimal mode and next start.
+type PrerenderManifestRouteMinimalKey =
+  // Collecting page info: route kind and Cache Components/PPR configuration.
+  | 'renderingMode'
+  // Compile: the source page's route identity (see isRouteCacheOwner).
+  | 'srcRoute'
+  // Compile/collecting page info: derived from the output pathname and router kind,
+  // including paths returned by generateStaticParams/getStaticPaths.
+  | 'dataRoute'
+  // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+  | '_isEnsureStaticPage'
 
-export type DynamicPrerenderManifestRouteRuntime =
-  // Needed in adapter/minimal mode and next start.
-  Pick<
-    DynamicPrerenderManifestRoute,
-    // Collecting page info: route kind and Cache Components/PPR configuration.
-    | 'renderingMode'
-    // Collecting page info: fallback/param policy is sufficient for minimal mode.
-    // Prerendering can change an empty shell's inferred fallback from a pathname
-    // to null (blocking), but only next start needs that distinction. Minimal-mode
-    // policy checks only distinguish false; shell keys use the matched route key
-    // when fallback is null, equivalent to the pathname before this adjustment.
-    | 'fallback'
-    // Collecting page info: associates a generated fallback matcher with its source page.
-    | 'fallbackSourceRoute'
-    // Collecting page info: route-tree params left unresolved by generateStaticParams.
-    | 'fallbackRouteParams'
-    // Collecting page info: unresolved params eligible for specialization, derived
-    // from generateStaticParams results and explicit param-matching policy.
-    | 'remainingPrerenderableParams'
-    // Collecting page info: whether an empty static shell fails the build; also
-    // determines which fallback params remain deferred during staged rendering.
-    | 'throwOnEmptyStaticShell'
-    // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
-    | 'dataRoute'
-    // Collecting page info: params restricted by the route's param-matching policy.
-    | 'notFoundParams'
-    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
-    | '_isEnsureStaticPage'
-  > &
-    // Only needed in next start mode.
+// Only needed in next start mode. Omitted with `experimental.minimalMode`.
+type PrerenderManifestRouteNextStartKey =
+  // Prerendering: classifies the output as static or requiring dynamic/resume work.
+  | 'compute'
+  // Prerendering: classifies the emitted response as empty, initial, or complete.
+  | 'response'
+  // Prerendering: presence depends on whether a complete static RSC payload was emitted.
+  // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
+  | 'prefetchDataRoute'
+  // Prerendering: collected cache lifetimes, with route-config defaults.
+  | 'initialRevalidateSeconds'
+  // Prerendering: collected cache expiration, with the expireTime config fallback.
+  | 'initialExpireSeconds'
+
+export type PrerenderManifestRouteRuntime = Pick<
+  PrerenderManifestRoute,
+  PrerenderManifestRouteMinimalKey
+> &
+  Partial<Pick<PrerenderManifestRoute, PrerenderManifestRouteNextStartKey>>
+
+// Needed in adapter/minimal mode and next start.
+type DynamicPrerenderManifestRouteMinimalKey =
+  // Collecting page info: route kind and Cache Components/PPR configuration.
+  | 'renderingMode'
+  // Collecting page info: fallback/param policy is sufficient for minimal mode.
+  // Prerendering can change an empty shell's inferred fallback from a pathname
+  // to null (blocking), but only next start needs that distinction. Minimal-mode
+  // policy checks only distinguish false; shell keys use the matched route key
+  // when fallback is null, equivalent to the pathname before this adjustment.
+  | 'fallback'
+  // Collecting page info: associates a generated fallback matcher with its source page.
+  | 'fallbackSourceRoute'
+  // Collecting page info: route-tree params left unresolved by generateStaticParams.
+  | 'fallbackRouteParams'
+  // Collecting page info: unresolved params eligible for specialization, derived
+  // from generateStaticParams results and explicit param-matching policy.
+  | 'remainingPrerenderableParams'
+  // Collecting page info: whether an empty static shell fails the build; also
+  // determines which fallback params remain deferred during staged rendering.
+  | 'throwOnEmptyStaticShell'
+  // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
+  | 'dataRoute'
+  // Collecting page info: params restricted by the route's param-matching policy.
+  | 'notFoundParams'
+  // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+  | '_isEnsureStaticPage'
+
+// Only needed in next start mode. Omitted with `experimental.minimalMode`.
+type DynamicPrerenderManifestRouteNextStartKey =
+  // Prerendering: shell execution requirements; collecting page info supplies the
+  // static/dynamic/blocking policy for matchers without a prerendered shell.
+  | 'compute'
+  // Prerendering: shell completeness; collecting page info supplies the classification
+  // for blocking matchers without a prerendered shell and Pages Router fallbacks.
+  | 'response'
+  // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
+  | 'prefetchDataRoute'
+  // Prerendering: the fallback shell's collected cache lifetime.
+  | 'fallbackRevalidate'
+  // Prerendering: the fallback shell's collected expiration, with config defaults.
+  | 'fallbackExpire'
+  // Collecting page info: root params left unresolved by generateStaticParams.
+  | 'fallbackRootParams'
+  // Collecting page info: explicit blocking param policy, combined with the
+  // final fallback mode (which can also depend on prerendering).
+  | 'isExplicitlyBlocking'
+
+export type DynamicPrerenderManifestRouteRuntime = Pick<
+  DynamicPrerenderManifestRoute,
+  DynamicPrerenderManifestRouteMinimalKey
+> &
+  Partial<
     Pick<
       DynamicPrerenderManifestRoute,
-      // Prerendering: shell execution requirements; collecting page info supplies the
-      // static/dynamic/blocking policy for matchers without a prerendered shell.
-      | 'compute'
-      // Prerendering: shell completeness; collecting page info supplies the classification
-      // for blocking matchers without a prerendered shell and Pages Router fallbacks.
-      | 'response'
-      // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
-      | 'prefetchDataRoute'
-      // Prerendering: the fallback shell's collected cache lifetime.
-      | 'fallbackRevalidate'
-      // Prerendering: the fallback shell's collected expiration, with config defaults.
-      | 'fallbackExpire'
-      // Collecting page info: root params left unresolved by generateStaticParams.
-      | 'fallbackRootParams'
-      // Collecting page info: explicit blocking param policy, combined with the
-      // final fallback mode (which can also depend on prerendering).
-      | 'isExplicitlyBlocking'
+      DynamicPrerenderManifestRouteNextStartKey
     >
+  >
 
 // A version of PrerenderManifest that is only used internally at runtime, not for a builder.
 export type PrerenderManifestRuntime = {
@@ -676,6 +685,21 @@ const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
   keyof PrerenderManifestRouteRuntime
 >
 
+// The subset of the keys above that a build with `experimental.minimalMode`
+// writes.
+const PRERENDER_MANIFEST_ROUTE_MINIMAL_KEY_SET: Partial<
+  Record<keyof PrerenderManifestRouteRuntime, true>
+> = {
+  renderingMode: true,
+  srcRoute: true,
+  dataRoute: true,
+  _isEnsureStaticPage: true,
+} satisfies Record<PrerenderManifestRouteMinimalKey, true>
+const PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS =
+  PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS.filter(
+    (key) => PRERENDER_MANIFEST_ROUTE_MINIMAL_KEY_SET[key] === true
+  )
+
 const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
   renderingMode: true,
   fallback: true,
@@ -696,6 +720,24 @@ const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
 } satisfies Record<keyof DynamicPrerenderManifestRouteRuntime, true>) as Array<
   keyof DynamicPrerenderManifestRouteRuntime
 >
+
+const DYNAMIC_PRERENDER_MANIFEST_ROUTE_MINIMAL_KEY_SET: Partial<
+  Record<keyof DynamicPrerenderManifestRouteRuntime, true>
+> = {
+  renderingMode: true,
+  fallback: true,
+  fallbackSourceRoute: true,
+  fallbackRouteParams: true,
+  remainingPrerenderableParams: true,
+  throwOnEmptyStaticShell: true,
+  dataRoute: true,
+  notFoundParams: true,
+  _isEnsureStaticPage: true,
+} satisfies Record<DynamicPrerenderManifestRouteMinimalKey, true>
+const DYNAMIC_PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS =
+  DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS.filter(
+    (key) => DYNAMIC_PRERENDER_MANIFEST_ROUTE_MINIMAL_KEY_SET[key] === true
+  )
 
 function pickKeys<T extends object, K extends keyof T>(
   value: T,
@@ -5008,6 +5050,14 @@ export default async function build(
       }
 
       // Write the per-route prerender manifests which are used by the Next.js runtime.
+      // With `experimental.minimalMode`, the build is only served in minimal
+      // mode, which never reads the fields that only `next start` needs.
+      const routeRuntimeKeys = config.experimental.minimalMode
+        ? PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS
+        : PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS
+      const dynamicRouteRuntimeKeys = config.experimental.minimalMode
+        ? DYNAMIC_PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS
+        : DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS
       for (const [manifestPath, manifest] of prerenderRoutes) {
         const file = path.join(distDir, SERVER_DIRECTORY, manifestPath)
         await mkdir(path.dirname(file), { recursive: true })
@@ -5016,13 +5066,13 @@ export default async function build(
           routes: Object.fromEntries(
             Object.entries(manifest.routes).map(([route, value]) => [
               route,
-              pickKeys(value, PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+              pickKeys(value, routeRuntimeKeys),
             ])
           ),
           dynamicRoutes: Object.fromEntries(
             Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
               route,
-              pickKeys(value, DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+              pickKeys(value, dynamicRouteRuntimeKeys),
             ])
           ),
           // Populate with the global list of not-found routes.
