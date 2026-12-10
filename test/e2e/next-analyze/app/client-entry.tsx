@@ -32,6 +32,16 @@ export default function ClientEntry() {
       >
         Load on demand
       </button>
+      <button
+        onClick={() => {
+          const worker = new Worker(
+            new URL('./analyze-worker.ts', import.meta.url)
+          )
+          worker.onmessage = (event) => setMessage(event.data)
+        }}
+      >
+        Start worker
+      </button>
       <span>{message}</span>
     </>
   )
