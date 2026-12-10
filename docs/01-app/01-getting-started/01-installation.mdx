@@ -448,7 +448,30 @@ To configure an alias, add the `"paths"` option to your `tsconfig.json` or `jsco
 
 Each of the `"paths"` is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
 
-> **Good to know**: Previous versions of this guide used the `"baseUrl"` option. [TypeScript 6 deprecates `baseUrl`](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and `paths` don't need it. If your config uses `baseUrl` only as a prefix for `paths`, remove it and add the prefix to each `paths` entry instead, for example `"@/components/*": ["./src/components/*"]`.
+### Imports without a prefix
+
+Next.js also supports the `"baseUrl"` option, which lets you import modules without a prefix, relative to a base directory:
+
+```jsx
+import { Button } from 'components/button'
+```
+
+[TypeScript 6 deprecates `baseUrl`](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and TypeScript 7 removes it. To keep imports without a prefix, replace `baseUrl` with a catch-all `"*"` entry in `"paths"`:
+
+```json filename="tsconfig.json or jsconfig.json"
+{
+  "compilerOptions": {
+    "paths": {
+      "*": ["./src/*"],
+      "@/*": ["./src/*"]
+    }
+  }
+}
+```
+
+Imports that don't match a file in `./src` still resolve from `node_modules` as usual.
+
+> **Good to know**: If your config uses `baseUrl` only as a prefix for `paths`, you don't need the catch-all. Remove `baseUrl` and add the prefix to each `paths` entry instead, for example `"@/components/*": ["./src/components/*"]`.
 
 ## Upgrade your Next.js app
 
