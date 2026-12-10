@@ -12,10 +12,9 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
   crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto-client',
 }
 
-export const SYNC_IO_RUNTIME_CONTEXT =
-  'while preparing content for Partial Prefetching.'
+export const SYNC_IO_RUNTIME_CONTEXT = 'during prefetching.'
 export const SYNC_IO_RUNTIME_EXPLANATION =
-  'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness aborts the prerender, so other components that are still rendering can be left out of the prefetched result.'
+  'Request data and some cached values can resolve during Partial Prefetching. A synchronous read aborts the prefetch render and can leave other components out of the result.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'

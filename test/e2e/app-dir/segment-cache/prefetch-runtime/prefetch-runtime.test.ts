@@ -1290,7 +1290,7 @@ describe('runtime prefetching', () => {
           },
         ])
 
-        const syncIOErrorText = `Route "${route}": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching`
+        const syncIOErrorText = `Route "${route}": Next.js encountered the unstable value \`Date.now()\` during prefetching`
         if (!isNextDeploy) {
           expect(getCliOutput()).toInclude(syncIOErrorText)
         }

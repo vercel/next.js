@@ -12,6 +12,12 @@ import {
 import { InvariantError } from '../../shared/lib/invariant-error'
 import { findThirdPartyPackageInStack } from '../patch-error-inspect'
 
+const prerenderErrorFactories = {
+  prerender: createSyncIOError,
+  'prerender-runtime': createSyncIORuntimeError,
+  'prerender-client': createSyncIOClientError,
+}
+
 /**
  * Returns the third-party package that made the sync IO call, so the error can
  * name it even though its frames are ignore-listed.
@@ -35,44 +41,18 @@ export function io(expression: string, type: SyncIOApiType) {
 
   switch (workUnitStore.type) {
     case 'prerender':
-    case 'prerender-runtime': {
-      const prerenderSignal = workUnitStore.controller.signal
-
-      if (prerenderSignal.aborted === false) {
+    case 'prerender-runtime':
+    case 'prerender-client': {
+      if (workUnitStore.controller.signal.aborted === false) {
         // If the prerender signal is already aborted we don't need to construct
         // any stacks because something else actually terminated the prerender.
         // TODO: synchronize this with `stageController`
-        const createError =
-          workUnitStore.type === 'prerender-runtime'
-            ? createSyncIORuntimeError
-            : createSyncIOError
+        const createError = prerenderErrorFactories[workUnitStore.type]
         abortOnSynchronousPlatformIOAccess(
           workStore.route,
           expression,
           applyOwnerStack(
             createError(
-              workStore.route,
-              expression,
-              type,
-              findThirdPartyCaller()
-            )
-          ),
-          workUnitStore
-        )
-      }
-      break
-    }
-    case 'prerender-client': {
-      const prerenderSignal = workUnitStore.controller.signal
-
-      if (prerenderSignal.aborted === false) {
-        // If the prerender signal is already aborted we don't need to construct
-        // any stacks because something else actually terminated the prerender.
-        abortOnSynchronousPlatformIOAccess(
-          workStore.route,
-          expression,
-          applyOwnerStack(
-            createSyncIOClientError(
               workStore.route,
               expression,
               type,

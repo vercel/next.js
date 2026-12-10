@@ -71,7 +71,7 @@ describe('cached-navigations-sync-io', () => {
 
         // These routes opt into Partial Prefetching, even without the global
         // config, so the sync IO in their embedded runtime prefetch is logged.
-        const syncIOErrorText = `Route "${pathname}": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching`
+        const syncIOErrorText = `Route "${pathname}": Next.js encountered the unstable value \`Date.now()\` during prefetching`
         // No CLI logs in deploy
         if (!(await gate('deploy'))) {
           expect(getCliOutput()).toInclude(syncIOErrorText)
