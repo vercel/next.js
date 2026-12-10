@@ -32,64 +32,20 @@ describe('runtime-error-events', () => {
       const observer = await observe(next.url)
       try {
         const browser = await next.browser('/events')
-        await browser.elementByCss(`#${kind}`).click()
-        await waitForError(observer, '/events', `${kind} failed`, undefined)
-        expect(await browser.elementByCss('#content').text()).toBe(
-          'Usable preview'
-        )
+        try {
+          await browser.elementByCss(`#${kind}`).click()
+          await waitForError(observer, '/events', `${kind} failed`, undefined)
+          expect(await browser.elementByCss('#content').text()).toBe(
+            'Usable preview'
+          )
+        } finally {
+          await browser.close()
+        }
       } finally {
         observer.close()
       }
     }
   )
-
-  it('distinguishes custom global fallback from the default global fallback', async () => {
-    await next.renameFile('app/global-error.bak', 'app/global-error.tsx')
-    const observer = await observe(next.url)
-    try {
-      const browser = await next.browser('/render')
-      await browser.elementByCss('#throw').click()
-      await waitForError(observer, '/render', 'render failed', 'custom-global')
-      expect(await browser.elementByCss('#fallback').text()).toBe(
-        'Custom global fallback'
-      )
-    } finally {
-      observer.close()
-      await next.renameFile('app/global-error.tsx', 'app/global-error.bak')
-    }
-  })
-
-  it('reports the default boundary when the custom global fallback itself throws', async () => {
-    await next.renameFile('app/global-error.bak', 'app/global-error.tsx')
-    const original = await next.readFile('app/global-error.tsx')
-    const observer = await observe(next.url)
-    try {
-      await next.patchFile(
-        'app/global-error.tsx',
-        original.replace(
-          'return <html>',
-          "throw new Error('global fallback failed'); return <html>"
-        )
-      )
-      const browser = await next.browser('/render')
-      await browser.elementByCss('#throw').click()
-      await waitForError(
-        observer,
-        '/render',
-        'global fallback failed',
-        'default-global'
-      )
-      await retry(async () => {
-        expect(
-          await browser.elementByCss('html#__next_error__ h1').text()
-        ).toBe('This page couldn’t load')
-      })
-    } finally {
-      observer.close()
-      await next.patchFile('app/global-error.tsx', original)
-      await next.renameFile('app/global-error.tsx', 'app/global-error.bak')
-    }
-  })
 
   it('deduplicates Strict Mode render errors in the reported snapshot', async () => {
     const observer = await observe(next.url)
@@ -218,6 +174,75 @@ describe('runtime-error-events', () => {
       expect(
         state.errors.filter((error) => error.message === 'promoted error')
       ).toHaveLength(1)
+    } finally {
+      observer.close()
+    }
+  })
+})
+
+describe('runtime-error-events with a custom global fallback', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    nextConfig: { experimental: { exposeRuntimeErrorsToHMR: true } },
+  })
+
+  beforeAll(async () => {
+    // Prepare the special App Router entry before starting the dev compiler.
+    // These tests cover error reporting, not live changes to compiler entries.
+    await next.renameFile('app/global-error.bak', 'app/global-error.tsx')
+    await next.start()
+  })
+
+  it('distinguishes custom global fallback from the default global fallback', async () => {
+    const observer = await observe(next.url)
+    try {
+      const browser = await next.browser('/render')
+      await browser.elementByCss('#throw').click()
+      await waitForError(observer, '/render', 'render failed', 'custom-global')
+      expect(await browser.elementByCss('#fallback').text()).toBe(
+        'Custom global fallback'
+      )
+    } finally {
+      observer.close()
+    }
+  })
+})
+
+describe('runtime-error-events with a throwing custom global fallback', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    nextConfig: { experimental: { exposeRuntimeErrorsToHMR: true } },
+  })
+
+  beforeAll(async () => {
+    await next.renameFile('app/global-error.bak', 'app/global-error.tsx')
+    await next.patchFile('app/global-error.tsx', (original) =>
+      original.replace(
+        'return <html>',
+        "throw new Error('global fallback failed'); return <html>"
+      )
+    )
+    await next.start()
+  })
+
+  it('reports the default boundary when the custom global fallback itself throws', async () => {
+    const observer = await observe(next.url)
+    try {
+      const browser = await next.browser('/render')
+      await browser.elementByCss('#throw').click()
+      await waitForError(
+        observer,
+        '/render',
+        'global fallback failed',
+        'default-global'
+      )
+      await retry(async () => {
+        expect(
+          await browser.elementByCss('html#__next_error__ h1').text()
+        ).toBe('This page couldn’t load')
+      })
     } finally {
       observer.close()
     }
