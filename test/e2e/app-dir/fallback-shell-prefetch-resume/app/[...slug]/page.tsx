@@ -9,5 +9,5 @@ export default async function Page({
 }) {
   const { slug } = await params
 
-  return <h1>{slug.join('/')}</h1>
+  return <h1>{Array.isArray(slug) ? slug.join('/') : slug}</h1>
 }

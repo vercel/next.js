@@ -1,15 +1,15 @@
-import { isNextDeploy, nextTestSetup } from 'e2e-utils'
+import { isNextDeploy, isNextStart, nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 describe('fallback shell prefetch resume', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: isNextDeploy
-      ? {}
-      : {
+    env: isNextStart
+      ? {
           NEXT_PRIVATE_TEST_HEADERS: '1',
           NEXT_PRIVATE_MINIMAL_MODE: '1',
-        },
+        }
+      : {},
   })
 
   it('renders an ungenerated catch-all route after a client navigation', async () => {
@@ -31,8 +31,8 @@ describe('fallback shell prefetch resume', () => {
   })
 
   // The adapter invocation is synthesized only for local production servers.
-  // Deploy mode covers the same resume through the browser test above.
-  if (!isNextDeploy) {
+  // Dev and deploy modes cover the same navigation through the browser test.
+  if (isNextStart) {
     it('resumes a blocking prefetch against a fallback PPR shell', async () => {
       // The build produces a generic fallback shell for the catch-all route.
       // A blocking prefetch of an ungenerated URL resumes from that shell.
