@@ -31,6 +31,7 @@ type ServerError = {
   name: string
   message: string
   stack: string | null
+  /** When the dev server recorded it, as an ISO date. */
   timestamp: string
   route: string | null
 }
@@ -55,6 +56,8 @@ type RouteResult = {
   status: number | null
   /** Why the route was not requested, such as a dynamic segment. */
   skipped?: string
+  /** Where the route redirected to. The destination is not checked. */
+  redirect?: string
   errors: { name: string; message: string }[]
   /** With `--browser`: what the page warned about in the browser console. */
   warnings?: string[]
@@ -166,7 +169,11 @@ async function checkRoutes(
       async (response) => {
         // Read the whole stream: errors after the shell are part of the route.
         await response.arrayBuffer().catch(() => {})
-        return response.status
+        const location =
+          response.status >= 300 && response.status < 400
+            ? response.headers.get('location')
+            : null
+        return { status: response.status, location }
       },
       () => null
     )
@@ -193,6 +200,7 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
+  const requests: { result: RouteResult; started: number }[] = []
   for (const route of routes) {
     const pathname = route.includes('[') ? staticPaths.get(route) : route
     if (pathname === undefined) {
@@ -205,12 +213,19 @@ async function checkRoutes(
       continue
     }
     // One at a time, so the errors of one request are not attributed to another.
-    const status = await request(pathname)
-    results.push(
-      pathname === route
-        ? { route, status, errors: [] }
-        : { route, path: pathname, status, errors: [] }
-    )
+    const started = Date.now()
+    const response = await request(pathname)
+    const result: RouteResult = {
+      route,
+      status: response?.status ?? null,
+      errors: [],
+    }
+    if (pathname !== route) result.path = pathname
+    // A redirect answers without rendering the route: say where it went
+    // instead of reporting a page nobody looked at as passed.
+    if (response?.location) result.redirect = response.location
+    results.push(result)
+    requests.push({ result, started })
   }
 
   if (browser) {
@@ -218,7 +233,13 @@ async function checkRoutes(
     // adds is the browser's.
     await settledErrors(devServerUrl)
     for (const result of results) {
-      if (result.skipped !== undefined || result.status === null) continue
+      // A redirect would load another page under this route's name.
+      if (
+        result.skipped !== undefined ||
+        result.status === null ||
+        result.redirect !== undefined
+      )
+        continue
       Object.assign(
         result,
         await checkInBrowser(
@@ -245,11 +266,18 @@ async function checkRoutes(
     if (before.has(errorKey(error))) continue
     const entry = { name: error.name, message: error.message }
     // A path given for a dynamic route: its errors carry the route's pattern.
+    // A rewritten path: its errors carry the route it was rewritten to, which
+    // matches nothing that was asked for, so they go to the request that was
+    // being served when they were recorded.
     const owner =
       results.find((r) => r.route === error.route) ??
       results.find(
         (r) => error.route !== null && matchesPattern(error.route, r.route)
-      )
+      ) ??
+      (error.route !== null
+        ? requests.findLast((r) => r.started <= Date.parse(error.timestamp))
+            ?.result
+        : undefined)
     add(owner ? owner.errors : otherErrors, entry)
   }
 
@@ -684,7 +712,12 @@ function printResult(result: CheckResult) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
   for (const r of result.routes) {
-    if (r.skipped !== undefined) {
+    if (r.redirect !== undefined && r.errors.length === 0) {
+      line(
+        yellow('-'),
+        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+      )
+    } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
     } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
       line(green('✓'), `${label(r)}  ${r.status}`)

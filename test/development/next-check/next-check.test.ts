@@ -169,4 +169,40 @@ describe('next check', () => {
 
     expect(JSON.parse(result.cliOutput).otherErrors).toEqual([])
   })
+
+  it('reports the errors of a rewritten path under the path that was asked for', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/rewritten',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    const output = JSON.parse(
+      result.cliOutput.slice(result.cliOutput.indexOf('{'))
+    )
+    expect(output.otherErrors).toEqual([])
+    expect(output.routes).toEqual([
+      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/rewritten',
+        status: 500,
+        errors: [
+          expect.objectContaining({ message: 'Thrown while rendering' }),
+        ],
+      },
+    ])
+  })
+
+  it('says where a route redirects to instead of passing it', async () => {
+    const result = await next.runCommand(['check', '/moved', '--no-browser'])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(
+      /- \/moved {2}307 redirects to \/streaming, not checked/
+    )
+    expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+  })
 })
