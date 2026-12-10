@@ -6,7 +6,6 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 
 use crate::{
     asset::{Asset, AssetContent},
-    ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
@@ -118,70 +117,6 @@ pub async fn emitted_files_output_assets(
     Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(
         by_path.into_values().collect(),
     )))
-}
-
-/// Preserves the [`OutputAssetsReference`] of a transform's input when a downstream
-/// `SourceTransform` (such as `JsonSourceTransform`, `TextSourceTransform`, `BytesSourceTransform`,
-/// `ContentTypeSourceTransform`, or `MdxTransform`) replaces the source with a new `VirtualSource`
-/// or wrapper that does not implement [`OutputAssetsReference`].
-#[turbo_tasks::value]
-pub struct EmittedFilesForwardingSource {
-    pub source: ResolvedVc<Box<dyn Source>>,
-    emitted_from: ResolvedVc<Box<dyn Source>>,
-}
-
-#[turbo_tasks::value_impl]
-impl EmittedFilesForwardingSource {
-    /// Returns `source` unchanged unless `emitted_from` references output assets that it would
-    /// drop.
-    #[turbo_tasks::function]
-    pub fn new(
-        source: ResolvedVc<Box<dyn Source>>,
-        emitted_from: ResolvedVc<Box<dyn Source>>,
-    ) -> Vc<Box<dyn Source>> {
-        if source == emitted_from
-            || ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(emitted_from).is_none()
-            || ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(source).is_some()
-        {
-            return *source;
-        }
-        Vc::upcast(
-            EmittedFilesForwardingSource {
-                source,
-                emitted_from,
-            }
-            .cell(),
-        )
-    }
-}
-
-#[turbo_tasks::value_impl]
-impl Source for EmittedFilesForwardingSource {
-    #[turbo_tasks::function]
-    fn ident(&self) -> Vc<AssetIdent> {
-        self.source.ident()
-    }
-
-    #[turbo_tasks::function]
-    fn description(&self) -> Vc<RcStr> {
-        self.source.description()
-    }
-}
-
-#[turbo_tasks::value_impl]
-impl Asset for EmittedFilesForwardingSource {
-    #[turbo_tasks::function]
-    fn content(&self) -> Vc<AssetContent> {
-        self.source.content()
-    }
-}
-
-#[turbo_tasks::value_impl]
-impl OutputAssetsReference for EmittedFilesForwardingSource {
-    #[turbo_tasks::function]
-    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
-        source_output_assets(*self.emitted_from)
-    }
 }
 
 #[turbo_tasks::value]
