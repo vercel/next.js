@@ -47,9 +47,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(extractBuildValidationError(result.cliOutput))
             .toMatchInlineSnapshot(`
-           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies": Next.js encountered the unstable value \`Date.now()\` during prefetching.
+           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies": Next.js encountered the unstable value \`Date.now()\` while prerendering.
 
-           Request data and some cached values can resolve during Partial Prefetching. A synchronous read aborts the prefetch render and can leave other components out of the result.
+           This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
@@ -293,9 +293,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(extractBuildValidationError(result.cliOutput))
             .toMatchInlineSnapshot(`
-           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata": Next.js encountered the unstable value \`Date.now()\` during prefetching.
+           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata": Next.js encountered the unstable value \`Date.now()\` while prerendering.
 
-           Request data and some cached values can resolve during Partial Prefetching. A synchronous read aborts the prefetch render and can leave other components out of the result.
+           This value can change between renders, so it must be either prerendered or computed later.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary

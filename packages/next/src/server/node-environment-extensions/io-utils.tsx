@@ -12,9 +12,14 @@ import {
 import { InvariantError } from '../../shared/lib/invariant-error'
 import { findThirdPartyPackageInStack } from '../patch-error-inspect'
 
+// Build-time instant validation can also reach a runtime stage.
+const createRuntimeStageSyncIOError = process.env.__NEXT_DEV_SERVER
+  ? createSyncIORuntimeError
+  : createSyncIOError
+
 const prerenderErrorFactories = {
   prerender: createSyncIOError,
-  'prerender-runtime': createSyncIORuntimeError,
+  'prerender-runtime': createRuntimeStageSyncIOError,
   'prerender-client': createSyncIOClientError,
 }
 
@@ -89,7 +94,7 @@ export function io(expression: string, type: SyncIOApiType) {
           case RenderStage.NavigationRuntime: {
             // We're in a runtime stage.
             // We only error for Sync IO in runtime stages if the route has partialPrefetching enabled.
-            syncIOError = createSyncIORuntimeError(
+            syncIOError = createRuntimeStageSyncIOError(
               workStore.route,
               expression,
               type,

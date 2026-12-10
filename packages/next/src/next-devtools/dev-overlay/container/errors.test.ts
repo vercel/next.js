@@ -564,7 +564,7 @@ describe('getBlockingRouteErrorDetails', () => {
         'sync-io-client':
           'This value would be evaluated during the prerender, instead of recomputed on each visit.',
         'sync-io-runtime':
-          'Request data and some cached values can resolve during Partial Prefetching. A synchronous read aborts the prefetch render and can leave other components out of the result.',
+          'This value can change between renders, so Next.js stopped the prefetch render early.',
         'sync-io':
           'This value can change between renders, so it must be either prerendered or computed later.',
       }

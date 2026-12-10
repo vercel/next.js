@@ -14,7 +14,7 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
 
 export const SYNC_IO_RUNTIME_CONTEXT = 'during prefetching.'
 export const SYNC_IO_RUNTIME_EXPLANATION =
-  'Request data and some cached values can resolve during Partial Prefetching. A synchronous read aborts the prefetch render and can leave other components out of the result.'
+  'This value can change between renders, so Next.js stopped the prefetch render early.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'
