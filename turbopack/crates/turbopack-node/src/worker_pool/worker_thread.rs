@@ -202,9 +202,11 @@ async fn recv_task_message_in_worker(worker_id: u32) -> Option<NapiTaskMessage> 
     })
 }
 
+/// Sends a message from a worker thread to its task. A message for a task that already finished is
+/// dropped.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn send_task_message(message: NapiTaskMessage) -> napi::Result<()> {
-    Ok(WORKER_POOL_OPERATION.send_task_message(message.into())?)
+fn send_task_message(message: NapiTaskMessage) {
+    WORKER_POOL_OPERATION.send_task_message(message.into())
 }

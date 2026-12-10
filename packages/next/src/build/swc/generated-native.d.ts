@@ -1103,6 +1103,10 @@ export declare function registerWorkerScheduler(
   terminator: (arg: NapiWorkerTermination) => any
 ): void
 
+/**
+ * Sends a message from a worker thread to its task. A message for a task that already finished is
+ * dropped.
+ */
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
 /** Called by a worker thread once it is ready, with the id it was created with. */
