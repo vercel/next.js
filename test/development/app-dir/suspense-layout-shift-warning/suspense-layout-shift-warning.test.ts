@@ -314,6 +314,15 @@ describe('suspense-layout-shift-warning', () => {
 
     expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
+
+  it('does not warn when next/dynamic with ssr: false replaces a loading component of the same height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-steady')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
+  })
   // An empty fallback is not what the warning is about: it warns when
   // something after the boundary moves, and stays quiet when nothing does.
   it.each([
@@ -382,6 +391,65 @@ describe('suspense-layout-shift-warning', () => {
     for (const line of lines) {
       expect(line).not.toContain('Browser shift score')
     }
+  })
+
+  // The tests below load a boundary the server sends as client-rendered
+  // (`<!--$!-->`). React renders it in the browser when the page hydrates, and
+  // leaves no marker around what it renders.
+
+  // React renders the `loading` component again in place of the server's, and
+  // the rows replace that. The 600px fallback and 200px rows are those of
+  // /shift, and the footer moves the same 400px.
+  it('warns when next/dynamic with ssr: false replaces a loading component of a different height', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> moved 400px up.'
+    )
+  })
+
+  // Without a `loading` component nothing is in the boundary until the rows
+  // are, as with the empty fallback of /empty.
+  it('warns when next/dynamic with ssr: false and no loading component moves what follows', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-no-loading')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'Fallback in <main> 0px → 200px, replaced by <ul#rows>. <footer#footer> moved 200px down.'
+    )
+  })
+
+  // A component that throws while rendering on the server leaves the same
+  // client-rendered boundary, and its content arrives with hydration.
+  it('warns when content that failed to render on the server replaces the fallback in the browser', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/server-throw')
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    })
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      '<footer#footer> moved 400px up.'
+    )
+  })
+
+  it('does not warn about a client-rendered boundary the app allows with data-nextjs-allow-layout-shift', async () => {
+    const outputIndex = next.cliOutput.length
+    const browser = await next.browser('/dynamic-no-ssr-allowed')
+    await browser.waitForElementByCss('#rows')
+    await settled(browser, outputIndex)
+
+    expect(warnings(next.cliOutput.slice(outputIndex))).toEqual([])
   })
 
   it('does not warn about a shift the app allows with data-nextjs-allow-layout-shift', async () => {
