@@ -144,9 +144,12 @@ export function GET() {
 }
 `,
       async () => {
-        const res = await next.fetch('/edge-runtime-error')
-        expect(res.status).toBe(500)
-        await res.text()
+        // The dev server may serve the new route a moment after the write.
+        await retry(async () => {
+          const res = await next.fetch('/edge-runtime-error')
+          await res.text()
+          expect(res.status).toBe(500)
+        })
 
         await retry(async () => {
           const errors = await getErrors('no-browser-edge-' + Date.now())
@@ -163,6 +166,54 @@ export function GET() {
             }),
           ])
         })
+      }
+    )
+  })
+
+  // Turbopack prints a compilation warning when the route compiles. Only
+  // Turbopack reports this module format mismatch.
+  // @force-gate turbopack
+  it('should not print compilation warnings again on each call', async () => {
+    const warning = 'Specified module format (EcmaScript Modules)'
+    const countWarnings = () =>
+      stripAnsi(next.cliOutput).split(warning).length - 1
+
+    await next.patchFile(
+      'app/compilation-warning/esm/package.json',
+      '{ "type": "module" }\n',
+      async () => {
+        await next.patchFile(
+          'app/compilation-warning/esm/cjs.js',
+          'module.exports = { value: 1 }\n',
+          async () => {
+            await next.patchFile(
+              'app/compilation-warning/page.tsx',
+              `import * as lib from './esm/cjs.js'
+export default function Page() {
+  return <p>{Object.keys(lib).length}</p>
+}
+`,
+              async () => {
+                await retry(async () => {
+                  const res = await next.fetch('/compilation-warning')
+                  await res.text()
+                  expect(res.status).toBe(200)
+                  expect(countWarnings()).toBeGreaterThan(0)
+                })
+                const printed = countWarnings()
+
+                for (let i = 0; i < 3; i++) {
+                  const errors = await getErrors(
+                    `no-browser-warning-${i}-${Date.now()}`
+                  )
+                  expect(errors.browserConnected).toBe(false)
+                }
+
+                expect(countWarnings()).toBe(printed)
+              }
+            )
+          }
+        )
       }
     )
   })
