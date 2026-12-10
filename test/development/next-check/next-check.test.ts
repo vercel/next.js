@@ -17,12 +17,7 @@ describe('next check', () => {
   })
 
   it('with --all, reports the errors of every route and exits with an error', async () => {
-    const result = await next.runCommand([
-      'check',
-      '--all',
-      '--no-build',
-      '--no-browser',
-    ])
+    const result = await next.runCommand(['check', '--all', '--no-browser'])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
@@ -40,24 +35,16 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Build skipped. Run next build to check the whole app before you finish.'
+      'Run next build before you finish: it checks the whole app.'
     )
   })
 
-  it('without a route, does not use the dev server', async () => {
-    const result = await next.runCommand([
-      'check',
-      '--no-build',
-      '--no-browser',
-      '--json',
-    ])
+  it('without a route, says what to pass and to run the build', async () => {
+    const result = await next.runCommand(['check'])
 
-    expect(result.code).toBe(0)
-    expect(JSON.parse(result.cliOutput)).toMatchObject({
-      devServer: 'not used',
-      routes: [],
-      build: 'skipped',
-    })
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('Pass the routes to check')
+    expect(result.cliOutput).toContain('Run next build before you finish')
   })
 
   it('checks the routes it is given', async () => {
@@ -66,7 +53,6 @@ describe('next check', () => {
       '/streaming',
       '/throws',
       '/blog/hello',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -87,7 +73,6 @@ describe('next check', () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -100,7 +85,6 @@ describe('next check', () => {
       buildErrors: [],
       configErrors: [],
       otherErrors: [],
-      build: 'skipped',
       browser: 'skipped',
     })
   })
@@ -109,7 +93,6 @@ describe('next check', () => {
     const result = await next.runCommand([
       'check',
       '/users/1',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -129,7 +112,6 @@ describe('next check', () => {
         '/console-warning',
         '/streaming',
         '/throws',
-        '--no-build',
         '--json',
       ],
       {
@@ -166,7 +148,6 @@ describe('next check', () => {
     const result = await next.runCommand([
       'check',
       '//example.com/',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -178,11 +159,10 @@ describe('next check', () => {
   })
 
   it('does not report an error again that an earlier check reported', async () => {
-    await next.runCommand(['check', '/throws', '--no-build', '--no-browser'])
+    await next.runCommand(['check', '/throws', '--no-browser'])
     const result = await next.runCommand([
       'check',
       '/streaming',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
