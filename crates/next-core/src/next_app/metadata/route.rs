@@ -162,15 +162,17 @@ async fn static_route_source(mode: NextMode, path: FileSystemPath) -> Result<Vc<
         let code = formatdoc! {
             r#"
                 import {{ NextResponse }} from 'next/server'
-                import {{ readFile }} from 'fs/promises'
+                import {{ readFileSync }} from 'fs'
                 import {{ fileURLToPath }} from 'url'
 
                 const contentType = {content_type}
                 const cacheControl = {cache_control}
                 const fileUrl = new URL({file_request}, import.meta.url)
 
-                export async function GET() {{
-                    const buffer = await readFile(fileURLToPath(fileUrl))
+                // Read the file synchronously, async I/O would opt the route out of static
+                // prerendering with Cache Components.
+                export function GET() {{
+                    const buffer = readFileSync(fileURLToPath(fileUrl))
                     return new NextResponse(buffer, {{
                         headers: {{
                             'Content-Type': contentType,

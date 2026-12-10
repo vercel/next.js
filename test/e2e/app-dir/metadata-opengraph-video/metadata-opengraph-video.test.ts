@@ -1,4 +1,4 @@
-import { nextTestSetup } from 'e2e-utils'
+import { isNextStart, nextTestSetup } from 'e2e-utils'
 import fs from 'fs'
 import path from 'path'
 
@@ -67,6 +67,23 @@ describe('metadata-opengraph-video', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('video/webm')
   })
+
+  // The video routes must be prerendered so deployments can serve them as
+  // static files. With Cache Components, async I/O in the route would make
+  // them dynamic instead.
+  if (isNextStart) {
+    it('should prerender the opengraph-video routes', async () => {
+      const prerenderManifest = JSON.parse(
+        await next.readFile('.next/prerender-manifest.json')
+      )
+      const routes = Object.keys(prerenderManifest.routes)
+
+      expect(routes).toContain('/opengraph-video.mp4')
+      expect(routes).toContainEqual(
+        expect.stringMatching(/^\/grouped\/opengraph-video-\w{6}\.webm$/)
+      )
+    })
+  }
 
   it('should prefer openGraph.videos from metadata over the file convention', async () => {
     const { videos } = await getOgVideoTags('/override')
