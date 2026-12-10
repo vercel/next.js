@@ -2526,6 +2526,10 @@ export default async function build(
       const appDefaultConfigs = new Map<string, AppSegmentConfig>()
       const pageInfos: PageInfos = new Map<string, PageInfo>()
       let pagesManifest = await readManifest<PagesManifest>(pagesManifestPath)
+      // The pages that were compiled, i.e. that have a route module. With
+      // i18n, exporting automatically static pages later replaces their entries
+      // in `pagesManifest` with per-locale ones.
+      const compiledPages = Object.keys(pagesManifest)
       const buildManifest = await readManifest<BuildManifest>(buildManifestPath)
 
       const appPathRoutes: Record<string, string> = {}
@@ -4994,7 +4998,7 @@ export default async function build(
       // Every route loads its own prerender manifest at runtime, so make sure one
       // exists for each of them. Routes that didn't record any prerender data get
       // an empty manifest rather than no file at all.
-      for (const page of Object.keys(pagesManifest)) {
+      for (const page of compiledPages) {
         // `/_app` and `/_document` are not route modules and never load one.
         if (page === '/_app' || page === '/_document') continue
         getPrerenderRoutesEntry('pages', normalizePagePath(page))
