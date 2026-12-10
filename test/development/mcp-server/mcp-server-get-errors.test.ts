@@ -66,6 +66,7 @@ describe('mcp-server get_errors tool without a browser session', () => {
           message: 'Test runtime error',
           stack: expect.stringContaining('Test runtime error'),
           timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+          route: '/runtime-error',
         })
       )
     })

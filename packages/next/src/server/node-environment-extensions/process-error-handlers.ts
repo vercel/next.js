@@ -24,7 +24,10 @@ function unhandledRejectionListener(reason: unknown) {
   Log.error('unhandledRejection:', reason)
   if (process.env.__NEXT_DEV_SERVER) {
     // Expose the error to the MCP `get_errors` tool of the dev server.
-    recordServerRuntimeError(reason)
+    // Required lazily: this module loads before AsyncLocalStorage is set up.
+    const { workAsyncStorage } =
+      require('../app-render/work-async-storage.external') as typeof import('../app-render/work-async-storage.external')
+    recordServerRuntimeError(reason, workAsyncStorage.getStore()?.route ?? null)
   }
 }
 

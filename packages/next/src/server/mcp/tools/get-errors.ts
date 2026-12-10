@@ -50,6 +50,7 @@ interface FormattedServerError {
   message: string
   stack: string | null
   timestamp: string
+  route: string | null
 }
 
 interface GetErrorsOutput extends FormattedErrorsOutput {
@@ -91,7 +92,7 @@ function formatValue(value: unknown): string {
 }
 
 function getServerErrors(): FormattedServerError[] {
-  return getServerRuntimeErrors().map(({ error, timestamp }) => {
+  return getServerRuntimeErrors().map(({ error, timestamp, route }) => {
     // `isError` also matches errors created in another realm (e.g. the edge
     // runtime sandbox), which fail an `instanceof Error` check.
     if (isError(error)) {
@@ -108,6 +109,7 @@ function getServerErrors(): FormattedServerError[] {
         message: error.message,
         stack,
         timestamp: new Date(timestamp).toISOString(),
+        route,
       }
     }
     return {
@@ -115,6 +117,7 @@ function getServerErrors(): FormattedServerError[] {
       message: formatValue(error),
       stack: null,
       timestamp: new Date(timestamp).toISOString(),
+      route,
     }
   })
 }

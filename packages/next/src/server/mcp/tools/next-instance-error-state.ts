@@ -22,6 +22,11 @@
 export interface ServerRuntimeErrorEntry {
   error: unknown
   timestamp: number
+  /**
+   * The App Router route that was rendering when the error was recorded, such
+   * as `/blog/[slug]`. Unknown for errors outside of a render.
+   */
+  route: string | null
 }
 
 export const MAX_SERVER_RUNTIME_ERRORS = 20
@@ -44,10 +49,17 @@ export function getServerRuntimeErrors(): ServerRuntimeErrorEntry[] {
   return (_global[SERVER_RUNTIME_ERRORS_KEY] ??= [])
 }
 
-export function recordServerRuntimeError(error: unknown): void {
+export function recordServerRuntimeError(
+  error: unknown,
+  route: string | null = null
+): void {
   const entries = getServerRuntimeErrors()
   while (entries.length >= MAX_SERVER_RUNTIME_ERRORS) {
     entries.shift()
   }
-  entries.push({ error, timestamp: Date.now() })
+  entries.push({
+    error,
+    timestamp: Date.now(),
+    route,
+  })
 }

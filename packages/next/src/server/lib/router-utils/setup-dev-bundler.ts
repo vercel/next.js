@@ -130,6 +130,7 @@ import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
 import { recordServerRuntimeError } from '../../mcp/tools/next-instance-error-state'
+import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -1689,7 +1690,7 @@ async function startWatcher(
       // Expose server errors to the MCP `get_errors` tool, so they are
       // available even when no browser is connected. Compilation errors are
       // reported separately as build errors.
-      recordServerRuntimeError(err)
+      recordServerRuntimeError(err, workAsyncStorage.getStore()?.route ?? null)
     }
     if (err instanceof ModuleBuildError) {
       // Errors that may come from issues from the user's code
