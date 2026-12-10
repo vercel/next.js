@@ -770,12 +770,7 @@ impl ChunkingContext for NodeJsChunkingContext {
         self: Vc<Self>,
         chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
-        let chunk_type = chunk_item
-            .into_trait_ref()
-            .await?
-            .ty()
-            .to_resolved()
-            .await?;
+        let chunk_type = chunk_item.ty().await?.to_resolved().await?;
         let chunk = chunk_type
             .chunk(
                 Vc::upcast(self),
