@@ -5,7 +5,8 @@ import type { Writable } from 'node:stream'
 
 import { getRequestMeta } from '../../../request-meta'
 import { fromNodeOutgoingHttpHeaders } from '../../utils'
-import { NextRequest } from '../request'
+import { NextRequest, type RequestInit as NextRequestInit } from '../request'
+import { addPathPrefix } from '../../../../shared/lib/router/utils/add-path-prefix'
 import { isNodeNextRequest, isWebNextRequest } from '../../../base-http/helpers'
 
 export const ResponseAbortedName = 'ResponseAborted'
@@ -79,7 +80,8 @@ export class NextRequestAdapter {
 
   public static fromNodeNextRequest(
     request: NodeNextRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    nextConfig?: Pick<NonNullable<NextRequestInit['nextConfig']>, 'basePath'>
   ): NextRequest {
     // HEAD and GET requests can not have a body.
     let body: BodyInit | null = null
@@ -104,6 +106,18 @@ export class NextRequestAdapter {
       }
     }
 
+    // The route module strips the `basePath` from `request.url` before the
+    // handler runs. Put it back and pass it along so that `request.url`,
+    // `nextUrl.href` and `nextUrl.basePath` describe the URL the client
+    // actually requested, the same way they do in Proxy and in Edge runtime
+    // Route Handlers. Without this, `nextUrl.basePath` is always empty in
+    // Node.js runtime Route Handlers and a redirect built from
+    // `request.nextUrl.clone()` points outside the `basePath`.
+    const basePath = nextConfig?.basePath
+    if (basePath) {
+      url.pathname = addPathPrefix(url.pathname, basePath)
+    }
+
     return new NextRequest(url, {
       method: request.method,
       headers: fromNodeOutgoingHttpHeaders(request.headers),
@@ -111,7 +125,7 @@ export class NextRequestAdapter {
       signal,
       // geo
       // ip
-      // nextConfig
+      ...(basePath ? { nextConfig: { basePath } } : {}),
 
       // body can not be passed if request was aborted
       // or we get a Request body was disturbed error

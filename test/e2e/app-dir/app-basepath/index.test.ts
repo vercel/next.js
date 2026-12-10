@@ -33,6 +33,31 @@ describe('app dir - basepath', () => {
     ).toBe(`Page 2`)
   })
 
+  it.each([
+    ['nodejs', '/api/next-url'],
+    ['edge', '/api/next-url-edge'],
+  ])(
+    'should include basePath in request.nextUrl in route handlers (%s runtime)',
+    async (_runtime, pathname) => {
+      const res = await next.fetch(`/base${pathname}?foo=bar`)
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.basePath).toBe('/base')
+      expect(data.pathname).toBe(pathname)
+      expect(new URL(data.href).pathname).toBe(`/base${pathname}`)
+      expect(new URL(data.url).pathname).toBe(`/base${pathname}`)
+      expect(new URL(data.url).search).toBe('?foo=bar')
+    }
+  )
+
+  it('should keep basePath when redirecting from a cloned nextUrl in route handlers', async () => {
+    const res = await next.fetch('/base/api/next-url-redirect', {
+      redirect: 'manual',
+    })
+    expect(res.status).toBe(307)
+    expect(new URL(res.headers.get('location')).pathname).toBe('/base/another')
+  })
+
   it('should prefix segment metadata og image with basePath and pathname', async () => {
     const $ = await next.render$('/base/metadata')
     const ogImageHref = $('meta[property="og:image"]').attr('content')
