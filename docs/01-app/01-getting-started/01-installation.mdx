@@ -422,9 +422,9 @@ See the [ESLint Plugin](/docs/app/api-reference/config/eslint) page for more inf
 
 ## Set up Absolute Imports and Module Path Aliases
 
-Next.js has in-built support for the `"paths"` and `"baseUrl"` options of `tsconfig.json` and `jsconfig.json` files.
+Next.js supports the `"paths"` option in `tsconfig.json` and `jsconfig.json`.
 
-These options allow you to alias project directories to absolute paths, making it easier and cleaner to import modules. For example:
+Use it to create a module alias and avoid long relative imports. For example:
 
 ```jsx
 // Before
@@ -434,33 +434,19 @@ import { Button } from '../../../components/button'
 import { Button } from '@/components/button'
 ```
 
-To configure absolute imports, add the `baseUrl` configuration option to your `tsconfig.json` or `jsconfig.json` file. For example:
+If your app uses a `src` directory, map `@/*` to `./src/*`:
 
 ```json filename="tsconfig.json or jsconfig.json"
 {
   "compilerOptions": {
-    "baseUrl": "src/"
-  }
-}
-```
-
-In addition to configuring the `baseUrl` path, you can use the `"paths"` option to `"alias"` module paths.
-
-For example, the following configuration maps `@/components/*` to `components/*`:
-
-```json filename="tsconfig.json or jsconfig.json"
-{
-  "compilerOptions": {
-    "baseUrl": "src/",
     "paths": {
-      "@/styles/*": ["styles/*"],
-      "@/components/*": ["components/*"]
+      "@/*": ["./src/*"]
     }
   }
 }
 ```
 
-Each of the `"paths"` are relative to the `baseUrl` location.
+The target is relative to the configuration file. If your project keeps `app` and `components` at the project root, use `["./*"]` instead.
 
 ## Upgrade your Next.js app
 
