@@ -20,7 +20,7 @@ describe('fallback shell prefetch resume', () => {
 
     await browser.elementByCss('#listing-link').click()
     await retry(async () => {
-      expect(await browser.elementByCss('h1').text()).toBe('listing')
+      expect(await browser.elementByCss('h1').text()).toBe('de/de/listing')
     })
 
     if (!isNextDeploy) {
@@ -36,19 +36,21 @@ describe('fallback shell prefetch resume', () => {
     it('resumes a blocking prefetch against a fallback PPR shell', async () => {
       // The build produces a generic fallback shell for the catch-all route.
       // A blocking prefetch of an ungenerated URL resumes from that shell.
-      const metadata = await next.readJSON('.next/server/app/[...slug].meta')
+      const metadata = await next.readJSON(
+        '.next/server/app/de/de/[...slug].meta'
+      )
       const postponed = metadata.postponed as string
       expect(postponed).toEqual(expect.any(String))
 
       const outputIndex = next.cliOutput.length
-      const response = await next.fetch('/[...slug]', {
+      const response = await next.fetch('/de/de/[...slug]', {
         method: 'POST',
         headers: {
           rsc: '1',
           'next-router-prefetch': '1',
           'next-resume': '1',
           'content-type': 'text/plain',
-          'x-matched-path': '/[...slug]',
+          'x-matched-path': '/de/de/[...slug]',
           // An empty route-matches header marks a fallback-shell render whose
           // params were filtered out by the platform.
           'x-now-route-matches': '',
