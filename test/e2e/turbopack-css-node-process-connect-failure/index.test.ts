@@ -51,7 +51,7 @@ describe('turbopack css node process connect failure', () => {
     expect(cliOutput).toContain('connect ENETUNREACH 127.0.0.1')
     // The suggested workaround.
     expect(cliOutput).toContain(
-      "experimental.turbopackPluginRuntimeStrategy: 'forceWorkerThreads'"
+      "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
     )
     expect(cliOutput).toContain(
       'https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackPluginRuntimeStrategy'

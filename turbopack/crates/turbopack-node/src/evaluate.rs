@@ -1037,16 +1037,10 @@ impl Issue for NodeJsConnectIssue {
                     "This is likely caused by a sandbox or firewall that blocks connections. \
                      Allow local connections, or run this code using worker threads by setting "
                 )),
-                // `'workerThreads'` would fall back to child processes again on Node.js
-                // versions affected by https://github.com/nodejs/node/issues/65100, which is
-                // where the default `'preferWorkerThreads'` uses child processes.
                 StyledString::Code(rcstr!(
-                    "experimental.turbopackPluginRuntimeStrategy: 'forceWorkerThreads'"
+                    "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
                 )),
-                StyledString::Text(rcstr!(
-                    " in your Next.js config. On some Node.js versions, worker threads can crash \
-                     the process; see the documentation for details."
-                )),
+                StyledString::Text(rcstr!(" in your Next.js config.")),
             ]),
         ])))
     }
