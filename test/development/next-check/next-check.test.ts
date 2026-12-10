@@ -107,7 +107,8 @@ describe('next check', () => {
     expect(route('/throws').errors).toEqual([
       { name: 'Error', message: 'Thrown while rendering' },
     ])
-  })
+    // One browser start per route.
+  }, 240_000)
 
   it('does not request a path that resolves to another host', async () => {
     const result = await next.runCommand([

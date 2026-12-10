@@ -331,7 +331,7 @@ async function checkInBrowser(
     // The page reports to the dev server after it has loaded, and nothing
     // says when it is done: read until the findings stop changing.
     while (Date.now() < deadline && unchanged < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      await new Promise((resolve) => setTimeout(resolve, 300))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
