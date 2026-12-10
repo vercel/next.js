@@ -385,6 +385,7 @@ async fn loaders_changed(
                     options,
                     ReferenceType::Loader,
                 )
+                .await?
                 .await?;
             result
                 .primary_modules_raw_iter()
