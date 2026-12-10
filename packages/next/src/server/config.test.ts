@@ -70,10 +70,7 @@ describe('loadConfig', () => {
 
     function loadWithWorkerThreads(
       node: string,
-      strategy:
-        | 'workerThreads'
-        | 'preferWorkerThreads'
-        | 'forceWorkerThreads' = 'workerThreads'
+      strategy: 'workerThreads' | 'forceWorkerThreads' = 'workerThreads'
     ) {
       Object.defineProperty(process, 'versions', {
         value: { ...process.versions, node },
@@ -85,21 +82,8 @@ describe('loadConfig', () => {
       })
     }
 
-    it('falls back with a warning for workerThreads on affected Node.js versions', async () => {
+    it('falls back silently for workerThreads on affected Node.js versions', async () => {
       const result = await loadWithWorkerThreads('24.13.1')
-      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
-        'childProcesses'
-      )
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining("Falling back to 'childProcesses'")
-      )
-    })
-
-    it('falls back silently with preferWorkerThreads on affected Node.js versions', async () => {
-      const result = await loadWithWorkerThreads(
-        '24.13.1',
-        'preferWorkerThreads'
-      )
       expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
         'childProcesses'
       )
@@ -117,6 +101,21 @@ describe('loadConfig', () => {
       })
       expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
         'workerThreads'
+      )
+    })
+
+    it('defaults to child processes silently on affected Node.js versions', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('turbopackPluginRuntimeStrategy')
       )
     })
 

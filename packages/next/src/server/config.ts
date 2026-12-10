@@ -1840,7 +1840,6 @@ function assignDefaultsAndValidate(
     result.experimental.turbopackPluginRuntimeStrategy
   if (
     pluginRuntimeStrategy === 'workerThreads' ||
-    pluginRuntimeStrategy === 'preferWorkerThreads' ||
     pluginRuntimeStrategy === 'forceWorkerThreads'
   ) {
     result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
@@ -1856,11 +1855,7 @@ function assignDefaultsAndValidate(
           includePrerelease: true,
         })
       ) {
-        if (pluginRuntimeStrategy === 'preferWorkerThreads') {
-          // Silently fall back: the user opted into worker threads only where
-          // they are known to be safe.
-          result.experimental.turbopackPluginRuntimeStrategy = 'childProcesses'
-        } else if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+        if (pluginRuntimeStrategy === 'forceWorkerThreads') {
           Log.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
               `'forceWorkerThreads'\` is enabled, bypassing protection ` +
@@ -1871,16 +1866,7 @@ function assignDefaultsAndValidate(
               `See https://github.com/nodejs/node/issues/65100.`
           )
         } else {
-          Log.warn(
-            `\`experimental.turbopackPluginRuntimeStrategy = ` +
-              `'workerThreads'\` is disabled on Node.js ${nodeVersion}.\n` +
-              `A Node.js worker-thread teardown bug can abort the process ` +
-              `when a native addon, such as fsevents, has a live Node-API ` +
-              `threadsafe function as a worker exits.\n` +
-              `See https://github.com/nodejs/node/issues/65100.\n` +
-              `Falling back to 'childProcesses'. To override at your own ` +
-              `risk, use 'forceWorkerThreads'.`
-          )
+          // Silently fall back to child processes on affected Node.js versions.
           result.experimental.turbopackPluginRuntimeStrategy = 'childProcesses'
         }
       }

@@ -419,12 +419,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   turbopackPluginRuntimeStrategy: z
-    .enum([
-      'workerThreads',
-      'childProcesses',
-      'preferWorkerThreads',
-      'forceWorkerThreads',
-    ])
+    .enum(['workerThreads', 'childProcesses', 'forceWorkerThreads'])
     .optional(),
   turbopackMinify: z
     .union([
