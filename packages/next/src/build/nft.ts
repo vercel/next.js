@@ -115,11 +115,6 @@ export interface MappedNftFileEntry {
   destination: string
   hash?: string
   /**
-   * Whether the NFT has hashes but explicitly left this file unhashed, because
-   * it didn't exist yet when the NFT was written.
-   */
-  needsHash: boolean
-  /**
    * If the `NftJson` has a top-level `symlink` field, it can be assumed that an
    * `undefined` value here means that the file is not a symlink.
    */
@@ -316,7 +311,6 @@ export function mapNftFileEntries(
         source: mapped.source,
         destination: mapped.destination,
         hash: fileHashes?.[fileIndex] ?? undefined,
-        needsHash: fileHashes !== undefined && fileHashes[fileIndex] == null,
         symlinkTarget,
         symlinkCrossesRoot,
       })

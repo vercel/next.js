@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use tracing::{Instrument, Level, Span};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     graph::{AdjacencyMap, GraphTraversal, Visit},
@@ -39,6 +39,9 @@ pub struct NftJsonAsset {
     additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
     // The page name, e.g. `pages/index` or `app/route1`
     page_name: Option<RcStr>,
+    /// The directory of the per-route prerender manifest the route module loads at runtime,
+    /// relative to `.next/server`. See [`app_prerender_manifest_route_dir`].
+    prerender_manifest_route_dir: Option<RcStr>,
 
     traced_files: ResolvedVc<EndpointTraceResult>,
 }
@@ -49,6 +52,7 @@ impl NftJsonAsset {
     pub fn new(
         project: ResolvedVc<Project>,
         page_name: Option<RcStr>,
+        prerender_manifest_route_dir: Option<RcStr>,
         chunk: ResolvedVc<Box<dyn OutputAsset>>,
         additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
         traced_files: ResolvedVc<EndpointTraceResult>,
@@ -58,6 +62,7 @@ impl NftJsonAsset {
             project,
             additional_assets,
             page_name,
+            prerender_manifest_route_dir,
             traced_files,
         }
         .cell()
@@ -194,12 +199,9 @@ impl Asset for NftJsonAsset {
 
             // The prerender manifests are written after Turbopack runs, so they are not part of
             // the module graph and can't be discovered by tracing. They are also written after the
-            // build has finished tracing, so there is no content to hash yet.
-            //
-            // This has to match `getPrerenderManifestRouteDir` in Next.js.
-            if let Some(page_name) = this.page_name.as_deref()
-                && let Some(route_dir) = prerender_manifest_route_dir(page_name)
-            {
+            // build has finished tracing, so there is no content to hash yet, the adapter hashes
+            // them instead.
+            if let Some(route_dir) = &this.prerender_manifest_route_dir {
                 let server_dir = this.project.node_root().await?.join("server")?;
                 nft_json.add_unhashed(
                     server_dir.join(&format!("{route_dir}/prerender-manifest.json"))?,
@@ -270,60 +272,31 @@ fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
 }
 
 /// The directory, relative to the server output directory (`.next/server`), of the per-route
-/// `prerender-manifest.json` that the route module for `page_name` loads at runtime. These live in
-/// their own `manifests/` tree, so that no route can write prerendered output to the same
-/// path. `page_name` is the entry's function name: `app/` or `pages/` followed by the route's
-/// source path, e.g. `app/(group)/foo/@slot/page` or `pages/blog/index`. Returns `None` for
-/// entries that don't load one.
+/// `prerender-manifest.json` that an App Router route module loads at runtime. These live in
+/// their own `manifests/` tree, so that no route can write prerendered output to the same path.
 ///
-/// The directory is derived from the route rather than from the location of the entry file,
-/// because the two can differ (e.g. the entry of `pages/index/[slug]` is
-/// `pages/index/index/[slug].js`).
+/// `pathname` is the route's `AppPath` (`AppEntry::pathname`, i.e. `AppPath::from(page)`), which
+/// is shared by all the app pages serving the route (a page and its parallel slots), so they share
+/// one manifest. Routable `_`-prefixed folders (`%5F`) are decoded.
 ///
 /// This must match `getPrerenderManifestRouteDir`
 /// (`packages/next/src/shared/lib/page-path/prerender-manifest-route-path.ts`).
-fn prerender_manifest_route_dir(page_name: &str) -> Option<String> {
-    if let Some(app_page) = page_name.strip_prefix("app/") {
-        // Several app paths can serve the same route (a page and its parallel slots). They share
-        // one manifest at the normalized route path (`normalizeAppPath`).
-        let segments = app_page
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
-        let route = segments
-            .iter()
-            .enumerate()
-            .filter(|&(index, segment)| {
-                let is_group = segment.starts_with('(') && segment.ends_with(')');
-                let is_parallel = segment.starts_with('@');
-                let is_leaf =
-                    index == segments.len() - 1 && (*segment == "page" || *segment == "route");
-                !is_group && !is_parallel && !is_leaf
-            })
-            .map(|(_, segment)| format!("/{}", segment.replace("%5F", "_")))
-            .collect::<String>();
-        Some(format!("manifests/app{route}"))
-    } else if matches!(page_name, "pages/_app" | "pages/_document") {
-        // Not route modules, they never load one.
-        None
+pub fn app_prerender_manifest_route_dir(pathname: &str) -> RcStr {
+    let route = pathname.replace("%5F", "_");
+    if route == "/" {
+        rcstr!("manifests/app")
     } else {
-        // Pages routes get one each, at `normalizePagePath(route)`.
-        page_name.strip_prefix("pages/").map(|source| {
-            format!(
-                "manifests/pages{}",
-                normalize_page_path(pages_route(&format!("/{source}")))
-            )
-        })
+        format!("manifests/app{route}").into()
     }
 }
 
-/// The route of a Pages Router source path, e.g. `/blog/index` -> `/blog`, `/index` -> `/`.
-fn pages_route(source: &str) -> &str {
-    if source == "/index" {
-        "/"
-    } else {
-        source.strip_suffix("/index").unwrap_or(source)
-    }
+/// Like [`app_prerender_manifest_route_dir`], for a Pages Router route. `pathname` is the route,
+/// e.g. `/blog` for `pages/blog/index`. Pages routes get one manifest each, at
+/// `normalizePagePath(route)`. That is derived from the route rather than from the location of the
+/// entry file, because the two can differ (e.g. the entry of `pages/index/[slug]` is
+/// `pages/index/index/[slug].js`).
+pub fn pages_prerender_manifest_route_dir(pathname: &str) -> RcStr {
+    format!("manifests/pages{}", normalize_page_path(pathname)).into()
 }
 
 /// Port of `normalizePagePath` (`packages/next/src/shared/lib/page-path/normalize-page-path.ts`).
