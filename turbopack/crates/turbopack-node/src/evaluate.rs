@@ -192,14 +192,23 @@ enum EvalJavaScriptOutgoingMessage<'a> {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum EvalJavaScriptIncomingMessage {
-    Info { data: JsonValue },
-    Request { id: u64, data: JsonValue },
-    End { data: Option<String> },
+    Info {
+        data: JsonValue,
+    },
+    Request {
+        id: u64,
+        data: JsonValue,
+    },
+    End {
+        data: Option<String>,
+    },
     Error(StructuredError),
     /// Sent by a worker thread that is about to exit (e.g. a loader called
     /// `process.exit()`). Child processes report this by closing the IPC
     /// connection instead.
-    Crash { message: String },
+    Crash {
+        message: String,
+    },
 }
 
 #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
