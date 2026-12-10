@@ -176,7 +176,14 @@ impl EvaluateOperation for WorkerThreadPool {
             let worker_options_for_drop = worker_options.clone();
 
             // Pre-allocate channels for this task to avoid HashMap lookups during communication
-            let channels = TaskChannels::new(task_id, worker_id);
+            let channels = match TaskChannels::new(task_id, worker_id) {
+                Ok(channels) => channels,
+                Err(err) => {
+                    // The worker is gone, so it's neither reused nor terminated.
+                    self.state.stats.lock().remove_worker();
+                    return Err(err);
+                }
+            };
 
             WorkerOperation {
                 worker_options,

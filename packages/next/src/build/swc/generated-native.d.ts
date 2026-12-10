@@ -1090,9 +1090,13 @@ export interface NapiWorkerTermination {
   workerId: number
 }
 
+/**
+ * Receives the next message for this worker thread. Returns `null` once the worker was
+ * terminated: it then stops receiving.
+ */
 export declare function recvTaskMessageInWorker(
   workerId: number
-): Promise<NapiTaskMessage>
+): Promise<NapiTaskMessage | null>
 
 export declare function registerWorkerScheduler(
   creator: (arg: NapiWorkerCreation) => any,

@@ -124,8 +124,12 @@ export const run = async (
   }
 
   while (true) {
-    const { taskId, data: msg_data } =
-      await binding.recvTaskMessageInWorker(workerId)
+    const message = await binding.recvTaskMessageInWorker(workerId)
+    if (message === null) {
+      // This worker was terminated.
+      return
+    }
+    const { taskId, data: msg_data } = message
 
     const msg_str = TEXT_DECODER.decode(msg_data)
     const msg = JSON.parse(msg_str) as

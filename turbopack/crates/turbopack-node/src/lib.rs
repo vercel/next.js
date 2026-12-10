@@ -60,6 +60,13 @@ mod worker_pool_state;
 ))]
 #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
 mod worker_creation;
+// Has no N-API dependency, so it's also tested without the `worker_pool` feature.
+#[cfg(any(
+    feature = "worker_pool",
+    all(test, feature = "process_pool", not(target_family = "wasm"))
+))]
+#[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+mod worker_channels;
 
 pub use crate::backend::NodePoolOptions;
 

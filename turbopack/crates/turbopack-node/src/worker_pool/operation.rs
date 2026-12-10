@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -16,6 +16,7 @@ use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
+    worker_channels::{WorkerChannel, WorkerChannels},
     worker_permits::OperationPermits,
     worker_pool::worker_thread,
     worker_pool_state::{PoolState, PoolWorker},
@@ -35,12 +36,6 @@ impl<T: Send + Sync + 'static> MessageChannel<T> {
             sender,
             receiver: Arc::new(AsyncMutex::new(receiver)),
         }
-    }
-
-    async fn send(&self, message: T) -> Result<()> {
-        self.sender
-            .send(message)
-            .map_err(|_| anyhow::anyhow!("failed to send message"))
     }
 
     /// Synchronous, non-blocking send (the channel is unbounded). Lets callers
@@ -75,36 +70,13 @@ pub(super) struct TaskMessage {
 
 #[derive(Default)]
 pub(super) struct WorkerPoolOperation {
-    #[allow(clippy::type_complexity)]
-    worker_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<(u32, Bytes)>>>>,
+    /// Rust -> Worker channels, by worker id.
+    pub(super) worker_channels: WorkerChannels,
     #[allow(clippy::type_complexity)]
     task_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<Bytes>>>>,
 }
 
 impl WorkerPoolOperation {
-    fn terminate_worker(&self, worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
-        self.remove_worker_channel(worker_id);
-        worker_thread::terminate_worker(worker_options, worker_id);
-        Ok(())
-    }
-
-    fn remove_worker_channel(&self, worker_id: u32) {
-        self.worker_routed_channel.lock().remove(&worker_id);
-    }
-
-    pub(super) async fn recv_task_message_in_worker(&self, worker_id: u32) -> Result<(u32, Bytes)> {
-        let channel = {
-            let mut map = self.worker_routed_channel.lock();
-            map.entry(worker_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
-        };
-        channel
-            .recv()
-            .await
-            .with_context(|| format!("failed to recv message in worker {worker_id}"))
-    }
-
     pub(super) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
         let Some(channel) = self
             .task_routed_channel
@@ -125,8 +97,11 @@ impl WorkerPoolOperation {
 pub(super) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
     LazyLock::new(WorkerPoolOperation::default);
 
+/// Terminates the worker `worker_id`: closes its channel and stops its thread.
 pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
-    WORKER_POOL_OPERATION.terminate_worker(worker_options, worker_id)
+    WORKER_POOL_OPERATION.worker_channels.close(worker_id);
+    worker_thread::terminate_worker_thread(worker_options, worker_id);
+    Ok(())
 }
 
 /// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for pool states.
@@ -139,21 +114,18 @@ pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_
 /// Holds Arc references to avoid HashMap lookups during send/recv.
 pub(super) struct TaskChannels {
     /// Channel for Rust -> Worker communication (task_id, data)
-    worker_channel: Arc<MessageChannel<(u32, Bytes)>>,
+    worker_channel: Arc<WorkerChannel>,
     /// Channel for Worker -> Rust communication (data)
     task_channel: Arc<MessageChannel<Bytes>>,
     task_id: u32,
 }
 
 impl TaskChannels {
-    /// Create and register channels for a new task.
-    /// Channels are inserted into the global maps so JS workers can find them.
-    pub(super) fn new(task_id: u32, worker_id: u32) -> Self {
-        let worker_channel = {
-            let mut map = WORKER_POOL_OPERATION.worker_routed_channel.lock();
-            map.entry(worker_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
+    /// Create and register channels for a new task on the running worker `worker_id`.
+    /// The task channel is inserted into the global map so the JS worker can find it.
+    pub(super) fn new(task_id: u32, worker_id: u32) -> Result<Self> {
+        let Some(worker_channel) = WORKER_POOL_OPERATION.worker_channels.get(worker_id) else {
+            bail!("worker {worker_id} was terminated");
         };
 
         let task_channel = {
@@ -163,18 +135,17 @@ impl TaskChannels {
                 .clone()
         };
 
-        Self {
+        Ok(Self {
             worker_channel,
             task_channel,
             task_id,
-        }
+        })
     }
 
     /// Send message to worker (Rust -> JS Worker)
     async fn send_to_worker(&self, message: Bytes) -> Result<()> {
         self.worker_channel
             .send((self.task_id, message))
-            .await
             .context("failed to send message to worker")
     }
 

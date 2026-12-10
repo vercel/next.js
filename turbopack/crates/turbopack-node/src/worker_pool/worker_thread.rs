@@ -13,7 +13,7 @@ use crate::{
     worker_creation::PendingCreations,
     worker_pool::{
         WorkerOptions,
-        operation::{TaskMessage, WORKER_POOL_OPERATION},
+        operation::{TaskMessage, WORKER_POOL_OPERATION, terminate_worker},
     },
 };
 
@@ -31,9 +31,15 @@ static WORKER_CREATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerCreation>> = O
 static WORKER_TERMINATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerTermination>> =
     OnceLock::new();
 
-/// The worker creation requests waiting for their worker thread to report itself.
+/// The worker creation requests waiting for their worker thread to report itself. A worker whose
+/// request was cancelled is terminated like any other, which also closes its channel.
 static PENDING_CREATIONS: LazyLock<Arc<PendingCreations<Arc<WorkerOptions>>>> =
-    LazyLock::new(|| PendingCreations::new(terminate_worker));
+    LazyLock::new(|| {
+        PendingCreations::new(|options, worker_id| {
+            // Terminating a worker never fails.
+            let _ = terminate_worker(options, worker_id);
+        })
+    });
 
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
@@ -63,7 +69,9 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
     };
 
     let napi_options = (&options).into();
-    let waiter = PENDING_CREATIONS.register(options)?;
+    let waiter = WORKER_POOL_OPERATION
+        .worker_channels
+        .register_creation(&PENDING_CREATIONS, options)?;
     let worker_id = waiter.id();
 
     let status = creator.call(
@@ -74,11 +82,17 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
         ThreadsafeFunctionCallMode::NonBlocking,
     );
     if status != Status::Ok {
-        PENDING_CREATIONS.rollback(worker_id);
+        WORKER_POOL_OPERATION
+            .worker_channels
+            .rollback_creation(&PENDING_CREATIONS, worker_id);
         anyhow::bail!("Failed to schedule the creation of a worker thread: {status}");
     }
 
-    waiter.wait().await
+    let result = waiter.wait().await;
+    if result.is_err() {
+        WORKER_POOL_OPERATION.worker_channels.close(worker_id);
+    }
+    result
 }
 
 /// Called by a worker thread once it is ready, with the id it was created with.
@@ -96,10 +110,14 @@ fn worker_created(worker_id: u32) {
 #[allow(dead_code)]
 #[napi]
 fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
-    PENDING_CREATIONS.failed(worker_id, reason)
+    WORKER_POOL_OPERATION
+        .worker_channels
+        .creation_failed(&PENDING_CREATIONS, worker_id, reason)
 }
 
-pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
+/// Stops the thread of the worker `worker_id`. Use [`terminate_worker`] instead, which also
+/// closes its channel.
+pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: u32) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(
             NapiWorkerTermination {
@@ -169,14 +187,17 @@ impl From<NapiTaskMessage> for TaskMessage {
     }
 }
 
+/// Receives the next message for this worker thread. Returns `null` once the worker was
+/// terminated: it then stops receiving.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-async fn recv_task_message_in_worker(worker_id: u32) -> napi::Result<NapiTaskMessage> {
+async fn recv_task_message_in_worker(worker_id: u32) -> Option<NapiTaskMessage> {
     let (task_id, message) = WORKER_POOL_OPERATION
-        .recv_task_message_in_worker(worker_id)
+        .worker_channels
+        .recv(worker_id)
         .await?;
-    Ok(NapiTaskMessage {
+    Some(NapiTaskMessage {
         task_id,
         data: Vec::from(message).into(),
     })
