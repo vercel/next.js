@@ -471,6 +471,8 @@ import { Button } from 'components/button'
 
 Imports that don't match a file in `./src` still resolve from `node_modules` as usual.
 
+> **Good to know**: The catch-all checks `./src` before `node_modules`. This matches how TypeScript and Turbopack treat `baseUrl`, but with webpack, `baseUrl` checked `node_modules` first. If you use webpack and a top-level file or folder in `./src` has the same name as an installed package, such as `./src/utils` and a `utils` package, imports of that name will now resolve to `./src`. Rename the local module to avoid the clash.
+
 > **Good to know**: If your config uses `baseUrl` only as a prefix for `paths`, you don't need the catch-all. Remove `baseUrl` and add the prefix to each `paths` entry instead, for example `"@/components/*": ["./src/components/*"]`.
 
 ## Upgrade your Next.js app
