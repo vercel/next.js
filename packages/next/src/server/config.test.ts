@@ -138,6 +138,27 @@ describe('loadConfig', () => {
       }
     )
 
+    it.each([
+      ['22.24.0', 'workerThreads'],
+      ['24.13.1', 'childProcesses'],
+    ])(
+      'defaults to preferWorkerThreads behavior on Node.js %s (%s)',
+      async (node, expected) => {
+        Object.defineProperty(process, 'versions', {
+          value: { ...process.versions, node },
+        })
+        const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: {},
+        })
+        expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+          expected
+        )
+        expect(console.warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('turbopackPluginRuntimeStrategy')
+        )
+      }
+    )
+
     it('keeps forced worker threads on affected Node.js versions', async () => {
       const result = await loadWithWorkerThreads(
         '24.13.1',
