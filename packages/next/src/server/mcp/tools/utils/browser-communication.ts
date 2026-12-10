@@ -12,6 +12,15 @@ import type {
 
 export const DEFAULT_BROWSER_REQUEST_TIMEOUT_MS = 5000
 
+/**
+ * For a tool that reports what it has without the browser: how long to wait
+ * for a first answer, and for another one after each answer. A connected page
+ * that is still loading, or a tab that is not responding, never answers, and
+ * must not hold up every call for the full timeout.
+ */
+export const BEST_EFFORT_BROWSER_REQUEST_TIMEOUT_MS = 1500
+export const BEST_EFFORT_BROWSER_REQUEST_SETTLE_MS = 250
+
 export type BrowserResponse<T> = {
   url: string
   data: T
@@ -23,6 +32,8 @@ type PendingRequest<T> = {
   resolve: (value: BrowserResponse<T>[]) => void
   reject: (reason?: unknown) => void
   timeout: NodeJS.Timeout
+  settleMs: number | undefined
+  settleTimeout: NodeJS.Timeout | undefined
 }
 
 const pendingRequests = new Map<string, PendingRequest<unknown>>()
@@ -31,7 +42,12 @@ export function createBrowserRequest<T>(
   messageType: HMR_MESSAGE_SENT_TO_BROWSER,
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
   getActiveConnectionCount: () => number,
-  timeoutMs: number
+  timeoutMs: number,
+  /**
+   * When set, the request resolves with the answers it has once no further
+   * one arrives within this time, instead of waiting for every connection.
+   */
+  settleMs?: number
 ): Promise<BrowserResponse<T>[]> {
   const connectionCount = getActiveConnectionCount()
   if (connectionCount === 0) {
@@ -44,6 +60,7 @@ export function createBrowserRequest<T>(
     (resolve, reject) => {
       const timeout = setTimeout(() => {
         const pending = pendingRequests.get(requestId)
+        clearTimeout(pending?.settleTimeout)
         if (pending && pending.responses.length > 0) {
           resolve(pending.responses as BrowserResponse<T>[])
         } else {
@@ -62,6 +79,8 @@ export function createBrowserRequest<T>(
         resolve: resolve as (value: BrowserResponse<unknown>[]) => void,
         reject,
         timeout,
+        settleMs,
+        settleTimeout: undefined,
       })
     }
   )
@@ -88,10 +107,16 @@ export function handleBrowserPageResponse<T>(
   const pending = pendingRequests.get(requestId)
   if (pending) {
     pending.responses.push({ url, data })
-    if (pending.responses.length >= pending.expectedCount) {
+    clearTimeout(pending.settleTimeout)
+    const finish = () => {
       clearTimeout(pending.timeout)
       pending.resolve(pending.responses)
       pendingRequests.delete(requestId)
+    }
+    if (pending.responses.length >= pending.expectedCount) {
+      finish()
+    } else if (pending.settleMs !== undefined) {
+      pending.settleTimeout = setTimeout(finish, pending.settleMs)
     }
   }
 }
