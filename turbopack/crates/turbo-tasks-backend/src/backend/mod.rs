@@ -72,8 +72,8 @@ use crate::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
             OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
             compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, invalidate_without_scheduling, make_task_dirty_internal,
-            prepare_new_children, update_cell,
+            get_uppers, invalidate, invalidate_without_scheduling, is_aggregating_node,
+            make_task_dirty_internal, prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -730,6 +730,26 @@ fn collected_task_read_error(task_id: TaskId, operation: &str) -> anyhow::Error 
     )
 }
 
+/// Whether an eventually consistent read of the output of `task` waits until the aggregated
+/// subgraph of the task is clean ("partially strongly consistent" read).
+///
+/// This applies to aggregating tasks only, since only they have the aggregated dirty state of a
+/// subgraph. They aggregate their inner subgraph, not the subgraphs of their followers, so this is
+/// weaker than a strongly consistent read, which reads a root task that aggregates its whole
+/// subgraph. The task doesn't become a root. Reads of leaf tasks stay eventually consistent.
+///
+/// When the task is in progress or has no output, the read waits for the execution of the task (or
+/// executes it inline) as usual, and checks again when reading again.
+fn should_wait_until_clean_for_eventual_read(task: &TaskGuard<'_>) -> bool {
+    if !is_aggregating_node(get_aggregation_number(task)) {
+        return false;
+    }
+    if task.get_in_progress().is_some() || !task.has_output() {
+        return false;
+    }
+    task.is_dirty().is_some() || task.has_dirty_containers()
+}
+
 // Operations
 impl TurboTasksBackend {
     fn try_read_task_output(
@@ -804,7 +824,10 @@ impl TurboTasksBackend {
             }
         }
 
-        if matches!(options.consistency, ReadConsistency::Strong) {
+        // Strongly consistent reads, and eventually consistent reads of aggregating tasks (see
+        // `should_wait_until_clean_for_eventual_read`), wait until the aggregated subgraph of the
+        // task is clean.
+        let wait_until_clean = if matches!(options.consistency, ReadConsistency::Strong) {
             if task
                 .get_persistent_task_type()
                 .is_some_and(|t| !t.native_fn().is_root)
@@ -822,155 +845,154 @@ impl TurboTasksBackend {
                 );
             }
 
-            let is_dirty = task.is_dirty();
-
             // Check the dirty count of the root node
-            let has_dirty_containers = task.has_dirty_containers();
-            if has_dirty_containers || is_dirty.is_some() {
-                let activeness = task.get_activeness_state_mut();
-                let mut task_ids_to_schedule: Vec<_> = Vec::new();
-                // When there are dirty task, subscribe to the all_clean_event
-                let activeness = if let Some(activeness) = activeness {
-                    // This makes sure all tasks stay active and this task won't stale.
-                    // active_until_clean is automatically removed when this
-                    // task is clean.
-                    activeness.set_active_until_clean();
-                    activeness
-                } else {
-                    // If we don't have a root state, add one. This also makes sure all tasks stay
-                    // active and this task won't stale. active_until_clean
-                    // is automatically removed when this task is clean.
-                    if ctx.should_track_activeness() {
-                        // A newly added Activeness need to make sure to schedule the tasks
-                        task_ids_to_schedule = task.dirty_containers().collect();
-                        task_ids_to_schedule.push(task_id);
+            (task.has_dirty_containers() || task.is_dirty().is_some())
+                .then_some("strongly consistent")
+        } else {
+            should_wait_until_clean_for_eventual_read(&task)
+                .then_some("partially strongly consistent")
+        };
+        if let Some(consistency) = wait_until_clean {
+            let activeness = task.get_activeness_state_mut();
+            let mut task_ids_to_schedule: Vec<_> = Vec::new();
+            // When there are dirty task, subscribe to the all_clean_event
+            let activeness = if let Some(activeness) = activeness {
+                // This makes sure all tasks stay active and this task won't stale.
+                // active_until_clean is automatically removed when this
+                // task is clean.
+                activeness.set_active_until_clean();
+                activeness
+            } else {
+                // If we don't have a root state, add one. This also makes sure all tasks stay
+                // active and this task won't stale. active_until_clean
+                // is automatically removed when this task is clean.
+                if ctx.should_track_activeness() {
+                    // A newly added Activeness need to make sure to schedule the tasks
+                    task_ids_to_schedule = task.dirty_containers().collect();
+                    task_ids_to_schedule.push(task_id);
+                }
+                let activeness = task.activeness_state_mut_or_insert(task_id);
+                activeness.set_active_until_clean();
+                activeness
+            };
+            let listener = activeness.all_clean_event.listen_with_note(move || {
+                // Reach the backend through the pinned `turbo_tasks` handle rather than
+                // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
+                let tt = turbo_tasks.pin();
+                move || {
+                    let mut ctx = tt.backend().execute_context(&tt);
+                    let mut visited = FxHashSet::default();
+                    fn indent(s: &str) -> String {
+                        s.split_inclusive('\n')
+                            .flat_map(|line: &str| ["  ", line].into_iter())
+                            .collect::<String>()
                     }
-                    let activeness = task.activeness_state_mut_or_insert(task_id);
-                    activeness.set_active_until_clean();
-                    activeness
-                };
-                let listener = activeness.all_clean_event.listen_with_note(move || {
-                    // Reach the backend through the pinned `turbo_tasks` handle rather than
-                    // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
-                    let tt = turbo_tasks.pin();
-                    move || {
-                        let mut ctx = tt.backend().execute_context(&tt);
-                        let mut visited = FxHashSet::default();
-                        fn indent(s: &str) -> String {
-                            s.split_inclusive('\n')
-                                .flat_map(|line: &str| ["  ", line].into_iter())
-                                .collect::<String>()
+                    fn get_info(
+                        ctx: &mut ExecuteContext<'_>,
+                        task_id: TaskId,
+                        parent_and_count: Option<(TaskId, i32)>,
+                        visited: &mut FxHashSet<TaskId>,
+                    ) -> String {
+                        let task = ctx.task(task_id, TaskDataCategory::All);
+                        let is_dirty = task.is_dirty();
+                        let in_progress =
+                            task.get_in_progress()
+                                .map_or("not in progress", |p| match p {
+                                    InProgressState::InProgress(_) => "in progress",
+                                    InProgressState::Scheduled { .. } => "scheduled",
+                                    InProgressState::Canceled => "canceled",
+                                });
+                        let activeness = if task.is_active() {
+                            format!(
+                                "active count {}, {:?}",
+                                task.active_count(),
+                                task.get_activeness_state()
+                            )
+                        } else {
+                            "not active".to_string()
+                        };
+                        let aggregation_number = get_aggregation_number(&task);
+                        let missing_upper = if let Some((parent_task_id, _)) = parent_and_count {
+                            let uppers = get_uppers(&task);
+                            !uppers.contains(&parent_task_id)
+                        } else {
+                            false
+                        };
+
+                        // Check the dirty count of the root node
+                        let has_dirty_containers = task.has_dirty_containers();
+
+                        let task_description = task.get_task_description();
+                        let is_dirty_label = if let Some(parent_priority) = is_dirty {
+                            format!(", dirty({parent_priority})")
+                        } else {
+                            String::new()
+                        };
+                        let has_dirty_containers_label = if has_dirty_containers {
+                            ", dirty containers"
+                        } else {
+                            ""
+                        };
+                        let count = if let Some((_, count)) = parent_and_count {
+                            format!(" {count}")
+                        } else {
+                            String::new()
+                        };
+                        let mut info = format!(
+                            "{task_id} {task_description}{count} (aggr={aggregation_number}, \
+                             {in_progress}, \
+                             {activeness}{is_dirty_label}{has_dirty_containers_label})",
+                        );
+                        let children: Vec<_> = task.dirty_containers_with_count().collect();
+                        drop(task);
+
+                        if missing_upper {
+                            info.push_str("\n  ERROR: missing upper connection");
                         }
-                        fn get_info(
-                            ctx: &mut ExecuteContext<'_>,
-                            task_id: TaskId,
-                            parent_and_count: Option<(TaskId, i32)>,
-                            visited: &mut FxHashSet<TaskId>,
-                        ) -> String {
-                            let task = ctx.task(task_id, TaskDataCategory::All);
-                            let is_dirty = task.is_dirty();
-                            let in_progress =
-                                task.get_in_progress()
-                                    .map_or("not in progress", |p| match p {
-                                        InProgressState::InProgress(_) => "in progress",
-                                        InProgressState::Scheduled { .. } => "scheduled",
-                                        InProgressState::Canceled => "canceled",
-                                    });
-                            let activeness = if task.is_active() {
-                                format!(
-                                    "active count {}, {:?}",
-                                    task.active_count(),
-                                    task.get_activeness_state()
-                                )
-                            } else {
-                                "not active".to_string()
-                            };
-                            let aggregation_number = get_aggregation_number(&task);
-                            let missing_upper = if let Some((parent_task_id, _)) = parent_and_count
-                            {
-                                let uppers = get_uppers(&task);
-                                !uppers.contains(&parent_task_id)
-                            } else {
-                                false
-                            };
 
-                            // Check the dirty count of the root node
-                            let has_dirty_containers = task.has_dirty_containers();
+                        if has_dirty_containers || !children.is_empty() {
+                            writeln!(info, "\n  dirty tasks:").unwrap();
 
-                            let task_description = task.get_task_description();
-                            let is_dirty_label = if let Some(parent_priority) = is_dirty {
-                                format!(", dirty({parent_priority})")
-                            } else {
-                                String::new()
-                            };
-                            let has_dirty_containers_label = if has_dirty_containers {
-                                ", dirty containers"
-                            } else {
-                                ""
-                            };
-                            let count = if let Some((_, count)) = parent_and_count {
-                                format!(" {count}")
-                            } else {
-                                String::new()
-                            };
-                            let mut info = format!(
-                                "{task_id} {task_description}{count} (aggr={aggregation_number}, \
-                                 {in_progress}, \
-                                 {activeness}{is_dirty_label}{has_dirty_containers_label})",
-                            );
-                            let children: Vec<_> = task.dirty_containers_with_count().collect();
-                            drop(task);
-
-                            if missing_upper {
-                                info.push_str("\n  ERROR: missing upper connection");
-                            }
-
-                            if has_dirty_containers || !children.is_empty() {
-                                writeln!(info, "\n  dirty tasks:").unwrap();
-
-                                for (child_task_id, count) in children {
-                                    let task_description = ctx
-                                        .task(child_task_id, TaskDataCategory::Data)
-                                        .get_task_description();
-                                    if visited.insert(child_task_id) {
-                                        let child_info = get_info(
-                                            ctx,
-                                            child_task_id,
-                                            Some((task_id, count)),
-                                            visited,
-                                        );
-                                        info.push_str(&indent(&child_info));
-                                        if !info.ends_with('\n') {
-                                            info.push('\n');
-                                        }
-                                    } else {
-                                        writeln!(
-                                            info,
-                                            "  {child_task_id} {task_description} {count} \
-                                             (already visited)"
-                                        )
-                                        .unwrap();
+                            for (child_task_id, count) in children {
+                                let task_description = ctx
+                                    .task(child_task_id, TaskDataCategory::Data)
+                                    .get_task_description();
+                                if visited.insert(child_task_id) {
+                                    let child_info = get_info(
+                                        ctx,
+                                        child_task_id,
+                                        Some((task_id, count)),
+                                        visited,
+                                    );
+                                    info.push_str(&indent(&child_info));
+                                    if !info.ends_with('\n') {
+                                        info.push('\n');
                                     }
+                                } else {
+                                    writeln!(
+                                        info,
+                                        "  {child_task_id} {task_description} {count} (already \
+                                         visited)"
+                                    )
+                                    .unwrap();
                                 }
                             }
-                            info
                         }
-                        let info = get_info(&mut ctx, task_id, None, &mut visited);
-                        format!(
-                            "try_read_task_output (strongly consistent) from {reader:?}\n{info}"
-                        )
+                        info
                     }
-                });
-                drop(reader_task);
-                drop(task);
-                if !task_ids_to_schedule.is_empty() {
-                    let mut queue = AggregationUpdateQueue::new();
-                    queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
-                    queue.execute(&mut ctx);
+                    let info = get_info(&mut ctx, task_id, None, &mut visited);
+                    format!("try_read_task_output ({consistency}) from {reader:?}\n{info}")
                 }
-
-                return Ok(ReadOutcome::InProgress(listener));
+            });
+            drop(reader_task);
+            drop(task);
+            if !task_ids_to_schedule.is_empty() {
+                let mut queue = AggregationUpdateQueue::new();
+                queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
+                queue.execute(&mut ctx);
             }
+
+            return Ok(ReadOutcome::InProgress(listener));
         }
 
         let reader_description = reader_task
