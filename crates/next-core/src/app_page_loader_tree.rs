@@ -86,7 +86,7 @@ impl AppPageLoaderTreeBuilder {
             icon,
             apple,
             twitter,
-            open_graph,
+            open_graph_image,
             open_graph_video,
             sitemap: _,
             base_page,
@@ -117,7 +117,7 @@ impl AppPageLoaderTreeBuilder {
             .await?;
         self.write_metadata_items(app_page, "twitter", twitter.iter(), depth)
             .await?;
-        self.write_metadata_items(app_page, "openGraph", open_graph.iter(), depth)
+        self.write_metadata_items(app_page, "openGraphImage", open_graph_image.iter(), depth)
             .await?;
         if let Some(open_graph_video) = open_graph_video {
             self.write_metadata_video(app_page, "openGraphVideo", open_graph_video)
@@ -347,7 +347,7 @@ impl AppPageLoaderTreeBuilder {
             StringifyJs(&metadata_route),
         )?;
 
-        let numeric_sizes = name == "twitter" || name == "openGraph";
+        let numeric_sizes = name == "twitter" || name == "openGraphImage";
         if numeric_sizes {
             writeln!(self.loader_tree_code, "{s}    width: mod.width,")?;
             writeln!(self.loader_tree_code, "{s}    height: mod.height,")?;
