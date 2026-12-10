@@ -101,8 +101,11 @@ module invalidates selection. `GoSourceSelection::Files` accepts explicit names;
 `Directory` selects regular `.go` siblings except `_test.go`. Both use named-file
 semantics: platform suffixes and build tags do not filter the selected entry files.
 
-`go_declarations(sources, host_session)` reports top-level function names and syntax
-errors using Go's parser. The parser tool is cached independently of application
+`go_declarations(sources, files, host_session)` parses only `files` (typically the
+entrypoint) from the source set and reports their top-level function names, exported
+package-level values, and syntax errors using Go's parser. Other package files are not parsed.
+Values describe initializer syntax only: composite, string, integer and boolean literals are structural and every other
+expression is unsupported, so consumers can read static configuration without evaluating it. The parser tool is cached independently of application
 modules, and queries are keyed by their resolved source generation. It never loads application code.
 Consumers interpret names and generate their own entrypoints. Syntax errors are
 available while allowing the compiler to emit its usual diagnostics. `selected_functions`
@@ -141,6 +144,18 @@ files Go reads. Nothing is written to the project.
 source set the consumer does not compile, such as a directory that declares
 `package main`. It carries the source selection's inputs, so `read_with_validated_inputs`
 rereads the consumer's operation after edits that may resolve the failure.
+
+`go_packages_bundle_from_sources(packages, target_session, entrypoint, generated)` compiles
+several selected directories into one executable with a single `go build`. `packages` maps each
+alias to its resolved source set; every directory is overlaid at its alias with the same
+mirroring, `//line` directives, diagnostic mapping and input tracking as a single package, and
+generated files under an alias join that package. Generated Go files directly in `entrypoint`
+form the `main` package; other generated Go files form additional packages, for example ones
+that re-export a package whose `internal` path hides it from `main`. Go builds one main module,
+so all directories must share one go.mod, or none may have one. Directories from different
+modules are rejected rather than combined through a workspace. `go_packages_root` returns the
+directory that aliases and generated paths are relative to: the module root, or without a
+go.mod the directories' nearest common ancestor, which then needs a generated `go.mod`.
 
 `GoSessionPool` lazily probes `GoToolchainOptions`, constructs persistent host or target
 sessions, retains their restored cancellation handles, and leases module-cache watchers.

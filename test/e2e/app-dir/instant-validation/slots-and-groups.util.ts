@@ -6,7 +6,7 @@ import { type InstantValidationCaseContext } from './harness.util'
 
 const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 
-export function registerSlotsAndGroupsTests(ctx: InstantValidationCaseContext) {
+export function registerParallelSlotTests(ctx: InstantValidationCaseContext) {
   const {
     isNextDev,
     navigateTo,
@@ -226,6 +226,16 @@ export function registerSlotsAndGroupsTests(ctx: InstantValidationCaseContext) {
       }
     })
   })
+}
+
+export function registerRouteGroupTests(ctx: InstantValidationCaseContext) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('route groups', () => {
     it('invalid - config on route group layout - cookies() blocks below', async () => {
@@ -654,6 +664,16 @@ export function registerSlotsAndGroupsTests(ctx: InstantValidationCaseContext) {
       }
     })
   })
+}
+
+export function registerGroupDepthTests(ctx: InstantValidationCaseContext) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('parallel slots with different group depths', () => {
     // @slot has 3 groups, children has 2 groups. The validation

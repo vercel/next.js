@@ -31,6 +31,8 @@ pub enum Pattern {
 // Use a manual impl since llvm cannot prove the default generated recursive impl always returns
 // false from `is_transient`
 impl TaskInput for Pattern {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         // contains no vcs
         false

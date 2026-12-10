@@ -420,6 +420,8 @@ export async function POST(req) {
 }
 ```
 
+> **Good to know:** A streamed response ends when the request reaches its [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration), and a client that disconnects loses the rest of the response. For AI agents that run longer, or whose output must survive a crash or a page reload, run the agent as a [background job](/docs/app/guides/background-jobs). See [AI agents](https://workflow-sdk.dev/docs/ai) in the Workflow SDK docs.
+
 See the [AI SDK Next.js App Router guide](https://ai-sdk.dev/docs/getting-started/nextjs-app-router) for setup and a complete chat UI.
 
 You can also stream responses directly using the [Web Streams API](https://developer.mozilla.org/docs/Web/API/Streams_API). Pass a `ReadableStream` to the `Response` constructor:

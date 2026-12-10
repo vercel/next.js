@@ -452,7 +452,10 @@ impl TurboFn<'_> {
                 let exposed_input_types: Vec<_> = self.exposed_input_types().collect();
                 return Some(FilterTraitCallArgsTokens {
                     filter_owned: quote! {
-                        |arg: &mut dyn turbo_tasks::DynTaskInputsStorage| {
+                        |
+                            arg: &mut dyn turbo_tasks::DynTaskInputsStorage,
+                            call: turbo_tasks::macro_helpers::FilteredArgsCallback<'_>,
+                        | {
                             let (#(#exposed_input_idents,)*) =
                                 turbo_tasks::macro_helpers
                                     ::downcast_stack_args_owned::<(#(#exposed_input_types,)*)>(arg);
@@ -460,14 +463,17 @@ impl TurboFn<'_> {
                             let inline = (#(#inline_input_idents,)*);
                             let resolved =
                                 turbo_tasks::macro_helpers::input_resolution(&inline);
-                            (
+                            call(
                                 resolved,
-                                turbo_tasks::HeapDynTaskInputsStorage::new(::std::boxed::Box::new(inline))
+                                &mut turbo_tasks::StackDynTaskInputsStorage::new(inline),
                             )
                         }
                     },
                     filter_and_resolve: quote! {
-                        |dyn_task_inputs: &dyn turbo_tasks::DynTaskInputs| {
+                        |
+                            dyn_task_inputs: &dyn turbo_tasks::DynTaskInputs,
+                            call: turbo_tasks::macro_helpers::ResolvedArgsCallback<'_>,
+                        | {
                             Box::pin(async move {
                                 let (#(#exposed_input_idents,)*) = turbo_tasks::macro_helpers
                                     ::downcast_args_ref::<(#(#exposed_input_types,)*)>(dyn_task_inputs);
@@ -476,10 +482,9 @@ impl TurboFn<'_> {
                                         #inline_input_idents
                                     ).await?,
                                 )*);
-                                Ok(
-                                    ::std::boxed::Box::new(resolved)
-                                    as ::std::boxed::Box<dyn turbo_tasks::DynTaskInputs>
-                                )
+                                Ok(call(
+                                    &mut turbo_tasks::StackDynTaskInputsStorage::new(resolved),
+                                ))
                             })
                         }
                     },

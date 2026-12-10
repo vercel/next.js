@@ -433,13 +433,13 @@ export class ImageOptimizerCache {
 
         const now = Date.now()
         const lastModified = cacheData.lastModified || now
+        // set() already applied minimumCacheTTL, except to an entry retained
+        // after a failed revalidation, which must keep its short retry window
         const revalidate =
           typeof cacheData.value.revalidate === 'number'
             ? cacheData.value.revalidate
             : this.nextConfig.images.minimumCacheTTL
-        const revalidateAfter =
-          Math.max(revalidate, this.nextConfig.images.minimumCacheTTL) * 1000 +
-          lastModified
+        const revalidateAfter = revalidate * 1000 + lastModified
         const isStale = revalidateAfter < now
 
         return {
@@ -493,8 +493,10 @@ export class ImageOptimizerCache {
     value: IncrementalCacheValue | null,
     {
       cacheControl,
+      isRetainedAfterFailure,
     }: {
       cacheControl?: CacheControl
+      isRetainedAfterFailure?: boolean
     }
   ) {
     if (value?.kind !== CachedRouteKind.IMAGE) {
@@ -507,14 +509,15 @@ export class ImageOptimizerCache {
       throw new InvariantError('revalidate must be a number for image-cache')
     }
 
+    // Raising the retry window of a failed revalidation to minimumCacheTTL
+    // would keep serving the stale image without retrying for that long
+    const effectiveRevalidate = isRetainedAfterFailure
+      ? revalidate
+      : Math.max(revalidate, this.nextConfig.images.minimumCacheTTL)
+
     // If a custom cache handler is provided, use it
     if (this.cacheHandler) {
       try {
-        // Apply minimumCacheTTL at write time, similar to the implementation in the fallback filesystem cache
-        const effectiveRevalidate = Math.max(
-          revalidate,
-          this.nextConfig.images.minimumCacheTTL
-        )
         const valueWithRevalidate = {
           ...value,
           revalidate: effectiveRevalidate,
@@ -538,9 +541,7 @@ export class ImageOptimizerCache {
     }
 
     // Fall back to filesystem cache
-    const expireAt =
-      Math.max(revalidate, this.nextConfig.images.minimumCacheTTL) * 1000 +
-      Date.now()
+    const expireAt = effectiveRevalidate * 1000 + Date.now()
 
     try {
       const lru = await this.cacheDiskLRU
@@ -828,7 +829,8 @@ export async function fetchExternalImage(
   href: string,
   dangerouslyAllowLocalIP: boolean,
   maximumResponseBody: number,
-  count = 3
+  count = 3,
+  abortSignal?: AbortSignal
 ): Promise<ImageUpstream> {
   const url = new URL(href)
   // `URL.hostname` keeps the brackets around an IPv6 literal, the socket does not
@@ -867,11 +869,23 @@ export async function fetchExternalImage(
     }
   }
 
-  // The signal is owned here rather than by `requestUpstreamImage()` because it
-  // has to stay readable while the body streams. Node reports an abort during
-  // the body as a plain `ECONNRESET` on the response, so the signal is the only
-  // way to tell a timeout apart from the upstream resetting the connection.
-  const signal = AbortSignal.timeout(agentOptions.timeout)
+  // The signals are owned here rather than by `requestUpstreamImage()` because
+  // they have to stay readable while the body streams. Node reports an abort
+  // during the body as a plain `ECONNRESET` on the response, so the signals are
+  // the only way to tell a timeout or abort apart from the upstream resetting
+  // the connection.
+  const timeoutSignal = AbortSignal.timeout(agentOptions.timeout)
+  const signal = abortSignal
+    ? AbortSignal.any([timeoutSignal, abortSignal])
+    : timeoutSignal
+  const toAbortError = (err: unknown) => {
+    // Our own errors (e.g. an oversized body) were not caused by the signal,
+    // even if it happened to abort around the same time
+    if (err instanceof ImageError) return err
+    if (abortSignal?.aborted) return abortSignal.reason
+    if (timeoutSignal.aborted) return upstreamTimedOut(href)
+    return err
+  }
   let res: IncomingMessage
   try {
     res = await requestUpstreamImage(
@@ -882,10 +896,7 @@ export async function fetchExternalImage(
       signal
     )
   } catch (err) {
-    if (signal.aborted) {
-      throw upstreamTimedOut(href)
-    }
-    throw err
+    throw toAbortError(err)
   }
 
   const statusCode = res.statusCode
@@ -916,7 +927,8 @@ export async function fetchExternalImage(
       redirect,
       dangerouslyAllowLocalIP,
       maximumResponseBody,
-      count - 1
+      count - 1,
+      abortSignal
     )
   }
 
@@ -953,10 +965,7 @@ export async function fetchExternalImage(
     }
   } catch (err) {
     res.destroy()
-    if (signal.aborted) {
-      throw upstreamTimedOut(href)
-    }
-    throw err
+    throw toAbortError(err)
   }
 
   if (totalSize === 0) {
@@ -984,9 +993,12 @@ export async function fetchInternalImage(
     newParsedUrl?: NextUrlWithParsedQuery
   ) => Promise<void>,
   imagesConfig: ImageConfigComplete,
-  count = imagesConfig.maximumRedirects
+  count = imagesConfig.maximumRedirects,
+  abortSignal?: AbortSignal
 ): Promise<ImageUpstream> {
   try {
+    abortSignal?.throwIfAborted()
+
     // Coerce HEAD to GET to avoid issues with the image optimizer
     const method = !_req.method || _req.method === 'HEAD' ? 'GET' : _req.method
 
@@ -1011,8 +1023,21 @@ export async function fetchInternalImage(
       }),
     }
 
-    await handleRequest(mocked.req, mocked.res, parseReqUrl(href))
-    await mocked.res.hasStreamed
+    // Destroying the mocked response rejects `hasStreamed` with the abort
+    // reason, and stops whatever is writing to it (it also aborts the
+    // `request.signal` of a route handler serving the image).
+    const onAbort = () => mocked.res.destroy(abortSignal?.reason)
+    abortSignal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      // Not awaited in sequence, as `handleRequest` may never settle once the
+      // response is destroyed
+      await Promise.all([
+        handleRequest(mocked.req, mocked.res, parseReqUrl(href)),
+        mocked.res.hasStreamed,
+      ])
+    } finally {
+      abortSignal?.removeEventListener('abort', onAbort)
+    }
 
     const locationHeader = mocked.res.getHeader('Location')
     if (
@@ -1041,7 +1066,8 @@ export async function fetchInternalImage(
           _res,
           handleRequest,
           imagesConfig,
-          count - 1
+          count - 1,
+          abortSignal
         )
       }
 
@@ -1049,7 +1075,8 @@ export async function fetchInternalImage(
         urlResult.href,
         imagesConfig.dangerouslyAllowLocalIP,
         imagesConfig.maximumResponseBody,
-        count - 1
+        count - 1,
+        abortSignal
       )
     }
 
@@ -1084,7 +1111,10 @@ export async function fetchInternalImage(
 
     return { buffer, contentType, cacheControl, etag }
   } catch (err) {
-    if (err instanceof ImageError) {
+    if (
+      err instanceof ImageError ||
+      (abortSignal?.aborted && err === abortSignal.reason)
+    ) {
       throw err
     }
 

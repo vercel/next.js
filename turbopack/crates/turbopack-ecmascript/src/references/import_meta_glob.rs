@@ -979,6 +979,8 @@ pub async fn import_meta_glob_reference(
             import_externals,
             module_fragments_enabled,
             export_usage_passthrough: None,
+            evaluation_only: false,
+            internal_binding: None,
             resolve_override: Some(synthetic_module),
         },
     )

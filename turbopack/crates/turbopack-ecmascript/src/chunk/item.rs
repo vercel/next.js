@@ -33,7 +33,7 @@ use crate::{
         chunk_type::EcmascriptChunkType, minified_module_factory,
         placeable::EcmascriptChunkPlaceable,
     },
-    emit_options::EcmascriptEmitOptions,
+    emit_options::ChunkItemMinifyOptions,
     references::async_module::{AsyncModuleOptions, OptionAsyncModuleOptions},
     runtime_functions::TURBOPACK_ASYNC_MODULE,
     utils::StringifyJs,
@@ -281,9 +281,8 @@ pub(crate) enum ChunkItemFactoryContent {
 }
 
 /// The content of a chunk item as it goes into a chunk, so that chunk size estimation and code
-/// generation agree on what a chunk item is: minified per item when `minify` carries the options
-/// for it (see [`ChunkMinification::per_item`](crate::chunk::ChunkMinification)), the raw content
-/// otherwise.
+/// generation agree on what a chunk item is: minified on its own when `minify` carries the options
+/// for it, the raw content otherwise.
 ///
 /// Fails if the content failed to generate. Callers decide what that means: sizing counts the item
 /// as empty, code generation falls back to [`EcmascriptChunkItemExt::code`], which reports the
@@ -292,7 +291,7 @@ pub(crate) async fn chunk_item_factory_content(
     chunk_item: ResolvedVc<Box<dyn EcmascriptChunkItem>>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
     estimated: bool,
-    minify: Option<Vc<EcmascriptEmitOptions>>,
+    minify: Option<Vc<ChunkItemMinifyOptions>>,
     source_maps: bool,
 ) -> Result<ChunkItemFactoryContent> {
     let content = chunk_item

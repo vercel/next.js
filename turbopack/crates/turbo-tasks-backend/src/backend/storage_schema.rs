@@ -27,7 +27,8 @@ use parking_lot::Mutex;
 use rustc_hash::FxHasher;
 use turbo_tasks::{
     CellId, CellKey, SharedReference, TaskExecutionReason, TaskId, TraitTypeId, ValueTypeId,
-    backend::{CachedTaskTypeArc, CellHash, TransientTaskType},
+    backend::{CellHash, TransientTaskType},
+    cached_task_type::CachedTaskTypeArc,
     event::Event,
     task_storage,
 };
@@ -84,7 +85,8 @@ struct TaskStorageSchema {
         category = "data",
         inline,
         filter_transient,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     output_dependent: EdgeSet<TaskId, 4>,
 
@@ -94,7 +96,13 @@ struct TaskStorageSchema {
     pub output: Option<OutputValue>,
 
     /// Upper nodes in the aggregation tree (reference counted).
-    #[field(storage = "counter_map", category = "meta", inline, filter_transient)]
+    #[field(
+        storage = "counter_map",
+        category = "meta",
+        inline,
+        filter_transient,
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
+    )]
     upper: CounterMap<TaskId, u32, 3>,
 
     // =========================================================================
@@ -139,7 +147,12 @@ struct TaskStorageSchema {
     aggregated_dirty_container_count: i32,
 
     /// Individual dirty containers in the aggregated subgraph.
-    #[field(storage = "counter_map", category = "meta", filter_transient)]
+    #[field(
+        storage = "counter_map",
+        category = "meta",
+        filter_transient,
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
+    )]
     aggregated_dirty_containers: CounterMap<TaskId, i32, 3>,
 
     /// Count of clean containers in current session (transient).
@@ -262,7 +275,8 @@ struct TaskStorageSchema {
         storage = "auto_set",
         category = "meta",
         filter_transient,
-        shrink_on_completion
+        shrink_on_completion,
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     children: EdgeSet<TaskId, 6>,
 
@@ -271,7 +285,12 @@ struct TaskStorageSchema {
     /// Signed: a negative count is "debt", recorded when the removal of a follower edge overtakes
     /// its addition. Only counts `> 0` are real edges. See the module docs of
     /// `operation::aggregation_update` for details.
-    #[field(storage = "counter_map", category = "meta", filter_transient)]
+    #[field(
+        storage = "counter_map",
+        category = "meta",
+        filter_transient,
+        bincode_codec = "crate::backend::edge_codec::task_id_counter_map"
+    )]
     followers: CounterMap<TaskId, i32, 3>,
 
     // =========================================================================
@@ -282,7 +301,8 @@ struct TaskStorageSchema {
         category = "data",
         filter_transient,
         shrink_on_completion,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::task_id_set"
     )]
     output_dependencies: EdgeSet<TaskId, 6>,
 
@@ -294,7 +314,8 @@ struct TaskStorageSchema {
         category = "data",
         filter_transient,
         shrink_on_completion,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::cell_ref_set"
     )]
     cell_dependencies: EdgeSet<CellRef, 3>,
 
@@ -311,7 +332,8 @@ struct TaskStorageSchema {
         category = "data",
         filter_transient,
         shrink_on_completion,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
     cell_dependencies_keyed: EdgeSet<(CellRef, CellKey), 1>,
 
@@ -352,7 +374,8 @@ struct TaskStorageSchema {
         storage = "auto_set",
         category = "data",
         filter_transient,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::cell_ref_set"
     )]
     cell_dependents: EdgeSet<CellRef, 3>,
 
@@ -364,7 +387,8 @@ struct TaskStorageSchema {
         storage = "auto_set",
         category = "data",
         filter_transient,
-        drop_on_completion_if_immutable
+        drop_on_completion_if_immutable,
+        bincode_codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
     cell_dependents_keyed: EdgeSet<(CellRef, CellKey), 1>,
 

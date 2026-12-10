@@ -309,8 +309,16 @@ describe('switchyard process', () => {
           args: ['-p', String(port)],
         })
         expect(await exit).toEqual({ code: 1, signal: null })
-        // Node reports it once; Switchyard prints only the raw error.
-        expect(output().match(/Failed to start server/g)).toHaveLength(1)
+        // Node reports it once: by naming the port when its own listen
+        // fails, or with "Failed to start server" when Switchyard's does.
+        // Switchyard prints only the raw error.
+        expect(
+          output().match(
+            flag ? /Failed to start server/g : /Port \d+ is already in use/g
+          )
+        ).toHaveLength(1)
+        // No stack trace for a busy port.
+        if (!flag) expect(output()).not.toContain('EADDRINUSE')
         expect(output()).not.toContain('Ready in')
       } finally {
         blocker.close()
@@ -444,6 +452,16 @@ describe('switchyard process', () => {
     })
 
     unchangedBehavior('1')
+  })
+
+  // @force-gate switchyardBinary
+  it('puts switchyard on the public port with --experimental-new-server', async () => {
+    const { child, port } = await startNext({
+      flag: undefined,
+      args: ['-p', '0', '--experimental-new-server'],
+    })
+    expect(await listenersOf(port)).toEqual([await switchyardOf(child.pid!)])
+    expect(await getText(port)).toMatchObject({ status: 200 })
   })
 
   it('next dev ignores the variable', async () => {

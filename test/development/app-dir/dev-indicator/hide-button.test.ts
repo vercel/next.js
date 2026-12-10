@@ -73,8 +73,20 @@ describe('dev indicator - Hide DevTools Button', () => {
     await next.stop()
     await next.start()
     const browser = await next.browser('/')
+    // The dev overlay renders into a shadow root, which `document.querySelector`
+    // (and so `hasElementByCssSelector`) does not reach. Playwright's selectors
+    // pierce open shadow roots.
+    async function hasOverlayElement(selector: string) {
+      return (await browser.elementsByCss(selector)).length > 0
+    }
     await toggleDevToolsIndicatorPopover(browser)
     await browser.elementByCss('[data-preferences]').click()
+    // The outgoing menu keeps its outside-click handler during its exit
+    // animation. Wait for it to unmount before clicking inside Preferences,
+    // or the click closes Preferences again.
+    await retry(async () => {
+      expect(await hasOverlayElement('[data-preferences]')).toBe(false)
+    })
     expect(
       await browser.elementByCss('.indicator-preference').text()
     ).toContain('Shortcut')
@@ -129,9 +141,9 @@ describe('dev indicator - Hide DevTools Button', () => {
     await pressShortcut()
     await waitForDevToolsIndicator(browser)
     await retry(async () => {
-      expect(
-        await browser.hasElementByCssSelector('.indicator-visibility-notice')
-      ).toBe(false)
+      expect(await hasOverlayElement('.indicator-visibility-notice')).toBe(
+        false
+      )
     })
 
     await toggleDevToolsIndicatorPopover(browser)

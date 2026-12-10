@@ -89,20 +89,40 @@ Consider the following folder structure. The `@team` slot has a `/settings` page
 
 When navigating to `/settings`, the `@team` slot will render the `/settings` page while maintaining the currently active page for the `@analytics` slot.
 
-On refresh, Next.js will render a `default.js` for `@analytics`. If `default.js` doesn't exist, a `404` is rendered instead.
+On refresh, Next.js will render a `default.js` for `@analytics`. When a named slot (`@team`, `@analytics`, etc.) can be unmatched, it requires a `default.js` file, and the build fails if one is missing. To return a `404` for an unmatched named slot, create a `default.js` that calls [`notFound()`](/docs/app/api-reference/functions/not-found):
 
-Additionally, since `children` is an implicit slot, you also need to create a `default.js` file to render a fallback for `children` when Next.js cannot recover the active state of the parent page.
+```tsx filename="app/@analytics/default.tsx" switcher
+import { notFound } from 'next/navigation'
+
+export default function Default() {
+  notFound()
+}
+```
+
+```jsx filename="app/@analytics/default.js" switcher
+import { notFound } from 'next/navigation'
+
+export default function Default() {
+  notFound()
+}
+```
+
+Additionally, since `children` is an implicit slot, you also need to create a `default.js` file to render a fallback for `children` when Next.js cannot recover the active state of the parent page. Unlike named slots, a missing `default.js` for `children` does not fail the build. Instead, a `404` is rendered for the route.
+
+> **Good to know**:
+>
+> - The build doesn't require `default.js` for a named slot that is inside a catch-all segment, or whose parent segment has no child routes. If such a slot is unmatched and has no `default.js`, a `404` is rendered.
 
 ## Behavior
 
 By default, Next.js keeps track of the active _state_ (or subpage) for each slot. However, the content rendered within a slot will depend on the type of navigation:
 
 - [**Soft Navigation**](/docs/app/getting-started/linking-and-navigating#client-side-transitions): During client-side navigation, Next.js will perform a [partial render](/docs/app/getting-started/linking-and-navigating#client-side-transitions), changing the subpage within the slot, while maintaining the other slot's active subpages, even if they don't match the current URL.
-- **Hard Navigation**: After a full-page load (browser refresh), Next.js cannot determine the active state for the slots that don't match the current URL. Instead, it will render a [`default.js`](#defaultjs) file for the unmatched slots, or `404` if `default.js` doesn't exist.
+- **Hard Navigation**: After a full-page load (browser refresh), Next.js cannot determine the active state for the slots that don't match the current URL. Instead, it will render a [`default.js`](#defaultjs) file for the unmatched slots. Named slots that can be unmatched must define a `default.js`, while the implicit `children` slot renders a `404` if `default.js` doesn't exist.
 
 > **Good to know**:
 >
-> - The `404` for unmatched routes helps ensure that you don't accidentally render a parallel route on a page that it was not intended for.
+> - Requiring `default.js` for named slots helps ensure that you don't accidentally render a parallel route on a page that it was not intended for. Use `notFound()` in `default.js` to render a `404` for unmatched routes, or return `null` to render nothing.
 
 ## Examples
 

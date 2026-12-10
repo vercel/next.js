@@ -24,6 +24,10 @@ func main() {
 	// x-next-internal-* request headers can only come from the client.
 	handler := nextroute.NextInternalGoHandler(false)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !nextGoValidConditionHeaders(r) {
+			http.Error(w, "Go proxy conditions require unambiguous request headers", http.StatusBadRequest)
+			return
+		}
 		for name := range r.Header {
 			if strings.HasPrefix(strings.ToLower(name), "x-next-internal-") {
 				delete(r.Header, name)

@@ -83,9 +83,6 @@ struct SnapshotOptions {
     entry: String,
     #[serde(default)]
     minify_mode: MinifyMode,
-    /// EXPERIMENTAL: minify each chunk item before assembling the chunk.
-    #[serde(default)]
-    minify_before_chunking: bool,
     #[serde(default)]
     runtime: Runtime,
     #[serde(default = "default_runtime_type")]
@@ -190,7 +187,6 @@ impl Default for SnapshotOptions {
             browserslist: default_browserslist(),
             entry: default_entry(),
             minify_mode: MinifyMode::default(),
-            minify_before_chunking: false,
             runtime: Default::default(),
             runtime_type: default_runtime_type(),
             environment: Default::default(),
@@ -603,7 +599,6 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 env,
                 options.runtime_type,
             )
-            .minify_before_chunking(options.minify_before_chunking)
             .module_merging(options.scope_hoisting)
             .shared_runtime(options.shared_runtime)
             .export_usage(if options.remove_unused_exports {
@@ -657,7 +652,6 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 env,
                 options.runtime_type,
             )
-            .minify_before_chunking(options.minify_before_chunking)
             .module_merging(options.scope_hoisting)
             .export_usage(if options.remove_unused_exports {
                 Some(binding_usage.unwrap().connect().to_resolved().await?)
@@ -931,6 +925,148 @@ async fn runtime_source_map_generation_operation() -> Result<Vc<()>> {
                 matches!(maps, SourceMaps::Shared(_)),
                 generation.shallow_sources_content,
             );
+        }
+    }
+    Ok(Vc::cell(()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inline_generated_module_context_options() -> Result<()> {
+    let tt = TurboTasks::new(TurboTasksBackend::new(
+        BackendOptions::default(),
+        noop_backing_storage(),
+    ));
+    tt.run_once(async {
+        inline_generated_module_context_options_operation()
+            .read_strongly_consistent()
+            .await?;
+        anyhow::Ok(())
+    })
+    .await
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
+    use turbo_tasks_fs::{FileContent, VirtualFileSystem};
+    use turbopack_core::{
+        asset::AssetContent,
+        reference_type::EcmaScriptModulesReferenceSubType,
+        source_map::{SourceMapGenerationOptions, SourceMapType},
+        virtual_source::VirtualSource,
+    };
+    use turbopack_ecmascript::{EcmascriptAnalyzable, EcmascriptModuleAsset, SpecifiedModuleType};
+
+    let root = Vc::upcast::<Box<dyn FileSystem>>(VirtualFileSystem::new())
+        .root()
+        .owned()
+        .await?;
+    let environment = Environment::new(ExecutionEnvironment::Browser(
+        BrowserEnvironment {
+            dom: true,
+            web_worker: false,
+            service_worker: false,
+            browserslist_query: rcstr!("last 1 Chrome version"),
+        }
+        .resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+    let compile_time_info = CompileTimeInfo::new(*environment);
+    for (mode, map_type) in [
+        (AnalyzeMode::tracing(), None),
+        (AnalyzeMode::code_generation_and_tracing(), None),
+        (
+            AnalyzeMode::code_generation_and_tracing(),
+            Some(SourceMapType::Shallow),
+        ),
+        (
+            AnalyzeMode::code_generation_and_tracing(),
+            Some(SourceMapType::Full),
+        ),
+    ] {
+        let generation = SourceMapGenerationOptions::from_emitted(map_type);
+        let asset_context = ModuleAssetContext::new(
+            Default::default(),
+            compile_time_info,
+            ModuleOptionsContext {
+                rules: vec![(
+                    ContextCondition::InDirectory("data".into()),
+                    ModuleOptionsContext {
+                        analyze_mode: mode,
+                        // Normal ECMAScript rules in this directory get a preset-env transform.
+                        environment: Some(environment),
+                        ecmascript: EcmascriptOptionsContext {
+                            source_map_generation_options: generation,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                    .resolved_cell(),
+                )],
+                ..Default::default()
+            }
+            .cell(),
+            ResolveOptionsContext::default().cell(),
+            Layer::new(rcstr!("test")),
+        );
+
+        for (kind, input, expected_type) in [
+            ("json", "{}", SpecifiedModuleType::CommonJs),
+            ("bytes", "bytes", SpecifiedModuleType::EcmaScript),
+            ("text", "text", SpecifiedModuleType::EcmaScript),
+            ("raw", "raw", SpecifiedModuleType::EcmaScript),
+            (
+                "ecmascript",
+                "export default 42",
+                SpecifiedModuleType::Automatic,
+            ),
+            (
+                "typescript",
+                "export default 42 as number",
+                SpecifiedModuleType::Automatic,
+            ),
+        ] {
+            // A rename can move the source into the directory with the non-default options.
+            let (path, rename_as) = if kind == "raw" {
+                ("input.dat", Some(rcstr!("data/*")))
+            } else {
+                ("data/input.dat", None)
+            };
+            let source = VirtualSource::new(
+                root.join(path)?,
+                AssetContent::file(FileContent::Content(input.into()).cell()),
+            );
+            let module = asset_context
+                .process(
+                    Vc::upcast(source),
+                    ReferenceType::EcmaScriptModules(
+                        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
+                            loader: None,
+                            rename_as,
+                            module_type: Some(kind.into()),
+                        },
+                    ),
+                )
+                .module()
+                .to_resolved()
+                .await?;
+            let module = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module)
+                .context("expected an ECMAScript module")?;
+            let options = module.options().await?;
+            assert_eq!(options.specified_module_type, expected_type, "{kind}");
+            assert_eq!(options.analyze_mode, mode, "{kind}");
+            assert!(
+                module.await?.transforms.await?.is_empty(),
+                "{kind}: inline overrides should skip ECMAScript input transforms"
+            );
+            let content = module.module_content_without_analysis().await?;
+            for ty in [SourceMapType::Full, SourceMapType::Shallow] {
+                assert_eq!(
+                    content.source_maps.get(ty).is_some(),
+                    map_type == Some(ty),
+                    "{kind}: {ty:?}"
+                );
+            }
         }
     }
     Ok(Vc::cell(()))

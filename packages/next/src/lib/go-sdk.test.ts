@@ -32,7 +32,7 @@ const PROXY = `package main
 
 import (
 \t"net/http"
-\t"next/go/proxy"
+\t"nextjs.org/go/proxy"
 )
 
 func Proxy(w http.ResponseWriter, r *http.Request) { proxy.Next(w) }
@@ -83,6 +83,25 @@ function goMod(directory: string) {
   return readFile(join(directory, 'go.mod'), 'utf8')
 }
 
+/** Verify a committed go.mod after installing next but before building. */
+async function verifyModule(directory: string) {
+  execFileSync(go, ['mod', 'verify'], {
+    cwd: directory,
+    env: {
+      ...process.env,
+      GOENV: 'off',
+      GO111MODULE: 'on',
+      GOWORK: 'off',
+      GOFLAGS: '',
+      GOMODCACHE: await temporaryDirectory(),
+      GOPROXY: 'off',
+      GOSUMDB: 'off',
+      GOTOOLCHAIN: 'local',
+    },
+    stdio: 'pipe',
+  })
+}
+
 /** Builds the package in `directory`, or the named files in it. */
 function build(directory: string, files: string[] = ['.']) {
   // Windows cannot write a build output to os.devNull. An existing directory
@@ -112,7 +131,7 @@ afterEach(async () => {
   )
 })
 ;(hasGo ? describe : describe.skip)('ensureGoSdk', () => {
-  it('adds the requirement and the replacement when next/go is imported', async () => {
+  it('adds the requirement and the replacement when nextjs.org/go is imported', async () => {
     const dir = await temporaryDirectory()
     await writeModule(dir, 'example.com/app')
     await write(join(dir, 'proxy.go'), PROXY)
@@ -121,10 +140,11 @@ afterEach(async () => {
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
     const content = await goMod(dir)
-    expect(content).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(content).toContain(
-      'replace next/go => ./node_modules/.pnpm/next@16.0.0/node_modules/next/go'
+      'replace nextjs.org/go => ./node_modules/.pnpm/next@16.0.0/node_modules/next/go'
     )
+    await verifyModule(dir)
     expect(() => build(dir)).not.toThrow()
 
     // Idempotent: nothing to change, nothing logged.
@@ -134,12 +154,115 @@ afterEach(async () => {
     expect(Log.info).not.toHaveBeenCalled()
   })
 
+  it('verifies the generated Go module with a flat next install', async () => {
+    const dir = await temporaryDirectory()
+    const sdkDir = join(dir, 'node_modules/next/go')
+    await cp(SDK_SOURCE, sdkDir, { recursive: true })
+    await writeModule(dir, 'example.com/app')
+    await write(join(dir, 'proxy.go'), PROXY)
+
+    await ensureGoSdk({ dir, rootDir: dir, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
+    expect(content).toContain('replace nextjs.org/go => ./node_modules/next/go')
+    await verifyModule(dir)
+    expect(() => build(dir)).not.toThrow()
+  })
+
+  it('replaces the old generated SDK mapping without changing other modules', async () => {
+    const dir = await temporaryDirectory()
+    const sdkDir = join(dir, 'node_modules/next/go')
+    await cp(SDK_SOURCE, sdkDir, { recursive: true })
+    await writeModule(join(dir, 'other'), 'example.com/other')
+    await write(
+      join(dir, 'go.mod'),
+      `module example.com/app
+
+go 1.24.0
+
+require (
+  next/go v0.0.0
+  example.com/other v0.0.0
+)
+
+replace (
+  next/go => ./node_modules/next/go
+  example.com/other => ./other
+)
+`
+    )
+    await write(join(dir, 'proxy.go'), PROXY)
+
+    await ensureGoSdk({ dir, rootDir: dir, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).not.toMatch(/^\s*(?:require |replace )?next\/go\s/m)
+    expect(content).toContain('nextjs.org/go v0.0.0')
+    expect(content).toContain('replace nextjs.org/go => ./node_modules/next/go')
+    expect(content).toContain('example.com/other v0.0.0')
+    expect(content).toContain('replace example.com/other => ./other')
+    await verifyModule(dir)
+    expect(() => build(dir)).not.toThrow()
+  })
+
+  it.each([false, true])(
+    'cleans up a stale pnpm mapping (new SDK already mapped: %s)',
+    async (alreadyMapped) => {
+      const root = await temporaryDirectory()
+      const dir = join(root, 'apps/web')
+      const sdkDir = await installNext(root, '16.1.0')
+      const replacement =
+        'replace nextjs.org/go => ../../node_modules/.pnpm/next@16.1.0/node_modules/next/go'
+      await write(
+        join(dir, 'go.mod'),
+        [
+          'module example.com/web\n\ngo 1.24.0\n',
+          'require next/go v0.0.0-00010101000000-000000000000',
+          'replace next/go => ../../node_modules/.pnpm/next@16.0.0/node_modules/next/go',
+          ...(alreadyMapped
+            ? ['require nextjs.org/go v0.0.0', replacement]
+            : []),
+          '',
+        ].join('\n')
+      )
+      await write(join(dir, 'proxy.go'), PROXY)
+
+      await ensureGoSdk({ dir, rootDir: root, sdkDir })
+
+      const content = await goMod(dir)
+      expect(content).not.toMatch(/^\s*(?:require |replace )?next\/go\s/m)
+      expect(content).toContain(replacement)
+      await verifyModule(dir)
+      expect(() => build(dir)).not.toThrow()
+    }
+  )
+
+  it('does not remove a custom replacement for the old module path', async () => {
+    const dir = await temporaryDirectory()
+    const sdkDir = await installNext(dir, '16.0.0')
+    await writeModule(join(dir, 'custom-sdk'), 'next/go')
+    await write(
+      join(dir, 'go.mod'),
+      'module example.com/app\n\ngo 1.24.0\n\nrequire next/go v0.0.0\n\nreplace next/go => ./custom-sdk\n'
+    )
+    await write(join(dir, 'proxy.go'), PROXY)
+
+    await ensureGoSdk({ dir, rootDir: dir, sdkDir })
+
+    const content = await goMod(dir)
+    expect(content).toContain('next/go v0.0.0')
+    expect(content).toContain('replace next/go => ./custom-sdk')
+    expect(content).toContain('nextjs.org/go v0.0.0')
+    expect(() => build(dir)).not.toThrow()
+  })
+
   it('detects imports through local packages', async () => {
     const dir = await temporaryDirectory()
     await writeModule(dir, 'example.com/app')
     await write(
       join(dir, 'internal/mw/mw.go'),
-      `package mw\n\nimport (\n\t"net/http"\n\t"next/go/proxy"\n)\n\nfunc Continue(w http.ResponseWriter) { proxy.Next(w) }\n`
+      `package mw\n\nimport (\n\t"net/http"\n\t"nextjs.org/go/proxy"\n)\n\nfunc Continue(w http.ResponseWriter) { proxy.Next(w) }\n`
     )
     await write(
       join(dir, 'proxy.go'),
@@ -149,7 +272,7 @@ afterEach(async () => {
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(dir)).not.toThrow()
   })
 
@@ -161,13 +284,13 @@ afterEach(async () => {
     const route = join(dir, 'app/(group)/items/[id]')
     await write(
       join(route, 'route.go'),
-      `package main\n\nimport (\n\t"net/http"\n\t"next/go/proxy"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) { proxy.Next(w) }\n\nfunc main() {}\n`
+      `package main\n\nimport (\n\t"net/http"\n\t"nextjs.org/go/proxy"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) { proxy.Next(w) }\n\nfunc main() {}\n`
     )
     const sdkDir = await installNext(dir, '16.0.0')
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(route, ['route.go'])).not.toThrow()
   })
 
@@ -196,7 +319,9 @@ afterEach(async () => {
 
           await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-          expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+          expect(await goMod(dir)).toMatch(
+            /^require nextjs\.org\/go v0\.0\.0$/m
+          )
           expect(() => build(route, ['route.go'])).not.toThrow()
         }
       )
@@ -214,7 +339,7 @@ afterEach(async () => {
 
       await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-      expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+      expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
       expect(() =>
         build(dirname(file), [entry.split('/').pop()!])
       ).not.toThrow()
@@ -227,13 +352,13 @@ afterEach(async () => {
     await write(join(dir, 'proxy.go'), PLAIN)
     await write(
       join(dir, 'helper_plan9.go'),
-      'package main\n\nimport "next/go/proxy"\n\nvar _ = proxy.Next\n'
+      'package main\n\nimport "nextjs.org/go/proxy"\n\nvar _ = proxy.Next\n'
     )
     const sdkDir = await installNext(dir, '16.0.0')
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(dir, ['proxy.go', 'helper_plan9.go'])).not.toThrow()
   })
 
@@ -244,13 +369,13 @@ afterEach(async () => {
     await write(join(dir, 'internal/library/value.go'), 'package library\n')
     await write(
       join(dir, 'internal/library/value_plan9.go'),
-      'package library\n\nimport "next/go/proxy"\n\nvar _ = proxy.Next\n'
+      'package library\n\nimport "nextjs.org/go/proxy"\n\nvar _ = proxy.Next\n'
     )
     const sdkDir = await installNext(dir, '16.0.0')
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).not.toMatch(/next\/go/)
+    expect(await goMod(dir)).not.toMatch(/nextjs\.org\/go/)
   })
 
   it.each(['testdata', 'vendor/nested'])(
@@ -270,7 +395,7 @@ afterEach(async () => {
 
       await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-      expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+      expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
       expect(Log.warn).not.toHaveBeenCalled()
       expect(() => build(route, ['route.go'])).not.toThrow()
     }
@@ -306,7 +431,7 @@ afterEach(async () => {
     }
 
     expect(Log.warn).not.toHaveBeenCalled()
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(dir)).not.toThrow()
   })
   ;(process.platform === 'linux' ? describe : describe.skip)(
@@ -340,7 +465,7 @@ afterEach(async () => {
         }
 
         expect(Log.warn).not.toHaveBeenCalled()
-        expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+        expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
         expect(() => build(dir)).not.toThrow()
       })
     }
@@ -407,7 +532,7 @@ afterEach(async () => {
       code: 'ENOENT',
     })
     expect(Log.warn).not.toHaveBeenCalled()
-    expect(await goMod(dir)).toMatch(/^\s*next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^\s*nextjs\.org\/go v0\.0\.0$/m)
   })
 
   it('lets modules that declare an older go version require the SDK', async () => {
@@ -422,7 +547,7 @@ afterEach(async () => {
       await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
       const content = await goMod(dir)
-      expect(content).toMatch(/^require next\/go v0\.0\.0$/m)
+      expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
       expect(content).toContain(`go ${goVersion}\n`)
       expect(() => build(dir)).not.toThrow()
     }
@@ -437,13 +562,13 @@ afterEach(async () => {
       const route = join(dir, 'app', folder)
       await write(
         join(route, 'route.go'),
-        `package main\n\nimport (\n\t"net/http"\n\t"next/go/proxy"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) { proxy.Next(w) }\n\nfunc main() {}\n`
+        `package main\n\nimport (\n\t"net/http"\n\t"nextjs.org/go/proxy"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) { proxy.Next(w) }\n\nfunc main() {}\n`
       )
       const sdkDir = await installNext(dir, '16.0.0')
 
       await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-      expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+      expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
       expect(() => build(route, ['route.go'])).not.toThrow()
     }
   )
@@ -458,7 +583,7 @@ afterEach(async () => {
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).not.toMatch(/next\/go/)
+    expect(await goMod(dir)).not.toMatch(/nextjs\.org\/go/)
   })
 
   it("skips a module's vendor directory", async () => {
@@ -470,7 +595,7 @@ afterEach(async () => {
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).not.toMatch(/next\/go/)
+    expect(await goMod(dir)).not.toMatch(/nextjs\.org\/go/)
   })
 
   it('shares a queued run between calls made before it starts', async () => {
@@ -484,7 +609,7 @@ afterEach(async () => {
     const second = ensureGoSdkQueued(options)
     expect(second).toBe(first)
     await first
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
 
     // Once a run has started, a new call queues another one.
     const third = ensureGoSdkQueued(options)
@@ -492,7 +617,7 @@ afterEach(async () => {
     await third
   })
 
-  it('leaves go.mod alone when next/go is not imported', async () => {
+  it('leaves go.mod alone when nextjs.org/go is not imported', async () => {
     // `go mod tidy` removes an unused requirement; adding it back on every
     // start would fight it. Without the requirement Go ignores a replacement,
     // so nothing is written at all.
@@ -510,7 +635,7 @@ afterEach(async () => {
     await write(join(dir, 'proxy.go'), PROXY)
     await rm(join(dir, 'app'), { recursive: true })
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(dir)).not.toThrow()
   })
 
@@ -518,7 +643,7 @@ afterEach(async () => {
     const dir = await temporaryDirectory()
     await write(
       join(dir, 'go.mod'),
-      'module example.com/app\n\ngo 1.24.0\n\nrequire next/go v0.0.0-00010101000000-000000000000\n'
+      'module example.com/app\n\ngo 1.24.0\n\nrequire nextjs.org/go v0.0.0-00010101000000-000000000000\n'
     )
     await write(join(dir, 'proxy.go'), PROXY)
     const sdkDir = await installNext(dir, '16.0.0')
@@ -527,9 +652,9 @@ afterEach(async () => {
 
     const content = await goMod(dir)
     expect(content).toContain(
-      'require next/go v0.0.0-00010101000000-000000000000'
+      'require nextjs.org/go v0.0.0-00010101000000-000000000000'
     )
-    expect(content).not.toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(content).not.toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(() => build(dir)).not.toThrow()
   })
 
@@ -550,10 +675,10 @@ afterEach(async () => {
 
     const content = await goMod(dir)
     expect(content).toContain(
-      'replace next/go => ./node_modules/.pnpm/next@16.1.0/node_modules/next/go'
+      'replace nextjs.org/go => ./node_modules/.pnpm/next@16.1.0/node_modules/next/go'
     )
     expect(content).not.toContain('next@16.0.0')
-    expect(content.match(/^require next\/go/gm)).toHaveLength(1)
+    expect(content.match(/^require nextjs\.org\/go/gm)).toHaveLength(1)
     expect(() => build(dir)).not.toThrow()
   })
 
@@ -561,7 +686,7 @@ afterEach(async () => {
     const dir = await temporaryDirectory()
     await write(
       join(dir, 'go.mod'),
-      'module example.com/app\n\ngo 1.24.0\n\nrequire next/go v0.0.0\n\nreplace next/go v0.0.0 => ./elsewhere\n'
+      'module example.com/app\n\ngo 1.24.0\n\nrequire nextjs.org/go v0.0.0\n\nreplace nextjs.org/go v0.0.0 => ./elsewhere\n'
     )
     await write(join(dir, 'proxy.go'), PROXY)
     const sdkDir = await installNext(dir, '16.0.0')
@@ -583,10 +708,11 @@ afterEach(async () => {
     await ensureGoSdk({ dir, rootDir: root, sdkDir })
 
     const content = await goMod(dir)
-    expect(content).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(content).toContain(
-      'replace next/go => ../../node_modules/.pnpm/next@16.0.0/node_modules/next/go'
+      'replace nextjs.org/go => ../../node_modules/.pnpm/next@16.0.0/node_modules/next/go'
     )
+    await verifyModule(dir)
     expect(() => build(dir)).not.toThrow()
   })
 
@@ -600,9 +726,9 @@ afterEach(async () => {
     await ensureGoSdk({ dir, rootDir: root, sdkDir })
 
     const content = await goMod(root)
-    expect(content).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(content).toContain(
-      'replace next/go => ./node_modules/.pnpm/next@16.0.0/node_modules/next/go'
+      'replace nextjs.org/go => ./node_modules/.pnpm/next@16.0.0/node_modules/next/go'
     )
     expect(() => build(join(dir, 'src'))).not.toThrow()
   })
@@ -617,9 +743,9 @@ afterEach(async () => {
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
     const content = await goMod(nested)
-    expect(content).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(content).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(content).toContain(
-      'replace next/go => ../../../node_modules/.pnpm/next@16.0.0/node_modules/next/go'
+      'replace nextjs.org/go => ../../../node_modules/.pnpm/next@16.0.0/node_modules/next/go'
     )
     expect(() => build(nested)).not.toThrow()
   })
@@ -639,7 +765,7 @@ afterEach(async () => {
       sdkDir,
     })
 
-    expect(await goMod(dir)).not.toMatch(/^require next\/go/m)
+    expect(await goMod(dir)).not.toMatch(/^require nextjs\.org\/go/m)
   })
 
   it('warns and leaves go.mod alone when next is outside the root', async () => {
@@ -669,13 +795,13 @@ afterEach(async () => {
 
     await ensureGoSdk({ dir, rootDir: dir, sdkDir })
 
-    expect(await goMod(dir)).toMatch(/^require next\/go v0\.0\.0$/m)
+    expect(await goMod(dir)).toMatch(/^require nextjs\.org\/go v0\.0\.0$/m)
     expect(await goMod(service)).toBe(
       'module example.com/worker\n\ngo 1.24.0\n'
     )
   })
 
-  it('does nothing for Go sources without a module that do not import next/go', async () => {
+  it('does nothing for Go sources without a module that do not import nextjs.org/go', async () => {
     const dir = await temporaryDirectory()
     await write(join(dir, 'app/api/route.go'), PLAIN)
     const sdkDir = await installNext(dir, '16.0.0')
@@ -686,9 +812,7 @@ afterEach(async () => {
     expect(Log.warn).not.toHaveBeenCalled()
   })
 
-  it('warns once when next/go is imported outside a Go module', async () => {
-    // Go cannot resolve next/go without a go.mod replacement and would only
-    // report "package next/go is not in std".
+  it('warns once when nextjs.org/go is imported outside a Go module', async () => {
     const dir = await temporaryDirectory()
     await write(join(dir, 'proxy.go'), PROXY)
     const sdkDir = await installNext(dir, '16.0.0')
@@ -699,7 +823,7 @@ afterEach(async () => {
     expect(Log.warn).toHaveBeenCalledTimes(1)
     expect(Log.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        'proxy.go imports next/go, but is not in a Go module'
+        'proxy.go imports nextjs.org/go, but is not in a Go module'
       )
     )
 

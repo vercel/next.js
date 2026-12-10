@@ -247,7 +247,6 @@ export const experimentalSchema = {
   craCompat: z.boolean().optional(),
   caseSensitiveRoutes: z.boolean().optional(),
   clientParamParsingOrigins: z.array(z.string()).optional(),
-  cachedNavigations: z.boolean().optional(),
   dynamicOnHover: z.boolean().optional(),
   reactBrowserBailout: z.boolean().optional(),
   useOffline: z.boolean().optional(),
@@ -444,7 +443,6 @@ export const experimentalSchema = {
   turbopackRemoveUnusedImports: z.boolean().optional(),
   turbopackRemoveUnusedExports: z.boolean().optional(),
   turbopackScopeHoisting: z.boolean().optional(),
-  turbopackMinifyBeforeChunking: z.boolean().optional(),
   turbopackSharedRuntime: z.boolean().optional(),
   turbopackChunking: z
     .object({
@@ -520,6 +518,9 @@ export const experimentalSchema = {
   typedEnv: z.boolean().optional(),
   serverComponentsHmrCache: z.boolean().optional(),
   serverComponentsHmrCancellation: z.boolean().optional(),
+  sequentialTaskScheduling: z
+    .enum(['unstable_timer', 'unstable_immediate', 'unstable_message-port'])
+    .optional(),
   authInterrupts: z.boolean().optional(),
   useCache: z.boolean().optional(),
   durableUseCacheEntries: z.boolean().optional(),

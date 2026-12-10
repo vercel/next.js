@@ -500,7 +500,7 @@ export function CreateTaskModal() {
     if (!title.trim()) return
 
     setIsSubmitting(true)
-    await createTask({ title /* ... */ })
+    await createTask(formData)
     setIsSubmitting(false)
     setIsOpen(false)
   }
@@ -518,77 +518,117 @@ export function CreateTaskModal() {
 }
 ```
 
-With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you track a reset key yourself.
+With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you reset them yourself.
 
-`useActionState` handles all three concerns: `isPending` for the button, key-based reset for the fields, and a wrap around the dialog close:
+`useActionState` handles all three concerns: `isPending` for the button, the returned state for the fields, and a wrap around the dialog close.
+
+First, move validation into the Server Function. When validation fails, `createTask` returns the field errors together with the submitted text:
+
+```ts filename="features/task/task-actions.ts"
+'use server'
+
+import { z } from 'zod'
+import { refresh } from 'next/cache'
+import { insertTask } from '@/lib/db'
+
+const createTaskSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required'),
+  description: z.string().optional().default(''),
+})
+
+export async function createTask(formData: FormData) {
+  const title = String(formData.get('title') ?? '')
+  const description = String(formData.get('description') ?? '')
+  const parsed = createTaskSchema.safeParse({ title, description })
+  if (!parsed.success) {
+    return {
+      success: false as const,
+      values: { title, description },
+      errors: z.flattenError(parsed.error).fieldErrors,
+    }
+  }
+
+  await insertTask(parsed.data)
+  refresh()
+  return { success: true as const }
+}
+```
+
+Then render the form in its own component inside the dialog, and pass what should happen on success as a `successAction` prop:
 
 ```tsx filename="features/task/components/create-task-modal.tsx"
 'use client'
 
 import { useActionState, startTransition, useState } from 'react'
+import { toast } from 'sonner'
 import { createTask } from '@/features/task/task-actions'
 
 export function CreateTaskModal() {
   const [isOpen, setIsOpen] = useState(false)
 
-  const [{ key }, formAction, isPending] = useActionState(
-    async (prev, formData) => {
-      const title = String(formData.get('title'))
-      if (!title.trim()) return prev
-
-      await createTask({
-        title,
-        description: String(formData.get('description')),
-        status: 'todo',
-        priority: 'medium',
-      })
-
-      startTransition(() => setIsOpen(false))
-      return { key: prev.key + 1 }
-    },
-    { key: 0 }
-  )
+  function taskCreatedAction() {
+    setIsOpen(false)
+    toast.success('Task created')
+  }
 
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
-      <form action={formAction}>
-        <div key={key}>
-          <input name="title" placeholder="Task title..." required />
-          <input name="description" placeholder="Describe the task..." />
-        </div>
-        <button type="submit" disabled={isPending}>
-          {isPending ? 'Creating...' : 'Create Task'}
-        </button>
-      </form>
+      <CreateTaskForm successAction={taskCreatedAction} />
     </Dialog>
+  )
+}
+
+function CreateTaskForm({ successAction }) {
+  const [state, formAction, isPending] = useActionState(
+    async (_prev, formData) => {
+      const result = await createTask(formData)
+      if (!result.success) return result
+
+      startTransition(successAction)
+      return null
+    },
+    null
+  )
+  const titleError = state?.errors.title?.[0]
+
+  return (
+    <form action={formAction}>
+      <input
+        name="title"
+        placeholder="Task title..."
+        defaultValue={state?.values.title}
+        aria-required="true"
+        aria-invalid={titleError ? true : undefined}
+      />
+      {titleError && <p role="alert">{titleError}</p>}
+      <input
+        name="description"
+        placeholder="Describe the task..."
+        defaultValue={state?.values.description}
+      />
+      <button type="submit" disabled={isPending}>
+        {isPending ? 'Creating...' : 'Create Task'}
+      </button>
+    </form>
   )
 }
 ```
 
-The `key` in the returned state controls form reset. On success, `key` increments, which remounts the `<div key={key}>` and resets every input inside it.
+React resets the form's uncontrolled fields after the action completes, even when it returns an error. To keep what the user typed, each input reads the returned values through `defaultValue`. See [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs. The title uses `aria-required` instead of `required`, so an empty or whitespace-only title reaches the server and shows the validation error instead of being blocked by the browser.
 
-`useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so wrapping `setIsOpen(false)` in `startTransition` runs the close as part of the transition.
+The automatic reset applies only to uncontrolled fields, not to React state. Because the action state lives in `CreateTaskForm`, it is discarded when the dialog unmounts its content on close, so reopening the dialog after a successful save, or after dismissing it, starts a fresh form.
+
+`useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so `CreateTaskForm` calls `successAction` inside `startTransition`. As with `changeAction` in [Step 3](#handle-pending-feedback-internally), the `Action` suffix signals that the prop runs inside a transition.
 
 With that wrap in place, React batches the dialog close with the board update that `refresh()` triggers inside `createTask`, so the new task appears at the moment the dialog closes. Without it, the dialog closes first and the board updates a frame later.
 
 > **Good to know:** This limitation is documented in React under [React doesn't treat my state update after `await` as a transition](https://react.dev/reference/react/useTransition#react-doesnt-treat-my-state-update-after-await-as-a-transition). Until it's fixed, wrapping post-`await` state updates in `startTransition` is the recommended workaround.
 
-The same post-`await` window is where side effects like toasts belong:
-
-```tsx
-await createTask({
-  /* … */
-})
-
-startTransition(() => setIsOpen(false))
-toast.success('Task created')
-```
-
-Side effects that don't affect rendered state, such as analytics, toasts, and focus changes, run after the `await` resolves. They don't need a transition because they don't update React state.
+The success action is also where side effects like toasts belong. `taskCreatedAction` runs only after `createTask` succeeds, so the toast never fires for a failed validation.
 
 The button text now changes to "Creating..." and dims on submit. When the server responds, the fields clear, the dialog closes, the new task appears on the board, and a toast confirms the action.
 
-> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. The pattern is the same: hidden inputs track each picker's state, and `key` resets them all on success.
+> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. Hidden inputs submit each picker's React state. The form reset doesn't touch that state, so picker choices survive a failed validation and reset when closing the dialog unmounts the form.
 
 ### Step 7: Signal pending deletion to a parent
 

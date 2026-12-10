@@ -38,9 +38,9 @@ With Partial Prefetching enabled, Next.js loads server-rendered output in stages
 
 During runtime rendering, awaiting `prefetch()` keeps content out of the App Shell, so it renders during a per-link prefetch or navigation. Static prerenders can still include the content.
 
-Calling `router.prefetch(href)` without `kind: 'full'` requests only the App Shell under Partial Prefetching. It does not render content below `await prefetch()`.
+Calling `router.prefetch(href)` with no `kind`, or with `'auto'` or `'shell'`, requests only the App Shell under Partial Prefetching. It does not render content below `await prefetch()`.
 
-To keep content out of per-link prefetches as well, so it renders only on the navigation, use [`navigation()`](/docs/app/api-reference/functions/navigation).
+To keep content out of per-link prefetches as well, so it waits for the navigation, use [`navigation()`](/docs/app/api-reference/functions/navigation).
 
 > **Good to know**: `prefetch()` defers one subtree. To require a static App Shell across the route, use [`ensureStatic = 'shell'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#shell). See [Keeping pages static](/docs/app/guides/keeping-pages-static) for a worked example.
 

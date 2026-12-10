@@ -1,0 +1,58 @@
+name: Storm runner snapshots
+
+on:
+  push:
+    branches: [canary]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: storm-snapshots-${{ github.event_name == 'schedule' && 'prune' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  save-shared:
+    if: github.repository == 'vercel/next.js' && github.ref == 'refs/heads/canary' && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-storm
+
+      - name: Build shared Storm runner snapshot
+        env:
+          STORM_OIDC_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+        run: |
+          set -euo pipefail
+          storm snapshots build --all-suites --base "$GITHUB_SHA" --shared --credential vercel-oidc-broker
+
+  prune:
+    if: github.repository == 'vercel/next.js' && github.ref == 'refs/heads/canary' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-storm
+
+      - name: Prune expired shared Storm runner snapshots
+        env:
+          STORM_OIDC_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+        run: |
+          set -euo pipefail
+          storm snapshots prune --credential vercel-oidc-broker

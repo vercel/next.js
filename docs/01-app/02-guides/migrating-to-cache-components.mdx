@@ -412,7 +412,7 @@ export default async function Page() {
 
 Note the persistence difference. The `fetch` Data Cache persists cached responses across deployments and across serverless instances.
 
-`use cache` defaults to in-memory storage, so its entries are discarded when the serverless instance is destroyed and are scoped to a single deployment. Use [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) or a [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) for storage that survives instance teardown. Even with durable storage, expect cached values to recompute after a new deployment.
+`use cache` defaults to in-memory storage, so its entries are discarded when the serverless instance is destroyed. Use [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) or a [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) for storage that survives instance teardown. With durable storage, entries can also [persist across deployments](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys) while the cached function's code is unchanged.
 
 ## `unstable_cache`
 
@@ -476,7 +476,7 @@ export async function getUser(id) {
 }
 ```
 
-Like the `fetch` Data Cache, `unstable_cache` persists cached values across deployments and serverless instances, while `use cache` does not. See [`fetch` cache options](#fetch-cache-options) above for the storage details.
+Like the `fetch` Data Cache, `unstable_cache` persists cached values across deployments and serverless instances. With `use cache`, the same persistence requires durable storage. See [`fetch` cache options](#fetch-cache-options) above for the storage details.
 
 ## `React.cache`
 

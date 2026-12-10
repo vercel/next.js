@@ -7,6 +7,7 @@ const fs = require('fs')
 const fsp = require('fs/promises')
 const { createClient } = require('@vercel/kv')
 const { promisify } = require('util')
+const { gunzipSync } = require('node:zlib')
 const { Sema } = require('async-sema')
 const { spawn, exec: execOrig } = require('child_process')
 const treeKill = require('tree-kill')
@@ -157,13 +158,12 @@ class TestProfile {
   }
 }
 
-// Do not rename or format. sync-react script relies on this line.
-// prettier-ignore
-const nextjsReactPeerVersion = "19.3.1";
+const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
 
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
   .string('test-pattern')
+  .string('timings-data')
   .boolean('timings')
   .boolean('write-timings')
   .number('retries')
@@ -363,6 +363,13 @@ let sharedBrowserServer
 let testRunsDirectory
 
 /**
+ * Tracks whether this process created `NEXT_TEST_STARTER` (as opposed to
+ * reusing a pre-built starter baked into a runner snapshot) so cleanup does
+ * not delete an externally provisioned starter directory.
+ */
+let createdStarter = false
+
+/**
  * Jest children that are still running, with the output buffered so far.
  * Used to print that output when the run is cancelled.
  * @type {Map<import('child_process').ChildProcess, { label: string, start: number, outputChunks: { type: string, chunk: Buffer | string }[], closed: Promise<unknown> }>}
@@ -493,7 +500,7 @@ const cleanUpAndExit = async (code) => {
       console.error('Failed to close shared browser server:', err)
     })
   }
-  if (process.env.NEXT_TEST_STARTER) {
+  if (createdStarter && process.env.NEXT_TEST_STARTER) {
     await fsp.rm(process.env.NEXT_TEST_STARTER, {
       recursive: true,
       force: true,
@@ -735,6 +742,33 @@ async function main() {
       return true
     })
 
+  let defaultTiming = 1
+  if (typeof argv.timingsData === 'string') {
+    prevTimings = JSON.parse(
+      gunzipSync(Buffer.from(argv.timingsData, 'base64url')).toString('utf8')
+    )
+    const knownTimings = tests
+      .map(({ file }) => prevTimings[file])
+      .filter((time) => time > 0)
+      .sort((a, b) => a - b)
+
+    if (knownTimings.length > 0) {
+      defaultTiming = knownTimings[Math.floor(knownTimings.length / 2)]
+      // Queue long suites first so they can run while the shard still has work.
+      tests.sort(
+        (a, b) =>
+          (prevTimings[b.file] || defaultTiming) -
+            (prevTimings[a.file] || defaultTiming) ||
+          a.file.localeCompare(b.file)
+      )
+      console.log(
+        `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
+      )
+    } else {
+      prevTimings = undefined
+    }
+  }
+
   if (options.group && typeof options.group === 'string') {
     const groupParts = options.group.split('/')
     const groupPos = parseInt(groupParts[0], 10)
@@ -763,7 +797,7 @@ async function main() {
           }
         }
         groups[smallestGroupIdx].push(test)
-        groupTimes[smallestGroupIdx] += prevTimings[test.file] || 1
+        groupTimes[smallestGroupIdx] += prevTimings[test.file] || defaultTiming
       }
 
       const curGroupIdx = groupPos - 1
@@ -811,7 +845,7 @@ ${tests.map((t) => t.file).join('\n')}
 ${ENDGROUP}`)
   console.log(`total: ${tests.length}`)
 
-  if (options.printTests) {
+  if (options.printTests || tests.length === 0) {
     await cleanUpAndExit(0)
   }
 
@@ -823,26 +857,39 @@ ${ENDGROUP}`)
   ) {
     // For isolated next tests (e2e, dev, prod) we create a starter Next.js
     // install to re-use to speed up tests to avoid having to run `pnpm install`
-    // each time.
-    console.log(`${GROUP}Creating shared Next.js install`)
-    const reactVersion =
-      process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
-    const { installDir, pkgPaths } = await createNextInstall({
-      parentSpan: mockTrace(),
-      dependencies: {
-        react: reactVersion,
-        'react-dom': reactVersion,
-      },
-    })
+    // each time. If the caller already provisioned a starter (e.g. baked into a
+    // runner snapshot), reuse it without recreating or deleting it on exit.
+    if (
+      process.env.NEXT_TEST_STARTER &&
+      process.env.NEXT_TEST_PKG_PATHS &&
+      fs.existsSync(process.env.NEXT_TEST_STARTER)
+    ) {
+      console.log(
+        `${GROUP}Reusing pre-built shared Next.js install at ${process.env.NEXT_TEST_STARTER}`
+      )
+      console.log(`${ENDGROUP}`)
+    } else {
+      console.log(`${GROUP}Creating shared Next.js install`)
+      const reactVersion =
+        process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
+      const { installDir, pkgPaths } = await createNextInstall({
+        parentSpan: mockTrace(),
+        dependencies: {
+          react: reactVersion,
+          'react-dom': reactVersion,
+        },
+      })
 
-    const serializedPkgPaths = []
+      const serializedPkgPaths = []
 
-    for (const key of pkgPaths.keys()) {
-      serializedPkgPaths.push([key, pkgPaths.get(key)])
+      for (const key of pkgPaths.keys()) {
+        serializedPkgPaths.push([key, pkgPaths.get(key)])
+      }
+      process.env.NEXT_TEST_PKG_PATHS = JSON.stringify(serializedPkgPaths)
+      process.env.NEXT_TEST_STARTER = installDir
+      createdStarter = true
+      console.log(`${ENDGROUP}`)
     }
-    process.env.NEXT_TEST_PKG_PATHS = JSON.stringify(serializedPkgPaths)
-    process.env.NEXT_TEST_STARTER = installDir
-    console.log(`${ENDGROUP}`)
   }
 
   // best-effort, don't spawn a browser for unit tests, if we don't spawn a

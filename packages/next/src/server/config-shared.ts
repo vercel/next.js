@@ -596,12 +596,6 @@ export interface ExperimentalConfig {
    * rewrites will get the rewrite headers.
    */
   clientParamParsingOrigins?: string[]
-  /**
-   * Caches subsets of a route, seeded from actual navigations, so subsequent
-   * navigations to the same or similar pages can be served instantly. Requires
-   * Cache Components.
-   */
-  cachedNavigations?: boolean
   dynamicOnHover?: boolean
   /**
    * Uses ReactDOM's browser rendering primitive for supported client-rendering
@@ -924,9 +918,9 @@ export interface ExperimentalConfig {
    *
    * `'workerThreads'` runs the same work in worker threads instead, which should
    * use less memory and CPU. It may become the default in a future version of
-   * Next.js. On Node.js 24.13.1 and newer, a Node.js teardown bug can abort the
-   * process when a native addon has a live Node-API threadsafe function as a
-   * worker exits. Next.js falls back to `'childProcesses'` on affected versions.
+   * Next.js. On affected Node.js versions, a teardown bug can abort the process
+   * when a native addon has a live Node-API threadsafe function as a worker
+   * exits. Next.js falls back to `'childProcesses'` on those versions.
    * See <https://github.com/nodejs/node/issues/65100>.
    *
    * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to
@@ -963,15 +957,6 @@ export interface ExperimentalConfig {
   turbopackScopeHoisting?: boolean
 
   /**
-   * Minify each module separately instead of each finished chunk, so minification runs in
-   * parallel and is cached per module. The trade-off is slightly worse compression.
-   * Chunking then sizes modules by their minified code, see `turbopackChunking`.
-   * Defaults to true on canary releases and false on stable releases. Only applies to
-   * production builds.
-   */
-  turbopackMinifyBeforeChunking?: boolean
-
-  /**
    * Share the browser runtime across routes in a single `runtime.js` asset and inline the
    * per-route chunk-group bootstrap into the HTML, dropping the per-route runtime. Defaults to
    * true. Only applies to production builds; has no effect in development mode.
@@ -982,9 +967,9 @@ export interface ExperimentalConfig {
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
    * making chunk merging decisions and the raw size thresholds it uses.
    *
-   * Sizes are measured on unminified code, or on minified code when
-   * `turbopackMinifyBeforeChunking` applies. In that case the default sizes and request cost
-   * below are scaled down to match; values set here are used as-is.
+   * Sizes are measured on minified code when the build is minified (each module is minified on
+   * its own), and on unminified code otherwise. The default sizes and request cost below are
+   * tuned for minified code; values set here are used as-is.
    */
   turbopackChunking?: {
     /**
@@ -1020,15 +1005,13 @@ export interface ExperimentalConfig {
      */
     priorityBoost?: number
     /**
-     * Estimated cost of an additional request, in bytes (uncompressed
-     * and unminfified bytes of code, default is 200 KB), used by the chunker to
-     * trade off request count against preventing double-fetching. Uncompressed and unminfified code
-     * is approximately 5x the size of compressed and minified code.
+     * Estimated cost of an additional request, in bytes (uncompressed minified code, default is
+     * 80 KB), used by the chunker to trade off request count against preventing double-fetching.
      */
     requestCost?: number
     /**
      * Avoid creating more than one client-side chunk smaller than this size, in bytes. Smaller
-     * chunks are merged into bigger ones to avoid that. Defaults to `50000` (50 KB).
+     * chunks are merged into bigger ones to avoid that. Defaults to `20000` (20 KB).
      */
     minChunkSize?: number
     /**
@@ -1038,28 +1021,27 @@ export interface ExperimentalConfig {
     maxChunkCountPerGroup?: number
     /**
      * Never merge client-side chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `200000`
-     * (200 KB).
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `80000`
+     * (80 KB).
      */
     maxMergeChunkSize?: number
     /**
      * Best-effort maximum estimated size of a client JavaScript chunk, in uncompressed bytes
-     * (minified when `turbopackMinifyBeforeChunking` applies). Chunks are never merged into bigger
+     * (minified when the build is minified). Chunks are never merged into bigger
      * chunks, and chunks that are bigger on their own are split deterministically (by module
      * identifier) into smaller chunks. This can create chunks smaller than `minChunkSize` or
      * exceed `maxChunkCountPerGroup`. Must be at
      * least 3 times `minChunkSize`, and not smaller than `maxMergeChunkSize`; otherwise the values
-     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `1000000` (1 MB),
-     * or `400000` (400 KB) when minifying before chunking. Explicit values are not scaled.
+     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `400000`
+     * (400 KB), tuned for minified code.
      */
     maxChunkSize?: number
     /**
      * Like `maxChunkSize`, but for server (Node.js and edge) JavaScript chunks. For Node.js,
      * must be at least 3 times `minServerChunkSize`, and not smaller than `maxMergeServerChunkSize`;
-     * otherwise the values are adjusted with a warning. Edge uses a minimum of 20 KB (8 KB when
-     * minifying before chunking) and the effective maximum as its merge limit.
-     * Set to `0` to disable the maximum size limit. Defaults to `10000000` (10 MB), or `4000000`
-     * (4 MB) when minifying before chunking. Explicit values are not scaled.
+     * otherwise the values are adjusted with a warning. Edge uses a minimum of 8 KB and the
+     * effective maximum as its merge limit. Set to `0` to disable the maximum size limit.
+     * Defaults to `4000000` (4 MB), tuned for minified code.
      */
     maxServerChunkSize?: number
     /**
@@ -1070,19 +1052,19 @@ export interface ExperimentalConfig {
     /**
      * Minimum size, in bytes, for a component chunk to be emitted on its own when
      * `generateComponentChunks` is enabled. Component chunks smaller than this are folded into a
-     * single remainder chunk. Defaults to `20000` (20 KB).
+     * single remainder chunk. Defaults to `8000` (8 KB).
      */
     minComponentChunkSize?: number
     /**
      * Avoid creating more than one Node.js server chunk smaller than this size, in bytes.
      * Smaller chunks are merged into bigger ones to avoid that, unless `maxServerChunkSize` takes
-     * precedence. Defaults to `4000` (4 KB). Doesn't apply to Edge runtime chunks.
+     * precedence. Defaults to `1600` (1.6 KB). Doesn't apply to Edge runtime chunks.
      */
     minServerChunkSize?: number
     /**
      * Never merge Node.js server chunks bigger than this size, in bytes, with other chunks. This
-     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `100000`
-     * (100 KB). Doesn't apply to Edge runtime chunks.
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `40000`
+     * (40 KB). Doesn't apply to Edge runtime chunks.
      */
     maxMergeServerChunkSize?: number
   }
@@ -1133,14 +1115,14 @@ export interface ExperimentalConfig {
   /**
    * Compile client dynamic import targets when they are first used in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImports?: boolean
 
   /**
    * Compile SSR dynamic import targets when they are first reached during server rendering in development.
    *
-   * Defaults to `false`.
+   * Defaults to `true`.
    */
   turbopackLazyDynamicImportsSSR?: boolean
 
@@ -1163,7 +1145,7 @@ export interface ExperimentalConfig {
    * filesystem cache by seeding it from the main checkout's cache if the
    * worktree doesn't have one yet. This is best-effort and never fails a build.
    *
-   * Defaults to `false`.
+   * Defaults to `true` on canary releases and `false` on stable releases.
    */
   turbopackSeedCacheFromWorktree?: boolean
 
@@ -1622,6 +1604,39 @@ export interface ExperimentalConfig {
    * once a newer refresh supersedes it. Development only.
    */
   serverComponentsHmrCancellation?: boolean
+
+  /**
+   * Selects the scheduling mechanism used for sequential tasks in Cache Components.
+   *
+   * Warning: This option is highly experimental, and should be used with caution.
+   * Depending on the runtime, it may lead to non-deterministic and hard-to-debug problems,
+   * such as:
+   *
+   * - content missing from prerenders
+   * - poisoning the ISR cache with uncached data that should be omitted from a prerender
+   *
+   * It is intended for experimention by people maintaining Next.js integrations with
+   * non-Node.js runtimes. Do not change the default setting unless you fully understand the
+   * implications and your runtime's scheduling behavior.
+   *
+   * - `unstable_timer` (default): Sequential tasks will be scheduled using `setTimeout()`.
+   *   Note that this implementation relies on internals of Node.js `Timeout` objects
+   *   to ensure consistent behavior, so it may not be portable.
+   * - `unstable_immediate`: Sequential tasks will be scheduled using `setImmediate()`.
+   *   Assumes that multiple immediates queued synchronously will run without interruption
+   *   by other tasks.
+   * - `unstable_message-port`: Sequential tasks will be scheduled by queueing messages
+   *   on a `MessagePort` and then attaching a listener. Assumes Node.js-like behavior
+   *   of `MessagePort` listeners, where each message is processed in a separate task,
+   *   and queued messages are processed without interruption by other tasks (up to a
+   *   large limit).
+   *
+   * @default 'unstable_timer'
+   */
+  sequentialTaskScheduling?:
+    | 'unstable_timer'
+    | 'unstable_immediate'
+    | 'unstable_message-port'
 
   /**
    * Render <style> tags inline in the HTML for imported CSS assets.
@@ -2556,7 +2571,6 @@ export const defaultConfig = Object.freeze({
     linkNoTouchStart: false,
     caseSensitiveRoutes: false,
     clientParamParsingOrigins: undefined,
-    cachedNavigations: false,
     dynamicOnHover: false,
     reactBrowserBailout: true,
     useOffline: false,
@@ -2626,6 +2640,7 @@ export const defaultConfig = Object.freeze({
     staticGenerationRetryCount: undefined,
     serverComponentsHmrCache: true,
     serverComponentsHmrCancellation: false,
+    sequentialTaskScheduling: 'unstable_timer',
     staticGenerationMaxConcurrency: 8,
     staticGenerationMinPagesPerWorker: 25,
     transitionIndicator: false,
@@ -2646,6 +2661,8 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
+    turbopackLazyDynamicImports: true,
+    turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
     turbopackFileSystemCacheForBuild: true,
     turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
@@ -2762,6 +2779,7 @@ export interface NextConfigRuntime {
     | 'largePageDataBytes'
     | 'serverComponentsHmrCache'
     | 'serverComponentsHmrCancellation'
+    | 'sequentialTaskScheduling'
     | 'caseSensitiveRoutes'
     | 'validateRSCRequestHeaders'
     | 'sri'
@@ -2782,7 +2800,6 @@ export interface NextConfigRuntime {
     | 'runtimeServerDeploymentId'
     | 'maxPostponedStateSize'
     | 'disableResumeDataCacheCompression'
-    | 'cachedNavigations'
     | 'exposeTestingApiInProductionBuild'
     | 'instantInsights'
     | 'requestInsights'
@@ -2836,6 +2853,7 @@ export function getNextConfigRuntime(
     largePageDataBytes: ex.largePageDataBytes,
     serverComponentsHmrCache: ex.serverComponentsHmrCache,
     serverComponentsHmrCancellation: ex.serverComponentsHmrCancellation,
+    sequentialTaskScheduling: ex.sequentialTaskScheduling,
     caseSensitiveRoutes: ex.caseSensitiveRoutes,
     validateRSCRequestHeaders: ex.validateRSCRequestHeaders,
     sri: ex.sri,
@@ -2857,7 +2875,6 @@ export function getNextConfigRuntime(
     runtimeServerDeploymentId: ex.runtimeServerDeploymentId,
     maxPostponedStateSize: ex.maxPostponedStateSize,
     disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
-    cachedNavigations: ex.cachedNavigations,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,

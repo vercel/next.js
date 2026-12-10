@@ -412,6 +412,32 @@ Attributes:
 - `next.span_type`
 - `next.segment`
 
+### `middleware [http.method]`
+
+- `next.span_type`: `Middleware.execute`.
+
+This span represents the execution of [Proxy](/docs/app/api-reference/file-conventions/proxy) for a request.
+
+Attributes:
+
+- `http.method`
+- `http.target`
+- `next.span_name`
+- `next.span_type`
+
+### `[http.method]`
+
+- `next.span_type`: `Next.request`.
+
+This span is the root span for a request when Proxy runs separately from rendering and the request has no incoming trace context. Next.js forwards its context to the render, so the Proxy span and the render spans appear in one trace.
+
+Attributes:
+
+- `http.method`
+- `http.target`
+- `next.span_name`
+- `next.span_type`
+
 ### `start response`
 
 - `next.span_type`: `NextNodeServer.startResponse`.
