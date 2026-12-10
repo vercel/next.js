@@ -1,10 +1,11 @@
 const fs = require('fs')
 const path = require('path')
 
-// The chunks of a chunk group are emitted in a canonical order (by the smallest module identifier
-// in each chunk), not in an order that depends on the chunk sizes. Here the chunks of `g1` (one per
-// set of chunk groups that its modules are in: {g1}, {g1, g2}, {g1, g3}, {g1, g2, g3}) have sizes
-// in a different order than their module identifiers.
+// The chunks of a chunk group are emitted in a canonical order (by the smallest sort key in each
+// chunk: a module identifier, or for a batch the identifier of its first module), not in an order
+// that depends on the chunk sizes. Here the chunks of `g1` (one per set of chunk groups that its
+// modules are in: {g1}, {g1, g2}, {g1, g3}, {g1, g2, g3}) have sizes in a different order than their
+// module identifiers.
 it('loads the chunks of a chunk group in a canonical order', async () => {
   const requested = []
   globalThis.__turbopack_ensure_chunk__ = (chunkPath) => {
