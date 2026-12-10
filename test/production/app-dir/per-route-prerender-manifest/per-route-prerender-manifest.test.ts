@@ -23,35 +23,21 @@ function walk(dir: string, files: string[] = []): string[] {
 // build writes after tracing. Each route's file trace must list the one that it
 // loads, also when the route's entry file isn't named after the route (routes
 // below a directory named `index`) and for automatically static pages, whose
-// trace adapters still use (the `/404` output).
+// trace adapters still use (the `/404` output). That the routes serve is
+// covered in deploy mode too by `test/e2e/per-route-prerender-manifest-index`.
 
-// This test accesses the filesystem, which is not available in deploy mode
+// This test reads build output from the filesystem, which is not available in
+// deploy mode, and uses its own adapter to record the adapter outputs.
 // @force-gate !deploy
 describe('per-route-prerender-manifest', () => {
   const { next } = nextTestSetup({
     files: __dirname,
   })
 
-  it.each([
-    ['/index/handler', 'index handler'],
-    ['/index/items/a', 'app index a'],
-    ['/index/items/b', 'app index b'],
-    ['/index/a', 'pages index a'],
-    ['/index/b', 'pages index b'],
-    ['/index', 'pages index index'],
-    ['/index/foo', 'pages index foo'],
-    ['/blog', 'pages blog index'],
-    ['/api/index/1', 'api index 1'],
-    ['/static', 'static page'],
-  ])('serves %s', async (pathname, text) => {
-    const res = await next.fetch(pathname)
+  it('serves a route below a directory named index', async () => {
+    const res = await next.fetch('/index/foo')
     expect(res.status).toBe(200)
-    expect(await res.text()).toContain(text)
-  })
-
-  it('serves a 404 for an unknown path', async () => {
-    const res = await next.fetch('/does-not-exist')
-    expect(res.status).toBe(404)
+    expect(await res.text()).toContain('pages index foo')
   })
 
   it('lists the prerender manifest of every route in its file trace', async () => {
@@ -73,6 +59,10 @@ describe('per-route-prerender-manifest', () => {
         'pages/404/prerender-manifest.json',
         'pages/api/index/[id]/prerender-manifest.json',
         'pages/index/[slug]/prerender-manifest.json',
+        // A literal segment with brackets isn't dynamic, so the page path
+        // still gets the `/index` prefix.
+        'pages/index/index/foo[bar]/prerender-manifest.json',
+        'pages/index/index/foo/prerender-manifest.json',
         'pages/index/index/prerender-manifest.json',
         'pages/static/prerender-manifest.json',
       ])

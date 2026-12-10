@@ -336,13 +336,12 @@ fn normalize_page_path(route: &str) -> String {
     }
 }
 
-/// Whether any segment of `route` has a dynamic part (`[param]`), like `isDynamicRoute`.
+/// Whether `route` is dynamic, like `isDynamicRoute` in its default (strict) mode: some segment
+/// is a whole `[param]` (`/\/\[[^/]+\](?=\/|$)/`). Mixed segments like `foo[bar]` are not.
 fn is_dynamic_route(route: &str) -> bool {
-    route.split('/').any(|segment| {
-        segment
-            .find('[')
-            .is_some_and(|start| segment[start + 1..].contains(']'))
-    })
+    route
+        .split('/')
+        .any(|segment| segment.len() > 2 && segment.starts_with('[') && segment.ends_with(']'))
 }
 
 /// Walks the asset graph from multiple assets and collect all referenced
