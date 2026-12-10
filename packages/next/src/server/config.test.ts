@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import {
   PHASE_INFO,
   PHASE_PRODUCTION_BUILD,
@@ -12,7 +13,7 @@ import {
 } from './lib/router-utils/strict-route-matching-config'
 import { configSchema } from './config-schema'
 import { normalizeConfig } from './config-shared'
-import type { NextConfig } from './config-shared'
+import type { NextConfig, NextConfigComplete } from './config-shared'
 import { createAdmissionConfig } from '../export/adaptive/admission-controller'
 
 describe('loadConfig', () => {
@@ -72,6 +73,54 @@ describe('loadConfig', () => {
     )
     expect(config.experimental?.staticGenerationMaxConcurrency).toBe(4)
   })
+
+  it.each([
+    { adaptive: true, adapterAdaptive: true, adapterCap: 8 },
+    { adaptive: true, adapterAdaptive: true, adapterCap: undefined },
+    { adaptive: false, adapterAdaptive: true, adapterCap: 8 },
+    { adaptive: false, adapterAdaptive: false, adapterCap: undefined },
+  ])(
+    'honors adapter settings adaptive=$adapterAdaptive and cap=$adapterCap with adaptive initially $adaptive',
+    async ({ adaptive, adapterAdaptive, adapterCap }) => {
+      // Jest resolves the adapter's dynamic import as a file URL.
+      const adapterPath = __filename
+      const adapterUrl = pathToFileURL(adapterPath).href
+      const modifyConfig = jest.fn((config: NextConfigComplete) => ({
+        ...config,
+        experimental: {
+          ...config.experimental,
+          staticGenerationAdaptive: adapterAdaptive,
+          ...(adapterCap === undefined
+            ? {}
+            : { staticGenerationMaxConcurrency: adapterCap }),
+        },
+      }))
+      jest.doMock(
+        adapterUrl,
+        () => ({ name: 'adaptive-cap-test', modifyConfig }),
+        { virtual: true }
+      )
+      try {
+        const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: {
+            adapterPath,
+            experimental: { staticGenerationAdaptive: adaptive },
+          },
+        })
+        expect(modifyConfig).toHaveBeenCalledTimes(1)
+        expect(
+          modifyConfig.mock.calls[0][0].experimental
+            .staticGenerationMaxConcurrency
+        ).toBe(adaptive ? undefined : 8)
+        expect(config.experimental.staticGenerationMaxConcurrency).toBe(8)
+        expect(getAdaptiveStaticGenerationMaxConcurrency(config)).toBe(
+          adapterCap
+        )
+      } finally {
+        jest.dontMock(adapterUrl)
+      }
+    }
+  )
 
   it.each([true, false])(
     'links removed experimental.dynamicIO=%s to the migration guide',

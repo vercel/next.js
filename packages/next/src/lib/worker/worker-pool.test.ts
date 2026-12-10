@@ -415,6 +415,44 @@ describe('WorkerPool', () => {
       }
     })
 
+    it('keeps other samples when a live worker rejects its probe', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 2,
+        maxBootingWorkers: 2,
+      })
+      try {
+        const analysis = [
+          pool.dispatch('analyze', [], 0),
+          pool.dispatch('analyze', [], 1),
+        ]
+        const [first, second] = spawnedProcesses
+        for (const worker of spawnedProcesses) {
+          replyReady(worker)
+          replyOk(worker, worker.sent.at(-1)![1] as number, 'done')
+        }
+        await Promise.all(analysis)
+
+        const probe = pool.probeExistingWorkers('probe', [], 1000)
+        replyClientError(
+          first,
+          first.sent.at(-1)![1] as number,
+          'Error',
+          'probe failed'
+        )
+        replyOk(second, second.sent.at(-1)![1] as number, 'sample')
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, undefined],
+            [1, 'sample'],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
     it('reports workers that miss the probe deadline and releases probe capacity', async () => {
       jest.useFakeTimers()
       const pool = new WorkerPool({

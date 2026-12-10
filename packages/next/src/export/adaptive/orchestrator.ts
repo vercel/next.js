@@ -42,7 +42,9 @@ type Task = {
   fromRouteQueue: boolean
 }
 
-type WorkerMemoryUsage = Pick<AdaptiveWorkerMemory, 'allocated' | 'rss'>
+type InitialWorkerMemory =
+  | Pick<AdaptiveWorkerMemory, 'allocated' | 'rss'>
+  | { reserved: number }
 
 type Slot = {
   index: number
@@ -52,7 +54,7 @@ type Slot = {
   sessionReady: boolean
   workerId: string | undefined
   status: AdaptiveWorkerStatus | undefined
-  initialMemory: WorkerMemoryUsage | undefined
+  initialMemory: InitialWorkerMemory | undefined
   consecutiveErrors: number
   recentWorkerExits: number[]
 }
@@ -73,13 +75,15 @@ export type AdaptiveOrchestratorOptions = {
   machineMemoryLimit: number
   memory: {
     /** Accounted memory for workers already alive before the first dispatch. */
-    initialWorkers?: ReadonlyMap<number, WorkerMemoryUsage>
+    initialWorkers?: ReadonlyMap<number, InitialWorkerMemory>
     /** Parent RSS in process mode; whole-process RSS in thread mode. */
     getRss: () => number
     /** Allocations retained by pool workers outside this phase's slots. */
     getIdleAllocated?: () => number
     /** RSS of those idle processes; excluded in worker thread mode. */
     getIdleRss?: () => number
+    /** Reserved bytes for idle workers whose probe returned no sample. */
+    idleReservedMemory?: number
   } & (
     | { mode: 'processes' }
     | {
@@ -225,20 +229,28 @@ export function runAdaptiveStaticGeneration(
     const outstandingFor = (workerId: string | undefined) =>
       workerId ? (outstanding.get(workerId)?.size ?? 0) : 0
 
-    const totalWorkerRss = () =>
-      slots.reduce(
-        (sum, slot) =>
-          sum + (slot.status?.rss ?? slot.initialMemory?.allocated ?? 0),
-        0
-      )
-    const totalWorkerRawRss = () =>
-      slots.reduce(
-        (sum, slot) =>
-          sum + (slot.status?.rawRss ?? slot.initialMemory?.rss ?? 0),
-        0
-      )
     const idleAllocated = () => memory.getIdleAllocated?.() ?? 0
-    const idleRss = () => memory.getIdleRss?.() ?? 0
+    const idleReserved = memory.idleReservedMemory ?? 0
+
+    const getWorkerMemory = () => {
+      let allocated = idleAllocated()
+      let rss = memory.getIdleRss?.() ?? 0
+      let reserved = idleReserved
+      for (const { status, initialMemory } of slots) {
+        if (status) {
+          allocated += status.rss
+          rss += status.rawRss
+        } else if (initialMemory) {
+          if ('reserved' in initialMemory) {
+            reserved += initialMemory.reserved
+          } else {
+            allocated += initialMemory.allocated
+            rss += initialMemory.rss
+          }
+        }
+      }
+      return { allocated, rss, reserved }
+    }
 
     // Thread heaps are already included in process RSS. Use the parent
     // isolate's allocations for the live budget; shared process RSS still
@@ -250,7 +262,8 @@ export function runAdaptiveStaticGeneration(
       const budget =
         machineMemoryLimit * MACHINE_BUDGET_SHARE -
         getParentUsage() -
-        idleAllocated()
+        idleAllocated() -
+        idleReserved
       return Math.max(0, budget) / slots.length
     }
 
@@ -497,14 +510,21 @@ export function runAdaptiveStaticGeneration(
      * a slow build has a visible reason. The checks run on every step result,
      * so each warning is logged at most once per run.
      */
-    const warnAboutMemory = (budget: number, rawUsage: number) => {
-      if (machineSaturated && !warnedBudget) {
+    const warnAboutMemory = (
+      budget: number,
+      allocated: number,
+      resident: number,
+      residentLimit: number
+    ) => {
+      const measuredBudgetPressure =
+        allocated / Math.max(1, budget) >= MACHINE_HIGH_WATER
+      if (measuredBudgetPressure && !warnedBudget) {
         warnedBudget = true
         log(
-          `Static generation reached its memory limit: build workers are using ${formatMemory(totalWorkerRss() + idleAllocated())} of their ${formatMemory(budget)} budget (${formatMemory(machineMemoryLimit)} available to the build). Each worker now renders one page at a time until memory frees up. ${MEMORY_HINT}`
+          `Static generation reached its memory limit: build workers are using ${formatMemory(allocated)} of their ${formatMemory(budget)} budget (${formatMemory(machineMemoryLimit)} available to the build). Each worker now renders one page at a time until memory frees up. ${MEMORY_HINT}`
         )
       }
-      if (rawUsage < 1) {
+      if (resident < Math.max(1, residentLimit)) {
         rssHighSince = undefined
         return
       }
@@ -512,21 +532,14 @@ export function runAdaptiveStaticGeneration(
       // While over the budget above, that warning already explains it.
       if (
         warnedRss ||
-        machineSaturated ||
+        measuredBudgetPressure ||
         now() - rssHighSince < RSS_WARNING_AFTER_MS
       ) {
         return
       }
       warnedRss = true
-      const [resident, limit] =
-        memory.mode === 'threads'
-          ? [memory.getRss(), machineMemoryLimit * MACHINE_RAW_SHARE]
-          : [
-              totalWorkerRawRss() + idleRss(),
-              machineMemoryLimit * MACHINE_RAW_SHARE - getParentUsage(),
-            ]
       log(
-        `Static generation is close to the machine's memory limit: build processes hold ${formatMemory(resident)} of the ${formatMemory(limit)} they may use (${formatMemory(machineMemoryLimit)} available to the build). Workers finish their current pages before taking more, which slows generation down. ${MEMORY_HINT}`
+        `Static generation is close to the machine's memory limit: build processes hold ${formatMemory(resident)} of the ${formatMemory(residentLimit)} they may use (${formatMemory(machineMemoryLimit)} available to the build). Workers finish their current pages before taking more, which slows generation down. ${MEMORY_HINT}`
       )
     }
 
@@ -540,26 +553,24 @@ export function runAdaptiveStaticGeneration(
 
       // Machine-wide memory budget. Allocated memory drives the hysteresis
       // and limits idle workers to one page while it is over budget.
-      const budget =
-        machineMemoryLimit * MACHINE_BUDGET_SHARE - getParentUsage()
-      const usage = (totalWorkerRss() + idleAllocated()) / Math.max(1, budget)
+      const { allocated, rss, reserved } = getWorkerMemory()
+      const parentUsage = getParentUsage()
+      const budget = machineMemoryLimit * MACHINE_BUDGET_SHARE - parentUsage
+      const usage = (allocated + reserved) / Math.max(1, budget)
       if (usage >= MACHINE_HIGH_WATER) machineSaturated = true
       else if (usage <= MACHINE_LOW_WATER) machineSaturated = false
       // RSS rarely shrinks after a burst, and memory a process already holds
       // can be reused, so RSS doesn't latch the allocation hysteresis above.
       // Near the machine limit it only stops workers from prefetching: each
       // drains the pages it has before it gets the next chunk.
-      const rawUsage =
-        memory.mode === 'threads'
-          ? memory.getRss() /
-            Math.max(1, machineMemoryLimit * MACHINE_RAW_SHARE)
-          : (totalWorkerRawRss() + idleRss()) /
-            Math.max(
-              1,
-              machineMemoryLimit * MACHINE_RAW_SHARE - getParentUsage()
-            )
-      const holdBackBusy = machineSaturated || rawUsage >= 1
-      warnAboutMemory(budget, rawUsage)
+      const sharedRss = memory.mode === 'threads'
+      const resident = sharedRss ? memory.getRss() : rss
+      const residentLimit =
+        machineMemoryLimit * MACHINE_RAW_SHARE - (sharedRss ? 0 : parentUsage)
+      const accountedRss = resident + (sharedRss ? 0 : reserved)
+      const holdBackBusy =
+        machineSaturated || accountedRss >= Math.max(1, residentLimit)
+      warnAboutMemory(budget, allocated, resident, residentLimit)
 
       const idle = slots
         .filter((slot) => !slot.busy)

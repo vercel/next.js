@@ -383,8 +383,8 @@ export class WorkerPool {
 
   /**
    * Probe the workers that already exist, waiting briefly for capacity.
-   * Workers that exit are omitted. Live workers without a sample by the
-   * deadline are included with an undefined result.
+   * Workers that exit are omitted. Live workers whose probe fails or misses
+   * the deadline are included with an undefined result.
    */
   async probeExistingWorkers(
     method: string,
@@ -429,9 +429,9 @@ export class WorkerPool {
     try {
       onAvailable()
       return await promise
-    } catch (error) {
-      // Exit during a probe doesn't warrant retrying it on a new worker.
-      if (this._allWorkers.has(worker) && !this._ending) throw error
+    } catch {
+      // The caller can account for a missing sample while other probes finish.
+      return undefined
     } finally {
       clearTimeout(timer)
       waiters.delete(onAvailable)

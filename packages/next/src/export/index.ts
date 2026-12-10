@@ -813,27 +813,24 @@ async function exportAppImpl(
         getConstrainedMemory() ?? Infinity,
         os.totalmem()
       )
-      const idleWorkerCount = [...samples.keys()].filter(
-        (slot) => slot >= numWorkers
-      ).length
-      // Reserve one share of memory for each worker that missed the deadline.
+      const idleSamples = [...samples].filter(([slot]) => slot >= numWorkers)
+      // Reserve one share of memory for each worker without a sample.
       // An active slot replaces this estimate when it reports actual usage.
       const estimatedWorkerMemory =
-        machineMemoryLimit / Math.max(1, numWorkers + idleWorkerCount)
+        machineMemoryLimit / Math.max(1, numWorkers + idleSamples.length)
       const workerMemory = new Map(
         [...samples].map(([slot, sample]) => [
           slot,
-          sample ?? {
-            allocated: estimatedWorkerMemory,
-            rss: estimatedWorkerMemory,
-          },
+          sample ?? { reserved: estimatedWorkerMemory },
         ])
       )
-      const idleMemory = { allocated: 0, rss: 0 }
-      for (const [slot, usage] of workerMemory) {
-        if (slot >= numWorkers) {
-          idleMemory.allocated += usage.allocated
-          idleMemory.rss += usage.rss
+      const idleMemory = { allocated: 0, rss: 0, reserved: 0 }
+      for (const [, sample] of idleSamples) {
+        if (sample) {
+          idleMemory.allocated += sample.allocated
+          idleMemory.rss += sample.rss
+        } else {
+          idleMemory.reserved += estimatedWorkerMemory
         }
       }
       return runAdaptiveStaticGeneration({
@@ -876,6 +873,7 @@ async function exportAppImpl(
               initialWorkers: workerMemory,
               getRss: () => process.memoryUsage.rss(),
               getIdleAllocated: () => idleMemory.allocated,
+              idleReservedMemory: idleMemory.reserved,
               getParentAllocated: () => {
                 const heap = v8.getHeapStatistics()
                 return heap.used_heap_size + heap.external_memory
@@ -887,6 +885,7 @@ async function exportAppImpl(
               getRss: () => process.memoryUsage.rss(),
               getIdleAllocated: () => idleMemory.allocated,
               getIdleRss: () => idleMemory.rss,
+              idleReservedMemory: idleMemory.reserved,
             },
         callStep: async (_slot, input) => {
           const result = await worker.exportPagesAdaptive(input)

@@ -643,6 +643,39 @@ describe('runAdaptiveStaticGeneration', () => {
     )
   })
 
+  it.each(['active', 'idle'])(
+    'reserves memory for an unmeasured %s worker without warning',
+    async (unmeasured) => {
+      const workers = [new FakeWorker(0)]
+      const submissions: number[] = []
+      const machineMemoryLimit = 2 * 1024 * MB
+      let now = 0
+      const { promise, logs } = run(workers, exportPaths(10), {
+        machineMemoryLimit,
+        memory: {
+          mode: 'processes',
+          getRss: () => 100 * MB,
+          initialWorkers:
+            unmeasured === 'active'
+              ? new Map([[0, { reserved: machineMemoryLimit }]])
+              : undefined,
+          idleReservedMemory: unmeasured === 'idle' ? machineMemoryLimit : 0,
+        },
+        now: () => (now += 6000),
+        callStep: (slot, input) => {
+          if (input.submit.length > 0) submissions.push(input.submit.length)
+          return workers[slot].step(input)
+        },
+      })
+      expect(await promise).toHaveLength(10)
+      expect(submissions[0]).toBe(1)
+      if (unmeasured === 'active') {
+        expect(submissions.some((size) => size > 1)).toBe(true)
+      }
+      expect(logs).toEqual([])
+    }
+  )
+
   it('honors a configured max concurrency', async () => {
     const workers = [new FakeWorker(0, { renderMs: () => 5 })]
     const { promise } = run(workers, exportPaths(50), { maxConcurrency: 3 })

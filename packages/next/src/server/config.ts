@@ -1910,7 +1910,7 @@ export function getAdaptiveStaticGenerationMaxConcurrency(
   config: NextConfigComplete
 ): number | undefined {
   const cap = config.experimental.staticGenerationMaxConcurrency
-  // An adapter may have updated the cap after defaults were applied.
+  // Defaulted caps stay visible on the resolved config for legacy consumers.
   return config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] &&
     cap === defaultConfig.experimental.staticGenerationMaxConcurrency
     ? undefined
@@ -2016,6 +2016,14 @@ async function applyModifyConfig(
         Log.info(`Applying modifyConfig from ${adapterMod.name}`)
       }
 
+      const capWasDefaulted =
+        config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY]
+      const adaptiveWasEnabled = config.experimental.staticGenerationAdaptive
+      if (capWasDefaulted && adaptiveWasEnabled) {
+        // Let the adapter distinguish an unset adaptive cap from an explicit 8.
+        delete config.experimental.staticGenerationMaxConcurrency
+      }
+
       // Copy the result so finalizeConfig never writes into objects the
       // adapter still holds a reference to.
       config = cloneObject(
@@ -2025,6 +2033,21 @@ async function applyModifyConfig(
           projectDir: dir,
         })
       )
+
+      if (
+        capWasDefaulted &&
+        (adaptiveWasEnabled || config.experimental.staticGenerationAdaptive)
+      ) {
+        // An adapter opting the app in can return the cap it wants to use.
+        // Restore the visible default only when the adapter leaves it unset.
+        if (config.experimental.staticGenerationMaxConcurrency == null) {
+          config.experimental.staticGenerationMaxConcurrency =
+            defaultConfig.experimental.staticGenerationMaxConcurrency
+          config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY] = true
+        } else {
+          delete config[DEFAULTED_STATIC_GENERATION_MAX_CONCURRENCY]
+        }
+      }
     }
   }
   return config
