@@ -581,6 +581,25 @@ export async function createHotReloaderTurbopack(
   const currentTopLevelIssues: TopLevelIssuesMap = new Map()
   const currentEntryIssues: EntryIssuesMap = new Map()
 
+  function getAllCompilationErrors(logWarnings: boolean): Error[] {
+    const errors: Error[] = []
+    for (const issue of currentTopLevelIssues.values()) {
+      if (issue.severity !== 'warning') {
+        errors.push(new Error(formatIssue(issue)))
+      }
+    }
+    for (const entryIssues of currentEntryIssues.values()) {
+      for (const issue of entryIssues.values()) {
+        if (issue.severity !== 'warning') {
+          errors.push(new Error(formatIssue(issue)))
+        } else if (logWarnings) {
+          printNonFatalIssue(issue)
+        }
+      }
+    }
+    return errors
+  }
+
   const manifestLoader = new TurbopackManifestLoader({
     buildId,
     distDir,
@@ -1604,8 +1623,7 @@ export async function createHotReloaderTurbopack(
             sendHmrMessage: (message) => hotReloader.send(message),
             getActiveConnectionCount: () =>
               clientsWithoutHtmlRequestId.size + clientsByHtmlRequestId.size,
-            // An empty page returns the errors of every compiled route.
-            getCompilationErrors: () => hotReloader.getCompilationErrors(''),
+            getCompilationErrors: async () => getAllCompilationErrors(false),
             getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
             getTurbopackProject: () => project,
             compileRoute: async ({ routeSpecifier, path }) => {
@@ -2311,23 +2329,7 @@ export async function createHotReloaderTurbopack(
       }
 
       // Otherwise, return all errors across pages
-      const errors = []
-      for (const issue of topLevelIssues) {
-        if (issue.severity !== 'warning') {
-          errors.push(new Error(formatIssue(issue)))
-        }
-      }
-      for (const entryIssues of currentEntryIssues.values()) {
-        for (const issue of entryIssues.values()) {
-          if (issue.severity !== 'warning') {
-            const message = formatIssue(issue)
-            errors.push(new Error(message))
-          } else {
-            printNonFatalIssue(issue)
-          }
-        }
-      }
-      return errors
+      return getAllCompilationErrors(true)
     },
     async invalidate({ reloadAfterInvalidation }) {
       if (reloadAfterInvalidation) {

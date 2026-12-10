@@ -3,7 +3,6 @@ import type { LoadComponentsReturnType } from '../load-components'
 import type { Options as ServerOptions } from '../next-server'
 import type { Params } from '../request/params'
 import type { ParsedUrl } from '../../shared/lib/router/utils/parse-url'
-import type { ParsedUrlQuery } from 'querystring'
 import type { UrlWithParsedQuery } from 'url'
 import type {
   MiddlewareRoutingConfig,
@@ -428,35 +427,16 @@ export default class DevServer extends Server {
     }
   }
 
-  async runEdgeFunction(params: {
-    req: NodeNextRequest
-    res: NodeNextResponse
-    query: ParsedUrlQuery
-    params: Params | undefined
-    page: string
-    appPaths: string[] | null
-    isAppPath: boolean
-  }) {
-    try {
-      return super.runEdgeFunction({
-        ...params,
-        onError: (err) => this.logErrorWithOriginalStack(err, 'app-dir'),
-        onWarning: (warn) => {
-          this.logErrorWithOriginalStack(warn, 'warning')
-        },
-      })
-    } catch (error) {
-      if (error instanceof DecodeError) {
-        throw error
-      }
-      this.logErrorWithOriginalStack(error, 'warning')
-      const err = getProperError(error)
-      const { req, res, page } = params
-
-      res.statusCode = 500
-      await this.renderError(err, req, res, page)
-      return null
-    }
+  protected async runEdgeFunction(
+    params: Parameters<Server['runEdgeFunction']>[0]
+  ) {
+    return super.runEdgeFunction({
+      ...params,
+      onError: (err) => this.logErrorWithOriginalStack(err, 'app-dir'),
+      onWarning: (warn) => {
+        this.logErrorWithOriginalStack(warn, 'warning')
+      },
+    })
   }
 
   public getRequestHandler(): NodeRequestHandler {
@@ -604,9 +584,10 @@ export default class DevServer extends Server {
 
   protected logErrorWithOriginalStack(
     err?: unknown,
-    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    route?: string
   ): void {
-    this.bundlerService.logErrorWithOriginalStack(err, type)
+    this.bundlerService.logErrorWithOriginalStack(err, type, route)
   }
 
   protected getPagesManifest(): PagesManifest | undefined {

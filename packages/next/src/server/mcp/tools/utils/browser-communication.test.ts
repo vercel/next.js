@@ -34,7 +34,10 @@ describe('createBrowserRequest', () => {
     const { promise, answer } = request(2)
     answer('/a')
     answer('/b')
-    await expect(promise).resolves.toHaveLength(2)
+    await expect(promise).resolves.toMatchObject({
+      responses: [{ url: '/a' }, { url: '/b' }],
+      expectedCount: 2,
+    })
   })
 
   it('waits the whole timeout for a connection that never answers', async () => {
@@ -45,7 +48,10 @@ describe('createBrowserRequest', () => {
     await jest.advanceTimersByTimeAsync(4999)
     expect(resolved).toBe(false)
     await jest.advanceTimersByTimeAsync(1)
-    await expect(promise).resolves.toEqual([{ url: '/a', data: 'state' }])
+    await expect(promise).resolves.toEqual({
+      responses: [{ url: '/a', data: 'state' }],
+      expectedCount: 2,
+    })
   })
 
   it('with a settle time, resolves with the answers it has once no other arrives', async () => {
@@ -58,7 +64,10 @@ describe('createBrowserRequest', () => {
     await jest.advanceTimersByTimeAsync(249)
     expect(resolved).toBe(false)
     await jest.advanceTimersByTimeAsync(1)
-    await expect(promise).resolves.toHaveLength(2)
+    await expect(promise).resolves.toMatchObject({
+      responses: [{ url: '/a' }, { url: '/b' }],
+      expectedCount: 3,
+    })
   })
 
   it('rejects at the timeout when no connection answers', async () => {

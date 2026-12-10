@@ -48,10 +48,10 @@ export function createBrowserRequest<T>(
    * one arrives within this time, instead of waiting for every connection.
    */
   settleMs?: number
-): Promise<BrowserResponse<T>[]> {
+): Promise<{ responses: BrowserResponse<T>[]; expectedCount: number }> {
   const connectionCount = getActiveConnectionCount()
   if (connectionCount === 0) {
-    return Promise.resolve([])
+    return Promise.resolve({ responses: [], expectedCount: 0 })
   }
 
   const requestId = `mcp-${messageType}-${nanoid()}`
@@ -90,7 +90,10 @@ export function createBrowserRequest<T>(
     requestId,
   } as HmrMessageSentToBrowser)
 
-  return responsePromise
+  return responsePromise.then((responses) => ({
+    responses,
+    expectedCount: connectionCount,
+  }))
 }
 
 export function handleBrowserPageResponse<T>(

@@ -27,6 +27,15 @@ async function callGetErrorsAt(url: string, id: string) {
   return result.result?.content?.[0]?.text
 }
 
+async function connectToHmr(url: string) {
+  const socket = new WebSocket(`${url.replace(/^http/, 'ws')}/_next/hmr`)
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve())
+    socket.once('error', reject)
+  })
+  return socket
+}
+
 describe('mcp-server get_errors tool without a browser session', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
@@ -124,6 +133,40 @@ describe('mcp-server get_errors tool without a browser session', () => {
     })
   })
 
+  // Edge Runtime is incompatible with Cache Components.
+  // @force-gate !cacheComponents
+  it('should report a failed Edge request once with its route', async () => {
+    await next.patchFile(
+      'app/edge-runtime-error/route.ts',
+      `export const runtime = 'edge'
+export function GET() {
+  throw new Error('Test Edge request failure')
+}
+`,
+      async () => {
+        const res = await next.fetch('/edge-runtime-error')
+        expect(res.status).toBe(500)
+        await res.text()
+
+        await retry(async () => {
+          const errors = await getErrors('no-browser-edge-' + Date.now())
+          expect(errors.browserConnected).toBe(false)
+          expect(
+            errors.serverErrors.filter(
+              (error: { message: string }) =>
+                error.message === 'Test Edge request failure'
+            )
+          ).toEqual([
+            expect.objectContaining({
+              route: '/edge-runtime-error',
+              stack: expect.stringContaining('Test Edge request failure'),
+            }),
+          ])
+        })
+      }
+    )
+  })
+
   it('should return build errors of compiled routes and clear them when fixed', async () => {
     await next.fetch('/build-error')
 
@@ -216,13 +259,8 @@ export default function Page() {
   })
 
   it('should still return server errors when a connected browser does not respond', async () => {
-    // A bare HMR connection counts as a browser session but never answers the
-    // error state request.
-    const socket = new WebSocket(`${next.url.replace(/^http/, 'ws')}/_next/hmr`)
-    await new Promise<void>((resolve, reject) => {
-      socket.once('open', () => resolve())
-      socket.once('error', reject)
-    })
+    // A bare HMR connection counts as a browser session.
+    const socket = await connectToHmr(next.url)
     try {
       await retry(async () => {
         const errors = await getErrors('unresponsive-browser-' + Date.now())
@@ -236,6 +274,38 @@ export default function Page() {
       }, 20_000)
     } finally {
       socket.terminate()
+    }
+  })
+
+  it('should disclose when only some connected browser sessions respond', async () => {
+    const responding = await connectToHmr(next.url)
+    let unresponsive: WebSocket | undefined
+    try {
+      unresponsive = await connectToHmr(next.url)
+      responding.on('message', (message, isBinary) => {
+        if (isBinary) return
+        const { type, requestId } = JSON.parse(message.toString())
+        if (type !== 'requestCurrentErrorState') return
+        responding.send(
+          JSON.stringify({
+            event: 'mcp-error-state-response',
+            requestId,
+            errorState: null,
+            url: next.url,
+          })
+        )
+      })
+
+      await retry(async () => {
+        const errors = await getErrors('partial-browser-' + Date.now())
+        expect(errors.browserConnected).toBe(true)
+        expect(errors.note).toContain('1 of 2 browser sessions responded')
+        expect(errors.sessionErrors).toEqual([])
+        expect(errors.serverErrors.length).toBeGreaterThan(0)
+      })
+    } finally {
+      responding.terminate()
+      unresponsive?.terminate()
     }
   })
 

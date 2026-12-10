@@ -160,7 +160,8 @@ export function registerGetErrorsTool(
           browserConnected
             ? getRoutesErrorState(
                 sendHmrMessage,
-                getActiveConnectionCount
+                getActiveConnectionCount,
+                notes
               ).catch((error: unknown) => {
                 // Still report the errors known to the server.
                 notes.push(
@@ -214,15 +215,23 @@ export function registerGetErrorsTool(
 
 async function getRoutesErrorState(
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
-  getActiveConnectionCount: () => number
+  getActiveConnectionCount: () => number,
+  notes: string[]
 ): Promise<Map<string, OverlayState>> {
-  const responses = await createBrowserRequest<OverlayState>(
-    HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
-    sendHmrMessage,
-    getActiveConnectionCount,
-    BEST_EFFORT_BROWSER_REQUEST_TIMEOUT_MS,
-    BEST_EFFORT_BROWSER_REQUEST_SETTLE_MS
-  )
+  const { responses, expectedCount } =
+    await createBrowserRequest<OverlayState | null>(
+      HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
+      sendHmrMessage,
+      getActiveConnectionCount,
+      BEST_EFFORT_BROWSER_REQUEST_TIMEOUT_MS,
+      BEST_EFFORT_BROWSER_REQUEST_SETTLE_MS
+    )
+
+  if (responses.length < expectedCount) {
+    notes.push(
+      `${responses.length} of ${expectedCount} browser sessions responded. Dev overlay errors are included only for the sessions that responded.`
+    )
+  }
 
   // The error state for each route
   // key is the route path, value is the error state
