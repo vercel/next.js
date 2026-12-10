@@ -1,8 +1,12 @@
 import path from 'path'
+import { readFileSync } from 'fs'
 import { spawn, type ChildProcess } from 'child_process'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
-import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
+import {
+  PHASE_DEVELOPMENT_SERVER,
+  PRERENDER_MANIFEST,
+} from '../shared/lib/constants'
 import loadConfig from '../server/config'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
@@ -29,6 +33,8 @@ type ErrorsOutput = {
 
 type RouteResult = {
   route: string
+  /** The path requested for a dynamic route. */
+  path?: string
   /** `null` when the request itself failed. */
   status: number | null
   /** Why the route was not requested, such as a dynamic segment. */
@@ -52,6 +58,7 @@ const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
 const SETTLE_INTERVAL_MS = 750
 const SETTLE_READS = 12
+const STATIC_PARAMS_TIMEOUT_MS = 10_000
 
 /**
  * `next check [route]`: requests every route of the app (or one) from the dev
@@ -89,7 +96,11 @@ export async function nextCheck(
     result = await checkRoutes(
       devServerUrl,
       route,
-      started ? 'started' : 'running'
+      started ? 'started' : 'running',
+      path.join(
+        path.dirname(await lockfilePath(projectDir)),
+        PRERENDER_MANIFEST
+      )
     )
   } finally {
     started?.kill()
@@ -115,30 +126,12 @@ export async function nextCheck(
 async function checkRoutes(
   devServerUrl: URL,
   only: string | undefined,
-  devServer: CheckResult['devServer']
+  devServer: CheckResult['devServer'],
+  prerenderManifestPath: string
 ): Promise<CheckResult> {
   const routes = only ? [only] : await listRoutes(devServerUrl)
-  // Errors recorded before the check are not this check's findings.
-  const before = new Set(
-    (
-      (await callTool<ErrorsOutput>(devServerUrl, 'get_errors')).serverErrors ??
-      []
-    ).map(errorKey)
-  )
-
-  const results: RouteResult[] = []
-  for (const route of routes) {
-    if (route.includes('[')) {
-      results.push({
-        route,
-        status: null,
-        skipped: 'Dynamic route. Pass a path for it: next check /blog/hello',
-        errors: [],
-      })
-      continue
-    }
-    // One at a time, so the errors of one request are not attributed to another.
-    const status = await fetch(new URL(route, devServerUrl), {
+  const request = (pathname: string) =>
+    fetch(new URL(pathname, devServerUrl), {
       headers: { Accept: 'text/html' },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
@@ -150,25 +143,57 @@ async function checkRoutes(
       },
       () => null
     )
-    results.push({ route, status, errors: [] })
+
+  // The dev server works out a dynamic route's `generateStaticParams` paths
+  // when the route is first requested, so ask for each one once.
+  const dynamicRoutes = routes.filter((route) => route.includes('['))
+  for (const route of dynamicRoutes) await request(route)
+  const staticPaths = await readStaticPaths(
+    prerenderManifestPath,
+    dynamicRoutes
+  )
+
+  // Errors recorded before the check, or by the requests above, are not this
+  // check's findings.
+  const before = new Set(
+    (
+      (dynamicRoutes.length > 0
+        ? await settledErrors(devServerUrl)
+        : await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+      ).serverErrors ?? []
+    ).map(errorKey)
+  )
+
+  const results: RouteResult[] = []
+  for (const route of routes) {
+    const pathname = route.includes('[') ? staticPaths.get(route) : route
+    if (pathname === undefined) {
+      results.push({
+        route,
+        status: null,
+        skipped: 'no generateStaticParams. Pass a path: next check /blog/hello',
+        errors: [],
+      })
+      continue
+    }
+    // One at a time, so the errors of one request are not attributed to another.
+    const status = await request(pathname)
+    results.push(
+      pathname === route
+        ? { route, status, errors: [] }
+        : { route, path: pathname, status, errors: [] }
+    )
   }
 
-  // Dev validation of a route finishes after its response, and nothing says
-  // when: read until two reads in a row agree.
-  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
-  for (let i = 0; i < SETTLE_READS; i++) {
-    await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
-    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
-    const settled =
-      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length
-    errors = next
-    if (settled && i > 0) break
-  }
+  const errors = await settledErrors(devServerUrl)
   const otherErrors: CheckResult['otherErrors'] = []
   for (const error of errors.serverErrors ?? []) {
     if (before.has(errorKey(error))) continue
     const entry = { name: error.name, message: error.message }
-    const owner = results.find((r) => r.route === error.route)
+    // A single path is a dynamic route's path: its errors carry the route.
+    const owner = only
+      ? results[0]
+      : results.find((r) => r.route === error.route)
     if (owner) owner.errors.push(entry)
     else otherErrors.push(entry)
   }
@@ -194,6 +219,61 @@ async function checkRoutes(
 }
 
 const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
+
+/**
+ * Dev validation of a route finishes after its response, and nothing says
+ * when: reads until two reads in a row agree.
+ */
+async function settledErrors(devServerUrl: URL): Promise<ErrorsOutput> {
+  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+  for (let i = 0; i < SETTLE_READS; i++) {
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
+    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+    const settled =
+      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length
+    errors = next
+    if (settled && i > 0) break
+  }
+  return errors
+}
+
+/**
+ * The first `generateStaticParams` (or `getStaticPaths`) path of each dynamic
+ * route, from the manifest the dev server writes them to. A route without
+ * one never appears there, so this waits for the others and then gives up.
+ */
+async function readStaticPaths(
+  prerenderManifestPath: string,
+  dynamicRoutes: string[]
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>()
+  const deadline = Date.now() + STATIC_PARAMS_TIMEOUT_MS
+  let unchanged = 0
+  while (found.size < dynamicRoutes.length && Date.now() < deadline) {
+    const size = found.size
+    try {
+      const manifest: {
+        routes: Record<string, unknown>
+        dynamicRoutes: Record<string, { routeRegex: string }>
+      } = JSON.parse(readFileSync(prerenderManifestPath, 'utf8'))
+      for (const route of dynamicRoutes) {
+        const entry = manifest.dynamicRoutes[route]
+        if (!entry || found.has(route)) continue
+        const matcher = new RegExp(entry.routeRegex)
+        const pathname = Object.keys(manifest.routes).find(
+          (p) => !p.includes('[') && matcher.test(p)
+        )
+        if (pathname) found.set(route, pathname)
+      }
+    } catch {}
+    // Routes without static params are the common case: stop soon after the
+    // last one that had them turned up.
+    unchanged = found.size === size ? unchanged + 1 : 0
+    if (unchanged >= 12) break
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  return found
+}
 
 async function listRoutes(devServerUrl: URL): Promise<string[]> {
   const { appRouter = [], pagesRouter = [] } = await callTool<{
@@ -327,20 +407,19 @@ function parseUrl(value: string): URL {
   )
 }
 
+const label = (r: RouteResult) =>
+  r.path === undefined ? r.route : `${r.route} (${r.path})`
+
 function printResult(result: CheckResult) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
-  console.log(
-    bold(
-      `\nnext check (${result.devServer === 'started' ? 'started a dev server' : 'using the running dev server'})`
-    )
-  )
+  console.log(bold('\nnext check'))
   for (const r of result.routes) {
     if (r.skipped !== undefined) {
-      line(yellow('-'), `${r.route}  skipped: ${r.skipped}`)
+      line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
     } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
-      line(green('✓'), `${r.route}  ${r.status}`)
+      line(green('✓'), `${label(r)}  ${r.status}`)
     } else {
-      line(red('✗'), `${r.route}  ${r.status ?? 'request failed'}`)
+      line(red('✗'), `${label(r)}  ${r.status ?? 'request failed'}`)
       for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
     }
   }
@@ -363,12 +442,7 @@ function printResult(result: CheckResult) {
       ? green('\nNo errors found.')
       : red('\nErrors found. Fix them and run next check again.')
   )
-  console.log(
-    'Not checked: what only a browser shows (hydration, layout shift, client errors).'
-  )
   if (result.build === 'skipped') {
-    console.log(
-      'The production build was skipped. Run next build, or next check without --no-build, before you finish.'
-    )
+    console.log('Build skipped. Run next build before you finish.')
   }
 }

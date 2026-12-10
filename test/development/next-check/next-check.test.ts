@@ -20,7 +20,6 @@ describe('next check', () => {
     const result = await next.runCommand(['check', '--no-build'])
 
     expect(result.code).toBe(1)
-    expect(result.cliOutput).toContain('using the running dev server')
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
     expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
     // A blocking route answers 200: only dev validation reports it.
@@ -30,8 +29,14 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
     expect(result.cliOutput).toContain('Thrown while rendering')
-    expect(result.cliOutput).toMatch(/- \/blog\/\[slug\] {2}skipped/)
-    expect(result.cliOutput).toContain('The production build was skipped.')
+    // A dynamic route is requested with a path from generateStaticParams.
+    expect(result.cliOutput).toMatch(
+      /✓ \/blog\/\[slug\] \(\/blog\/hello\) {2}200/
+    )
+    expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
+    expect(result.cliOutput).toContain(
+      'Build skipped. Run next build before you finish.'
+    )
   })
 
   it('checks one route and reports it as JSON', async () => {
@@ -54,17 +59,17 @@ describe('next check', () => {
     })
   })
 
-  it('checks a dynamic route when given a path for it', async () => {
+  it('checks a dynamic route without generateStaticParams when given a path', async () => {
     const result = await next.runCommand([
       'check',
-      '/blog/hello',
+      '/users/1',
       '--no-build',
       '--json',
     ])
 
     expect(result.code).toBe(0)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/blog/hello', status: 200, errors: [] },
+      { route: '/users/1', status: 200, errors: [] },
     ])
   })
 

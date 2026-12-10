@@ -22,6 +22,12 @@ The `use cache` directive allows you to mark a route, React component, or a func
 > - If the in-memory cache isn't sufficient for runtime data, [`'use cache: remote'`](/docs/app/api-reference/directives/use-cache-remote) allows platforms to provide a dedicated cache handler, though it requires a network roundtrip to check the cache and typically incurs platform fees.
 > - For compliance requirements or when you can't refactor to pass runtime data as arguments to a `use cache` scope, see [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
 
+<AgentsOnly>
+
+> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). It reports the errors of every route, then runs `next build`.
+
+</AgentsOnly>
+
 ## Usage
 
 `use cache` is a Cache Components feature. To enable it, add the [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) option to your `next.config.ts` file:
