@@ -18,6 +18,7 @@ use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
+    ids::TaskId,
     worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
     worker_pool::{
         operation::{
@@ -163,9 +164,9 @@ impl EvaluateOperation for WorkerThreadPool {
             let _guard = duration_span!("Node.js operation", blocking = true);
             let worker_options = self.worker_options.clone();
 
-            let task_id = OPERATION_TASK_ID.fetch_add(1, Ordering::Release);
+            let task_id = TaskId(OPERATION_TASK_ID.fetch_add(1, Ordering::Release));
 
-            if task_id == 0 {
+            if task_id.0 == 0 {
                 panic!("Node.js operation task id overflow")
             }
 

@@ -17,6 +17,8 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::sync::oneshot;
 
+use crate::ids::WorkerId;
+
 /// What a pending creation request is answered with: that its worker is ready, or why it failed
 /// to start.
 type CreationResult = Result<(), String>;
@@ -30,7 +32,7 @@ struct State<O> {
     /// The next worker id to hand out, or `None` once all ids are used up. Ids are never reused,
     /// so a late report can't be mistaken for a newer request.
     next_id: Option<u32>,
-    pending: FxHashMap<u32, PendingCreation<O>>,
+    pending: FxHashMap<WorkerId, PendingCreation<O>>,
 }
 
 /// The worker-thread creation requests that are waiting for their worker.
@@ -39,16 +41,16 @@ struct State<O> {
 /// when a worker that nobody owns anymore has to be terminated.
 pub(crate) struct PendingCreations<O> {
     state: Mutex<State<O>>,
-    terminate: Box<dyn Fn(O, u32) + Send + Sync>,
+    terminate: Box<dyn Fn(O, WorkerId) + Send + Sync>,
 }
 
 impl<O: Clone> PendingCreations<O> {
-    pub(crate) fn new(terminate: impl Fn(O, u32) + Send + Sync + 'static) -> Arc<Self> {
+    pub(crate) fn new(terminate: impl Fn(O, WorkerId) + Send + Sync + 'static) -> Arc<Self> {
         Self::with_first_id(terminate, 0)
     }
 
     fn with_first_id(
-        terminate: impl Fn(O, u32) + Send + Sync + 'static,
+        terminate: impl Fn(O, WorkerId) + Send + Sync + 'static,
         first_id: u32,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -66,10 +68,11 @@ impl<O: Clone> PendingCreations<O> {
     pub(crate) fn register(self: &Arc<Self>, options: O) -> Result<CreationWaiter<O>> {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
-        let Some(id) = state.next_id else {
+        let Some(next_id) = state.next_id else {
             bail!("All worker thread ids are used up");
         };
-        state.next_id = id.checked_add(1);
+        state.next_id = next_id.checked_add(1);
+        let id = WorkerId(next_id);
         state.pending.insert(
             id,
             PendingCreation {
@@ -86,14 +89,14 @@ impl<O: Clone> PendingCreations<O> {
     }
 
     /// Removes a request whose creation could not be started. Its waiter fails.
-    pub(crate) fn rollback(&self, id: u32) {
+    pub(crate) fn rollback(&self, id: WorkerId) {
         self.state.lock().pending.remove(&id);
     }
 
     /// Hands the worker created for the request `id` to that request. If the request was
     /// cancelled, the worker is terminated instead. Reports for unknown or already handled ids are
     /// ignored.
-    pub(crate) fn created(&self, id: u32) {
+    pub(crate) fn created(&self, id: WorkerId) {
         let Some(PendingCreation { sender, options }) = self.state.lock().pending.remove(&id)
         else {
             return;
@@ -106,7 +109,7 @@ impl<O: Clone> PendingCreations<O> {
     /// Fails the request `id`, whose worker failed before it was ready. Returns whether the
     /// request was still pending, i.e. whether this report was handled. The worker is gone or
     /// exiting, so it's not terminated.
-    pub(crate) fn failed(&self, id: u32, reason: impl Into<String>) -> bool {
+    pub(crate) fn failed(&self, id: WorkerId, reason: impl Into<String>) -> bool {
         let Some(PendingCreation { sender, .. }) = self.state.lock().pending.remove(&id) else {
             return false;
         };
@@ -126,19 +129,19 @@ impl<O: Clone> PendingCreations<O> {
 /// terminated right away, and one that arrives later is terminated by
 /// [`PendingCreations::created`].
 pub(crate) struct CreationWaiter<O: Clone> {
-    id: u32,
+    id: WorkerId,
     receiver: oneshot::Receiver<CreationResult>,
     options: O,
     pending: Arc<PendingCreations<O>>,
 }
 
 impl<O: Clone> CreationWaiter<O> {
-    pub(crate) fn id(&self) -> u32 {
+    pub(crate) fn id(&self) -> WorkerId {
         self.id
     }
 
     /// Waits until the worker is ready, and returns its id.
-    pub(crate) async fn wait(mut self) -> Result<u32> {
+    pub(crate) async fn wait(mut self) -> Result<WorkerId> {
         match (&mut self.receiver).await {
             Ok(Ok(())) => Ok(self.id),
             Ok(Err(reason)) => bail!("The worker thread failed to start: {reason}"),
@@ -163,8 +166,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::PendingCreations;
+    use crate::ids::WorkerId;
 
-    type Terminated = Arc<Mutex<Vec<(&'static str, u32)>>>;
+    type Terminated = Arc<Mutex<Vec<(&'static str, WorkerId)>>>;
 
     fn pending() -> (Arc<PendingCreations<&'static str>>, Terminated) {
         pending_from(0)
@@ -180,7 +184,7 @@ mod tests {
         (pending, terminated)
     }
 
-    fn terminated(terminated: &Terminated) -> Vec<(&'static str, u32)> {
+    fn terminated(terminated: &Terminated) -> Vec<(&'static str, WorkerId)> {
         terminated.lock().unwrap().clone()
     }
 
@@ -286,8 +290,9 @@ mod tests {
         let id = waiter.id();
 
         // Unknown ids.
-        pending.created(id + 1);
-        assert!(!pending.failed(id + 1, "unknown"));
+        let unknown = WorkerId(id.0 + 1);
+        pending.created(unknown);
+        assert!(!pending.failed(unknown, "unknown"));
         assert_eq!(pending.len(), 1);
 
         pending.created(id);
@@ -325,14 +330,14 @@ mod tests {
         let (pending, terminated_workers) = pending_from(u32::MAX);
 
         let last = pending.register("pool-a").unwrap();
-        assert_eq!(last.id(), u32::MAX);
+        assert_eq!(last.id(), WorkerId(u32::MAX));
 
         assert!(pending.register("pool-b").is_err());
         assert!(pending.register("pool-c").is_err());
         assert_eq!(pending.len(), 1);
 
         pending.created(last.id());
-        assert_eq!(last.wait().await.unwrap(), u32::MAX);
+        assert_eq!(last.wait().await.unwrap(), WorkerId(u32::MAX));
         assert!(terminated(&terminated_workers).is_empty());
     }
 }

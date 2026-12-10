@@ -15,6 +15,8 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
+use crate::ids::TaskId;
+
 struct Channel {
     sender: UnboundedSender<Bytes>,
     receiver: AsyncMutex<UnboundedReceiver<Bytes>>,
@@ -23,12 +25,12 @@ struct Channel {
 /// The open task channels, by task id.
 #[derive(Default)]
 pub(crate) struct TaskChannelMap {
-    channels: Mutex<FxHashMap<u32, Arc<Channel>>>,
+    channels: Mutex<FxHashMap<TaskId, Arc<Channel>>>,
 }
 
 impl TaskChannelMap {
     /// Opens the channel of the task `task_id`, until the returned [`TaskChannel`] is dropped.
-    pub(crate) fn open(self: &Arc<Self>, task_id: u32) -> TaskChannel {
+    pub(crate) fn open(self: &Arc<Self>, task_id: TaskId) -> TaskChannel {
         let (sender, receiver) = mpsc::unbounded_channel();
         let channel = Arc::new(Channel {
             sender,
@@ -44,7 +46,7 @@ impl TaskChannelMap {
 
     /// Delivers a message to the task `task_id`. Returns `false`, and drops the message, when the
     /// task's channel is not open.
-    pub(crate) fn send(&self, task_id: u32, message: Bytes) -> bool {
+    pub(crate) fn send(&self, task_id: TaskId, message: Bytes) -> bool {
         let Some(channel) = self.channels.lock().get(&task_id).cloned() else {
             return false;
         };
@@ -61,7 +63,7 @@ impl TaskChannelMap {
 /// The open channel of one task. Dropping it closes the channel.
 pub(crate) struct TaskChannel {
     channels: Arc<TaskChannelMap>,
-    task_id: u32,
+    task_id: TaskId,
     channel: Arc<Channel>,
 }
 
@@ -99,14 +101,18 @@ mod tests {
     use futures::{FutureExt, poll};
 
     use super::TaskChannelMap;
+    use crate::ids::TaskId;
+
+    const TASK: TaskId = TaskId(1);
+    const OTHER_TASK: TaskId = TaskId(2);
 
     #[tokio::test]
     async fn delivers_messages_to_an_open_task() {
         let channels = Arc::new(TaskChannelMap::default());
-        let task = channels.open(1);
+        let task = channels.open(TASK);
 
-        assert!(channels.send(1, Bytes::from_static(b"a")));
-        assert!(channels.send(1, Bytes::from_static(b"b")));
+        assert!(channels.send(TASK, Bytes::from_static(b"a")));
+        assert!(channels.send(TASK, Bytes::from_static(b"b")));
         assert_eq!(task.recv().now_or_never().unwrap().unwrap(), "a");
         assert_eq!(task.recv().now_or_never().unwrap().unwrap(), "b");
     }
@@ -114,11 +120,11 @@ mod tests {
     #[tokio::test]
     async fn wakes_a_waiting_receive() {
         let channels = Arc::new(TaskChannelMap::default());
-        let task = channels.open(1);
+        let task = channels.open(TASK);
 
         let mut receive = pin!(task.recv());
         assert!(poll!(&mut receive).is_pending());
-        assert!(channels.send(1, Bytes::from_static(b"a")));
+        assert!(channels.send(TASK, Bytes::from_static(b"a")));
         let Poll::Ready(received) = poll!(&mut receive) else {
             panic!("the receive should be woken");
         };
@@ -128,36 +134,36 @@ mod tests {
     #[tokio::test]
     async fn drops_a_response_to_a_finished_task() {
         let channels = Arc::new(TaskChannelMap::default());
-        let task = channels.open(1);
+        let task = channels.open(TASK);
         // The operation is cancelled while the worker is still evaluating, then the worker
         // responds.
         drop(task);
         assert_eq!(channels.len(), 0);
 
-        assert!(!channels.send(1, Bytes::from_static(b"late")));
+        assert!(!channels.send(TASK, Bytes::from_static(b"late")));
         assert_eq!(channels.len(), 0);
     }
 
     #[tokio::test]
     async fn drops_a_message_to_an_unknown_task() {
         let channels = Arc::new(TaskChannelMap::default());
-        let other = channels.open(2);
+        let other = channels.open(OTHER_TASK);
 
-        assert!(!channels.send(1, Bytes::from_static(b"unknown")));
+        assert!(!channels.send(TASK, Bytes::from_static(b"unknown")));
         assert_eq!(channels.len(), 1);
         // Other tasks are unaffected.
-        assert!(channels.send(2, Bytes::from_static(b"a")));
+        assert!(channels.send(OTHER_TASK, Bytes::from_static(b"a")));
         assert_eq!(other.recv().now_or_never().unwrap().unwrap(), "a");
     }
 
     #[tokio::test]
     async fn closing_a_replaced_channel_keeps_the_new_one() {
         let channels = Arc::new(TaskChannelMap::default());
-        let old = channels.open(1);
-        let new = channels.open(1);
+        let old = channels.open(TASK);
+        let new = channels.open(TASK);
         drop(old);
 
-        assert!(channels.send(1, Bytes::from_static(b"a")));
+        assert!(channels.send(TASK, Bytes::from_static(b"a")));
         assert_eq!(new.recv().now_or_never().unwrap().unwrap(), "a");
         drop(new);
         assert_eq!(channels.len(), 0);

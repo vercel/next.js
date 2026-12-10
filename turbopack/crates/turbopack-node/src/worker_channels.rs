@@ -16,10 +16,13 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
-use crate::worker_creation::{CreationWaiter, PendingCreations};
+use crate::{
+    ids::{TaskId, WorkerId},
+    worker_creation::{CreationWaiter, PendingCreations},
+};
 
 /// A message to a worker: `(task_id, data)`.
-pub(crate) type WorkerMessage = (u32, Bytes);
+pub(crate) type WorkerMessage = (TaskId, Bytes);
 
 /// The channel of messages to one worker thread.
 pub(crate) struct WorkerChannel {
@@ -68,7 +71,7 @@ impl WorkerChannel {
 /// The channels of the workers that are being created or are running, by worker id.
 #[derive(Default)]
 pub(crate) struct WorkerChannels {
-    channels: Mutex<FxHashMap<u32, Arc<WorkerChannel>>>,
+    channels: Mutex<FxHashMap<WorkerId, Arc<WorkerChannel>>>,
 }
 
 impl WorkerChannels {
@@ -76,7 +79,7 @@ impl WorkerChannels {
     /// request was cancelled is terminated with [`Self::terminate`].
     pub(crate) fn pending_creations<O: Clone + 'static>(
         self: &Arc<Self>,
-        terminate_thread: impl Fn(O, u32) + Send + Sync + 'static,
+        terminate_thread: impl Fn(O, WorkerId) + Send + Sync + 'static,
     ) -> Arc<PendingCreations<O>> {
         let channels = self.clone();
         PendingCreations::new(move |options, id| channels.terminate(options, id, &terminate_thread))
@@ -85,7 +88,12 @@ impl WorkerChannels {
     /// Terminates the worker `id`: closes its channel, then stops its thread with
     /// `terminate_thread`. Closing first means that the worker receives nothing anymore, even
     /// before its thread is stopped.
-    pub(crate) fn terminate<O>(&self, options: O, id: u32, terminate_thread: impl FnOnce(O, u32)) {
+    pub(crate) fn terminate<O>(
+        &self,
+        options: O,
+        id: WorkerId,
+        terminate_thread: impl FnOnce(O, WorkerId),
+    ) {
         self.close(id);
         terminate_thread(options, id);
     }
@@ -104,7 +112,7 @@ impl WorkerChannels {
     }
 
     /// Removes a creation request that could not be started, and closes its channel.
-    pub(crate) fn rollback_creation<O: Clone>(&self, pending: &PendingCreations<O>, id: u32) {
+    pub(crate) fn rollback_creation<O: Clone>(&self, pending: &PendingCreations<O>, id: WorkerId) {
         pending.rollback(id);
         self.close(id);
     }
@@ -115,7 +123,7 @@ impl WorkerChannels {
     pub(crate) fn creation_failed<O: Clone>(
         &self,
         pending: &PendingCreations<O>,
-        id: u32,
+        id: WorkerId,
         reason: String,
     ) -> bool {
         let handled = pending.failed(id, reason);
@@ -127,20 +135,20 @@ impl WorkerChannels {
 
     /// Removes and closes the channel of the worker `id`: its waiting and later receives return
     /// `None`, also instead of messages that were already sent, and sends to it fail.
-    pub(crate) fn close(&self, id: u32) {
+    pub(crate) fn close(&self, id: WorkerId) {
         if let Some(channel) = self.channels.lock().remove(&id) {
             channel.close();
         }
     }
 
     /// The channel of the worker `id`, unless it was closed or never opened.
-    pub(crate) fn get(&self, id: u32) -> Option<Arc<WorkerChannel>> {
+    pub(crate) fn get(&self, id: WorkerId) -> Option<Arc<WorkerChannel>> {
         self.channels.lock().get(&id).cloned()
     }
 
     /// Receives the next message for the worker `id`. Returns `None` when the worker was
     /// terminated, or its channel was never opened.
-    pub(crate) async fn recv(&self, id: u32) -> Option<WorkerMessage> {
+    pub(crate) async fn recv(&self, id: WorkerId) -> Option<WorkerMessage> {
         self.get(id)?.recv().await
     }
 
@@ -161,11 +169,14 @@ mod tests {
     use futures::{FutureExt, poll};
 
     use super::{WorkerChannels, WorkerMessage};
-    use crate::worker_creation::PendingCreations;
+    use crate::{
+        ids::{TaskId, WorkerId},
+        worker_creation::PendingCreations,
+    };
 
     /// The workers whose thread termination was scheduled, and whether their channel was already
     /// closed at that point.
-    type Terminated = Arc<Mutex<Vec<(u32, bool)>>>;
+    type Terminated = Arc<Mutex<Vec<(WorkerId, bool)>>>;
 
     struct Setup {
         channels: Arc<WorkerChannels>,
@@ -195,13 +206,13 @@ mod tests {
     }
 
     impl Setup {
-        fn terminated(&self) -> Vec<(u32, bool)> {
+        fn terminated(&self) -> Vec<(WorkerId, bool)> {
             self.terminated.lock().unwrap().clone()
         }
     }
 
     /// Receives without waiting: fails if the receive is pending.
-    fn recv_now(channels: &WorkerChannels, id: u32) -> Option<WorkerMessage> {
+    fn recv_now(channels: &WorkerChannels, id: WorkerId) -> Option<WorkerMessage> {
         channels
             .recv(id)
             .now_or_never()
@@ -209,7 +220,7 @@ mod tests {
     }
 
     fn message(task_id: u32) -> WorkerMessage {
-        (task_id, Bytes::from_static(b"task"))
+        (TaskId(task_id), Bytes::from_static(b"task"))
     }
 
     #[tokio::test]
@@ -345,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_worker_receives_nothing_and_creates_no_channel() {
         let channels = WorkerChannels::default();
-        assert_eq!(recv_now(&channels, 42), None);
+        assert_eq!(recv_now(&channels, WorkerId(42)), None);
         assert_eq!(channels.len(), 0);
     }
 }

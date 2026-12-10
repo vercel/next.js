@@ -10,6 +10,7 @@ use napi_derive::napi;
 use turbo_rcstr::RcStr;
 
 use crate::{
+    ids::{TaskId, WorkerId},
     worker_creation::PendingCreations,
     worker_pool::{
         WorkerOptions,
@@ -62,7 +63,7 @@ fn register_worker_scheduler(
 /// id is allocated here, before the worker is launched.
 ///
 /// Cancelling the returned future doesn't leak the worker: it's terminated once it reports itself.
-pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<u32> {
+pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<WorkerId> {
     let Some(creator) = WORKER_CREATOR.get() else {
         anyhow::bail!("Worker creator not registered");
     };
@@ -75,7 +76,7 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
 
     let status = creator.call(
         NapiWorkerCreation {
-            worker_id,
+            worker_id: worker_id.0,
             options: napi_options,
         },
         ThreadsafeFunctionCallMode::NonBlocking,
@@ -99,7 +100,7 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
 #[allow(dead_code)]
 #[napi]
 fn worker_created(worker_id: u32) {
-    PENDING_CREATIONS.created(worker_id);
+    PENDING_CREATIONS.created(WorkerId(worker_id));
 }
 
 /// Called when a worker thread failed before it was ready: its constructor threw, or it emitted
@@ -109,19 +110,21 @@ fn worker_created(worker_id: u32) {
 #[allow(dead_code)]
 #[napi]
 fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
-    WORKER_POOL_OPERATION
-        .worker_channels
-        .creation_failed(&PENDING_CREATIONS, worker_id, reason)
+    WORKER_POOL_OPERATION.worker_channels.creation_failed(
+        &PENDING_CREATIONS,
+        WorkerId(worker_id),
+        reason,
+    )
 }
 
 /// Stops the thread of the worker `worker_id`. Use
 /// [`terminate_worker`](super::operation::terminate_worker) instead, which also closes its channel.
-pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: u32) {
+pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: WorkerId) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(
             NapiWorkerTermination {
                 options: options.into(),
-                worker_id,
+                worker_id: worker_id.0,
             },
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -173,7 +176,7 @@ impl From<NapiTaskMessage> for TaskMessage {
     fn from(message: NapiTaskMessage) -> Self {
         let NapiTaskMessage { task_id, data } = message;
         TaskMessage {
-            task_id,
+            task_id: TaskId(task_id),
             // Copy out of the JS Buffer rather than retaining a napi reference
             // (`Bytes::from_owner`). Because `send_task_message` is a *sync*
             // `#[napi]` fn, this runs on the env thread, so the `Buffer` is
@@ -194,10 +197,10 @@ impl From<NapiTaskMessage> for TaskMessage {
 async fn recv_task_message_in_worker(worker_id: u32) -> Option<NapiTaskMessage> {
     let (task_id, message) = WORKER_POOL_OPERATION
         .worker_channels
-        .recv(worker_id)
+        .recv(WorkerId(worker_id))
         .await?;
     Some(NapiTaskMessage {
-        task_id,
+        task_id: task_id.0,
         data: Vec::from(message).into(),
     })
 }

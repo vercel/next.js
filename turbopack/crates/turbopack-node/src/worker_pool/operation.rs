@@ -10,6 +10,7 @@ use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
+    ids::{TaskId, WorkerId},
     task_channels::{TaskChannel, TaskChannelMap},
     worker_channels::{WorkerChannel, WorkerChannels},
     worker_permits::OperationPermits,
@@ -27,7 +28,7 @@ pub(super) struct WorkerOptions {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 pub(super) struct TaskMessage {
-    pub(super) task_id: u32,
+    pub(super) task_id: TaskId,
     pub(super) data: Bytes,
 }
 
@@ -52,7 +53,10 @@ pub(super) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
     LazyLock::new(WorkerPoolOperation::default);
 
 /// Terminates the worker `worker_id`: closes its channel and stops its thread.
-pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
+pub(super) fn terminate_worker(
+    worker_options: Arc<WorkerOptions>,
+    worker_id: WorkerId,
+) -> Result<()> {
     WORKER_POOL_OPERATION.worker_channels.terminate(
         worker_options,
         worker_id,
@@ -62,7 +66,7 @@ pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u3
 }
 
 /// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for pool states.
-pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: u32) {
+pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: WorkerId) {
     // Terminating a worker never fails.
     let _ = terminate_worker(worker_options.clone(), worker_id);
 }
@@ -74,13 +78,13 @@ pub(super) struct TaskChannels {
     worker_channel: Arc<WorkerChannel>,
     /// Channel for Worker -> Rust communication (data), closed when this is dropped
     task_channel: TaskChannel,
-    task_id: u32,
+    task_id: TaskId,
 }
 
 impl TaskChannels {
     /// Create and register channels for a new task on the running worker `worker_id`.
     /// The task channel is open until this is dropped, so the JS worker can respond.
-    pub(super) fn new(task_id: u32, worker_id: u32) -> Result<Self> {
+    pub(super) fn new(task_id: TaskId, worker_id: WorkerId) -> Result<Self> {
         let Some(worker_channel) = WORKER_POOL_OPERATION.worker_channels.get(worker_id) else {
             bail!("worker {worker_id} was terminated");
         };
@@ -112,7 +116,7 @@ impl TaskChannels {
 
 pub(super) struct WorkerOperation {
     pub(super) worker_options: Arc<WorkerOptions>,
-    pub(super) worker_id: u32,
+    pub(super) worker_id: WorkerId,
     /// The time the worker spent in operations before this one.
     pub(super) invested: Duration,
     pub(super) state: Arc<PoolState>,
