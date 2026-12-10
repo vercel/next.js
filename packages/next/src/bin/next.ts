@@ -679,8 +679,8 @@ program
   .option('--json', 'Output the result as JSON.')
   .option('--no-build', 'Skips the production build at the end.')
   .option(
-    '--browser',
-    'Also loads each route in a headless browser and reports hydration errors, client errors and console warnings.'
+    '--no-browser',
+    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'
   )
   .action(
     (

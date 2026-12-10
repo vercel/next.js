@@ -17,7 +17,11 @@ describe('next check', () => {
   })
 
   it('reports the errors of every route and exits with an error', async () => {
-    const result = await next.runCommand(['check', '--no-build'])
+    const result = await next.runCommand([
+      'check',
+      '--no-build',
+      '--no-browser',
+    ])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
@@ -44,6 +48,7 @@ describe('next check', () => {
       'check',
       '/streaming',
       '--no-build',
+      '--no-browser',
       '--json',
     ])
 
@@ -56,6 +61,7 @@ describe('next check', () => {
       configErrors: [],
       otherErrors: [],
       build: 'skipped',
+      browser: 'skipped',
     })
   })
 
@@ -64,6 +70,7 @@ describe('next check', () => {
       'check',
       '/users/1',
       '--no-build',
+      '--no-browser',
       '--json',
     ])
 
@@ -73,14 +80,11 @@ describe('next check', () => {
     ])
   })
 
-  it('reports what only a browser shows with --browser', async () => {
-    const result = await next.runCommand(
-      ['check', '--no-build', '--browser', '--json'],
-      {
-        // The test app has no Playwright of its own.
-        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
-      }
-    )
+  it('reports what only a browser shows', async () => {
+    const result = await next.runCommand(['check', '--no-build', '--json'], {
+      // The test app has no Playwright of its own.
+      env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+    })
     const routes: { route: string; errors: any[]; warnings?: string[] }[] =
       JSON.parse(result.cliOutput).routes
     const route = (name: string) => routes.find((r) => r.route === name)!
@@ -110,6 +114,7 @@ describe('next check', () => {
       'check',
       '//example.com/',
       '--no-build',
+      '--no-browser',
       '--json',
     ])
 
@@ -120,11 +125,12 @@ describe('next check', () => {
   })
 
   it('does not report an error again that an earlier check reported', async () => {
-    await next.runCommand(['check', '/throws', '--no-build'])
+    await next.runCommand(['check', '/throws', '--no-build', '--no-browser'])
     const result = await next.runCommand([
       'check',
       '/streaming',
       '--no-build',
+      '--no-browser',
       '--json',
     ])
 

@@ -61,6 +61,8 @@ export type CheckResult = {
   /** Server errors that no checked route was rendering. */
   otherErrors: { name: string; message: string }[]
   build: 'passed' | 'failed' | 'skipped'
+  /** `not found`: no browser to load the pages in. */
+  browser: 'checked' | 'skipped' | 'not found'
 }
 
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
@@ -109,7 +111,7 @@ export async function nextCheck(
       route,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser ? findBrowser(projectDir) : undefined
+      options.browser === false ? null : findBrowser(projectDir)
     )
   } finally {
     started?.kill()
@@ -137,7 +139,8 @@ async function checkRoutes(
   only: string | undefined,
   devServer: CheckResult['devServer'],
   distDir: string,
-  browser: string | undefined
+  /** `null`: not asked for. `undefined`: none found. */
+  browser: string | null | undefined
 ): Promise<CheckResult> {
   const routes = only ? [only] : await listRoutes(devServerUrl)
   const request = async (pathname: string) => {
@@ -255,6 +258,7 @@ async function checkRoutes(
     configErrors,
     otherErrors,
     build: 'skipped',
+    browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
   }
 }
 
@@ -371,10 +375,10 @@ async function checkInBrowser(
 }
 
 /**
- * The browser `--browser` loads pages in: `CHROME_PATH`, the Chromium of the
+ * The browser pages are loaded in: `CHROME_PATH`, the Chromium of the
  * project's Playwright, or an installed Chrome.
  */
-function findBrowser(projectDir: string): string {
+function findBrowser(projectDir: string): string | undefined {
   const candidates: (string | undefined)[] = [process.env.CHROME_PATH]
   for (const name of ['playwright-core', 'playwright', '@playwright/test']) {
     try {
@@ -392,13 +396,7 @@ function findBrowser(projectDir: string): string {
     '/usr/bin/chromium-browser',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
   )
-  const found = candidates.find((file) => file && existsSync(file))
-  return (
-    found ??
-    printAndExit(
-      'next check --browser needs a browser. Install Chrome, run `npx playwright install chromium` in a project that has Playwright, or set CHROME_PATH.'
-    )
-  )
+  return candidates.find((file) => file && existsSync(file))
 }
 
 /**
@@ -609,6 +607,11 @@ function printResult(result: CheckResult) {
       ? green('\nNo errors found.')
       : red('\nErrors found. Fix them and run next check again.')
   )
+  if (result.browser === 'not found') {
+    console.log(
+      'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
+    )
+  }
   if (result.build === 'skipped') {
     console.log('Build skipped. Run next build before you finish.')
   }
