@@ -264,7 +264,7 @@ export const conditions: Record<string, Condition> = {
   ),
   turbopackWorkerThreads: lazyCondition(
     'Turbopack runs webpack loaders in worker threads; false when the ' +
-      'fixture asks for them but Next.js falls back to child processes on an ' +
+      'fixture uses child processes, e.g. when `auto` falls back on an ' +
       'affected Node.js version',
     (config) =>
       config.experimental?.turbopackPluginRuntimeStrategy === 'workerThreads'

@@ -2,7 +2,9 @@ import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   experimental: {
-    turbopackPluginRuntimeStrategy: 'workerThreads',
+    // `auto` uses worker threads, except on affected Node.js versions, where
+    // the test is skipped by its `turbopackWorkerThreads` gate.
+    turbopackPluginRuntimeStrategy: 'auto',
   },
   turbopack: {
     rules: {

@@ -6,8 +6,8 @@ import { retry } from 'next-test-utils'
 // worker. A `process.exit()` during a task is reported by the worker itself
 // before it exits; exits that the worker can't report (e.g. while idle) are
 // covered by the Rust unit tests in `turbopack-node`.
-// Next.js falls back to child processes for `workerThreads` on affected
-// Node.js versions, and a child process exiting is handled separately.
+// The fixture's `auto` strategy uses child processes on affected Node.js
+// versions, and a child process exiting is handled separately.
 // @force-gate turbopack
 // @force-gate turbopackWorkerThreads
 describe('turbopack worker thread exit', () => {
