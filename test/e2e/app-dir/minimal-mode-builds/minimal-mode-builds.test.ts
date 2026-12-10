@@ -1,13 +1,11 @@
 import { nextTestSetup } from 'e2e-utils'
 
-// With `experimental.minimalMode`, the prerender manifest each route loads
-// omits the fields that only `next start` reads. Vercel deployments serve the
-// build in minimal mode. `next start` refuses to serve such a build (see
-// `test/production/app-dir/minimal-mode-prerender-manifest`), and other
-// deployment hosts may serve it outside of minimal mode. `next dev` doesn't
-// use the per-route manifests.
+// Serves the routes of a build with `experimental.minimalMode`. Vercel
+// deployments serve the build in minimal mode. `next start` refuses to serve
+// such a build (see `test/production/app-dir/minimal-mode-prerender-manifest`),
+// and other deployment hosts may serve it outside of minimal mode.
 // @force-gate dev || vercel
-describe('minimal-mode-prerender-manifest', () => {
+describe('minimal-mode-builds', () => {
   const { next } = nextTestSetup({
     files: __dirname,
   })
