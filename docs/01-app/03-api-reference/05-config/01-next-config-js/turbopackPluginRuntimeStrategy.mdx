@@ -40,7 +40,7 @@ This runtime executes Node.js-based tools, including [webpack loaders](/docs/app
 | ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `'auto'`           | Yes     | Uses worker threads on unaffected Node.js versions and silently falls back to `'childProcesses'` on affected versions.                                                            |
 | `'workerThreads'`  | No      | Forces Node.js evaluation in worker threads within the Next.js process, even on affected Node.js versions. This can reduce memory and CPU overhead compared with child processes. |
-| `'childProcesses'` | No      | Forces Node.js evaluation in a pool of child processes and communicates with them over sockets.                                                                                   |
+| `'childProcesses'` | No      | Forces Node.js evaluation in a pool of child processes.                                                                                                                           |
 
 ## Node.js compatibility
 
