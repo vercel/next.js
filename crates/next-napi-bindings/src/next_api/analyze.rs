@@ -14,7 +14,8 @@ use next_api::{
 use serde::Serialize;
 use turbo_rcstr::rcstr;
 use turbo_tasks::{
-    Effects, FxIndexSet, ReadRef, ResolvedVc, TryJoinIterExt, ValueDefault, ValueToStringRef, Vc,
+    Effects, FxIndexSet, OperationVc, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt,
+    ValueDefault, ValueToStringRef, Vc,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
@@ -52,13 +53,38 @@ pub async fn write_analyze_data_with_issues_operation(
     let (_analyze_data, issues, effects) = strongly_consistent_catch_collectables(
         analyze_data_op,
         &filter,
-        project
-            .project()
-            .whole_app_module_graphs_for_import_traces(),
+        analyze_module_graphs_for_import_traces(analyze_data_op, *project, app_dir_only),
     )
     .await?;
 
     Ok(WriteAnalyzeResult { issues, effects }.cell())
+}
+
+/// The graphs for the import traces of the issues of `write_analyze_data`: the whole-app graph, and
+/// the graphs of the service workers that the endpoint outputs it analyzed compiled.
+///
+/// [`get_analyze_data_operation`] is only read when `write_analyze_data` completed, so it has been
+/// computed. Otherwise the service workers' issues are reported without import traces.
+#[turbo_tasks::function]
+async fn analyze_module_graphs_for_import_traces(
+    write_analyze_data: OperationVc<()>,
+    project: ResolvedVc<ProjectContainer>,
+    app_dir_only: bool,
+) -> Result<Vc<ModuleGraphs>> {
+    let mut graphs = project
+        .project()
+        .whole_app_module_graphs_for_import_traces()
+        .owned()
+        .await?;
+    if write_analyze_data.connect().await.is_ok()
+        && let Ok(analyze_data) = get_analyze_data_operation(project, app_dir_only)
+            .connect()
+            .await
+        && let Ok(service_worker_module_graphs) = analyze_data.service_worker_module_graphs.await
+    {
+        graphs.extend(service_worker_module_graphs.iter().copied());
+    }
+    Ok(Vc::cell(graphs))
 }
 
 #[turbo_tasks::function(operation, root)]
@@ -70,11 +96,30 @@ async fn write_analyze_data_with_issues_operation_inner(
 
     project
         .project()
-        .emit_all_output_assets(analyze_data_op, ModuleGraphs::value_default())
+        .emit_all_output_assets(
+            analyze_data_output_assets_operation(analyze_data_op),
+            ModuleGraphs::value_default(),
+        )
         .as_side_effect()
         .await?;
 
     Ok(())
+}
+
+#[turbo_tasks::function(operation)]
+async fn analyze_data_output_assets_operation(
+    analyze_data: OperationVc<AnalyzeData>,
+) -> Result<Vc<OutputAssets>> {
+    Ok(*analyze_data.connect().await?.output_assets)
+}
+
+/// The output of [`get_analyze_data_operation`].
+#[turbo_tasks::value]
+struct AnalyzeData {
+    output_assets: ResolvedVc<OutputAssets>,
+    /// The graphs of the service workers that the analyzed endpoint outputs compiled. See
+    /// [`next_api::route::EndpointOutput::service_worker_module_graphs`].
+    service_worker_module_graphs: ResolvedVc<ModuleGraphs>,
 }
 
 async fn route_chunk_groups(endpoint_group: &EndpointGroup) -> Result<Vec<AnalyzeChunkGroup>> {
@@ -172,7 +217,7 @@ async fn route_entries(
 async fn get_analyze_data_operation(
     container: ResolvedVc<ProjectContainer>,
     app_dir_only: bool,
-) -> Result<Vc<OutputAssets>> {
+) -> Result<Vc<AnalyzeData>> {
     let project = container.project();
 
     let analyze_output_root = project
@@ -363,5 +408,29 @@ async fn get_analyze_data_operation(
     );
 
     analyze_data.extend([route_summaries_asset, modules_data]);
-    Ok(Vc::cell(analyze_data))
+
+    // The endpoint outputs were computed for `inputs` above.
+    let service_worker_module_graphs = endpoint_groups
+        .iter()
+        .flat_map(|(_, group)| group.primary.iter().map(|entry| entry.endpoint))
+        .map(async |endpoint| {
+            Ok(
+                match endpoint.output().await?.service_worker_module_graphs {
+                    Some(graphs) => graphs.await?.iter().copied().collect(),
+                    None => vec![],
+                },
+            )
+        })
+        .try_flat_join()
+        .await?
+        .into_iter()
+        .collect::<FxIndexSet<_>>();
+
+    Ok(AnalyzeData {
+        output_assets: ResolvedVc::cell(analyze_data),
+        service_worker_module_graphs: ResolvedVc::cell(
+            service_worker_module_graphs.into_iter().collect(),
+        ),
+    }
+    .cell())
 }

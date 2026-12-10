@@ -90,7 +90,7 @@ use crate::{
         AnalyzeChunkGroup, AnalyzeChunkGroups, AnalyzeClientEntries, Endpoint, EndpointOutput,
         EndpointOutputPaths, FirstLoadChunks, ModuleGraphs, Route, Routes,
     },
-    service_worker::service_worker_output_assets,
+    service_worker::{service_worker_module_graphs, service_worker_output_assets},
     sri_manifest::get_sri_manifest_asset,
 };
 
@@ -1922,6 +1922,18 @@ impl Endpoint for PageEndpoint {
                 None
             };
 
+            // The graphs of the service workers the HTML page's output compiled (from its client
+            // graph), for the import traces of their issues in builds.
+            let service_worker_module_graphs = if this.ty == PageEndpointType::Html {
+                Some(
+                    service_worker_module_graphs(project, self.client_module_graph())
+                        .to_resolved()
+                        .await?,
+                )
+            } else {
+                None
+            };
+
             anyhow::Ok(
                 EndpointOutput {
                     output_assets: output_assets.to_resolved().await?,
@@ -1929,6 +1941,7 @@ impl Endpoint for PageEndpoint {
                     project: project.to_resolved().await?,
                     native_build: None,
                     first_load_chunks,
+                    service_worker_module_graphs,
                 }
                 .cell(),
             )
@@ -2082,11 +2095,20 @@ impl Endpoint for PageEndpoint {
             return Ok(Vc::cell(vec![ssr_module_graph]));
         }
         let client_module_graph = self.client_module_graph().to_resolved().await?;
-        Ok(Vc::cell(if client_module_graph != ssr_module_graph {
+        let mut graphs = if client_module_graph != ssr_module_graph {
             vec![client_module_graph, ssr_module_graph]
         } else {
             vec![ssr_module_graph]
-        }))
+        };
+        // Like the output, which compiles the service workers registered by the page from their
+        // own graphs.
+        graphs.extend(
+            service_worker_module_graphs(self.await?.pages_project.project(), *client_module_graph)
+                .await?
+                .iter()
+                .copied(),
+        );
+        Ok(Vc::cell(graphs))
     }
 
     #[turbo_tasks::function]

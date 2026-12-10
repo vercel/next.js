@@ -242,6 +242,7 @@ impl Endpoint for InstrumentationEndpoint {
                 project: this.project,
                 native_build: None,
                 first_load_chunks: None,
+                service_worker_module_graphs: None,
             }
             .cell())
         }
