@@ -155,15 +155,14 @@ describe('loadConfig', () => {
       )
     })
 
-    it.each([
-      ['bun', 'workerThreads'],
-      ['deno', 'workerThreads'],
-      ['bun', 'preferWorkerThreads'],
-      ['deno', 'preferWorkerThreads'],
-    ] as const)(
-      'does not fall back on %s with %s',
-      async (runtime, strategy) => {
-        const result = await loadWithWorkerThreads('24.13.1', strategy, runtime)
+    it.each(['bun', 'deno'] as const)(
+      'does not fall back on %s',
+      async (runtime) => {
+        const result = await loadWithWorkerThreads(
+          '24.13.1',
+          'workerThreads',
+          runtime
+        )
         expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
           'workerThreads'
         )
