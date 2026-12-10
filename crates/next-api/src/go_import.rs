@@ -45,7 +45,7 @@ use turbopack_go::{
 };
 
 use crate::{
-    app::{emit_go_compiler_issues, go_session},
+    app::{emit_go_compiler_issues, go_session, is_go_import_path_element},
     project::Project,
 };
 
@@ -454,6 +454,39 @@ async fn go_package(
     let relative = root
         .get_path_to(&directory)
         .context("Go package outside its module")?;
+    if !relative.is_empty() {
+        for segment in relative.split('/') {
+            if segment == "internal" {
+                return Ok(GoPackage {
+                    exports,
+                    root,
+                    library: GoLibrary::Failed(
+                        format!(
+                            "Go packages under `internal/` ({relative}) can't be imported from \
+                             JavaScript or TypeScript. Move the package out of `internal/`, or \
+                             re-export its functions from a non-internal package."
+                        )
+                        .into(),
+                    ),
+                });
+            }
+            if segment == "vendor" || !is_go_import_path_element(segment) {
+                return Ok(GoPackage {
+                    exports,
+                    root,
+                    library: GoLibrary::Failed(
+                        format!(
+                            "The directory `{relative}` isn't a valid Go import path (invalid \
+                             segment `{segment}`). Move the Go package out of directories with \
+                             characters Go doesn't allow in import paths (such as `(group)`, \
+                             `[id]`, `@slot`, spaces, or `vendor/`)."
+                        )
+                        .into(),
+                    ),
+                });
+            }
+        }
+    }
     let import_path: RcStr = if relative.is_empty() {
         module
     } else {

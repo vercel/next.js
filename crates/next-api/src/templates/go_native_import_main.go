@@ -11,6 +11,7 @@ package main
 /*
 #cgo darwin LDFLAGS: -Wl,-undefined,dynamic_lookup
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -338,7 +339,21 @@ static napi_value next_napi_restore_exit_signals(napi_env env, napi_callback_inf
 	return undef;
 }
 
+static void next_pin_library(void) {
+	Dl_info info;
+	if (dladdr((const void*)&next_pin_library, &info) != 0 && info.dli_fname != NULL) {
+		int flags = RTLD_LAZY | RTLD_NOLOAD;
+#ifdef RTLD_NODELETE
+		flags |= RTLD_NODELETE;
+#endif
+		dlopen(info.dli_fname, flags);
+	}
+}
+
 static napi_value next_napi_init(napi_env env, napi_value exports) {
+	static pthread_once_t pin_once = PTHREAD_ONCE_INIT;
+	pthread_once(&pin_once, next_pin_library);
+
 	next_addon_state* state = (next_addon_state*)calloc(1, sizeof(next_addon_state));
 	if (state == NULL) {
 		abort();
@@ -560,22 +575,35 @@ func nextGoStartAsync(id C.uint32_t, args unsafe.Pointer, argsLen C.size_t, asyn
 	go func() {
 		var c call
 		var o outcome
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					o = panicked(c.name, r)
-				}
-			}()
-			if failed := prepare(&c, uint32(id), in); failed != nil {
-				o = *failed
-				return
+		completed := false
+		defer func() {
+			if r := recover(); r != nil {
+				o = panicked(c.name, r)
+				completed = true
 			}
-			// Never cancelled, for now.
-			c.arguments[0] = reflect.ValueOf(context.Background())
-			o = invoke(c)
+			if !completed {
+				name := c.name
+				if name == "" {
+					name = fmt.Sprintf("#%d", id)
+				}
+				o = failure(
+					statusPanic,
+					fmt.Sprintf("The Go function %s exited via runtime.Goexit", name),
+					string(debug.Stack()),
+				)
+			}
+			writeOutcome(o, &asyncCall.status, &asyncCall.out, &asyncCall.out_len, &asyncCall.message, &asyncCall.stack)
+			C.next_complete_async(asyncCall)
 		}()
-		writeOutcome(o, &asyncCall.status, &asyncCall.out, &asyncCall.out_len, &asyncCall.message, &asyncCall.stack)
-		C.next_complete_async(asyncCall)
+		if failed := prepare(&c, uint32(id), in); failed != nil {
+			o = *failed
+			completed = true
+			return
+		}
+		// Never cancelled, for now.
+		c.arguments[0] = reflect.ValueOf(context.Background())
+		o = invoke(c)
+		completed = true
 	}()
 }
 

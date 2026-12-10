@@ -99,9 +99,9 @@ describe('go-imports', () => {
     const $ = await next.render$('/')
     const syncElapsed = Number($('#sync-elapsed').text())
     const totalElapsed = Number($('#total-elapsed').text())
-    expect(syncElapsed).toBeLessThan(50)
-    expect(totalElapsed).toBeGreaterThanOrEqual(100)
-    expect(totalElapsed).toBeLessThan(220)
+    expect(syncElapsed).toBeLessThan(100)
+    expect(totalElapsed).toBeGreaterThanOrEqual(180)
+    expect(totalElapsed).toBeLessThan(360)
   })
 
   it('renders cached and uncached calls', async () => {

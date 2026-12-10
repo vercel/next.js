@@ -295,16 +295,72 @@ describe('go-imports build errors', () => {
     )
   })
 
+  it('rejects Go packages under internal/ with a clear error', async () => {
+    await expectBuildErrors(
+      {
+        'go.mod': 'module example.com/go-imports-errors\n\ngo 1.24\n',
+        'internal/secret/secret.go': [
+          'package secret',
+          '',
+          'import "context"',
+          '',
+          'func Secret(_ context.Context) string { return "shh" }',
+        ].join('\n'),
+        'app/page.tsx': [
+          "import { Secret } from '../internal/secret/secret.go'",
+          '',
+          'export default async function Page() {',
+          '  return <p>{await Secret()}</p>',
+          '}',
+        ].join('\n'),
+      },
+      [
+        `${unableToCompile} \`secret\``,
+        "Go packages under `internal/` (internal/secret) can't be imported",
+      ]
+    )
+  })
+
+  it('rejects Go packages in directories that are not valid Go import paths', async () => {
+    await expectBuildErrors(
+      {
+        'go.mod': 'module example.com/go-imports-errors\n\ngo 1.24\n',
+        'app/(group)/helper/helper.go': [
+          'package helper',
+          '',
+          'import "context"',
+          '',
+          'func Help(_ context.Context) string { return "ok" }',
+        ].join('\n'),
+        'app/page.tsx': [
+          "import { Help } from './(group)/helper/helper.go'",
+          '',
+          'export default async function Page() {',
+          '  return <p>{await Help()}</p>',
+          '}',
+        ].join('\n'),
+      },
+      [
+        `${unableToCompile} \`helper\``,
+        "The directory `app/(group)/helper` isn't a valid Go import path (invalid segment `(group)`)",
+      ]
+    )
+  })
+
   it('leaves .go files untouched when experimental.goImports is off', async () => {
     const { exitCode, cliOutput } = await build({
+      ...asyncGoPackage,
       'next.config.ts': 'export default {}',
       'app/page.tsx': [
+        "const goUrl = new URL('../greet/greet.go', import.meta.url).href",
+        '',
         'export default function Page() {',
-        '  return <p>no go</p>',
+        '  return <p>{goUrl}</p>',
         '}',
       ].join('\n'),
     })
     expect(exitCode).toBe(0)
     expect(cliOutput).not.toContain(onlyOnServer)
+    expect(cliOutput).not.toContain(unableToCompile)
   })
 })

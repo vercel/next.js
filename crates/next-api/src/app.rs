@@ -1415,7 +1415,7 @@ struct GoPackageAlias {
 
 /// Whether Go accepts `element` in an import path, following
 /// `golang.org/x/mod/module.CheckImportPath`.
-fn is_go_import_path_element(element: &str) -> bool {
+pub(crate) fn is_go_import_path_element(element: &str) -> bool {
     let short = element.split('.').next().unwrap_or_default();
     let reserved = short.to_ascii_uppercase();
     !element.is_empty()
