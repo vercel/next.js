@@ -591,8 +591,11 @@ class PayloadGraph {
           }
           break
         }
-        default:
+        case NodeKind.Value:
+          // Leaf values have no children to reach.
           break
+        default:
+          node.kind satisfies never
       }
     }
 
