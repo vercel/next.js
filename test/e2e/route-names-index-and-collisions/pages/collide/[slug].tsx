@@ -6,8 +6,8 @@ export const getStaticProps = ({ params }: { params: { slug: string } }) => ({
   props: { slug: params.slug },
 })
 
-// `/collide/prerender-manifest` has its data file at the same path as a route
-// manifest would have if it sat next to the route's other output.
+// `/collide/prerender-manifest` has its data file at the same path as a
+// manifest named `prerender-manifest.json` next to the route's other output.
 export const getStaticPaths = () => ({
   paths: [{ params: { slug: 'prerender-manifest' } }],
   fallback: 'blocking',

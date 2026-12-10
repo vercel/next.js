@@ -30,7 +30,7 @@ function toPosix(file: string) {
 // loads, also when the route's entry file isn't named after the route (routes
 // below a directory named `index`) and for automatically static pages, whose
 // trace adapters still use (the `/404` output). That routes at or below
-// `/index` serve is covered by `test/e2e/per-route-prerender-manifest-index`.
+// `/index` serve is covered by `test/e2e/route-names-index-and-collisions`.
 
 // This test reads build output from the filesystem, which is not available in
 // deploy mode, and uses its own adapter to record the adapter outputs.
