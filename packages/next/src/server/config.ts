@@ -1836,8 +1836,19 @@ function assignDefaultsAndValidate(
     result.experimental.useCache = result.cacheComponents
   }
 
-  const pluginRuntimeStrategy =
-    result.experimental.turbopackPluginRuntimeStrategy
+  let pluginRuntimeStrategy = result.experimental
+    .turbopackPluginRuntimeStrategy as
+    | 'auto'
+    | 'workerThreads'
+    | 'childProcesses'
+    | 'forceWorkerThreads'
+    | undefined
+  if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+    Log.warn(
+      `\`experimental.turbopackPluginRuntimeStrategy = 'forceWorkerThreads'\` is deprecated and has been replaced by \`'workerThreads'\`. Please update your ${configFileName}.`
+    )
+    pluginRuntimeStrategy = 'workerThreads'
+  }
   if (
     pluginRuntimeStrategy === 'auto' ||
     pluginRuntimeStrategy === 'workerThreads'

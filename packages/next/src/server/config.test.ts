@@ -135,6 +135,28 @@ describe('loadConfig', () => {
         'childProcesses'
       )
     })
+
+    it('maps deprecated forceWorkerThreads to workerThreads with a warning', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: {
+            turbopackPluginRuntimeStrategy: 'forceWorkerThreads' as any,
+          },
+        },
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("'forceWorkerThreads'` is deprecated")
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
   })
 
   describe('nextConfig.images defaults', () => {
