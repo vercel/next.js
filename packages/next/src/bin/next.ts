@@ -666,7 +666,10 @@ program
     'Requests the given routes from the dev server and a headless browser, and reports the errors of each.'
   )
   .argument('[routes...]', 'Paths to check, such as /dashboard.')
-  .option('--all', 'Checks every route of the application.')
+  .option(
+    '--all',
+    'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
+  )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option(
