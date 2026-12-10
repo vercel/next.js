@@ -446,34 +446,32 @@ To configure an alias, add the `"paths"` option to your `tsconfig.json` or `jsco
 }
 ```
 
-Each of the `"paths"` is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
+Each `"paths"` entry is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
 
-### Imports without a prefix
+### Absolute imports without a prefix
 
-Next.js also supports the `"baseUrl"` option, which lets you import modules without a prefix, relative to a base directory:
+You can also import modules by their path from a source directory, with no prefix:
 
 ```jsx
 import { Button } from 'components/button'
 ```
 
-[TypeScript 6 deprecates `baseUrl`](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and TypeScript 7 removes it. To keep imports without a prefix, replace `baseUrl` with a catch-all `"*"` entry in `"paths"`:
+To set this up, add a `"*"` entry to `"paths"`. It matches every import and looks in `./src` first, then falls back to `node_modules`:
 
 ```json filename="tsconfig.json or jsconfig.json"
 {
   "compilerOptions": {
     "paths": {
-      "*": ["./src/*"],
-      "@/*": ["./src/*"]
+      "*": ["./src/*"]
     }
   }
 }
 ```
 
-Imports that don't match a file in `./src` still resolve from `node_modules` as usual.
-
-> **Good to know**: The catch-all checks `./src` before `node_modules`. This matches how TypeScript and Turbopack treat `baseUrl`, but with webpack, `baseUrl` checked `node_modules` first. If you use webpack and a top-level file or folder in `./src` has the same name as an installed package, such as `./src/utils` and a `utils` package, imports of that name will now resolve to `./src`. Rename the local module to avoid the clash.
-
-> **Good to know**: If your config uses `baseUrl` only as a prefix for `paths`, you don't need the catch-all. Remove `baseUrl` and add the prefix to each `paths` entry instead, for example `"@/components/*": ["./src/components/*"]`.
+> **Good to know**: The `"*"` entry replaces the `baseUrl` option, which [TypeScript 6 deprecates](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl). If you are removing `baseUrl`:
+>
+> - When `baseUrl` only served as a prefix for other `paths` entries, skip the `"*"` entry and add the prefix to each one, for example `"@/components/*": ["./src/components/*"]`.
+> - With webpack, `baseUrl` looked in `node_modules` first. A top-level file or folder in `./src` that shares a name with an installed package, such as `./src/utils` and a `utils` package, now takes precedence. Rename the local module to avoid the clash.
 
 ## Upgrade your Next.js app
 
