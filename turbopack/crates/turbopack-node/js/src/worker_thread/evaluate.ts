@@ -34,7 +34,9 @@ function reportEscapedError(err: unknown) {
     console.error(error)
     return
   }
-  sendTaskMessage(currentTaskId, { type: 'error', ...structuredError(error) })
+  const taskId = currentTaskId
+  currentTaskId = undefined
+  sendTaskMessage(taskId, { type: 'error', ...structuredError(error) })
 }
 
 process.on('uncaughtException', reportEscapedError)
@@ -43,8 +45,10 @@ process.on('unhandledRejection', reportEscapedError)
 const originalExit = process.exit
 process.exit = function exit(code?: number | string | null) {
   if (currentTaskId !== undefined) {
+    const taskId = currentTaskId
+    currentTaskId = undefined
     const exitCode = code ?? process.exitCode ?? 0
-    sendTaskMessage(currentTaskId, {
+    sendTaskMessage(taskId, {
       type: 'crash',
       message: `process.exit(${exitCode}) was called in a Node.js worker thread`,
     })
@@ -74,28 +78,36 @@ export const run = async (
         getValue = module.default
       }
       const value = await getValue(new TaskChannel(binding, taskId), ...args)
-      await binding.sendTaskMessage({
-        taskId,
-        data: TEXT_ENCODER.encode(
-          JSON.stringify({
-            type: 'end',
-            data: value === undefined ? undefined : JSON.stringify(value),
-            duration: 0,
-          })
-        ),
-      })
+      if (currentTaskId === taskId) {
+        currentTaskId = undefined
+        await binding.sendTaskMessage({
+          taskId,
+          data: TEXT_ENCODER.encode(
+            JSON.stringify({
+              type: 'end',
+              data: value === undefined ? undefined : JSON.stringify(value),
+              duration: 0,
+            })
+          ),
+        })
+      }
     } catch (err) {
-      await binding.sendTaskMessage({
-        taskId,
-        data: TEXT_ENCODER.encode(
-          JSON.stringify({
-            type: 'error',
-            ...structuredError(err as Error),
-          })
-        ),
-      })
+      if (currentTaskId === taskId) {
+        currentTaskId = undefined
+        await binding.sendTaskMessage({
+          taskId,
+          data: TEXT_ENCODER.encode(
+            JSON.stringify({
+              type: 'error',
+              ...structuredError(err as Error),
+            })
+          ),
+        })
+      }
     }
-    currentTaskId = undefined
+    if (currentTaskId === taskId) {
+      currentTaskId = undefined
+    }
     if (queue.length > 0) {
       const next = queue.shift()!
       run(next.taskId, next.args)
