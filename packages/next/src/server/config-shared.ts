@@ -748,6 +748,19 @@ export interface ExperimentalConfig {
   memoryBasedWorkersCount?: boolean
   proxyTimeout?: number
   isrFlushToDisk?: boolean
+  /**
+   * Declares that the build will only be served in minimal mode, where the
+   * deployment platform handles routing, caching and revalidation. The build
+   * then omits the information that only `next start` needs from the
+   * prerender manifest that each route loads at runtime. The complete
+   * `.next/prerender-manifest.json` is still written.
+   *
+   * A server that isn't in minimal mode (e.g. `next start`) refuses to serve
+   * a build made with this option.
+   *
+   * @default false
+   */
+  minimalMode?: boolean
   workerThreads?: boolean
   // optimizeCss can be boolean or critters' option object
   // Use Record<string, unknown> as critters doesn't export its Option type
@@ -2592,6 +2605,7 @@ export const defaultConfig = Object.freeze({
     imgOptMozjpeg: true,
     imgOptSafeMode: false,
     isrFlushToDisk: true,
+    minimalMode: false,
     workerThreads: false,
     proxyTimeout: undefined,
     optimizeCss: false,
@@ -2766,6 +2780,7 @@ export interface NextConfigRuntime {
     | 'allowedRevalidateHeaderKeys'
     | 'fetchCacheKeyPrefix'
     | 'isrFlushToDisk'
+    | 'minimalMode'
     | 'optimizeCss'
     | 'nextScriptWorkers'
     | 'disableOptimizedLoading'
@@ -2840,6 +2855,7 @@ export function getNextConfigRuntime(
     allowedRevalidateHeaderKeys: ex.allowedRevalidateHeaderKeys,
     fetchCacheKeyPrefix: ex.fetchCacheKeyPrefix,
     isrFlushToDisk: ex.isrFlushToDisk,
+    minimalMode: ex.minimalMode,
     optimizeCss: ex.optimizeCss,
     nextScriptWorkers: ex.nextScriptWorkers,
     disableOptimizedLoading: ex.disableOptimizedLoading,
