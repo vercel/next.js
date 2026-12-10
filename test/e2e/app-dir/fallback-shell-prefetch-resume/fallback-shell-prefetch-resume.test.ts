@@ -20,6 +20,8 @@ describe('fallback shell prefetch resume', () => {
     const since = new Date()
     const browser = await next.browser('/')
 
+    // Let the blocking route prefetch complete before navigating.
+    await browser.waitForIdleNetwork()
     await browser.elementByCss('#listing-link').click()
     await retry(async () => {
       expect(await browser.elementByCss('h1').text()).toBe('de/de/listing')
