@@ -1,19 +1,17 @@
 //! A private, bidirectional IPC channel to a Node.js child process, passed to the child as its
 //! stdin.
 //!
-//! Sandboxes that coding agents run in commonly block loopback TCP, binding or connecting to Unix
-//! domain sockets at a path, and connecting to existing named pipes. None of that is needed here:
-//! the parent creates both ends of the channel and the child inherits one of them, the same way it
-//! inherits regular stdio pipes. That also makes the channel private to the child, so there is no
-//! handshake to authenticate it.
-//!
 //! - On Unix this is a `socketpair(2)`. libuv creates `stdio: 'pipe'` handles the same way, so
 //!   environments that can run Node.js tooling at all allow it.
-//! - On Windows this is a duplex named pipe with a random name, configured like the pipes Rust's
+//! - On Windows this is a duplex named pipe with a unique name, configured like the pipes Rust's
 //!   standard library creates for [`Stdio::piped`] (a first and only instance that rejects remote
 //!   clients), but readable and writable from both ends.
 //!
 //! The child opens fd 0 as a duplex `net.Socket` (see `js/src/child_process/index.ts`).
+//!
+//! Previously we used TCP which is trivially cross platform and simple but this interferes with
+//! some sandboxing mechanisms and thus wasn't reliable. Replacing stdin with a pipe keeps things
+//! private and somewhat simple.
 
 use std::process::Stdio;
 
@@ -59,18 +57,19 @@ pub(crate) async fn create() -> Result<(Connection, Stdio)> {
     use std::{
         fs::OpenOptions,
         os::windows::{fs::OpenOptionsExt, io::OwnedHandle},
+        sync::atomic::{AtomicU64, Ordering},
     };
 
     use anyhow::Context;
     use tokio::net::windows::named_pipe::{PipeMode, ServerOptions};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).context("generating a pipe name")?;
+    // The process id and a counter make the name unique among the pipes of all processes.
+    static NEXT_PIPE_ID: AtomicU64 = AtomicU64::new(0);
     let name = format!(
-        r"\\.\pipe\turbopack-node-{}-{:032x}",
+        r"\\.\pipe\turbopack-node-{}-{}",
         std::process::id(),
-        u128::from_ne_bytes(random)
+        NEXT_PIPE_ID.fetch_add(1, Ordering::Relaxed)
     );
 
     // Readable and writable from both ends (`PIPE_ACCESS_DUPLEX`) is tokio's default.

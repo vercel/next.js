@@ -10137,7 +10137,6 @@ dependencies = [
  "either",
  "futures",
  "futures-retry",
- "getrandom 0.3.3",
  "indoc",
  "napi",
  "napi-derive",
