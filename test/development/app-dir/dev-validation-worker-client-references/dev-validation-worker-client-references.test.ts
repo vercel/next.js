@@ -117,11 +117,11 @@ describe('dev-validation-worker-client-references (worker disabled)', () => {
     },
   })
 
-  it('does not emit RSC chunks for client reference proxies', async () => {
+  it('still emits RSC chunks for client reference proxies', async () => {
     const browser = await next.browser('/async-import')
     expect(await browser.elementByCss('#client').text()).toBe(
       'Hello from client'
     )
-    expect(getProxyRscChunks(next, '/async-import')).toEqual([])
+    expect(getProxyRscChunks(next, '/async-import')).not.toEqual([])
   })
 })

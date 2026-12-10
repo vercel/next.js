@@ -360,10 +360,10 @@ impl AppProject {
         self: Vc<Self>,
     ) -> Result<Vc<Box<dyn Transition>>> {
         let project = self.project();
-        let rsc_chunk_group = *project
-            .next_config()
-            .client_reference_rsc_chunks(*project.next_mode().await?)
-            .await?;
+        // In development, dev validation may decode Flight payloads in a worker thread that has
+        // only loaded the RSC entry chunks, so the proxies get their own RSC chunk group. See
+        // `get_app_client_references_rsc_chunks`.
+        let rsc_chunk_group = project.next_mode().await?.is_development();
         Ok(Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.ssr_transition()),
@@ -3634,10 +3634,7 @@ impl AppEndpoint {
         // `get_app_client_references_rsc_chunks`.
         let client_references_rsc_chunks = if is_app_page
             && runtime == NextRuntime::NodeJs
-            && *project
-                .next_config()
-                .client_reference_rsc_chunks(*project.next_mode().await?)
-                .await?
+            && project.next_mode().await?.is_development()
         {
             let mut rsc_entry_availability_info = self
                 .node_app_entry_chunk_group(
