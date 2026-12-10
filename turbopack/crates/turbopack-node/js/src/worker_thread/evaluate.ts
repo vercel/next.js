@@ -49,8 +49,12 @@ process.exit = function exit(code?: number | string | null) {
     currentTaskId = undefined
     const exitCode = code ?? process.exitCode ?? 0
     sendTaskMessage(taskId, {
-      type: 'crash',
-      message: `process.exit(${exitCode}) was called in a Node.js worker thread`,
+      type: 'error',
+      ...structuredError(
+        new Error(
+          `process.exit(${exitCode}) was called in a Node.js worker thread`
+        )
+      ),
     })
   }
   return originalExit.call(process, code)

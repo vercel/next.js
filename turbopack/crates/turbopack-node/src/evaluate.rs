@@ -196,10 +196,6 @@ enum EvalJavaScriptIncomingMessage {
     Request { id: u64, data: JsonValue },
     End { data: Option<String> },
     Error(StructuredError),
-    /// Sent by a worker thread that is about to exit (e.g. a loader called
-    /// `process.exit()`). Child processes report this by closing the IPC
-    /// connection instead.
-    Crash { message: String },
 }
 
 #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
@@ -758,21 +754,6 @@ pub async fn evaluate(
     .await
 }
 
-/// Emits an issue for a Node.js process or worker thread that stopped before
-/// sending a response, with whatever diagnostic context is available.
-async fn emit_crash<T: EvaluateContext>(
-    evaluate_context: &T,
-    pool: &EvaluatePool,
-    reason: &str,
-) -> Result<()> {
-    let message = match evaluate_context.crash_context_prefix() {
-        Some(prefix) => format!("Node.js subprocess crashed while evaluating {prefix}: {reason}"),
-        None => format!("Node.js subprocess crashed while evaluating: {reason}"),
-    };
-    let synthetic = StructuredError::from_message("Error".to_string(), message);
-    evaluate_context.emit_error(synthetic, pool).await
-}
-
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
 async fn pull_operation<T: EvaluateContext>(
@@ -794,7 +775,19 @@ async fn pull_operation<T: EvaluateContext>(
                 // context the pool managed to capture, so the user sees a
                 // real error message instead of an internal turbo-tasks
                 // execution-failed cascade.
-                emit_crash(evaluate_context, pool, &PrettyPrintError(&err).to_string()).await?;
+                let message = match evaluate_context.crash_context_prefix() {
+                    Some(prefix) => format!(
+                        "Node.js subprocess crashed while evaluating {}: {}",
+                        prefix,
+                        PrettyPrintError(&err)
+                    ),
+                    None => format!(
+                        "Node.js subprocess crashed while evaluating: {}",
+                        PrettyPrintError(&err)
+                    ),
+                };
+                let synthetic = StructuredError::from_message("Error".to_string(), message);
+                evaluate_context.emit_error(synthetic, pool).await?;
                 operation.disallow_reuse();
                 return Ok(None);
             }
@@ -807,11 +800,6 @@ async fn pull_operation<T: EvaluateContext>(
                 // Do not reuse the process in case of error
                 operation.disallow_reuse();
                 // Issue emitted, we want to break but don't want to return an error
-                return Ok(None);
-            }
-            EvalJavaScriptIncomingMessage::Crash { message } => {
-                emit_crash(evaluate_context, pool, &message).await?;
-                operation.disallow_reuse();
                 return Ok(None);
             }
             EvalJavaScriptIncomingMessage::End { data } => return Ok(data),
