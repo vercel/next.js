@@ -47,6 +47,7 @@ export type CheckResult = {
   build: 'passed' | 'failed' | 'skipped'
 }
 
+const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
 const SETTLE_INTERVAL_MS = 750
@@ -68,6 +69,15 @@ export async function nextCheck(
   let devServerUrl = options.url
     ? parseUrl(options.url)
     : await findDevServer(projectDir)
+  // A dev server that has only just started may not have written its lockfile.
+  for (
+    const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
+    !devServerUrl && Date.now() < deadline;
+
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    devServerUrl = await findDevServer(projectDir)
+  }
 
   if (!devServerUrl) {
     started = startDevServer(projectDir)
@@ -356,4 +366,9 @@ function printResult(result: CheckResult) {
   console.log(
     'Not checked: what only a browser shows (hydration, layout shift, client errors).'
   )
+  if (result.build === 'skipped') {
+    console.log(
+      'The production build was skipped. Run next build, or next check without --no-build, before you finish.'
+    )
+  }
 }
