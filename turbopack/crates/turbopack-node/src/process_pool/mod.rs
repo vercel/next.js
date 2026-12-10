@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use futures::join;
 use owo_colors::OwoColorize;
@@ -102,6 +102,12 @@ static MARKER: &[u8] = b"TURBOPACK_OUTPUT_";
 /// purposes — included in the error message when the subprocess crashes
 /// before completing a recv.
 const RECENT_OUTPUT_LINES: usize = 100;
+
+/// How long a new process may take to send its ready signal, i.e. to boot Node.js, load the
+/// evaluated module and run its `init` (e.g. loading PostCSS plugins). Several processes often
+/// start at the same time while the build keeps the CPU busy, so this is generous. Not applied in
+/// debug mode, where the process waits for a debugger to attach.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A bounded ring buffer of recent lines from a child stream. Shared with the
 /// owning [`NodeJsPoolProcess`] so that the post-mortem code on a recv failure
@@ -385,7 +391,22 @@ impl NodeJsPoolProcess {
         drop(guard);
 
         let guard = duration_span!("Node.js initialization", blocking = false);
-        let ready_signal = process.recv().await?;
+        let ready_signal = if debug {
+            process.recv().await?
+        } else {
+            match timeout(READY_TIMEOUT, process.recv()).await {
+                Ok(ready_signal) => ready_signal?,
+                Err(_) => {
+                    // Dropping `process` on return kills the child.
+                    return Err(process
+                        .diagnostic_recv_error(anyhow!(
+                            "timed out waiting for the Node.js process to start \
+                             ({READY_TIMEOUT:?} timeout)"
+                        ))
+                        .await);
+                }
+            }
+        };
 
         if !ready_signal.is_empty() {
             bail!(
