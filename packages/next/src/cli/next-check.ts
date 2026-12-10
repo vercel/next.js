@@ -1,5 +1,6 @@
 import path from 'path'
-import { readFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs'
+import os from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
@@ -15,6 +16,7 @@ export type NextCheckOptions = {
   url?: string
   json?: boolean
   build?: boolean
+  browser?: boolean
 }
 
 type ServerError = {
@@ -29,6 +31,12 @@ type ErrorsOutput = {
   configErrors?: unknown[]
   buildErrors?: { message: string }[]
   serverErrors?: ServerError[]
+  browserConnected?: boolean
+  sessionErrors?: {
+    url: string
+    buildError: string | null
+    runtimeErrors: { errorName: string; message: string }[]
+  }[]
 }
 
 type RouteResult = {
@@ -40,6 +48,8 @@ type RouteResult = {
   /** Why the route was not requested, such as a dynamic segment. */
   skipped?: string
   errors: { name: string; message: string }[]
+  /** With `--browser`: what the page warned about in the browser console. */
+  warnings?: string[]
 }
 
 export type CheckResult = {
@@ -59,6 +69,7 @@ const ROUTE_TIMEOUT_MS = 60_000
 const SETTLE_INTERVAL_MS = 750
 const SETTLE_READS = 12
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
+const BROWSER_TIMEOUT_MS = 20_000
 
 /**
  * `next check [route]`: requests every route of the app (or one) from the dev
@@ -97,10 +108,8 @@ export async function nextCheck(
       devServerUrl,
       route,
       started ? 'started' : 'running',
-      path.join(
-        path.dirname(await lockfilePath(projectDir)),
-        PRERENDER_MANIFEST
-      )
+      path.dirname(await lockfilePath(projectDir)),
+      options.browser ? findBrowser(projectDir) : undefined
     )
   } finally {
     started?.kill()
@@ -127,7 +136,8 @@ async function checkRoutes(
   devServerUrl: URL,
   only: string | undefined,
   devServer: CheckResult['devServer'],
-  prerenderManifestPath: string
+  distDir: string,
+  browser: string | undefined
 ): Promise<CheckResult> {
   const routes = only ? [only] : await listRoutes(devServerUrl)
   const request = async (pathname: string) => {
@@ -154,7 +164,7 @@ async function checkRoutes(
   const dynamicRoutes = routes.filter((route) => route.includes('['))
   for (const route of dynamicRoutes) await request(route)
   const staticPaths = await readStaticPaths(
-    prerenderManifestPath,
+    path.join(distDir, PRERENDER_MANIFEST),
     dynamicRoutes
   )
 
@@ -190,8 +200,34 @@ async function checkRoutes(
     )
   }
 
+  if (browser) {
+    // After the server's own findings have settled, so that what a page load
+    // adds is the browser's.
+    await settledErrors(devServerUrl)
+    for (const result of results) {
+      if (result.skipped !== undefined || result.status === null) continue
+      Object.assign(
+        result,
+        await checkInBrowser(
+          browser,
+          devServerUrl,
+          result.path ?? result.route,
+          path.join(distDir, 'logs', 'next-development.log')
+        )
+      )
+    }
+  }
+
   const errors = await settledErrors(devServerUrl)
   const otherErrors: CheckResult['otherErrors'] = []
+  // The browser's request renders the route a second time, and the overlay
+  // shows server errors too: one finding is reported once.
+  const add = (list: CheckResult['otherErrors'], entry: (typeof list)[0]) => {
+    if (!list.some((e) => e.message === entry.message)) list.push(entry)
+  }
+  for (const result of results) {
+    for (const entry of result.errors.splice(0)) add(result.errors, entry)
+  }
   for (const error of errors.serverErrors ?? []) {
     if (before.has(errorKey(error))) continue
     const entry = { name: error.name, message: error.message }
@@ -199,8 +235,7 @@ async function checkRoutes(
     const owner = only
       ? results[0]
       : results.find((r) => r.route === error.route)
-    if (owner) owner.errors.push(entry)
-    else otherErrors.push(entry)
+    add(owner ? owner.errors : otherErrors, entry)
   }
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
@@ -240,6 +275,130 @@ async function settledErrors(devServerUrl: URL): Promise<ErrorsOutput> {
     if (settled && i > 0) break
   }
   return errors
+}
+
+/**
+ * Loads one path in a headless browser and returns what only a browser
+ * shows: the errors of the dev overlay (hydration, client errors) and the
+ * console warnings the dev server logged for the page.
+ */
+async function checkInBrowser(
+  browser: string,
+  devServerUrl: URL,
+  pathname: string,
+  logFile: string
+): Promise<Pick<RouteResult, 'errors' | 'warnings'>> {
+  const logOffset = existsSync(logFile) ? statSync(logFile).size : 0
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
+  const child = spawn(
+    browser,
+    [
+      '--headless=new',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      // A throwaway profile: never ask the OS keychain for a password store.
+      '--use-mock-keychain',
+      '--password-store=basic',
+      `--user-data-dir=${profile}`,
+      // Chromium refuses to start its sandbox as root, as in most containers.
+      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+      new URL(pathname, devServerUrl).href,
+    ],
+    { stdio: 'ignore' }
+  )
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  child.once('error', () => {})
+
+  const errors: RouteResult['errors'] = []
+  let connected = false
+  let previous = ''
+  let unchanged = 0
+  const deadline = Date.now() + BROWSER_TIMEOUT_MS
+  try {
+    // The page reports to the dev server after it has loaded, and nothing
+    // says when it is done: read until the findings stop changing.
+    while (Date.now() < deadline && unchanged < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+      connected ||= state.browserConnected === true
+      if (!connected) continue
+      const session = (state.sessionErrors ?? []).filter(
+        (e) => e.url.split(/[?#]/)[0] === pathname
+      )
+      const current =
+        JSON.stringify(session) +
+        (existsSync(logFile) ? statSync(logFile).size : 0)
+      unchanged = current === previous ? unchanged + 1 : 0
+      previous = current
+      errors.length = 0
+      for (const { buildError, runtimeErrors } of session) {
+        if (buildError)
+          errors.push({ name: 'Build error', message: buildError })
+        for (const e of runtimeErrors) {
+          errors.push({ name: e.errorName, message: e.message })
+        }
+      }
+    }
+  } finally {
+    child.kill()
+    await exited
+    rmSync(profile, { recursive: true, force: true })
+  }
+  if (!connected) {
+    return {
+      errors: [
+        { name: 'Error', message: 'The page did not load in the browser.' },
+      ],
+      warnings: [],
+    }
+  }
+
+  const warnings = new Set<string>()
+  if (existsSync(logFile)) {
+    for (const line of readFileSync(logFile, 'utf8')
+      .slice(logOffset)
+      .split('\n')) {
+      try {
+        const row = JSON.parse(line)
+        if (row.source === 'Browser' && row.level === 'WARN') {
+          warnings.add(String(row.message))
+        }
+      } catch {}
+    }
+  }
+  return { errors, warnings: [...warnings] }
+}
+
+/**
+ * The browser `--browser` loads pages in: `CHROME_PATH`, the Chromium of the
+ * project's Playwright, or an installed Chrome.
+ */
+function findBrowser(projectDir: string): string {
+  const candidates: (string | undefined)[] = [process.env.CHROME_PATH]
+  for (const name of ['playwright-core', 'playwright', '@playwright/test']) {
+    try {
+      candidates.push(
+        require(
+          require.resolve(name, { paths: [projectDir] })
+        ).chromium.executablePath()
+      )
+    } catch {}
+  }
+  candidates.push(
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  )
+  const found = candidates.find((file) => file && existsSync(file))
+  return (
+    found ??
+    printAndExit(
+      'next check --browser needs a browser. Install Chrome, run `npx playwright install chromium` in a project that has Playwright, or set CHROME_PATH.'
+    )
+  )
 }
 
 /**
@@ -424,9 +583,11 @@ function printResult(result: CheckResult) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
     } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
       line(green('✓'), `${label(r)}  ${r.status}`)
+      for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     } else {
       line(red('✗'), `${label(r)}  ${r.status ?? 'request failed'}`)
       for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
+      for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }
   }
   for (const message of result.buildErrors)
