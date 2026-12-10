@@ -523,13 +523,21 @@ describe('mcp-server get_errors tool with Cache Components', () => {
   }
 
   it('should return dev validation errors with their route, without a browser', async () => {
-    const res = await next.fetch('/blocking')
-    expect(res.status).toBe(200)
-    await res.text()
+    // Requested first, so its validation has run by the time the blocking
+    // route's finding, from a later request, is recorded.
+    const streaming = await next.fetch('/streaming')
+    expect(streaming.status).toBe(200)
+    await streaming.text()
+
+    const blocking = await next.fetch('/blocking')
+    expect(blocking.status).toBe(200)
+    await blocking.text()
 
     // Validation finishes after the response.
     await retry(async () => {
       const errors = await getErrors('validation-' + Date.now())
+      // Only the blocking route: one that streams its uncached data is not
+      // reported.
       expect(errors.serverErrors).toEqual([
         expect.objectContaining({
           message: expect.stringContaining(
@@ -538,19 +546,10 @@ describe('mcp-server get_errors tool with Cache Components', () => {
           route: '/blocking',
         }),
       ])
+      // Like the terminal output: the source-mapped frame and its code frame.
+      const stack = stripAnsi(errors.serverErrors[0].stack ?? '')
+      expect(stack).toContain('app/blocking/page.tsx')
+      expect(stack).toMatch(/^\s*>\s*\d+ \|/m)
     })
-  })
-
-  it('should not report a route that streams its uncached data', async () => {
-    const res = await next.fetch('/streaming')
-    await res.text()
-    // Give validation time to finish: the earlier error stays the only one.
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    const errors = await getErrors('validation-clean-' + Date.now())
-    expect(
-      errors.serverErrors.filter(
-        (error: { route: string | null }) => error.route === '/streaming'
-      )
-    ).toEqual([])
   })
 })

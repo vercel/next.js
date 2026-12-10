@@ -4984,11 +4984,13 @@ function runDevValidationInBackground(
                   }
 
                   // The worker printed these; the MCP `get_errors` tool reads
-                  // them from the main process.
+                  // them from the main process. Their stack is already
+                  // formatted like the terminal output, code frame included.
                   for (const found of workerResult.errors ?? []) {
                     recordServerRuntimeError(
                       Object.assign(new Error(found.message), found),
-                      ctx.workStore.route
+                      ctx.workStore.route,
+                      found.stack ?? null
                     )
                   }
 
