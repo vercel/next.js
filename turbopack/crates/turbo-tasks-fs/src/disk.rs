@@ -41,7 +41,7 @@ use crate::{
     canonicalized_path_cache::CanonicalizedPathWalkCache,
     created_dirs::CreatedDirs,
     invalidation::Write,
-    invalidator_map::{InvalidationScope, InvalidatorMap},
+    invalidator_map::{InvalidatorMap, invalidate_with_retry},
     mutex_map::MutexMap,
     retry::{can_retry, retry_blocking, retry_blocking_custom},
     watcher::{DiskWatcher, DiskWatcherConfig},
@@ -352,28 +352,29 @@ impl DiskFileSystemInner {
     /// re-read the updated content. This is necessary because the file watcher may not be active
     /// (e.g., in tests or build-only scenarios).
     ///
-    /// Like every invalidation, this goes through an [`InvalidationScope`], so it doesn't return
+    /// Like every invalidation, this goes through [`invalidate_with_retry`], so it doesn't return
     /// before a concurrent invalidation that already drained `full_path` has applied its
-    /// invalidators.
+    /// invalidators (or aborted, in which case this applies them).
     fn invalidate_from_write(&self, full_path: &Path) {
         let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
             return;
         };
         let _guard = self.tokio_handle.enter();
-        let mut scope = InvalidationScope::new();
-        let mut invalidators = Vec::new();
-        for map in [&self.invalidator_map, &self.metadata_invalidator_map] {
-            if let Some(path_invalidators) = scope.drain_path(map, &mut map.lock(), full_path) {
-                invalidators.extend(path_invalidators);
+        invalidate_with_retry(|scope| {
+            for map in [&self.invalidator_map, &self.metadata_invalidator_map] {
+                scope.drain_path(map, &mut map.lock(), full_path);
             }
-        }
-        if !invalidators.is_empty() {
-            let reason = Write {
-                path: full_path.to_string_lossy().into_owned(),
-            };
-            Invalidator::invalidate_all_with_reason(invalidators, &*turbo_tasks, reason);
-        }
-        scope.finish();
+            if !scope.is_empty() {
+                let reason = Write {
+                    path: full_path.to_string_lossy().into_owned(),
+                };
+                Invalidator::invalidate_all_with_reason(
+                    scope.invalidators(),
+                    &*turbo_tasks,
+                    reason,
+                );
+            }
+        });
     }
 
     /// registers the path as an invalidator for the current task,
@@ -403,20 +404,18 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
-        let mut scope = InvalidationScope::new();
-        let mut invalidators = Vec::new();
-        for map in self.invalidator_maps() {
-            scope.drain_all(map, &mut map.lock(), |_, path_invalidators| {
-                invalidators.extend(path_invalidators)
-            });
-        }
-        Invalidator::invalidate_all(invalidators, &*turbo_tasks);
-        scope.finish();
+        invalidate_with_retry(|scope| {
+            for map in self.invalidator_maps() {
+                scope.drain_all(map, &mut map.lock());
+            }
+            Invalidator::invalidate_all(scope.invalidators(), &*turbo_tasks);
+        });
     }
 
     /// Invalidates every tracked file in the filesystem.
     ///
-    /// Calls the given `reason` closure to find the [`InvalidationReason`].
+    /// Calls the given `reason` closure to find the [`InvalidationReason`]. It runs after the
+    /// invalidator maps are unlocked; if it panics, the drained invalidators are restored.
     pub(crate) fn invalidate_with_reason<R: InvalidationReason>(
         &self,
         reason: impl Fn(&Path) -> R,
@@ -428,17 +427,13 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
-        let mut scope = InvalidationScope::new();
-        let mut invalidators = Vec::new();
-        let mut reasons = Vec::new();
-        for map in self.invalidator_maps() {
-            scope.drain_all(map, &mut map.lock(), |path, path_invalidators| {
-                reasons.push(reason(path));
-                invalidators.extend(path_invalidators);
-            });
-        }
-        Invalidator::invalidate_all_with_reasons(invalidators, &*turbo_tasks, reasons);
-        scope.finish();
+        invalidate_with_retry(|scope| {
+            for map in self.invalidator_maps() {
+                scope.drain_all(map, &mut map.lock());
+            }
+            let reasons: Vec<_> = scope.drained_paths().map(&reason).collect();
+            Invalidator::invalidate_all_with_reasons(scope.invalidators(), &*turbo_tasks, reasons);
+        });
     }
 
     /// Invalidates tracked files/directories for `paths` and their children.
@@ -456,70 +451,51 @@ impl DiskFileSystemInner {
         };
         let _guard = self.tokio_handle.enter();
 
-        // Created before the map guards, so that on unwind they are released before its `Drop`
-        // locks the maps again.
-        let mut scope = InvalidationScope::new();
-        let paths = paths.into_iter();
-        let path_count = paths.size_hint().0;
-        let mut invalidator_map = self.invalidator_map.lock();
-        let mut dir_invalidator_map = self.dir_invalidator_map.lock();
-        let mut metadata_invalidator_map = self.metadata_invalidator_map.lock();
-        let mut invalidators = Vec::with_capacity(path_count);
-        let mut reasons = Vec::with_capacity(path_count);
-        let mut add = |path: &Path, path_invalidators: FxHashSet<Invalidator>| {
-            reasons.push(reason(path));
-            invalidators.extend(path_invalidators);
-        };
+        // Collected once, so that a retry selects the same paths.
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
         let mut parent_dirs_to_invalidate = FxHashSet::default();
-
-        for path in paths {
+        for path in &paths {
             let mut current_parent = path.parent();
             while let Some(parent) = current_parent {
                 parent_dirs_to_invalidate.insert(parent.to_path_buf());
                 current_parent = parent.parent();
             }
-
-            scope.drain_path_with_children(
-                &self.invalidator_map,
-                &mut invalidator_map,
-                &path,
-                &mut add,
-            );
-            scope.drain_path_with_children(
-                &self.dir_invalidator_map,
-                &mut dir_invalidator_map,
-                &path,
-                &mut add,
-            );
-            scope.drain_path_with_children(
-                &self.metadata_invalidator_map,
-                &mut metadata_invalidator_map,
-                &path,
-                &mut add,
-            );
         }
 
-        for path in parent_dirs_to_invalidate {
-            if let Some(path_invalidators) =
-                scope.drain_path(&self.dir_invalidator_map, &mut dir_invalidator_map, &path)
+        invalidate_with_retry(|scope| {
             {
-                add(&path, path_invalidators);
+                let mut invalidator_map = self.invalidator_map.lock();
+                let mut dir_invalidator_map = self.dir_invalidator_map.lock();
+                let mut metadata_invalidator_map = self.metadata_invalidator_map.lock();
+                for path in &paths {
+                    scope.drain_path_with_children(
+                        &self.invalidator_map,
+                        &mut invalidator_map,
+                        path,
+                    );
+                    scope.drain_path_with_children(
+                        &self.dir_invalidator_map,
+                        &mut dir_invalidator_map,
+                        path,
+                    );
+                    scope.drain_path_with_children(
+                        &self.metadata_invalidator_map,
+                        &mut metadata_invalidator_map,
+                        path,
+                    );
+                }
+                for path in &parent_dirs_to_invalidate {
+                    scope.drain_path(&self.dir_invalidator_map, &mut dir_invalidator_map, path);
+                    scope.drain_path(
+                        &self.metadata_invalidator_map,
+                        &mut metadata_invalidator_map,
+                        path,
+                    );
+                }
             }
-            if let Some(path_invalidators) = scope.drain_path(
-                &self.metadata_invalidator_map,
-                &mut metadata_invalidator_map,
-                &path,
-            ) {
-                add(&path, path_invalidators);
-            }
-        }
-
-        drop(invalidator_map);
-        drop(dir_invalidator_map);
-        drop(metadata_invalidator_map);
-
-        Invalidator::invalidate_all_with_reasons(invalidators, &*turbo_tasks, reasons);
-        scope.finish();
+            let reasons: Vec<_> = scope.drained_paths().map(&reason).collect();
+            Invalidator::invalidate_all_with_reasons(scope.invalidators(), &*turbo_tasks, reasons);
+        });
     }
 
     fn invalidator_maps(&self) -> [&InvalidatorMap; 3] {
@@ -2739,7 +2715,8 @@ mod tests {
         use std::{
             path::PathBuf,
             sync::{
-                atomic::{AtomicU32, Ordering},
+                Mutex,
+                atomic::{AtomicBool, AtomicU32, Ordering},
                 mpsc::{self, RecvTimeoutError},
             },
             thread::JoinHandle,
@@ -2752,8 +2729,11 @@ mod tests {
 
         use super::super::DiskFileSystemInner;
         use crate::{
-            DiskFileSystem, FileContent, FileSystem, invalidation::Write,
-            invalidator_map::InvalidationScope,
+            DiskFileSystem, FileContent, FileSystem,
+            invalidation::Write,
+            invalidator_map::{
+                Finished, InvalidationScope, invalidate_with_retry, wait_for_waiter,
+            },
         };
 
         #[turbo_tasks::function(operation, root)]
@@ -2859,13 +2839,11 @@ mod tests {
 
                 // Start a concurrent invalidation and pause it after it drained the path.
                 let mut paused = InvalidationScope::new();
-                let drained = paused
-                    .drain_path(
-                        &inner.invalidator_map,
-                        &mut inner.invalidator_map.lock(),
-                        &path,
-                    )
-                    .unwrap();
+                assert!(paused.drain_path(
+                    &inner.invalidator_map,
+                    &mut inner.invalidator_map.lock(),
+                    &path,
+                ));
 
                 std::fs::write(&path, "two")?;
                 let (done, handle) = spawn({
@@ -2874,8 +2852,8 @@ mod tests {
                 });
                 assert_waiting(&done, "invalidate()");
 
-                apply(&inner, drained);
-                paused.finish();
+                apply(&inner, paused.invalidators());
+                assert_eq!(paused.finish(), Finished::Done);
                 done.recv_timeout(Duration::from_secs(10))?;
                 handle.join().unwrap();
 
@@ -2896,13 +2874,11 @@ mod tests {
 
                 // A drains the path and pauses.
                 let mut a = InvalidationScope::new();
-                let drained = a
-                    .drain_path(
-                        &inner.invalidator_map,
-                        &mut inner.invalidator_map.lock(),
-                        &path,
-                    )
-                    .unwrap();
+                assert!(a.drain_path(
+                    &inner.invalidator_map,
+                    &mut inner.invalidator_map.lock(),
+                    &path,
+                ));
 
                 // A new reader registers an invalidator for the same path.
                 let register = || {
@@ -2942,8 +2918,8 @@ mod tests {
                 });
                 assert_waiting(&c_done, "C");
 
-                apply(&inner, drained);
-                a.finish();
+                apply(&inner, a.invalidators());
+                assert_eq!(a.finish(), Finished::Done);
                 b_done.recv_timeout(Duration::from_secs(10))?;
                 c_done.recv_timeout(Duration::from_secs(10))?;
                 b.join().unwrap();
@@ -2965,13 +2941,11 @@ mod tests {
                 let inner = fs.await?.inner.clone();
 
                 let mut paused = InvalidationScope::new();
-                let drained = paused
-                    .drain_path(
-                        &inner.invalidator_map,
-                        &mut inner.invalidator_map.lock(),
-                        &root.join("a.txt"),
-                    )
-                    .unwrap();
+                assert!(paused.drain_path(
+                    &inner.invalidator_map,
+                    &mut inner.invalidator_map.lock(),
+                    &root.join("a.txt"),
+                ));
 
                 std::fs::write(root.join("b.txt"), "b2")?;
                 let (done, handle) = spawn({
@@ -2988,16 +2962,17 @@ mod tests {
                 handle.join().unwrap();
                 assert_eq!(&**read_b().await?, "b2");
 
-                apply(&inner, drained);
-                paused.finish();
+                apply(&inner, paused.invalidators());
+                assert_eq!(paused.finish(), Finished::Done);
                 Ok(())
             });
         }
 
-        /// When an invalidation unwinds before applying its invalidators, its token is removed and
-        /// waiters panic instead of returning as if the tasks were dirty.
+        /// When an invalidation unwinds before applying what it drained, it restores the drained
+        /// invalidators. A waiter that captured its token then redoes its invalidation instead of
+        /// panicking, so the aborted invalidation's tasks still get invalidated.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn waiters_panic_when_an_invalidation_unwinds() {
+        async fn waiters_recover_when_an_invalidation_unwinds() {
             run!([("file.txt", "one")], |fs, root| {
                 let read = || read_operation(fs, rcstr!("file.txt")).read_strongly_consistent();
                 assert_eq!(&**read().await?, "one");
@@ -3005,58 +2980,106 @@ mod tests {
                 let path = root.join("file.txt");
 
                 let mut aborted = InvalidationScope::new();
-                let _drained = aborted
-                    .drain_path(
-                        &inner.invalidator_map,
-                        &mut inner.invalidator_map.lock(),
-                        &path,
-                    )
-                    .unwrap();
-                // The waiter reaches the entry while it still holds the token of `aborted`, then
-                // signals before it waits for it.
+                assert!(aborted.drain_path(
+                    &inner.invalidator_map,
+                    &mut inner.invalidator_map.lock(),
+                    &path,
+                ));
+                // The waiter uses the production retry loop. Its first attempt finds only the
+                // token of `aborted` and signals before it waits for it.
                 let (captured_tx, captured_rx) = mpsc::sync_channel(1);
                 let (done, handle) = spawn({
                     let inner = inner.clone();
                     let path = path.clone();
                     move || {
-                        let mut waiter = InvalidationScope::new();
-                        assert!(
-                            waiter
-                                .drain_path(
-                                    &inner.invalidator_map,
-                                    &mut inner.invalidator_map.lock(),
-                                    &path,
-                                )
-                                .is_none()
-                        );
-                        captured_tx.send(()).unwrap();
-                        waiter.finish();
+                        let turbo_tasks = inner.turbo_tasks.upgrade().unwrap();
+                        let _guard = inner.tokio_handle.enter();
+                        let mut attempts = 0;
+                        invalidate_with_retry(|scope| {
+                            attempts += 1;
+                            scope.drain_path(
+                                &inner.invalidator_map,
+                                &mut inner.invalidator_map.lock(),
+                                &path,
+                            );
+                            Invalidator::invalidate_all(scope.invalidators(), &*turbo_tasks);
+                            if attempts == 1 {
+                                assert!(scope.is_empty());
+                                captured_tx.send(()).unwrap();
+                            }
+                        });
+                        assert_eq!(attempts, 2, "the waiter should retry once");
                     }
                 });
                 captured_rx.recv_timeout(Duration::from_secs(10))?;
 
+                std::fs::write(&path, "two")?;
                 let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                     let _aborted = aborted;
                     panic!("applying failed");
                 }));
                 assert!(unwound.is_err());
-                // The waiter terminates (by panicking, which drops its sender) instead of
-                // blocking forever.
-                assert_eq!(
-                    done.recv_timeout(Duration::from_secs(10)),
-                    Err(RecvTimeoutError::Disconnected)
-                );
-                let waiter = handle.join().expect_err("the waiter should panic");
+                done.recv_timeout(Duration::from_secs(10))?;
+                handle.join().unwrap();
+
+                assert_eq!(&**read().await?, "two");
+                Ok(())
+            });
+        }
+
+        /// A panicking reason callback of `invalidate_with_reason` runs after the maps are
+        /// unlocked. The panic propagates to its caller, and a concurrent invalidation of the same
+        /// path still invalidates the restored readers.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn panicking_reason_callback_restores_its_invalidators() {
+            run!([("file.txt", "one")], |fs, root| {
+                let read = || read_operation(fs, rcstr!("file.txt")).read_strongly_consistent();
+                assert_eq!(&**read().await?, "one");
+                let inner = fs.await?.inner.clone();
+                let path = root.join("file.txt");
+
+                let (reached_tx, reached_rx) = mpsc::sync_channel(1);
+                let (go_tx, go_rx) = mpsc::sync_channel::<()>(1);
+                let go_rx = Mutex::new(go_rx);
+                let reached = AtomicBool::new(false);
+                let panicking = std::thread::spawn({
+                    let inner = inner.clone();
+                    move || {
+                        inner.invalidate_with_reason(|path| {
+                            if !reached.swap(true, Ordering::SeqCst) {
+                                reached_tx.send(()).unwrap();
+                                go_rx.lock().unwrap().recv().unwrap();
+                                panic!("reason failed");
+                            }
+                            Write {
+                                path: path.to_string_lossy().into_owned(),
+                            }
+                        })
+                    }
+                });
+                // The full invalidation drained every entry and is computing reasons.
+                reached_rx.recv_timeout(Duration::from_secs(10))?;
+
+                std::fs::write(&path, "two")?;
+                let (done, waiter) = spawn({
+                    let inner = inner.clone();
+                    let path = path.clone();
+                    move || inner.invalidate_from_write(&path)
+                });
+                // Wait until the waiter actually waits for the token of the paused full
+                // invalidation.
+                wait_for_waiter(&inner.invalidator_map, &path);
+                assert!(matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+                go_tx.send(())?;
                 assert!(
-                    waiter
-                        .downcast_ref::<&str>()
-                        .copied()
-                        .map(String::from)
-                        .or_else(|| waiter.downcast_ref::<String>().cloned())
-                        .unwrap()
-                        .contains("panicked before applying its invalidators")
+                    panicking.join().is_err(),
+                    "the reason panic should propagate"
                 );
-                assert!(inner.invalidator_map.lock().is_empty());
+                done.recv_timeout(Duration::from_secs(10))?;
+                waiter.join().unwrap();
+
+                assert_eq!(&**read().await?, "two");
                 Ok(())
             });
         }

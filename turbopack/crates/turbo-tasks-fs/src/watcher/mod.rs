@@ -41,7 +41,7 @@ use turbo_tasks::{
 use crate::{
     format_absolute_fs_path,
     invalidation::{WatchChange, WatchStart},
-    invalidator_map::{InvalidationScope, InvalidatorMap},
+    invalidator_map::{InvalidationScope, InvalidatorMap, invalidate_with_retry},
     watcher::{batch_schedule::BatchSchedule, fs_api::DiskFileSystemWatcherApi},
 };
 
@@ -758,34 +758,7 @@ impl DiskWatcher {
             let _guard = fs.tokio_handle().enter();
 
             let _lock = fs.invalidation_lock().blocking_write();
-            // Leaves pending tokens on the drained entries until the invalidators are applied, so
-            // a concurrent invalidation of the same paths waits for them, see
-            // `InvalidationScope`. Created before `execute` locks the maps.
-            let mut scope = InvalidationScope::new();
-            // All invalidators of the batch are invalidated together, with one reason per path.
-            let mut invalidators = Vec::new();
-            // The changed paths, for the span and (when enabled) the invalidation reasons.
-            let mut changed_paths: Vec<PathBuf> = Vec::new();
-            batch.execute(
-                &mut scope,
-                fs.invalidator_map(),
-                fs.dir_invalidator_map(),
-                fs.metadata_invalidator_map(),
-                |invalidation_reason_path, invalidator| {
-                    invalidators.push(invalidator);
-                    if changed_paths.last().map(|p| p.as_path()) != Some(invalidation_reason_path) {
-                        changed_paths.push(invalidation_reason_path.to_path_buf());
-                    }
-                },
-            );
-            invalidate(
-                &*fs,
-                &*turbo_tasks,
-                report_invalidation_reason,
-                &changed_paths,
-                invalidators,
-            );
-            scope.finish();
+            apply_batch(&*fs, &*turbo_tasks, report_invalidation_reason, &mut batch);
         }
     }
 
@@ -1121,9 +1094,9 @@ impl BatchedInvalidations {
         }
     }
 
-    /// Drains all batched invalidations through `scope`, calling `invalidate` once for each
-    /// `(path, invalidator)` pair that needs to be invalidated, then clears the batch. The caller
-    /// applies the invalidators and then calls [`InvalidationScope::finish`].
+    /// Drains all batched invalidations through `scope`, calling `changed` for each batched path
+    /// that drained invalidators. The caller applies [`InvalidationScope::invalidators`]. The batch
+    /// is not cleared, so that an attempt can be retried, see [`apply_batch`].
     ///
     /// In non-recursive watching mode, [`Self::new_paths`] must be processed (to (re-)establish
     /// watches) *before* calling this.
@@ -1132,12 +1105,12 @@ impl BatchedInvalidations {
     /// [`InvalidationScope::drain_path_with_children`] drains the path itself in addition to its
     /// children.
     fn execute<'a>(
-        &mut self,
+        &self,
         scope: &mut InvalidationScope<'a>,
         invalidator_map: &'a InvalidatorMap,
         dir_invalidator_map: &'a InvalidatorMap,
         metadata_invalidator_map: &'a InvalidatorMap,
-        mut invalidate: impl FnMut(&Path, Invalidator),
+        mut changed: impl FnMut(&Path),
     ) {
         for (map, exact_flag, recursive_flag) in [
             (
@@ -1158,23 +1131,17 @@ impl BatchedInvalidations {
         ] {
             let mut guard = map.lock();
             for (path, flags) in &self.paths {
-                if flags.contains(recursive_flag) {
+                let drained = if flags.contains(recursive_flag) {
                     // The reason path is the batched path, not the drained child.
-                    scope.drain_path_with_children(map, &mut guard, path, |_, invalidators| {
-                        for invalidator in invalidators {
-                            invalidate(path, invalidator);
-                        }
-                    });
-                } else if flags.intersects(exact_flag)
-                    && let Some(invalidators) = scope.drain_path(map, &mut guard, path)
-                {
-                    for invalidator in invalidators {
-                        invalidate(path, invalidator);
-                    }
+                    scope.drain_path_with_children(map, &mut guard, path)
+                } else {
+                    flags.intersects(exact_flag) && scope.drain_path(map, &mut guard, path)
+                };
+                if drained {
+                    changed(path);
                 }
             }
         }
-        self.clear();
     }
 }
 
@@ -1198,6 +1165,40 @@ impl std::fmt::Display for SpanPaths<'_> {
         }
         Ok(())
     }
+}
+
+/// Drains and applies all batched invalidations, retrying when a concurrent invalidation of a
+/// batched path aborted (see [`invalidate_with_retry`]), then clears the batch. All invalidators of
+/// an attempt are invalidated together, with one reason per changed batched path.
+fn apply_batch(
+    fs: &impl DiskFileSystemWatcherApi,
+    turbo_tasks: &dyn TurboTasksApi,
+    report_invalidation_reason: bool,
+    batch: &mut BatchedInvalidations,
+) {
+    invalidate_with_retry(|scope| {
+        // The changed paths, for the span and (when enabled) the invalidation reasons.
+        let mut changed_paths: Vec<PathBuf> = Vec::new();
+        batch.execute(
+            scope,
+            fs.invalidator_map(),
+            fs.dir_invalidator_map(),
+            fs.metadata_invalidator_map(),
+            |path| {
+                if changed_paths.last().map(|p| p.as_path()) != Some(path) {
+                    changed_paths.push(path.to_path_buf());
+                }
+            },
+        );
+        invalidate(
+            fs,
+            turbo_tasks,
+            report_invalidation_reason,
+            &changed_paths,
+            scope.invalidators().collect(),
+        );
+    });
+    batch.clear();
 }
 
 #[instrument(
@@ -1294,7 +1295,10 @@ mod tests {
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 
     use super::*;
-    use crate::watcher::mock_fs_api::MockFileSystem;
+    use crate::{
+        invalidator_map::{Finished, wait_for_waiter},
+        watcher::mock_fs_api::MockFileSystem,
+    };
 
     #[test]
     fn span_paths_are_truncated() {
@@ -1474,7 +1478,7 @@ mod tests {
         .unwrap();
     }
 
-    /// Drains `batch` and finishes the scope without applying the invalidators.
+    /// Drains `batch`, finishes the scope without applying the invalidators and clears the batch.
     fn execute_batch(
         batch: &mut BatchedInvalidations,
         invalidator_map: &InvalidatorMap,
@@ -1487,9 +1491,10 @@ mod tests {
             invalidator_map,
             dir_invalidator_map,
             metadata_invalidator_map,
-            |_, _| {},
+            |_| {},
         );
-        scope.finish();
+        assert_eq!(scope.finish(), Finished::Done);
+        batch.clear();
     }
 
     /// An entry that only holds the pending token of an unfinished invalidation is not a tracked
@@ -1512,20 +1517,12 @@ mod tests {
 
             // Drain both entries, but don't finish: they keep only the pending token.
             let mut pending = InvalidationScope::new();
-            assert!(
-                pending
-                    .drain_path(&invalidator_map, &mut invalidator_map.lock(), &path)
-                    .is_some()
-            );
-            assert!(
-                pending
-                    .drain_path(
-                        &dir_invalidator_map,
-                        &mut dir_invalidator_map.lock(),
-                        Path::new("root/dir"),
-                    )
-                    .is_some()
-            );
+            assert!(pending.drain_path(&invalidator_map, &mut invalidator_map.lock(), &path));
+            assert!(pending.drain_path(
+                &dir_invalidator_map,
+                &mut dir_invalidator_map.lock(),
+                Path::new("root/dir"),
+            ));
             assert!(!invalidator_map.lock().is_empty());
 
             let mut batch =
@@ -1542,9 +1539,66 @@ mod tests {
                     &metadata_invalidator_map
                 ));
             }
-            pending.finish();
+            assert_eq!(pending.finish(), Finished::Done);
             assert!(invalidator_map.lock().is_empty());
             assert!(dir_invalidator_map.lock().is_empty());
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// When a concurrent invalidation of a batched path aborts, the watcher's batch helper doesn't
+    /// panic: it retries, applies the restored invalidator, and clears the batch afterwards.
+    #[cfg(not(miri))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn batch_retries_after_an_aborted_invalidation() {
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let fs = MockFileSystem::new(DiskWatcherConfig::default());
+            let path = fs.root_path.join("file.txt");
+            fs::write(&path, "initial").unwrap();
+            assert_eq!(fs.tracked_read_strongly_consistent(&path).await, 1);
+
+            let mut aborted = InvalidationScope::new();
+            assert!(aborted.drain_path(&fs.invalidator_map, &mut fs.invalidator_map.lock(), &path));
+
+            let mut batch =
+                BatchedInvalidations::new(DiskWatcherRecursiveMode::NonRecursive, false);
+            batch.mark(Cow::Owned(path.clone()), InvalidationFlags::PATH);
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let applying = std::thread::spawn({
+                let fs = fs.clone();
+                move || {
+                    let turbo_tasks = fs.turbo_tasks().unwrap();
+                    let _guard = fs.tokio_handle().enter();
+                    apply_batch(&*fs, &*turbo_tasks, false, &mut batch);
+                    done_tx.send(()).unwrap();
+                    batch
+                }
+            });
+            // The batch waits for the aborted scope's token.
+            wait_for_waiter(&fs.invalidator_map, &path);
+            assert_eq!(
+                done_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            );
+
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    let _aborted = aborted;
+                    panic!("applying failed");
+                }))
+                .is_err()
+            );
+            done_rx.recv_timeout(Duration::from_secs(10))?;
+            let batch = applying.join().unwrap();
+            assert!(!batch.has_pending_invalidations());
+            // The retry applied the restored invalidator, so the read executes again.
+            assert_eq!(fs.tracked_read_strongly_consistent(&path).await, 2);
             anyhow::Ok(())
         })
         .await
