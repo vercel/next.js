@@ -1,5 +1,12 @@
 import path from 'path'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from 'fs'
 import os from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
@@ -297,7 +304,8 @@ async function checkInBrowser(
   const child = spawn(
     browser,
     [
-      '--headless=new',
+      // Not `--headless=new`: a headless shell only knows this form.
+      '--headless',
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
@@ -390,6 +398,7 @@ function findBrowser(projectDir: string): string | undefined {
     } catch {}
   }
   candidates.push(
+    ...playwrightBrowsers(),
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
@@ -397,6 +406,72 @@ function findBrowser(projectDir: string): string | undefined {
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
   )
   return candidates.find((file) => file && existsSync(file))
+}
+
+const BROWSER_EXECUTABLES = new Set(
+  [
+    'chrome',
+    'Chromium',
+    'Google Chrome for Testing',
+    'headless_shell',
+    'chrome-headless-shell',
+  ].flatMap((name) => [name, `${name}.exe`])
+)
+
+/**
+ * The Chromium builds `playwright install` downloaded, newest first, a full
+ * browser before a headless shell. Read from Playwright's browser folder, so
+ * it does not depend on the version of Playwright the project has.
+ */
+function playwrightBrowsers(): string[] {
+  const home = os.homedir()
+  const folders = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(home, '.cache', 'ms-playwright'),
+    path.join(home, 'Library', 'Caches', 'ms-playwright'),
+    process.env.LOCALAPPDATA &&
+      path.join(process.env.LOCALAPPDATA, 'ms-playwright'),
+    '/ms-playwright',
+  ]
+  const executableIn = (dir: string, depth: number): string | undefined => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return undefined
+    }
+    const file = entries.find(
+      (e) => e.isFile() && BROWSER_EXECUTABLES.has(e.name)
+    )
+    if (file) return path.join(dir, file.name)
+    if (depth === 0) return undefined
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const found = executableIn(path.join(dir, entry.name), depth - 1)
+      if (found) return found
+    }
+    return undefined
+  }
+  const revision = (name: string) => Number(name.split('-').pop()) || 0
+  const found: string[] = []
+  for (const folder of folders) {
+    if (!folder) continue
+    let names: string[]
+    try {
+      names = readdirSync(folder)
+    } catch {
+      continue
+    }
+    for (const prefix of ['chromium-', 'chromium_headless_shell-']) {
+      for (const name of names
+        .filter((n) => n.startsWith(prefix))
+        .sort((x, y) => revision(y) - revision(x))) {
+        const executable = executableIn(path.join(folder, name), 5)
+        if (executable) found.push(executable)
+      }
+    }
+  }
+  return found
 }
 
 /**
