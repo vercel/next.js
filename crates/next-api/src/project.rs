@@ -2889,7 +2889,7 @@ impl Project {
     pub async fn emit_all_output_assets(
         self: Vc<Self>,
         output_assets: OperationVc<OutputAssets>,
-        module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+        module_graphs: ResolvedVc<ModuleGraphs>,
     ) -> Result<()> {
         let span = tracing::info_span!("emitting");
         async move {
@@ -2901,7 +2901,7 @@ impl Project {
             if let Some(map) = self.await?.versioned_content_map {
                 map.insert_output_assets(
                     all_output_assets,
-                    module_graphs.map(|g| *g),
+                    *module_graphs,
                     node_root.clone(),
                     client_relative_path.clone(),
                     node_root.clone(),
@@ -3031,24 +3031,25 @@ impl Project {
     }
 
     /// The graphs that the client HMR chunk `chunk_name` was compiled with, for the import traces
-    /// of the issues of its updates.
+    /// of the issues of its updates. Only available in development, like [`Self::hmr_content`].
     #[turbo_tasks::function]
     pub async fn hmr_module_graphs(self: Vc<Self>, chunk_name: RcStr) -> Result<Vc<ModuleGraphs>> {
         let Some(map) = self.await?.versioned_content_map else {
-            return Ok(Vc::cell(vec![]));
+            bail!("must be in dev mode to hmr")
         };
         Ok(map.module_graphs(vec![self.client_relative_path().await?.join(&chunk_name)?]))
     }
 
     /// The graphs that the server HMR chunks of `entry_paths` were compiled with, for the import
-    /// traces of the issues of their snapshots.
+    /// traces of the issues of their snapshots. Only available in development, like
+    /// [`Self::hmr_content`].
     #[turbo_tasks::function]
     pub async fn server_hmr_module_graphs(
         self: Vc<Self>,
         entry_paths: Vec<RcStr>,
     ) -> Result<Vc<ModuleGraphs>> {
         let Some(map) = self.await?.versioned_content_map else {
-            return Ok(Vc::cell(vec![]));
+            bail!("must be in dev mode to hmr")
         };
         let root = self.server_hmr_root_path().owned().await?;
         let paths = self

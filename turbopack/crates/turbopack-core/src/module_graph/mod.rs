@@ -21,7 +21,7 @@ use tracing::{Instrument, Level, Span};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     CollectiblesSource, FxIndexSet, JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
-    TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
+    TryFlatJoinIterExt, TryJoinIterExt, ValueDefault, ValueToString, Vc,
     debug::ValueDebugFormat,
     graph::{AdjacencyMap, GraphTraversal, Visit, VisitControlFlow},
     util::SharedError,
@@ -813,6 +813,16 @@ impl SingleModuleGraph {
 /// The module graphs that something (e.g. an endpoint) was compiled with.
 #[turbo_tasks::value(transparent)]
 pub struct ModuleGraphs(Vec<ResolvedVc<ModuleGraph>>);
+
+#[turbo_tasks::value_impl]
+impl ValueDefault for ModuleGraphs {
+    /// No graphs, for issues of sources that weren't compiled with a module graph. They are
+    /// reported without import traces.
+    #[turbo_tasks::function]
+    fn value_default() -> Vc<Self> {
+        Vc::cell(vec![])
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl ModuleGraphs {

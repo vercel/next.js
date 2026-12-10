@@ -26,7 +26,7 @@ struct MapEntry {
     /// Precomputed map for quick access to output asset by filepath
     path_to_asset: FxHashMap<FileSystemPath, ResolvedVc<Box<dyn OutputAsset>>>,
     /// The graphs the assets were compiled with, for the import traces of their issues.
-    module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+    module_graphs: ResolvedVc<ModuleGraphs>,
 }
 
 // HACK: This is technically incorrect because `path_to_asset` contains `ResolvedVc`...
@@ -174,7 +174,7 @@ impl VersionedContentMap {
         // Output assets to emit
         assets_operation: OperationVc<ExpandedOutputAssets>,
         // The graphs the assets were compiled with
-        module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+        module_graphs: ResolvedVc<ModuleGraphs>,
         node_root: FileSystemPath,
         client_relative_path: FileSystemPath,
         client_output_path: FileSystemPath,
@@ -215,7 +215,7 @@ impl VersionedContentMap {
     async fn compute_entry(
         &self,
         assets_operation: OperationVc<ExpandedOutputAssets>,
-        module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+        module_graphs: ResolvedVc<ModuleGraphs>,
         node_root: FileSystemPath,
         client_relative_path: FileSystemPath,
         client_output_path: FileSystemPath,
@@ -322,7 +322,7 @@ impl VersionedContentMap {
         let mut module_graphs = FxIndexSet::default();
         for entry in &entries {
             if let Some(MapEntry {
-                module_graphs: Some(graphs),
+                module_graphs: graphs,
                 ..
             }) = &**entry
             {
@@ -403,14 +403,14 @@ async fn get_entries(assets: OperationVc<ExpandedOutputAssets>) -> Result<Vc<Get
 fn compute_entry_operation(
     map: ResolvedVc<VersionedContentMap>,
     assets_operation: OperationVc<ExpandedOutputAssets>,
-    module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+    module_graphs: ResolvedVc<ModuleGraphs>,
     node_root: FileSystemPath,
     client_relative_path: FileSystemPath,
     client_output_path: FileSystemPath,
 ) -> Vc<OptionMapEntry> {
     map.compute_entry(
         assets_operation,
-        module_graphs.map(|g| *g),
+        *module_graphs,
         node_root,
         client_relative_path,
         client_output_path,

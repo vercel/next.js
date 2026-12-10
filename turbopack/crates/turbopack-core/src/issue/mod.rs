@@ -382,27 +382,27 @@ impl CapturedIssues {
 
     /// Returns all the issues as formatted `PlainIssues`, with import traces in `module_graphs`.
     ///
-    /// The `module_graphs` should be the graphs that the source of the issues was compiled with.
-    /// They are only resolved when there are issues, and an error in them only drops the traces.
+    /// The `module_graphs` should be the graphs that the source of the issues was compiled with
+    /// (`ModuleGraphs::value_default()` when there are none). They are only resolved when there
+    /// are issues, and an error in them only drops the traces.
     pub async fn get_plain_issues(
         &self,
         filter: &IssueFilter,
-        module_graphs: Option<Vc<ModuleGraphs>>,
+        module_graphs: Vc<ModuleGraphs>,
     ) -> Result<Vec<ReadRef<PlainIssue>>> {
-        let module_graphs = match module_graphs {
-            Some(module_graphs) if !self.issues.is_empty() => {
-                module_graphs.to_resolved().await.ok()
-            }
-            _ => None,
+        if self.issues.is_empty() {
+            return Ok(vec![]);
+        }
+        let module_graphs = match module_graphs.to_resolved().await {
+            Ok(module_graphs) => module_graphs,
+            Err(_) => ModuleGraphs::value_default().to_resolved().await?,
         };
         let mut list = self
             .issues
             .iter()
             .map(async |issue| {
                 if filter.matches(*issue).await? {
-                    Ok(Some(
-                        PlainIssue::from_issue(**issue, module_graphs.map(|g| *g)).await?,
-                    ))
+                    Ok(Some(PlainIssue::from_issue(**issue, *module_graphs).await?))
                 } else {
                     Ok(None)
                 }
@@ -975,7 +975,7 @@ impl PlainIssue {
     #[turbo_tasks::function]
     pub async fn from_issue(
         issue: ResolvedVc<Box<dyn Issue>>,
-        module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+        module_graphs: ResolvedVc<ModuleGraphs>,
     ) -> Result<Vc<Self>> {
         Ok(
             Self::from_issue_ref(&*issue.into_trait_ref().await?, module_graphs)
@@ -989,7 +989,7 @@ impl PlainIssue {
     /// `module_graphs` are the graphs to find import traces of the issue in.
     pub async fn from_issue_ref(
         trait_ref: &dyn Issue,
-        module_graphs: Option<ResolvedVc<ModuleGraphs>>,
+        module_graphs: ResolvedVc<ModuleGraphs>,
     ) -> Result<Self> {
         let severity = trait_ref.severity();
         let file_path = trait_ref.file_path().await?;
@@ -1024,13 +1024,10 @@ impl PlainIssue {
                     .try_join()
                     .await?
             },
-            import_traces: match module_graphs {
-                Some(module_graphs) => {
-                    into_plain_trace(module_graphs.import_traces(file_path).await?.0.clone())
-                        .await?
-                }
-                None => vec![],
-            },
+            import_traces: into_plain_trace(
+                module_graphs.import_traces(file_path).await?.0.clone(),
+            )
+            .await?,
         })
     }
 }
@@ -1143,7 +1140,7 @@ where
 async fn collect_issues(source: OperationVc<()>) -> Result<Vc<PlainIssues>> {
     let plain = source
         .peek_issues()
-        .get_plain_issues(&IssueFilter::everything(), None)
+        .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
         .await?;
     Ok(PlainIssues(plain).cell())
 }

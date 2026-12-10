@@ -117,7 +117,7 @@ pub fn root_task_dispose(
 /// It does not [consume] any [`Issue`]s held by the source.
 ///
 /// The import traces of the issues are found in `module_graphs`, which should be the graphs that
-/// the source was compiled with.
+/// the source was compiled with (`ModuleGraphs::value_default()` when there are none).
 ///
 /// [Peeks]: turbo_tasks::CollectiblesSource::peek_collectibles
 /// [`Issue`]: turbopack_core::issue::Issue
@@ -125,7 +125,7 @@ pub fn root_task_dispose(
 pub async fn get_issues<T: Send>(
     source: OperationVc<T>,
     filter: &IssueFilter,
-    module_graphs: Option<Vc<ModuleGraphs>>,
+    module_graphs: Vc<ModuleGraphs>,
 ) -> Result<Arc<Vec<ReadRef<PlainIssue>>>> {
     Ok(Arc::new(
         source
@@ -541,7 +541,7 @@ pub fn subscribe_to_changes<
 pub async fn strongly_consistent_catch_collectables<R: VcValueType + Send>(
     source_op: OperationVc<R>,
     filter: &IssueFilter,
-    module_graphs: Option<Vc<ModuleGraphs>>,
+    module_graphs: Vc<ModuleGraphs>,
 ) -> Result<(
     Option<ReadRef<R>>,
     Arc<Vec<ReadRef<PlainIssue>>>,

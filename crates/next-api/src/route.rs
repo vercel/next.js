@@ -301,7 +301,7 @@ async fn endpoint_write_to_disk_output(
     project
         .emit_all_output_assets(
             endpoint_output_assets_operation(output_op),
-            Some(*endpoint.module_graphs().to_resolved().await?),
+            endpoint.module_graphs(),
         )
         .as_side_effect()
         .await?;

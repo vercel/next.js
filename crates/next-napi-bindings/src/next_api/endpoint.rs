@@ -20,7 +20,8 @@ use next_api::{
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Effects, FixintU64, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects,
+    Effects, FixintU64, OperationVc, ReadRef, ValueDefault, Vc,
+    read_strongly_consistent_and_apply_effects,
 };
 use turbopack_core::issue::{IssueFilter, IssueSeverity, PlainIssue};
 
@@ -156,7 +157,7 @@ async fn module_graphs_of_endpoint(
 ) -> Result<Vc<ModuleGraphs>> {
     Ok(match *endpoint_op.connect().await? {
         Some(endpoint) => endpoint.module_graphs(),
-        None => Vc::cell(vec![]),
+        None => ModuleGraphs::value_default(),
     })
 }
 
@@ -176,7 +177,7 @@ async fn get_written_endpoint_with_issues_operation(
     let (written, issues, effects) = strongly_consistent_catch_collectables(
         write_to_disk_op,
         &filter,
-        Some(module_graphs_of_endpoint(endpoint_op)),
+        module_graphs_of_endpoint(endpoint_op),
     )
     .await?;
     Ok(WrittenEndpointWithIssues {
@@ -293,7 +294,7 @@ async fn subscribe_issues_and_diags_operation(
     let (changed_value, issues, effects) = strongly_consistent_catch_collectables(
         changed_op,
         &filter,
-        Some(module_graphs_of_endpoint(endpoint_op)),
+        module_graphs_of_endpoint(endpoint_op),
     )
     .await?;
     Ok(EndpointIssuesAndDiags {
@@ -350,12 +351,7 @@ async fn changed_or_error_issue(
         Err(err) => err,
     };
     let filter = issue_filter_from_endpoint(endpoint_op).await;
-    let issues = get_issues(
-        changed_op,
-        &filter,
-        Some(module_graphs_of_endpoint(endpoint_op)),
-    )
-    .await?;
+    let issues = get_issues(changed_op, &filter, module_graphs_of_endpoint(endpoint_op)).await?;
     if issues.iter().any(|i| i.severity <= IssueSeverity::Error) {
         Ok(Vc::cell(u64::MAX))
     } else {
