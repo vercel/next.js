@@ -1,30 +1,32 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Returned by [`DiskFileSystem::track_file_with_timestamps`][crate::DiskFileSystem]: a
-/// subscription to a file that also reports when the subscription started and the file's
-/// modification time at that point.
-///
-/// Like [`Completion`][turbo_tasks::Completion], it's never equal to itself, so it invalidates
-/// readers whenever the tracking task is executed again (i.e. on every event for the file).
+/// subscription to the content of a file that also reports until when a change of the file might
+/// have gone unnoticed by readers.
 ///
 /// External readers (for example a webpack loader running in Node.js) often report the files they
 /// read only after reading them. A file that changed between the read and the subscription would
 /// not cause an invalidation, so readers can use
 /// [`CompletionWithTimestamps::may_have_changed_since`] to detect that case.
 ///
+/// It only stores the aggregated [`CompletionWithTimestamps::unknown_before_timestamp`], not the
+/// raw modification time itself. File changes reach the tracking task through the content
+/// subscription, so a modification time that changed while the content stayed the same (e.g. after
+/// a fresh git clone) doesn't invalidate readers.
+///
 /// All timestamps are nanoseconds since the Unix epoch.
-#[turbo_tasks::value(shared, cell = "new", eq = "manual")]
+#[turbo_tasks::value(shared)]
 #[derive(Debug)]
 pub struct CompletionWithTimestamps {
-    /// Modification time of the file when the tracking started.
-    pub mtime: Mtime,
-    /// When the tracking started, i.e. events before this point are not reported to readers.
-    pub listen_timestamp: u64,
+    /// The latest point in time at which a change of the file might have gone unnoticed by
+    /// readers, or `None` if there is nothing that could have changed (the file doesn't exist and
+    /// no ancestor directory could be found, or the path is denied).
+    pub unknown_before_timestamp: Option<u64>,
 }
 
-/// The modification time of a tracked file. See [`CompletionWithTimestamps::mtime`].
-#[turbo_tasks::value(shared)]
-#[derive(Hash, Clone, Copy, Debug)]
+/// The modification time of a tracked file, used to compute
+/// [`CompletionWithTimestamps::unknown_before_timestamp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mtime {
     /// The modification time, in nanoseconds since the Unix epoch.
     Known(u64),
@@ -68,61 +70,69 @@ pub(crate) fn round_to_accuracy(mtime: u64) -> u64 {
 }
 
 impl CompletionWithTimestamps {
-    /// The latest point in time at which a change of the file might have gone unnoticed by readers:
-    /// a change is only unnoticed if it happened before the tracking started, and it can't have
-    /// happened after the (rounded up) modification time.
+    /// Computes the result from `read_timestamp`, when the tracking observed the file content's
+    /// subscription, and the file's modification time `mtime` after that point.
     ///
-    /// The modification time is extended by a small slack (10ms) to account for coarse file
-    /// system clocks. The tracking start isn't, so a reader that started after the tracking (e.g.
-    /// a re-run) is never affected.
-    pub fn latest_untracked_change(&self) -> Option<u64> {
-        let mtime = match self.mtime {
+    /// The content may have been cached and its subscription attached earlier, so
+    /// `read_timestamp` is a conservative upper bound: it can cause an unnecessary re-run, but not
+    /// hide a change before the observation. A change can't have gone unnoticed after the (rounded
+    /// up) modification time. The modification time is extended by a small slack (10ms) to account
+    /// for coarse file system clocks. The observation time isn't, so a reader that started after
+    /// it (e.g. a re-run) is never affected.
+    pub fn new(mtime: Mtime, read_timestamp: u64) -> Self {
+        let unknown_before_timestamp = match mtime {
             Mtime::Known(mtime)
             | Mtime::NotFound {
                 ancestor_mtime: Some(mtime),
-            } => mtime,
+            } => Some(
+                read_timestamp.min(round_to_accuracy(mtime).saturating_add(MTIME_CLOCK_SLACK_NS)),
+            ),
             Mtime::NotFound {
                 ancestor_mtime: None,
-            } => return None,
-            Mtime::Unknown => return Some(self.listen_timestamp),
+            } => None,
+            Mtime::Unknown => Some(read_timestamp),
         };
-        Some(
-            self.listen_timestamp
-                .min(round_to_accuracy(mtime).saturating_add(MTIME_CLOCK_SLACK_NS)),
-        )
+        Self {
+            unknown_before_timestamp,
+        }
     }
 
     /// Whether the file might have been changed at or after `started` without the reader having
-    /// been subscribed to that change. That is the case if the tracking only started after
-    /// `started` and the file was (possibly) modified after `started`, or its modification time is
-    /// unknown.
+    /// been subscribed to that change. That is the case if the content subscription was observed
+    /// only after `started` and the file was (possibly) modified after `started`, or its
+    /// modification time is unknown.
     ///
     /// This is a heuristic based on modification times: tools that set modification times to the
     /// past or clocks that are out of sync aren't detected.
     pub fn may_have_changed_since(&self, started: u64) -> bool {
-        self.latest_untracked_change()
-            .is_some_and(|latest| started <= latest)
+        self.unknown_before_timestamp
+            .is_some_and(|unknown_before| started <= unknown_before)
     }
 }
 
 /// Returned by [`FileSystemPath::track_glob_with_timestamps`][crate::FileSystemPath]: tracks all
 /// files matching a glob like [`CompletionWithTimestamps`] does for a single file.
-///
-/// Like [`Completion`][turbo_tasks::Completion], it's never equal to itself.
-#[turbo_tasks::value(shared, cell = "new", eq = "manual")]
+#[turbo_tasks::value(shared)]
 #[derive(Debug)]
 pub struct GlobCompletionWithTimestamps {
-    /// The maximum of [`CompletionWithTimestamps::latest_untracked_change`] of all matched files.
-    pub latest_untracked_change: Option<u64>,
+    /// The maximum of [`CompletionWithTimestamps::unknown_before_timestamp`] of all matched files.
+    pub unknown_before_timestamp: Option<u64>,
 }
 
 impl GlobCompletionWithTimestamps {
+    /// Aggregates the results of the matched files (and of nested globs).
+    pub fn new(unknown_before_timestamps: impl IntoIterator<Item = Option<u64>>) -> Self {
+        Self {
+            unknown_before_timestamp: unknown_before_timestamps.into_iter().flatten().max(),
+        }
+    }
+
     /// Whether any of the matched files might have been changed at or after `started` without the
     /// reader having been subscribed to that change. See
     /// [`CompletionWithTimestamps::may_have_changed_since`].
     pub fn may_have_changed_since(&self, started: u64) -> bool {
-        self.latest_untracked_change
-            .is_some_and(|latest| started <= latest)
+        self.unknown_before_timestamp
+            .is_some_and(|unknown_before| started <= unknown_before)
     }
 }
 
@@ -141,25 +151,25 @@ mod tests {
     const S: u64 = 1_000_000_000;
     const MS: u64 = 1_000_000;
 
-    fn completion(mtime: Option<u64>, listen_timestamp: u64) -> CompletionWithTimestamps {
-        CompletionWithTimestamps {
-            mtime: mtime.map_or(
+    fn completion(mtime: Option<u64>, read_timestamp: u64) -> CompletionWithTimestamps {
+        CompletionWithTimestamps::new(
+            mtime.map_or(
                 Mtime::NotFound {
                     ancestor_mtime: None,
                 },
                 Mtime::Known,
             ),
-            listen_timestamp,
-        }
+            read_timestamp,
+        )
     }
 
-    fn not_found(ancestor_mtime: u64, listen_timestamp: u64) -> CompletionWithTimestamps {
-        CompletionWithTimestamps {
-            mtime: Mtime::NotFound {
+    fn not_found(ancestor_mtime: u64, read_timestamp: u64) -> CompletionWithTimestamps {
+        CompletionWithTimestamps::new(
+            Mtime::NotFound {
                 ancestor_mtime: Some(ancestor_mtime),
             },
-            listen_timestamp,
-        }
+            read_timestamp,
+        )
     }
 
     #[test]
@@ -182,6 +192,26 @@ mod tests {
     }
 
     #[test]
+    fn stores_only_the_aggregated_timestamp() {
+        // Modification time before the read: rounded up plus the slack.
+        assert_eq!(
+            completion(Some(5 * S + 7), 9 * S).unknown_before_timestamp,
+            Some(5 * S + 7 + 10 * MS)
+        );
+        // Modification time after the read: the read time.
+        assert_eq!(
+            completion(Some(9 * S + 7), 9 * S).unknown_before_timestamp,
+            Some(9 * S)
+        );
+        // Different modification times far before the observation compare equal when they round
+        // to the same bound.
+        assert_eq!(
+            completion(Some(4 * S), 9 * S),
+            completion(Some(5 * S), 9 * S)
+        );
+    }
+
+    #[test]
     fn old_file_did_not_change() {
         let started = 1_000 * S + 500 * MS + 3;
         assert!(!completion(Some(10 * S + 1), started + 1).may_have_changed_since(started));
@@ -198,9 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn clock_slack_does_not_apply_to_the_tracking_start() {
-        // The slack must not affect readers that started after the tracking, otherwise a re-run
-        // could be invalidated again.
+    fn clock_slack_does_not_apply_to_the_read_time() {
+        // The slack must not affect readers that started after the read, otherwise a re-run could
+        // be invalidated again.
         let started = 1_000 * S + 500 * MS + 3;
         assert!(!completion(Some(started + 1), started - 1).may_have_changed_since(started));
         assert!(!completion(Some(started - 5 * MS), started - 1).may_have_changed_since(started));
@@ -226,15 +256,16 @@ mod tests {
     }
 
     #[test]
-    fn tracked_before_start_did_not_change() {
-        // The subscription already existed when the reader started, so it was invalidated by any
-        // change. This also makes re-executions converge.
+    fn read_before_start_did_not_change() {
+        // The content was already read (and subscribed to) when the reader started, so any change
+        // invalidated the reader. This also makes re-executions converge.
         let started = 1_000 * S + 500 * MS + 3;
         assert!(!completion(Some(started + 5), started - 1).may_have_changed_since(started));
     }
 
     #[test]
     fn missing_file_without_ancestor_did_not_change() {
+        assert_eq!(completion(None, 2_000 * S).unknown_before_timestamp, None);
         assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S));
     }
 
@@ -245,43 +276,41 @@ mod tests {
         assert!(not_found(started + 7, started + 9).may_have_changed_since(started));
         // The directory didn't change since long before the start.
         assert!(!not_found(10 * S + 1, started + 1).may_have_changed_since(started));
-        // Still converges: a reader that started after the tracking isn't affected.
+        // Still converges: a reader that started after the read isn't affected.
         assert!(!not_found(started + 7, started - 1).may_have_changed_since(started));
     }
 
     #[test]
     fn unknown_mtime_might_have_changed() {
-        let unknown = |listen_timestamp| CompletionWithTimestamps {
-            mtime: Mtime::Unknown,
-            listen_timestamp,
-        };
+        let unknown =
+            |read_timestamp| CompletionWithTimestamps::new(Mtime::Unknown, read_timestamp);
+        assert_eq!(unknown(2_000 * S).unknown_before_timestamp, Some(2_000 * S));
         assert!(unknown(2_000 * S).may_have_changed_since(1_000 * S));
-        // Still converges: a reader that started after the tracking isn't affected.
+        // Still converges: a reader that started after the read isn't affected.
         assert!(!unknown(1_000 * S).may_have_changed_since(2_000 * S));
     }
 
     #[test]
     fn readers_decide_independently() {
-        // Two readers started before the subscription was created, so both are affected.
+        // Two readers started before the content was read, so both are affected.
         let tracked = completion(Some(1_000 * S + 7), 1_000 * S + 9);
         assert!(tracked.may_have_changed_since(1_000 * S + 1));
         assert!(tracked.may_have_changed_since(1_000 * S + 5));
-        // A reader that started after the subscription existed is not.
+        // A reader that started after the read is not.
         assert!(!tracked.may_have_changed_since(1_000 * S + 10));
     }
 
     #[test]
-    fn glob_uses_the_latest_untracked_change() {
+    fn glob_uses_the_latest_unknown_before_timestamp() {
         let started = 1_000 * S + 3;
         let old = completion(Some(10 * S + 1), started + 1);
         let changed = completion(Some(started + 5), started + 9);
-        let glob = |files: &[&CompletionWithTimestamps]| GlobCompletionWithTimestamps {
-            latest_untracked_change: files
-                .iter()
-                .filter_map(|file| file.latest_untracked_change())
-                .max(),
+        let missing = completion(None, started + 9);
+        let glob = |files: &[&CompletionWithTimestamps]| {
+            GlobCompletionWithTimestamps::new(files.iter().map(|f| f.unknown_before_timestamp))
         };
         assert!(!glob(&[&old]).may_have_changed_since(started));
+        assert!(!glob(&[&old, &missing]).may_have_changed_since(started));
         assert!(glob(&[&old, &changed]).may_have_changed_since(started));
         assert!(!glob(&[]).may_have_changed_since(started));
     }

@@ -277,7 +277,7 @@ async fn track_glob_internal(
 
 /// Like [`track_glob`], but tracks the matching files with
 /// [`DiskFileSystem::track_file_with_timestamps`], so that callers can detect whether a matching
-/// file might have changed before the tracking started. See
+/// file might have changed before its content subscription was observed. See
 /// [`GlobCompletionWithTimestamps::may_have_changed_since`].
 ///
 /// Files on file systems other than [`DiskFileSystem`] are only tracked by reading them, since
@@ -366,18 +366,12 @@ async fn track_glob_with_timestamps_internal(
         reads.iter().try_join(),
         types.iter().try_join(),
     )?;
-    let latest_untracked_change = files
-        .iter()
-        .filter_map(|file| file.latest_untracked_change())
-        .chain(
-            inner
-                .iter()
-                .filter_map(|inner| inner.latest_untracked_change),
-        )
-        .max();
-    Ok(GlobCompletionWithTimestamps {
-        latest_untracked_change,
-    }
+    Ok(GlobCompletionWithTimestamps::new(
+        files
+            .iter()
+            .map(|file| file.unknown_before_timestamp)
+            .chain(inner.iter().map(|inner| inner.unknown_before_timestamp)),
+    )
     .cell())
 }
 

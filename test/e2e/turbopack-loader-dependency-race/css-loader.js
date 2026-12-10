@@ -3,13 +3,15 @@
 // it is done. `dep.css` reports the sidecar with `addDependency`, `ctx.css`
 // reports the root of its nested directory with `addContextDependency`.
 // `gone.css` reports its sidecar with `addDependency` too, but the sidecar
-// might not exist (or get deleted while the loader runs).
+// might not exist (or get deleted while the loader runs). `early.css` and
+// `late.css` both report the shared `shared.txt` with `addDependency`.
 //
 // The test coordinates with the loader through a directory next to the project
 // (not an env var, since env reads are tracked as loader dependencies):
-// - `active`: after reading, write `read-<name>` and wait for `edited-<name>`.
-//   Each loader is released on its own, so this works even when the loader
-//   pool runs one loader at a time.
+// - `active` (all loaders) or `active-<name>` (one loader): after reading,
+//   write `read-<name>` and wait for `edited-<name>`. Each loader is released
+//   on its own, so this works even when the loader pool runs one loader at a
+//   time.
 // - `runs.log`: one line per loader run
 const fs = require('fs')
 const path = require('path')
@@ -28,7 +30,9 @@ module.exports = function (source) {
       ? path.join(appDir, 'ctx', 'nested', 'inner.txt')
       : name === 'gone'
         ? path.join(appDir, 'gone', 'sidecar.txt')
-        : path.join(appDir, 'sidecar.txt')
+        : name === 'early' || name === 'late'
+          ? path.join(appDir, 'shared.txt')
+          : path.join(appDir, 'sidecar.txt')
 
   fs.mkdirSync(syncDir, { recursive: true })
   fs.appendFileSync(path.join(syncDir, 'runs.log'), `${name}\n`)
@@ -46,7 +50,10 @@ module.exports = function (source) {
     callback(null, `${source}\n${content}`)
   }
 
-  if (!fs.existsSync(path.join(syncDir, 'active'))) {
+  if (
+    !fs.existsSync(path.join(syncDir, 'active')) &&
+    !fs.existsSync(path.join(syncDir, `active-${name}`))
+  ) {
     done()
     return
   }

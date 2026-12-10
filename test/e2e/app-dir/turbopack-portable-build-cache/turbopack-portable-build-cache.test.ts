@@ -38,7 +38,9 @@ function totalExecutions(stats: TaskStatistics): number {
 }
 
 // The Turbopack filesystem cache for `next build` should be portable: moving
-// the project to another directory must not invalidate it.
+// the project to another directory must not invalidate it. Neither must the
+// new modification times of a fresh git clone, so every build first sets all
+// modification times of the project to two seconds ago.
 //
 // Every build writes turbo-tasks statistics (`NEXT_TURBOPACK_TASK_STATISTICS`),
 // which count how often each function executed. A function that executes in a
@@ -67,12 +69,12 @@ describe('turbopack-portable-build-cache', () => {
     })
 
     it('reuses the build cache after moving the project', async () => {
-      const cold = await buildWithTaskStatistics(next)
+      const cold = await buildWithTaskStatistics(next, next.testDir)
       // Sanity check that the statistics count executions at all, so empty
       // snapshots below mean "fully cached", not "nothing was counted".
       expect(totalExecutions(cold.stats)).toBeGreaterThan(10_000)
 
-      const sameDir = await buildWithTaskStatistics(next)
+      const sameDir = await buildWithTaskStatistics(next, next.testDir)
       expect(executedFunctions(sameDir.stats)).toMatchInlineSnapshot(`
        [
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::raw_read_dir",
@@ -87,7 +89,7 @@ describe('turbopack-portable-build-cache', () => {
       `)
 
       await moveProject(next, next.testDir)
-      const moved = await buildWithTaskStatistics(next)
+      const moved = await buildWithTaskStatistics(next, next.testDir)
       expect(executedFunctions(moved.stats)).toMatchInlineSnapshot(`
        [
          "<next_api::next_server_nft::ServerNftJsonAsset as dyn turbopack_core::asset::Asset>::content",
@@ -202,13 +204,13 @@ describe('turbopack-portable-build-cache', () => {
     }
 
     it('reuses the build cache after moving the project', async () => {
-      const cold = await buildWithTaskStatistics(next)
+      const cold = await buildWithTaskStatistics(next, workspaceRoot())
       await expectAllFeatures(cold.cliOutput)
       // Sanity check that the statistics count executions at all, so empty
       // snapshots below mean "fully cached", not "nothing was counted".
       expect(totalExecutions(cold.stats)).toBeGreaterThan(10_000)
 
-      const sameDir = await buildWithTaskStatistics(next)
+      const sameDir = await buildWithTaskStatistics(next, workspaceRoot())
       expect(executedFunctions(sameDir.stats)).toMatchInlineSnapshot(`
        [
          "<turbo_tasks_env::EnvMap as dyn turbo_tasks_env::ProcessEnv>::read_all",
@@ -227,7 +229,7 @@ describe('turbopack-portable-build-cache', () => {
       `)
 
       await moveProject(next, workspaceRoot())
-      const moved = await buildWithTaskStatistics(next)
+      const moved = await buildWithTaskStatistics(next, workspaceRoot())
       await expectAllFeatures(moved.cliOutput)
       expect(executedFunctions(moved.stats)).toMatchInlineSnapshot(`
        [
@@ -280,9 +282,35 @@ const env = {
 
 type Next = ReturnType<typeof nextTestSetup>['next']
 
+/**
+ * Simulates a fresh git clone: sets the times of every file, directory and
+ * symlink of the project to two seconds ago. Skips the build output and cache
+ * (`.next`) and installed packages (`node_modules`).
+ */
+async function resetMtimes(projectRoot: string) {
+  const time = new Date(Date.now() - 2_000)
+  async function visit(dir: string) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (entry.name === '.next' || entry.name === 'node_modules') continue
+      const entryPath = path.join(dir, entry.name)
+      if (entry.isSymbolicLink()) {
+        // The times of the symlink itself, not of its target.
+        await fs.lutimes(entryPath, time, time)
+        continue
+      }
+      if (entry.isDirectory()) await visit(entryPath)
+      await fs.utimes(entryPath, time, time)
+    }
+  }
+  await visit(projectRoot)
+  await fs.utimes(projectRoot, time, time)
+}
+
 async function buildWithTaskStatistics(
-  next: Next
+  next: Next,
+  projectRoot: string
 ): Promise<{ cliOutput: string; stats: TaskStatistics }> {
+  await resetMtimes(projectRoot)
   // Outside of the project, so it isn't moved with it.
   const statsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-statistics-'))
   const statsPath = path.join(statsDir, 'task-statistics.json')
