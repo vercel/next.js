@@ -356,19 +356,16 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
-    pub async fn ecmascript_client_reference_transition(
-        self: Vc<Self>,
-    ) -> Result<Vc<Box<dyn Transition>>> {
-        let project = self.project();
-        // In development, dev validation may decode Flight payloads in a worker thread that has
-        // only loaded the RSC entry chunks, so the proxies get their own RSC chunk group. See
+    pub fn ecmascript_client_reference_transition(self: Vc<Self>) -> Vc<Box<dyn Transition>> {
+        // Flight payloads can be decoded by a consumer that has only loaded the RSC entry chunks:
+        // the dev validation worker, or a `use cache` hit in a process that never ran the
+        // dynamic import that loads a proxy. So the proxies get their own RSC chunk group. See
         // `get_app_client_references_rsc_chunks`.
-        let rsc_chunk_group = project.next_mode().await?.is_development();
-        Ok(Vc::upcast(NextEcmascriptClientReferenceTransition::new(
+        Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.ssr_transition()),
-            rsc_chunk_group,
-        )))
+            true,
+        ))
     }
 
     #[turbo_tasks::function]
@@ -3630,12 +3627,10 @@ impl AppEndpoint {
         server_assets.extend(all_app_entry_chunks.iter().copied());
 
         // The RSC chunks of the client reference proxies, for consumers of Flight payloads that
-        // haven't loaded the proxies (e.g. the dev validation worker). See
+        // haven't loaded the proxies (e.g. the dev validation worker, or a `use cache` hit in a
+        // process that never ran the dynamic import that loads a proxy). See
         // `get_app_client_references_rsc_chunks`.
-        let client_references_rsc_chunks = if is_app_page
-            && runtime == NextRuntime::NodeJs
-            && project.next_mode().await?.is_development()
-        {
+        let client_references_rsc_chunks = if is_app_page && runtime == NextRuntime::NodeJs {
             let mut rsc_entry_availability_info = self
                 .node_app_entry_chunk_group(
                     *client_references,
