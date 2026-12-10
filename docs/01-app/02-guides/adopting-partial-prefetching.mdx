@@ -20,6 +20,12 @@ Along the way, Next.js surfaces [instant navigation](/docs/app/guides/instant-na
 
 > **Good to know**: Partial Prefetching only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
 
+<AgentsOnly>
+
+> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). It reports the errors of every route, then runs `next build`.
+
+</AgentsOnly>
+
 ## Use the adoption skill (recommended)
 
 The [`next-partial-prefetching-adoption`](/docs/app/guides/ai-agents#next-partial-prefetching-adoption) skill drives this adoption with a coding agent. It reviews your `<Link prefetch={true}>` calls, captures the prefetched UI to preserve with [`instant()` tests](#verify-prefetched-ui-with-tests) when a production test rig is available, then enables the flag and checks each route for the insights this guide covers.

@@ -83,7 +83,7 @@ The following options are available when running `next dev`:
 
 <AgentsOnly>
 
-> **For coding agents**: To verify your changes, run [`next check`](#next-check-options). It reports the errors of every route, then runs this build. While you are still editing, `next check --no-build` is faster than `next build`.
+> **For coding agents**: To verify your changes, run [`next check`](#next-check-options). It reports the errors of every route, then runs this build.
 
 </AgentsOnly>
 
@@ -223,38 +223,12 @@ To ensure `next-env.d.ts` is present before type-checking run `next typegen`. Th
 
 ### `next check` options
 
-`next check` verifies your application in one command. It requests every page from the development server, reports the errors of each route, then runs `next build`:
+`next check` requests every page from the development server, reports the errors of each route, then runs `next build`. It uses the development server that is already running for the project, or starts one for the duration of the check.
 
 ```bash filename="Terminal"
 next check
-
-✓ /  200
-✗ /dashboard  200
-    Error: Route "/dashboard": Next.js encountered uncached data during prerendering.
-✓ /settings  200
-✗ /reports  500
-    Error: Cannot read properties of undefined (reading 'total')
-✓ next build passed
-
-Errors found. Fix them and run next check again.
-```
-
-For each route it reports:
-
-- The response status.
-- Errors thrown on the server while the route rendered.
-- With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), what development validation found, such as a [blocking route](/docs/messages/blocking-prerender-dynamic).
-
-Build errors and `next.config` warnings are reported once. The command exits with a non-zero code when it finds an error.
-
-`next check` uses the development server that is already running for the project. If none is running, it starts one and stops it when it is done.
-
-```bash filename="Terminal"
-# Check one route
-next check /dashboard
-
-# Skip the production build while you are still editing
-next check --no-build
+# or one route, without the production build
+next check /dashboard --no-build
 ```
 
 The following options are available for the `next check` command:
@@ -270,9 +244,8 @@ The following options are available for the `next check` command:
 
 > **Good to know**:
 >
-> - A dynamic route such as `/blog/[slug]` is skipped. Pass a path for it: `next check /blog/hello`.
-> - Route Handlers under `/api` are not requested.
-> - `next check` does not open a browser, so it does not report hydration errors, layout shifts or other errors that only happen on the client.
+> - A dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
+> - `next check` does not open a browser, so it does not report hydration errors or layout shifts.
 
 ### `next upgrade` options
 

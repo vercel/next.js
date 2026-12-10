@@ -17,6 +17,12 @@ When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheCompo
 
 The migration is driven by **instant navigation validation**. With Cache Components enabled, Next.js validates in development whether navigating into each route renders instantly, and surfaces the code that would block it as an error or insight.
 
+<AgentsOnly>
+
+> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). It reports the errors of every route, then runs `next build`.
+
+</AgentsOnly>
+
 ## Use the adoption skill (recommended)
 
 The [`next-cache-components-adoption`](/docs/app/guides/ai-agents#next-cache-components-adoption) skill drives this migration with a coding agent, one feature at a time, checking in at every feature boundary. It supports two modes:
