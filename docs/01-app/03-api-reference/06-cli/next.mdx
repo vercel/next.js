@@ -48,6 +48,7 @@ The following commands are available:
 | [`info`](#next-info-options)                                                   | Prints relevant details about the current system which can be used to report Next.js bugs.                    |
 | [`telemetry`](#next-telemetry-options)                                         | Allows you to enable or disable Next.js' completely anonymous telemetry collection.                           |
 | [`typegen`](#next-typegen-options)                                             | Generates TypeScript definitions for routes, pages, layouts, and route handlers without running a full build. |
+| [`check`](#next-check-options)                                                 | Requests every route from the development server, reports the errors of each, then runs a production build.   |
 | [`upgrade`](#next-upgrade-options)                                             | Upgrades your Next.js application to the latest version.                                                      |
 | [`analyze`](#next-analyze-options)                                             | Analyzes bundle output using Turbopack. Does not produce build artifacts.                                     |
 | [`experimental-request-insights`](#next-experimental-request-insights-options) | Inspects recent App Router request timelines from a running development server.                               |
@@ -79,6 +80,12 @@ The following options are available when running `next dev`:
 | `--experimental-cpu-prof`                | Enables CPU profiling using V8's inspector. Profiles are saved to `.next-profiles/` on exit.                                                         |
 
 ### `next build` options
+
+<AgentsOnly>
+
+> **For coding agents**: To verify your changes, run [`next check`](#next-check-options). It reports the errors of every route, then runs this build. While you are still editing, `next check --no-build` is faster than `next build`.
+
+</AgentsOnly>
 
 `next build` creates an optimized production build of your application. The output displays information about each route. For example:
 
@@ -213,6 +220,59 @@ The `next-env.d.ts` file is included into your `tsconfig.json` file, to make Nex
 To ensure `next-env.d.ts` is present before type-checking run `next typegen`. The commands `next dev` and `next build` also generate the `next-env.d.ts` file, but it is often undesirable to run these just to type-check, for example in CI/CD environments.
 
 > **Good to know**: `next typegen` loads your Next.js config (`next.config.js`, `next.config.mjs`, or `next.config.ts`) using the production build phase. Ensure any required environment variables and dependencies are available so the config can load correctly.
+
+### `next check` options
+
+`next check` verifies your application in one command. It requests every page from the development server, reports the errors of each route, then runs `next build`:
+
+```bash filename="Terminal"
+next check
+
+✓ /  200
+✗ /dashboard  200
+    Error: Route "/dashboard": Next.js encountered uncached data during prerendering.
+✓ /settings  200
+✗ /reports  500
+    Error: Cannot read properties of undefined (reading 'total')
+✓ next build passed
+
+Errors found. Fix them and run next check again.
+```
+
+For each route it reports:
+
+- The response status.
+- Errors thrown on the server while the route rendered.
+- With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), what development validation found, such as a [blocking route](/docs/messages/blocking-prerender-dynamic).
+
+Build errors and `next.config` warnings are reported once. The command exits with a non-zero code when it finds an error.
+
+`next check` uses the development server that is already running for the project. If none is running, it starts one and stops it when it is done.
+
+```bash filename="Terminal"
+# Check one route
+next check /dashboard
+
+# Skip the production build while you are still editing
+next check --no-build
+```
+
+The following options are available for the `next check` command:
+
+| Option        | Description                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| `-h, --help`  | Show all available options.                                                                 |
+| `[route]`     | A path to check, such as `/dashboard`. If not provided, every route is checked.             |
+| `[directory]` | The directory of the application. If not provided, the current directory will be used.      |
+| `--no-build`  | Skips the production build at the end.                                                      |
+| `--json`      | Outputs the result as JSON.                                                                 |
+| `--url <url>` | The URL of the development server to check. By default, the project's server is discovered. |
+
+> **Good to know**:
+>
+> - A dynamic route such as `/blog/[slug]` is skipped. Pass a path for it: `next check /blog/hello`.
+> - Route Handlers under `/api` are not requested.
+> - `next check` does not open a browser, so it does not report hydration errors, layout shifts or other errors that only happen on the client.
 
 ### `next upgrade` options
 
