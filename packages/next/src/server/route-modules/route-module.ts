@@ -54,7 +54,6 @@ import {
 } from '../request-meta'
 import { patchSetHeaderWithCookieSupport } from '../lib/patch-set-header'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
-import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { getPrerenderManifestRoutePath } from '../../shared/lib/page-path/prerender-manifest-route-path'
 import { isStaticMetadataRoute } from '../../lib/metadata/is-metadata-route'
 import { IncrementalCache } from '../lib/incremental-cache'
@@ -341,15 +340,6 @@ export abstract class RouteModule<
       const { loadManifestFromRelativePath, evalManifestFromRelativePath } =
         require('../load-manifest.external') as typeof import('../load-manifest.external')
       const normalizedPagePath = normalizePagePath(srcPage)
-      // The Pages Router route's prerender manifest is looked up by
-      // `normalizePagePath(route)` (see `getPrerenderManifestRouteDir`). With
-      // Turbopack `srcPage` is the route. With webpack it is already
-      // `normalizePagePath(route)` (except for `/`), and `normalizePagePath`
-      // isn't idempotent (`/index/index` -> `/index/index/index`), so
-      // denormalize it first. See `pages-handler.ts`.
-      const pagesPrerenderManifestPage = process.env.TURBOPACK
-        ? normalizedPagePath
-        : normalizePagePath(denormalizePagePath(srcPage))
 
       const router =
         this.definition.kind === RouteKind.PAGES ||
@@ -388,7 +378,12 @@ export abstract class RouteModule<
             ? PRERENDER_MANIFEST
             : `server/${getPrerenderManifestRoutePath(
                 router,
-                router === 'app' ? srcPage : pagesPrerenderManifestPage
+                // A Pages Router route's manifest is named after
+                // `normalizePagePath(route)`, and `definition.pathname` is the
+                // route.
+                router === 'app'
+                  ? srcPage
+                  : normalizePagePath(this.definition.pathname)
               )}`,
           shouldCache: !this.isDev,
         }),
