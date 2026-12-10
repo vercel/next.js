@@ -1,5 +1,26 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import type { Page } from 'playwright'
+
+// Serve a stub for Google's tag scripts instead of hitting googletagmanager.com.
+// These tests cover what @next/third-parties renders and pushes to the
+// dataLayer, not Google's CDN. Google's response for the fake IDs used here
+// has flipped between a 200 script and a 404 HTML page, and Chrome blocks the
+// 404 page (net::ERR_BLOCKED_BY_ORB), so the real script never runs.
+// The stub registers the container the same way the real script does, so
+// waiting for `window.google_tag_manager[id]` still proves the script loaded.
+async function stubGoogleTagScripts(page: Page) {
+  await page.route('https://www.googletagmanager.com/**', async (route) => {
+    const id = new URL(route.request().url()).searchParams.get('id')
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: `window.google_tag_manager = window.google_tag_manager || {}; window.google_tag_manager[${JSON.stringify(
+        id
+      )}] = {};`,
+    })
+  })
+}
 
 describe('@next/third-parties basic usage', () => {
   const { next } = nextTestSetup({
@@ -31,7 +52,9 @@ describe('@next/third-parties basic usage', () => {
   })
 
   it('renders GTM', async () => {
-    const browser = await next.browser('/gtm')
+    const browser = await next.browser('/gtm', {
+      beforePageLoad: stubGoogleTagScripts,
+    })
 
     await browser.waitForElementByCss('script#_next-gtm')
     await browser.elementByCss('script#_next-gtm-init')
@@ -44,7 +67,6 @@ describe('@next/third-parties basic usage', () => {
       ).toBe(true)
     })
 
-    // Google's script adds its own events, so only check for ours.
     const dataLayer = await browser.eval('window.dataLayer')
     expect(dataLayer).toContainEqual(
       expect.objectContaining({
@@ -62,7 +84,9 @@ describe('@next/third-parties basic usage', () => {
   })
 
   it('renders GA', async () => {
-    const browser = await next.browser('/ga')
+    const browser = await next.browser('/ga', {
+      beforePageLoad: stubGoogleTagScripts,
+    })
 
     await browser.waitForElementByCss('script#_next-ga')
     await browser.elementByCss('script#_next-ga-init')
@@ -75,7 +99,6 @@ describe('@next/third-parties basic usage', () => {
       ).toBe(true)
     })
 
-    // Google's script adds its own events, so only check for ours.
     const dataLayer = await browser.eval('window.dataLayer')
     expect(dataLayer).toContainEqual(expect.objectContaining({ 0: 'js' }))
     expect(dataLayer).toContainEqual(
