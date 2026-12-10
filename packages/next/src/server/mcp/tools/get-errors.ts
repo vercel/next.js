@@ -93,34 +93,38 @@ function formatValue(value: unknown): string {
 }
 
 function getServerErrors(): FormattedServerError[] {
-  return getServerRuntimeErrors().map(({ error, timestamp, route }) => {
-    // `isError` also matches errors created in another realm (e.g. the edge
-    // runtime sandbox), which fail an `instanceof Error` check.
-    if (isError(error)) {
-      let stack: string | null
-      try {
-        // `inspect` applies the dev server's source mapping and ignore-listing
-        // of framework frames, like the terminal output.
-        stack = inspect(error, { colors: false })
-      } catch {
-        stack = error.stack || null
+  return getServerRuntimeErrors().map(
+    ({ error, timestamp, route, formattedStack }) => {
+      // `isError` also matches errors created in another realm (e.g. the edge
+      // runtime sandbox), which fail an `instanceof Error` check.
+      if (isError(error)) {
+        let stack: string | null = formattedStack
+        if (stack === null) {
+          try {
+            // `inspect` applies the dev server's source mapping and ignore-listing
+            // of framework frames, like the terminal output.
+            stack = inspect(error, { colors: false })
+          } catch {
+            stack = error.stack || null
+          }
+        }
+        return {
+          name: error.name,
+          message: error.message,
+          stack,
+          timestamp: new Date(timestamp).toISOString(),
+          route,
+        }
       }
       return {
-        name: error.name,
-        message: error.message,
-        stack,
+        name: 'Error',
+        message: formatValue(error),
+        stack: null,
         timestamp: new Date(timestamp).toISOString(),
         route,
       }
     }
-    return {
-      name: 'Error',
-      message: formatValue(error),
-      stack: null,
-      timestamp: new Date(timestamp).toISOString(),
-      route,
-    }
-  })
+  )
 }
 
 export function registerGetErrorsTool(

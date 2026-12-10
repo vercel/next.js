@@ -16,20 +16,22 @@ import {
   PRERENDER_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
+import { parseBundlerArgs } from '../lib/bundler'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
   url?: string
   json?: boolean
-  build?: boolean
   browser?: boolean
+  all?: boolean
 }
 
 type ServerError = {
   name: string
   message: string
   stack: string | null
+  /** When the dev server recorded it, as an ISO date. */
   timestamp: string
   route: string | null
 }
@@ -54,6 +56,8 @@ type RouteResult = {
   status: number | null
   /** Why the route was not requested, such as a dynamic segment. */
   skipped?: string
+  /** Where the route redirected to. The destination is not checked. */
+  redirect?: string
   errors: { name: string; message: string }[]
   /** With `--browser`: what the page warned about in the browser console. */
   warnings?: string[]
@@ -67,7 +71,6 @@ export type CheckResult = {
   configErrors: unknown[]
   /** Server errors that no checked route was rendering. */
   otherErrors: { name: string; message: string }[]
-  build: 'passed' | 'failed' | 'skipped'
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
 }
@@ -80,17 +83,28 @@ const SETTLE_READS = 12
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
+const BUILD_REMINDER =
+  'Run next build before you finish: it checks the whole app.'
+
 /**
- * `next check [route]`: requests every route of the app (or one) from the dev
- * server, reports what the dev server recorded for each, then runs a
- * production build. Uses the running dev server of the project, or starts one
- * for the duration of the check.
+ * `next check [routes...]`: requests the given routes from the dev server,
+ * loads each in a headless browser and reports what was recorded for each.
+ * Uses the running dev server of the project, or starts one for the duration
+ * of the check. It does not build: the production build is what checks the
+ * whole app, and the result ends with a reminder to run it. Requesting every
+ * route from a dev server compiles them one by one, so that is opt-in
+ * (`--all`).
  */
 export async function nextCheck(
   options: NextCheckOptions,
-  route: string | undefined,
+  routes: string[],
   directory: string | undefined
 ): Promise<void> {
+  if (routes.length === 0 && !options.all) {
+    return printAndExit(
+      `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
+    )
+  }
   const projectDir = getProjectDir(directory)
   let started: ChildProcess | undefined
   let devServerUrl = options.url
@@ -115,22 +129,13 @@ export async function nextCheck(
   try {
     result = await checkRoutes(
       devServerUrl,
-      route,
+      options.all ? undefined : routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
       options.browser === false ? null : findBrowser(projectDir)
     )
   } finally {
     started?.kill()
-  }
-
-  if (options.build === false) {
-    result.build = 'skipped'
-  } else {
-    // The build's own output is the report: it is not captured.
-    const passed = await runBuild(projectDir, !!options.json)
-    result.build = passed ? 'passed' : 'failed'
-    result.ok = result.ok && passed
   }
 
   if (options.json) {
@@ -143,13 +148,14 @@ export async function nextCheck(
 
 async function checkRoutes(
   devServerUrl: URL,
-  only: string | undefined,
+  /** `undefined`: every route of the app. */
+  only: string[] | undefined,
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined
 ): Promise<CheckResult> {
-  const routes = only ? [only] : await listRoutes(devServerUrl)
+  const routes = only ?? (await listRoutes(devServerUrl))
   const request = async (pathname: string) => {
     const url = new URL(pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
@@ -163,7 +169,11 @@ async function checkRoutes(
       async (response) => {
         // Read the whole stream: errors after the shell are part of the route.
         await response.arrayBuffer().catch(() => {})
-        return response.status
+        const location =
+          response.status >= 300 && response.status < 400
+            ? response.headers.get('location')
+            : null
+        return { status: response.status, location }
       },
       () => null
     )
@@ -190,6 +200,7 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
+  const requests: { result: RouteResult; started: number }[] = []
   for (const route of routes) {
     const pathname = route.includes('[') ? staticPaths.get(route) : route
     if (pathname === undefined) {
@@ -202,12 +213,19 @@ async function checkRoutes(
       continue
     }
     // One at a time, so the errors of one request are not attributed to another.
-    const status = await request(pathname)
-    results.push(
-      pathname === route
-        ? { route, status, errors: [] }
-        : { route, path: pathname, status, errors: [] }
-    )
+    const started = Date.now()
+    const response = await request(pathname)
+    const result: RouteResult = {
+      route,
+      status: response?.status ?? null,
+      errors: [],
+    }
+    if (pathname !== route) result.path = pathname
+    // A redirect answers without rendering the route: say where it went
+    // instead of reporting a page nobody looked at as passed.
+    if (response?.location) result.redirect = response.location
+    results.push(result)
+    requests.push({ result, started })
   }
 
   if (browser) {
@@ -215,7 +233,13 @@ async function checkRoutes(
     // adds is the browser's.
     await settledErrors(devServerUrl)
     for (const result of results) {
-      if (result.skipped !== undefined || result.status === null) continue
+      // A redirect would load another page under this route's name.
+      if (
+        result.skipped !== undefined ||
+        result.status === null ||
+        result.redirect !== undefined
+      )
+        continue
       Object.assign(
         result,
         await checkInBrowser(
@@ -241,10 +265,19 @@ async function checkRoutes(
   for (const error of errors.serverErrors ?? []) {
     if (before.has(errorKey(error))) continue
     const entry = { name: error.name, message: error.message }
-    // A single path is a dynamic route's path: its errors carry the route.
-    const owner = only
-      ? results[0]
-      : results.find((r) => r.route === error.route)
+    // A path given for a dynamic route: its errors carry the route's pattern.
+    // A rewritten path: its errors carry the route it was rewritten to, which
+    // matches nothing that was asked for, so they go to the request that was
+    // being served when they were recorded.
+    const owner =
+      results.find((r) => r.route === error.route) ??
+      results.find(
+        (r) => error.route !== null && matchesPattern(error.route, r.route)
+      ) ??
+      (error.route !== null
+        ? requests.findLast((r) => r.started <= Date.parse(error.timestamp))
+            ?.result
+        : undefined)
     add(owner ? owner.errors : otherErrors, entry)
   }
 
@@ -264,9 +297,26 @@ async function checkRoutes(
     buildErrors,
     configErrors,
     otherErrors,
-    build: 'skipped',
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
   }
+}
+
+/** Whether `pathname` is a path of the dynamic route `pattern`. */
+function matchesPattern(pattern: string, pathname: string): boolean {
+  if (!pattern.includes('[')) return false
+  const source = pattern
+    .split('/')
+    .map((segment) =>
+      /^\[\[\.\.\..+\]\]$/.test(segment)
+        ? '.*'
+        : /^\[\.\.\..+\]$/.test(segment)
+          ? '.+'
+          : /^\[.+\]$/.test(segment)
+            ? '[^/]+'
+            : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    )
+    .join('/')
+  return new RegExp(`^${source}/?$`).test(pathname.split(/[?#]/)[0])
 }
 
 const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
@@ -571,9 +621,22 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
   }
 }
 
-async function lockfilePath(projectDir: string) {
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
-  return path.join(projectDir, config.distDir, 'lock')
+// The config is loaded once per project: loading it runs the application's
+// config file, which can be slow or start work of its own.
+const lockfilePaths = new Map<string, Promise<string>>()
+
+function lockfilePath(projectDir: string): Promise<string> {
+  let lockfile = lockfilePaths.get(projectDir)
+  if (!lockfile) {
+    // Sets the bundler the way `next dev` does, so that options only
+    // Turbopack supports are accepted.
+    parseBundlerArgs({})
+    lockfile = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
+      silent: true,
+    }).then((config) => path.join(projectDir, config.distDir, 'lock'))
+    lockfilePaths.set(projectDir, lockfile)
+  }
+  return lockfile
 }
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
@@ -632,22 +695,6 @@ async function waitForDevServer(
   )
 }
 
-function runBuild(projectDir: string, quiet: boolean): Promise<boolean> {
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      [process.argv[1], 'build', projectDir],
-      {
-        // With --json, stdout is the result: the build's output goes to stderr.
-        stdio: quiet ? ['ignore', process.stderr, process.stderr] : 'inherit',
-        env: process.env,
-      }
-    )
-    child.once('exit', (code) => resolve(code === 0))
-    child.once('error', () => resolve(false))
-  })
-}
-
 function parseUrl(value: string): URL {
   try {
     const url = new URL(value)
@@ -665,7 +712,12 @@ function printResult(result: CheckResult) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
   for (const r of result.routes) {
-    if (r.skipped !== undefined) {
+    if (r.redirect !== undefined && r.errors.length === 0) {
+      line(
+        yellow('-'),
+        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+      )
+    } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
     } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
       line(green('✓'), `${label(r)}  ${r.status}`)
@@ -682,14 +734,6 @@ function printResult(result: CheckResult) {
   if (result.configErrors.length > 0) {
     line(yellow('-'), `${result.configErrors.length} next.config warning(s)`)
   }
-  line(
-    result.build === 'failed'
-      ? red('✗')
-      : result.build === 'passed'
-        ? green('✓')
-        : yellow('-'),
-    `next build ${result.build}`
-  )
   console.log(
     result.ok
       ? green('\nNo errors found.')
@@ -700,7 +744,5 @@ function printResult(result: CheckResult) {
       'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
     )
   }
-  if (result.build === 'skipped') {
-    console.log('Build skipped. Run next build before you finish.')
-  }
+  console.log(BUILD_REMINDER)
 }

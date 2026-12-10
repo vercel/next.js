@@ -179,11 +179,11 @@ The [`next-dev-loop` skill](#next-dev-loop) adds the **browser's view** through 
 
 Together with the Next.js MCP server, `next-dev-loop` combines the framework's and the browser's perspectives into one edit-and-verify loop.
 
-To check the whole application without a browser, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). It requests every route from the development server, reports the errors of each, then runs `next build`.
+To check routes from the command line, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with their paths. It requests each from the development server, loads it in a headless browser and reports its errors.
 
 <AgentsOnly>
 
-> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). While you are still editing, `next check --no-build` skips the build.
+> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with the routes you changed, such as `next check /dashboard`. It loads each route once and reports its errors on the server and in a browser. To check an interaction, a navigation or how the page looks, open it in a browser yourself. Run `next build` before you finish.
 
 </AgentsOnly>
 

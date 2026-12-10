@@ -16,12 +16,8 @@ describe('next check', () => {
     })
   })
 
-  it('reports the errors of every route and exits with an error', async () => {
-    const result = await next.runCommand([
-      'check',
-      '--no-build',
-      '--no-browser',
-    ])
+  it('with --all, reports the errors of every route and exits with an error', async () => {
+    const result = await next.runCommand(['check', '--all', '--no-browser'])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
@@ -39,15 +35,44 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Build skipped. Run next build before you finish.'
+      'Run next build before you finish: it checks the whole app.'
     )
+  })
+
+  it('without a route, says what to pass and to run the build', async () => {
+    const result = await next.runCommand(['check'])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('Pass the routes to check')
+    expect(result.cliOutput).toContain('Run next build before you finish')
+  })
+
+  it('checks the routes it is given', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/throws',
+      '/blog/hello',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/throws',
+        status: 500,
+        errors: [{ name: 'Error', message: 'Thrown while rendering' }],
+      },
+      { route: '/blog/hello', status: 200, errors: [] },
+    ])
   })
 
   it('checks one route and reports it as JSON', async () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -60,7 +85,6 @@ describe('next check', () => {
       buildErrors: [],
       configErrors: [],
       otherErrors: [],
-      build: 'skipped',
       browser: 'skipped',
     })
   })
@@ -69,7 +93,6 @@ describe('next check', () => {
     const result = await next.runCommand([
       'check',
       '/users/1',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -81,10 +104,21 @@ describe('next check', () => {
   })
 
   it('reports what only a browser shows', async () => {
-    const result = await next.runCommand(['check', '--no-build', '--json'], {
-      // The test app has no Playwright of its own.
-      env: { CHROME_PATH: require('playwright').chromium.executablePath() },
-    })
+    const result = await next.runCommand(
+      [
+        'check',
+        '/client-error',
+        '/hydration',
+        '/console-warning',
+        '/streaming',
+        '/throws',
+        '--json',
+      ],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
     const routes: { route: string; errors: any[]; warnings?: string[] }[] =
       JSON.parse(result.cliOutput).routes
     const route = (name: string) => routes.find((r) => r.route === name)!
@@ -114,7 +148,6 @@ describe('next check', () => {
     const result = await next.runCommand([
       'check',
       '//example.com/',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
@@ -126,15 +159,50 @@ describe('next check', () => {
   })
 
   it('does not report an error again that an earlier check reported', async () => {
-    await next.runCommand(['check', '/throws', '--no-build', '--no-browser'])
+    await next.runCommand(['check', '/throws', '--no-browser'])
     const result = await next.runCommand([
       'check',
       '/streaming',
-      '--no-build',
       '--no-browser',
       '--json',
     ])
 
     expect(JSON.parse(result.cliOutput).otherErrors).toEqual([])
+  })
+
+  it('reports the errors of a rewritten path under the path that was asked for', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/rewritten',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    const output = JSON.parse(
+      result.cliOutput.slice(result.cliOutput.indexOf('{'))
+    )
+    expect(output.otherErrors).toEqual([])
+    expect(output.routes).toEqual([
+      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/rewritten',
+        status: 500,
+        errors: [
+          expect.objectContaining({ message: 'Thrown while rendering' }),
+        ],
+      },
+    ])
+  })
+
+  it('says where a route redirects to instead of passing it', async () => {
+    const result = await next.runCommand(['check', '/moved', '--no-browser'])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(
+      /- \/moved {2}307 redirects to \/streaming, not checked/
+    )
+    expect(result.cliOutput).not.toMatch(/✓ \/moved/)
   })
 })

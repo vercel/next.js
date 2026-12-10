@@ -11,12 +11,6 @@ related:
 
 Cache Components enables component and function-level caching using the [`use cache`](/docs/app/api-reference/directives/use-cache) directive. Data fetching is dynamic by default, and you choose what to cache at the page, component, or function level. Next.js prerenders a static HTML shell that is served immediately while dynamic content streams in when ready, letting you mix static and dynamic content within a single route.
 
-<AgentsOnly>
-
-> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options). It reports the errors of every route, on the server and in a browser, then runs `next build`.
-
-</AgentsOnly>
-
 ## Usage
 
 To enable the `cacheComponents` flag, set it to `true` in your `next.config.ts` file, together with [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching):
