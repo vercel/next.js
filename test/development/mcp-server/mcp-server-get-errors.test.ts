@@ -510,3 +510,47 @@ async function launchStandaloneSession(
     },
   }
 }
+
+describe('mcp-server get_errors tool with Cache Components', () => {
+  const { next } = nextTestSetup({
+    files: new FileRef(
+      path.join(__dirname, 'fixtures', 'cache-components-app')
+    ),
+  })
+
+  async function getErrors(id: string) {
+    return JSON.parse(await callGetErrorsAt(next.url, id))
+  }
+
+  it('should return dev validation errors with their route, without a browser', async () => {
+    const res = await next.fetch('/blocking')
+    expect(res.status).toBe(200)
+    await res.text()
+
+    // Validation finishes after the response.
+    await retry(async () => {
+      const errors = await getErrors('validation-' + Date.now())
+      expect(errors.serverErrors).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining(
+            'Next.js encountered uncached data during prerendering'
+          ),
+          route: '/blocking',
+        }),
+      ])
+    })
+  })
+
+  it('should not report a route that streams its uncached data', async () => {
+    const res = await next.fetch('/streaming')
+    await res.text()
+    // Give validation time to finish: the earlier error stays the only one.
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    const errors = await getErrors('validation-clean-' + Date.now())
+    expect(
+      errors.serverErrors.filter(
+        (error: { route: string | null }) => error.route === '/streaming'
+      )
+    ).toEqual([])
+  })
+})

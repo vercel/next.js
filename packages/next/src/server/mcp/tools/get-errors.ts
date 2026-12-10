@@ -132,7 +132,7 @@ export function registerGetErrorsTool(
     'get_errors',
     {
       description:
-        'Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. next.config warnings, build errors of compiled routes, and the last 20 server runtime errors are available even when no browser is connected.',
+        'Get build errors of compiled routes, the last 20 server errors with the route they came from (including Cache Components validation errors), and next.config warnings. Includes dev overlay errors for pages open in a browser.',
       inputSchema: {},
     },
     async (_request) => {
