@@ -220,12 +220,17 @@ describe('runAdaptiveStaticGeneration', () => {
   })
 
   it('reroutes pages a saturated worker refuses', async () => {
+    jest.useFakeTimers()
     const workers = [
-      // Worker 0 is over its memory high-water mark.
-      new FakeWorker(0, { memory: () => ({ heapUsed: 800 * MB }) }),
+      // Keep worker 0 busy so worker 1 can pick up the pages it refuses.
+      new FakeWorker(0, {
+        memory: () => ({ heapUsed: 800 * MB }),
+        renderMs: () => 30,
+      }),
       new FakeWorker(1),
     ]
     const { promise } = run(workers, exportPaths(40))
+    await jest.runAllTimersAsync()
     await promise
     // The saturated worker only ever takes one page at a time.
     expect(workers[0].maxRunning).toBe(1)

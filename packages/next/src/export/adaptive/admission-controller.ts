@@ -14,6 +14,8 @@
  * unit tested with synthetic samples.
  */
 
+import { defaultConfig } from '../../server/config-shared'
+
 export type AdmissionConfig = {
   /** Smallest window when the worker is not under memory pressure. */
   minConcurrency: number
@@ -36,14 +38,13 @@ export type AdmissionConfig = {
   adjustIntervalMs: number
 }
 
-export const DEFAULT_ADAPTIVE_MAX_CONCURRENCY = 64
-
 export function createAdmissionConfig(options: {
   maxConcurrency?: number
 }): AdmissionConfig {
   const maxConcurrency = Math.max(
     1,
-    options.maxConcurrency ?? DEFAULT_ADAPTIVE_MAX_CONCURRENCY
+    options.maxConcurrency ??
+      defaultConfig.experimental.staticGenerationMaxConcurrency
   )
   return {
     // When CPU bound, give back windows grown for I/O, but never go below the

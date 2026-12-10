@@ -370,7 +370,7 @@ function assignDefaultsAndValidate(
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
   phase: PHASE_TYPE,
-  { skipBundlerValidation = false, isDefaultConfig = false } = {}
+  { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -483,11 +483,6 @@ function assignDefaultsAndValidate(
     experimental: {
       ...defaults.experimental,
       ...config.experimental,
-      // Keep an omitted cap unset so modifyConfig can choose the scheduler's default.
-      staticGenerationMaxConcurrency: isDefaultConfig
-        ? undefined
-        : (userConfig.experimental?.staticGenerationMaxConcurrency ??
-          undefined),
     },
   }
 
@@ -1941,11 +1936,6 @@ function finalizeConfig(
     config.experimental.staticGenerationAdaptive = true
   }
 
-  if (!config.experimental.staticGenerationAdaptive) {
-    config.experimental.staticGenerationMaxConcurrency ??=
-      defaultConfig.experimental.staticGenerationMaxConcurrency
-  }
-
   // Normalize again for Adapters that only set config.experimental.supportsImmutableAssets for now.
   if (
     config.supportsImmutableAssets !==
@@ -2554,7 +2544,7 @@ async function loadConfigImpl(
     { ...clonedDefaultConfig, configFileName },
     silent,
     phase,
-    { skipBundlerValidation, isDefaultConfig: true }
+    { skipBundlerValidation }
   )
 
   setHttpClientAndAgentOptions(completeConfig)

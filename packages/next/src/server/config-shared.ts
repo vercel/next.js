@@ -1585,8 +1585,7 @@ export interface ExperimentalConfig {
   staticGenerationRetryCount?: number
 
   /**
-   * The maximum pages to export concurrently per worker. When unset, the legacy
-   * scheduler uses 8 and the adaptive scheduler can grow up to 64.
+   * The maximum number of pages to export concurrently per worker. Defaults to 8.
    */
   staticGenerationMaxConcurrency?: number
 

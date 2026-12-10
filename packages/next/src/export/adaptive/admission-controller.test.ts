@@ -27,9 +27,9 @@ function sampler(controller: AdmissionController) {
 
 describe('AdmissionController', () => {
   it('starts at the initial window and respects the configured maximum', () => {
-    expect(new AdmissionController(createAdmissionConfig({})).concurrency).toBe(
-      8
-    )
+    const defaults = createAdmissionConfig({})
+    expect(defaults.maxConcurrency).toBe(8)
+    expect(new AdmissionController(defaults).concurrency).toBe(8)
     const capped = new AdmissionController(
       createAdmissionConfig({ maxConcurrency: 4 })
     )
@@ -40,7 +40,9 @@ describe('AdmissionController', () => {
   })
 
   it('grows while the event loop is idle and memory has headroom', () => {
-    const controller = new AdmissionController(createAdmissionConfig({}))
+    const controller = new AdmissionController(
+      createAdmissionConfig({ maxConcurrency: 64 })
+    )
     const update = sampler(controller)
     update({ postGcHeap: 80 * MB, running: 1 })
     for (let i = 0; i < 20; i++) {
@@ -51,14 +53,18 @@ describe('AdmissionController', () => {
   })
 
   it('does not grow when the window is not full', () => {
-    const controller = new AdmissionController(createAdmissionConfig({}))
+    const controller = new AdmissionController(
+      createAdmissionConfig({ maxConcurrency: 64 })
+    )
     const update = sampler(controller)
     for (let i = 0; i < 10; i++) update({ running: 3 })
     expect(controller.concurrency).toBe(8)
   })
 
   it('stops growing when the estimated cost of more pages exceeds the headroom', () => {
-    const controller = new AdmissionController(createAdmissionConfig({}))
+    const controller = new AdmissionController(
+      createAdmissionConfig({ maxConcurrency: 64 })
+    )
     const update = sampler(controller)
     update({ postGcHeap: 100 * MB, running: 1 })
     for (let i = 0; i < 40; i++) {
@@ -72,7 +78,9 @@ describe('AdmissionController', () => {
   })
 
   it('when CPU bound, shrinks a grown window back to the initial window, not below', () => {
-    const controller = new AdmissionController(createAdmissionConfig({}))
+    const controller = new AdmissionController(
+      createAdmissionConfig({ maxConcurrency: 64 })
+    )
     const update = sampler(controller)
     update({ postGcHeap: 80 * MB, running: 1 })
     for (let i = 0; i < 4; i++) update({ heapUsed: 100 * MB })
@@ -203,7 +211,9 @@ describe('AdmissionController', () => {
   )
 
   it('with raw RSS near the budget, only grows back to windows it already used', () => {
-    const controller = new AdmissionController(createAdmissionConfig({}))
+    const controller = new AdmissionController(
+      createAdmissionConfig({ maxConcurrency: 64 })
+    )
     const update = sampler(controller)
     update({ postGcHeap: 80 * MB, running: 1 })
     // Grow to 13 with plenty of memory.
