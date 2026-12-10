@@ -1,12 +1,12 @@
 import { EventEmitter } from 'events'
 
 type NapiWorkerCreation = {
-  creationId: number
+  workerId: number
   options: { filename: string; cwd: string }
 }
 type NapiWorkerTermination = {
   options: { filename: string; cwd: string }
-  creationId: number
+  workerId: number
 }
 
 const mockWorkers: FakeWorker[] = []
@@ -46,7 +46,7 @@ function setup() {
   let terminator: ((termination: NapiWorkerTermination) => void) | undefined
   const pending = new Set<number>()
   const failures: Array<{
-    creationId: number
+    workerId: number
     reason: string
     handled: boolean
   }> = []
@@ -59,9 +59,9 @@ function setup() {
       creator = create
       terminator = terminate
     },
-    workerCreationFailed(creationId: number, reason: string) {
-      const handled = pending.delete(creationId)
-      failures.push({ creationId, reason, handled })
+    workerCreationFailed(workerId: number, reason: string) {
+      const handled = pending.delete(workerId)
+      failures.push({ workerId, reason, handled })
       return handled
     },
   }
@@ -78,17 +78,17 @@ function setup() {
   const options = { filename: '/pool-a/worker.js', cwd: '/pool-a' }
   return {
     failures,
-    create(creationId: number, poolOptions = options) {
-      pending.add(creationId)
-      creator!({ creationId, options: poolOptions })
+    create(workerId: number, poolOptions = options) {
+      pending.add(workerId)
+      creator!({ workerId, options: poolOptions })
       return mockWorkers[mockWorkers.length - 1]
     },
     /** What the worker thread does once its script has loaded. */
-    ready(creationId: number) {
-      pending.delete(creationId)
+    ready(workerId: number) {
+      pending.delete(workerId)
     },
-    terminate(creationId: number, poolOptions = options) {
-      terminator!({ options: poolOptions, creationId })
+    terminate(workerId: number, poolOptions = options) {
+      terminator!({ options: poolOptions, workerId })
     },
   }
 }
@@ -99,7 +99,7 @@ describe('runLoaderWorkerPool', () => {
     mockConstructorError = undefined
   })
 
-  it('passes the creation id to the worker and terminates it on request', () => {
+  it('passes the worker id to the worker and terminates it on request', () => {
     const pool = setup()
     const worker = pool.create(4)
 
@@ -107,7 +107,7 @@ describe('runLoaderWorkerPool', () => {
     expect(worker.options.workerData).toEqual({
       bindingPath: '/binding.node',
       cwd: '/pool-a',
-      creationId: 4,
+      workerId: 4,
     })
 
     pool.ready(4)
@@ -121,7 +121,7 @@ describe('runLoaderWorkerPool', () => {
     // Its exit after termination is not a creation failure.
     worker.emit('exit', 1)
     expect(pool.failures).toEqual([
-      { creationId: 4, reason: expect.any(String), handled: false },
+      { workerId: 4, reason: expect.any(String), handled: false },
     ])
   })
 
@@ -133,7 +133,7 @@ describe('runLoaderWorkerPool', () => {
 
     expect(pool.failures).toEqual([
       {
-        creationId: 1,
+        workerId: 1,
         reason: expect.stringContaining('Cannot find module'),
         handled: true,
       },
@@ -152,7 +152,7 @@ describe('runLoaderWorkerPool', () => {
 
       expect(pool.failures).toEqual([
         {
-          creationId: 2,
+          workerId: 2,
           reason: expect.stringContaining(`code ${code}`),
           handled: true,
         },
@@ -170,7 +170,7 @@ describe('runLoaderWorkerPool', () => {
     worker.emit('exit', 1)
 
     expect(pool.failures.filter((failure) => failure.handled)).toEqual([
-      { creationId: 3, reason: expect.stringContaining('boom'), handled: true },
+      { workerId: 3, reason: expect.stringContaining('boom'), handled: true },
     ])
   })
 
@@ -183,7 +183,7 @@ describe('runLoaderWorkerPool', () => {
     expect(mockWorkers).toEqual([])
     expect(pool.failures).toEqual([
       {
-        creationId: 5,
+        workerId: 5,
         reason: expect.stringContaining('ERR_WORKER_PATH'),
         handled: true,
       },
@@ -203,7 +203,7 @@ describe('runLoaderWorkerPool', () => {
     expect(worker.terminate).toHaveBeenCalledTimes(1)
   })
 
-  it('terminates exactly the worker with the given creation id', () => {
+  it('terminates exactly the worker with the given worker id', () => {
     const pool = setup()
     const poolB = { filename: '/pool-b/worker.js', cwd: '/pool-b' }
     const workerA = pool.create(7)

@@ -6,8 +6,8 @@ import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
 if (!workerData.hasOwnProperty('bindingPath')) {
   throw new Error('bindingPath not set in loader worker thread')
 }
-if (typeof workerData.creationId !== 'number') {
-  throw new Error('creationId not set in loader worker thread')
+if (typeof workerData.workerId !== 'number') {
+  throw new Error('workerId not set in loader worker thread')
 }
 
 const binding: Binding = require(
@@ -15,10 +15,10 @@ const binding: Binding = require(
 )
 
 // Identifies this worker for its whole lifetime.
-const creationId: number = workerData.creationId
+const workerId: number = workerData.workerId
 
 // Hands this worker to the request that created it.
-binding.workerCreated(creationId)
+binding.workerCreated(workerId)
 
 // The task that is currently being evaluated, so errors that escape it (an
 // unhandled rejection, a throw from a timer, or `process.exit()`) can be
@@ -125,7 +125,7 @@ export const run = async (
 
   while (true) {
     const { taskId, data: msg_data } =
-      await binding.recvTaskMessageInWorker(creationId)
+      await binding.recvTaskMessageInWorker(workerId)
 
     const msg_str = TEXT_DECODER.decode(msg_data)
     const msg = JSON.parse(msg_str) as

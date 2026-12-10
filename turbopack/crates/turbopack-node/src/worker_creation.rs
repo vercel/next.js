@@ -2,10 +2,10 @@
 //!
 //! Creating a worker thread is asynchronous: Rust asks JS to spawn a worker, and the worker
 //! reports itself once its script has loaded. Workers load at different speeds, so their reports
-//! arrive in any order. Each request therefore gets a unique creation id that the worker reports
-//! back, which hands every worker to exactly the request that asked for it, even across pools.
-//! The creation id is also the worker's id for its whole lifetime: tasks are routed to it and it
-//! is terminated by that id.
+//! arrive in any order. Each request therefore allocates a unique worker id before the worker is
+//! launched. The worker reports it back, which hands every worker to exactly the request that
+//! asked for it, even across pools, and keeps it for its whole lifetime: tasks are routed to it and
+//! it is terminated by that id.
 //!
 //! The request that asked for a worker may be cancelled before the worker arrives. The worker then
 //! has no owner, so it is terminated with the pool options of its request.
@@ -27,7 +27,7 @@ struct PendingCreation<O> {
 }
 
 struct State<O> {
-    /// The next creation id to hand out, or `None` once all ids are used up. Ids are never reused,
+    /// The next worker id to hand out, or `None` once all ids are used up. Ids are never reused,
     /// so a late report can't be mistaken for a newer request.
     next_id: Option<u32>,
     pending: FxHashMap<u32, PendingCreation<O>>,
@@ -35,8 +35,8 @@ struct State<O> {
 
 /// The worker-thread creation requests that are waiting for their worker.
 ///
-/// `O` identifies the pool a worker belongs to; it's passed to `terminate`, with the worker's
-/// creation id, when a worker that nobody owns anymore has to be terminated.
+/// `O` identifies the pool a worker belongs to; it's passed to `terminate`, with the worker's id,
+/// when a worker that nobody owns anymore has to be terminated.
 pub(crate) struct PendingCreations<O> {
     state: Mutex<State<O>>,
     terminate: Box<dyn Fn(O, u32) + Send + Sync>,
@@ -67,7 +67,7 @@ impl<O: Clone> PendingCreations<O> {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
         let Some(id) = state.next_id else {
-            bail!("All worker thread creation ids are used up");
+            bail!("All worker thread ids are used up");
         };
         state.next_id = id.checked_add(1);
         state.pending.insert(
@@ -137,7 +137,7 @@ impl<O: Clone> CreationWaiter<O> {
         self.id
     }
 
-    /// Waits until the worker is ready, and returns its id: the creation id.
+    /// Waits until the worker is ready, and returns its id.
     pub(crate) async fn wait(mut self) -> Result<u32> {
         match (&mut self.receiver).await {
             Ok(Ok(())) => Ok(self.id),
@@ -321,7 +321,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creation_ids_are_not_reused_when_exhausted() {
+    async fn worker_ids_are_not_reused_when_exhausted() {
         let (pending, terminated_workers) = pending_from(u32::MAX);
 
         let last = pending.register("pool-a").unwrap();

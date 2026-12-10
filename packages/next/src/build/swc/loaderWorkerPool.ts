@@ -1,7 +1,6 @@
 import { Worker } from 'worker_threads'
 
-// Keyed by creation id. Creation ids are unique across all pools and never
-// reused, so they identify a worker for its whole lifetime.
+// Keyed by worker id. Worker ids are unique across all pools and never reused.
 const loaderWorkers = new Map<number, Worker>()
 
 function describeError(error: unknown) {
@@ -20,7 +19,7 @@ export async function runLoaderWorkerPool(
   bindings.registerWorkerScheduler(
     (creation) => {
       const {
-        creationId,
+        workerId,
         options: { filename, cwd },
       } = creation
 
@@ -31,27 +30,27 @@ export async function runLoaderWorkerPool(
             bindingPath,
             cwd,
             // The worker identifies itself with it.
-            creationId,
+            workerId,
           },
         })
       } catch (error) {
-        bindings.workerCreationFailed(creationId, describeError(error))
+        bindings.workerCreationFailed(workerId, describeError(error))
         return
       }
 
       // This will cause handing when run in jest worker, but not as a first level thread of nodejs thread
       // worker.unref()
 
-      loaderWorkers.set(creationId, worker)
+      loaderWorkers.set(workerId, worker)
 
       // Until the worker reports itself as ready, its creation waits for it.
       // Report a failure before that, so the creation fails instead of waiting
       // forever. Returns false for a worker that is already ready.
       const reportCreationFailure = (reason: string) => {
-        if (!bindings.workerCreationFailed(creationId, reason)) {
+        if (!bindings.workerCreationFailed(workerId, reason)) {
           return false
         }
-        loaderWorkers.delete(creationId)
+        loaderWorkers.delete(workerId)
         return true
       }
 
@@ -65,9 +64,9 @@ export async function runLoaderWorkerPool(
         reportCreationFailure(`exited with code ${code} before it was ready`)
       })
     },
-    ({ creationId }) => {
-      loaderWorkers.get(creationId)?.terminate()
-      loaderWorkers.delete(creationId)
+    ({ workerId }) => {
+      loaderWorkers.get(workerId)?.terminate()
+      loaderWorkers.delete(workerId)
     }
   )
 }

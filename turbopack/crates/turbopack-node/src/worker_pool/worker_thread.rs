@@ -53,8 +53,8 @@ fn register_worker_scheduler(
         .map_err(|_| napi::Error::from_reason("Worker terminator already registered"))
 }
 
-/// Creates a worker thread for the pool `options`, waits until it is ready and returns its id: the
-/// creation id it was created with.
+/// Creates a worker thread for the pool `options`, waits until it is ready and returns its id. The
+/// id is allocated here, before the worker is launched.
 ///
 /// Cancelling the returned future doesn't leak the worker: it's terminated once it reports itself.
 pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<u32> {
@@ -64,29 +64,29 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
 
     let napi_options = (&options).into();
     let waiter = PENDING_CREATIONS.register(options)?;
-    let creation_id = waiter.id();
+    let worker_id = waiter.id();
 
     let status = creator.call(
         NapiWorkerCreation {
-            creation_id,
+            worker_id,
             options: napi_options,
         },
         ThreadsafeFunctionCallMode::NonBlocking,
     );
     if status != Status::Ok {
-        PENDING_CREATIONS.rollback(creation_id);
+        PENDING_CREATIONS.rollback(worker_id);
         anyhow::bail!("Failed to schedule the creation of a worker thread: {status}");
     }
 
     waiter.wait().await
 }
 
-/// Called by a worker thread once it is ready, with the creation id it was created with.
+/// Called by a worker thread once it is ready, with the id it was created with.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn worker_created(creation_id: u32) {
-    PENDING_CREATIONS.created(creation_id);
+fn worker_created(worker_id: u32) {
+    PENDING_CREATIONS.created(worker_id);
 }
 
 /// Called when a worker thread failed before it was ready: its constructor threw, or it emitted
@@ -95,16 +95,16 @@ fn worker_created(creation_id: u32) {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn worker_creation_failed(creation_id: u32, reason: String) -> bool {
-    PENDING_CREATIONS.failed(creation_id, reason)
+fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
+    PENDING_CREATIONS.failed(worker_id, reason)
 }
 
-pub(super) fn terminate_worker(options: Arc<WorkerOptions>, creation_id: u32) {
+pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(
             NapiWorkerTermination {
                 options: options.into(),
-                creation_id,
+                worker_id,
             },
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -113,9 +113,9 @@ pub(super) fn terminate_worker(options: Arc<WorkerOptions>, creation_id: u32) {
 
 #[napi(object)]
 struct NapiWorkerCreation {
-    /// Passed to the worker, which reports it back through `workerCreated`. It identifies the
-    /// worker for its whole lifetime.
-    pub creation_id: u32,
+    /// The id of the new worker, allocated before it is launched. The worker reports it back
+    /// through `workerCreated` and uses it for its whole lifetime.
+    pub worker_id: u32,
     pub options: NapiWorkerOptions,
 }
 
@@ -141,7 +141,7 @@ where
 #[napi(object)]
 struct NapiWorkerTermination {
     pub options: NapiWorkerOptions,
-    pub creation_id: u32,
+    pub worker_id: u32,
 }
 
 // Allow dead_code for test builds where napi exports are not entry points
@@ -172,9 +172,9 @@ impl From<NapiTaskMessage> for TaskMessage {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-async fn recv_task_message_in_worker(creation_id: u32) -> napi::Result<NapiTaskMessage> {
+async fn recv_task_message_in_worker(worker_id: u32) -> napi::Result<NapiTaskMessage> {
     let (task_id, message) = WORKER_POOL_OPERATION
-        .recv_task_message_in_worker(creation_id)
+        .recv_task_message_in_worker(worker_id)
         .await?;
     Ok(NapiTaskMessage {
         task_id,

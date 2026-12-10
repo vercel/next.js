@@ -9,9 +9,9 @@ export interface TaskMessage {
 }
 
 export interface Binding {
-  recvTaskMessageInWorker(creationId: number): Promise<TaskMessage>
+  recvTaskMessageInWorker(workerId: number): Promise<TaskMessage>
   sendTaskMessage(msg: TaskMessage): void
-  workerCreated(creationId: number): void
+  workerCreated(workerId: number): void
 }
 
 // Export this, maybe in the future, we can add an implementation via web worker on browser
