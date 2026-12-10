@@ -13,7 +13,7 @@ use crate::{
     worker_creation::PendingCreations,
     worker_pool::{
         WorkerOptions,
-        operation::{TaskMessage, WORKER_POOL_OPERATION, terminate_worker},
+        operation::{TaskMessage, WORKER_POOL_OPERATION},
     },
 };
 
@@ -35,10 +35,9 @@ static WORKER_TERMINATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerTermination
 /// request was cancelled is terminated like any other, which also closes its channel.
 static PENDING_CREATIONS: LazyLock<Arc<PendingCreations<Arc<WorkerOptions>>>> =
     LazyLock::new(|| {
-        PendingCreations::new(|options, worker_id| {
-            // Terminating a worker never fails.
-            let _ = terminate_worker(options, worker_id);
-        })
+        WORKER_POOL_OPERATION
+            .worker_channels
+            .pending_creations(terminate_worker_thread)
     });
 
 // Allow dead_code for test builds where napi exports are not entry points
@@ -115,8 +114,8 @@ fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
         .creation_failed(&PENDING_CREATIONS, worker_id, reason)
 }
 
-/// Stops the thread of the worker `worker_id`. Use [`terminate_worker`] instead, which also
-/// closes its channel.
+/// Stops the thread of the worker `worker_id`. Use
+/// [`terminate_worker`](super::operation::terminate_worker) instead, which also closes its channel.
 pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: u32) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(

@@ -71,7 +71,7 @@ pub(super) struct TaskMessage {
 #[derive(Default)]
 pub(super) struct WorkerPoolOperation {
     /// Rust -> Worker channels, by worker id.
-    pub(super) worker_channels: WorkerChannels,
+    pub(super) worker_channels: Arc<WorkerChannels>,
     #[allow(clippy::type_complexity)]
     task_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<Bytes>>>>,
 }
@@ -99,8 +99,11 @@ pub(super) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
 
 /// Terminates the worker `worker_id`: closes its channel and stops its thread.
 pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
-    WORKER_POOL_OPERATION.worker_channels.close(worker_id);
-    worker_thread::terminate_worker_thread(worker_options, worker_id);
+    WORKER_POOL_OPERATION.worker_channels.terminate(
+        worker_options,
+        worker_id,
+        worker_thread::terminate_worker_thread,
+    );
     Ok(())
 }
 
