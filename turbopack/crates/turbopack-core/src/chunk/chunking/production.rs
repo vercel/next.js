@@ -17,7 +17,8 @@ use crate::{
         ChunkItemWithAsyncModuleInfo, ChunkingConfig, ChunkingContext,
         chunking::{
             ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext,
-            deterministic_grouping::deterministic_grouping, dev::expand_batches, make_chunk,
+            deterministic_grouping::deterministic_grouping, dev::expand_batches, item_sort_key,
+            make_chunk,
         },
     },
     module_graph::{ModuleGraph, chunk_group_info::ModuleToChunkGroups},
@@ -653,6 +654,31 @@ pub async fn make_production_chunks(
 
             span.record("chunks", heap.len());
 
+            // Emit the chunks in a canonical order: by the smallest sort key of their items (see
+            // `item_sort_key`). The order of the heap's own iterator depends on the sizes of all
+            // candidates, so a size change of one chunk would reorder the chunk list of the chunk
+            // group, and with it every output that lists these chunks. A module is in at most one
+            // candidate, so the keys of the candidates are unique.
+            let candidates = heap.into_vec();
+            let keys = candidates
+                .iter()
+                .map(async |candidate| {
+                    let mut smallest: Option<RcStr> = None;
+                    for item in &candidate.chunk_items {
+                        if let Some(key) = item_sort_key(item).await?
+                            && smallest.as_ref().is_none_or(|smallest| &key < smallest)
+                        {
+                            smallest = Some(key);
+                        }
+                    }
+                    Ok(smallest)
+                })
+                .try_join()
+                .await?;
+            let mut candidates = keys.into_iter().zip(candidates).collect::<Vec<_>>();
+            // A candidate without a key has no code (only empty batches).
+            candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
+
             let mut total_size = 0;
             for ChunkCandidate {
                 chunk_items,
@@ -660,7 +686,7 @@ pub async fn make_production_chunks(
                 size,
                 components,
                 ..
-            } in heap.into_iter()
+            } in candidates.into_iter().map(|(_, candidate)| candidate)
             {
                 total_size += size;
                 // Only chunks that were not merged can be bigger than `max_chunk_size`, since
