@@ -313,14 +313,23 @@ async function checkInBrowser(
       '--use-mock-keychain',
       '--password-store=basic',
       `--user-data-dir=${profile}`,
-      // Chromium refuses to start its sandbox as root, as in most containers.
-      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+      // Chromium's sandbox does not start in most containers and CI runners,
+      // which is why Playwright launches without it too. The only pages
+      // loaded are the project's own, from its dev server.
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       new URL(pathname, devServerUrl).href,
     ],
-    { stdio: 'ignore' }
+    { stdio: ['ignore', 'ignore', 'pipe'] }
   )
   const exited = new Promise((resolve) => child.once('exit', resolve))
-  child.once('error', () => {})
+  // Kept to say why the browser did not start. Reading also drains the pipe.
+  let browserOutput = ''
+  child.stderr?.on('data', (chunk) => {
+    browserOutput = (browserOutput + chunk).slice(-2000)
+  })
+  child.once('error', (error) => {
+    browserOutput = error.message
+  })
 
   const errors: RouteResult['errors'] = []
   let connected = false
@@ -358,9 +367,13 @@ async function checkInBrowser(
     rmSync(profile, { recursive: true, force: true })
   }
   if (!connected) {
+    const reason = browserOutput.trim().split('\n').pop()
     return {
       errors: [
-        { name: 'Error', message: 'The page did not load in the browser.' },
+        {
+          name: 'Error',
+          message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
+        },
       ],
       warnings: [],
     }
