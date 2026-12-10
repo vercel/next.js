@@ -469,7 +469,7 @@ You can also import modules by their path from a source directory, with no prefi
 import { Button } from 'components/button'
 ```
 
-To set this up, add a `"*"` entry to `"paths"`. It matches every import and looks in `./src` first, then falls back to `node_modules`:
+To set this up, add a `"*"` entry to `"paths"`. It matches every import that isn't a relative path, looking in `./src` first and then falling back to `node_modules`:
 
 ```json filename="tsconfig.json or jsconfig.json"
 {
