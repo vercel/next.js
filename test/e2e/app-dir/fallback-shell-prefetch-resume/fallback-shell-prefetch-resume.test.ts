@@ -1,5 +1,6 @@
 import { isNextDeploy, isNextStart, nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import type { NextDeployInstance } from '../../../lib/next-modes/next-deploy'
 
 describe('fallback shell prefetch resume', () => {
   const { next } = nextTestSetup({
@@ -16,6 +17,7 @@ describe('fallback shell prefetch resume', () => {
     // Exercises the same blocking prefetch through public Link/browser
     // behavior, without synthesizing adapter headers.
     const outputIndex = next.cliOutput.length
+    const since = new Date()
     const browser = await next.browser('/')
 
     await browser.elementByCss('#listing-link').click()
@@ -27,6 +29,23 @@ describe('fallback shell prefetch resume', () => {
       expect(next.cliOutput.slice(outputIndex)).not.toContain(
         'postponed state should not be provided when fallback params are provided'
       )
+    } else if (
+      !process.env.NEXT_TEST_DEPLOY_SCRIPT_PATH &&
+      !process.env.NEXT_TEST_DEPLOY_LOGS_SCRIPT_PATH
+    ) {
+      // A CDN 200 can hide a failed prerender-function resume, so also check
+      // the deployment's runtime logs for the invariant.
+      const deadline = Date.now() + 60_000
+      await retry(async () => {
+        const output = await (next as NextDeployInstance).getRuntimeLogs({
+          since,
+          deadline,
+        })
+        expect(output).toContain('catch-all render: de/de/listing')
+        expect(output).not.toContain(
+          'postponed state should not be provided when fallback params are provided'
+        )
+      }, 60_000)
     }
   })
 
