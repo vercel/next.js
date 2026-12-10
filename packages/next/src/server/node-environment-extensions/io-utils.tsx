@@ -42,11 +42,15 @@ export function io(expression: string, type: SyncIOApiType) {
         // If the prerender signal is already aborted we don't need to construct
         // any stacks because something else actually terminated the prerender.
         // TODO: synchronize this with `stageController`
+        const createError =
+          workUnitStore.type === 'prerender-runtime'
+            ? createSyncIORuntimeError
+            : createSyncIOError
         abortOnSynchronousPlatformIOAccess(
           workStore.route,
           expression,
           applyOwnerStack(
-            createSyncIOError(
+            createError(
               workStore.route,
               expression,
               type,

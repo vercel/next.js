@@ -25,9 +25,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while preparing content for Partial Prefetching.",
              "environmentLabel": "Server",
-             "label": "Blocking Route",
+             "label": "Instant",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies/page.tsx (29:15) @ SyncIOAfterCookies
            > 29 |   return Date.now()
                 |               ^",
@@ -47,9 +47,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(extractBuildValidationError(result.cliOutput))
             .toMatchInlineSnapshot(`
-           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies": Next.js encountered the unstable value \`Date.now()\` while prerendering.
+           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching.
 
-           This value can change between renders, so it must be either prerendered or computed later.
+           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
@@ -202,9 +202,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while preparing content for Partial Prefetching.",
              "environmentLabel": "Server",
-             "label": "Blocking Route",
+             "label": "Instant",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input/page.tsx (49:15) @ SyncIOAfterCache
            > 49 |   return Date.now()
                 |               ^",
@@ -271,9 +271,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while preparing content for Partial Prefetching.",
              "environmentLabel": "Server",
-             "label": "Blocking Route",
+             "label": "Instant",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata/page.tsx (8:20) @ Module.generateMetadata
            >  8 |   const now = Date.now()
                 |                    ^",
@@ -293,9 +293,9 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(extractBuildValidationError(result.cliOutput))
             .toMatchInlineSnapshot(`
-           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata": Next.js encountered the unstable value \`Date.now()\` while prerendering.
+           "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching.
 
-           This value can change between renders, so it must be either prerendered or computed later.
+           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary

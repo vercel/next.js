@@ -79,9 +79,21 @@ describe('getErrorTypeLabel', () => {
     expect(getLabel(createLinkBodyErrorInNavigation(ROUTE))).toBe('Instant')
   })
 
+  it('labels runtime prefetch sync IO as Instant', () => {
+    expect(
+      getLabel(createSyncIORuntimeError(ROUTE, 'Date.now()', 'time'))
+    ).toBe('Instant')
+  })
+
   it('labels prerender failures as Blocking Route', () => {
     expect(getLabel(createRuntimeMetadataError(ROUTE))).toBe('Blocking Route')
     expect(getLabel(createRuntimeViewportError(ROUTE))).toBe('Blocking Route')
+    expect(getLabel(createSyncIOError(ROUTE, 'Date.now()', 'time'))).toBe(
+      'Blocking Route'
+    )
+    expect(getLabel(createSyncIOClientError(ROUTE, 'Date.now()', 'time'))).toBe(
+      'Blocking Route'
+    )
   })
 })
 
@@ -529,7 +541,7 @@ describe('getBlockingRouteErrorDetails', () => {
     }
   )
 
-  it.each<[string, Error, string]>([
+  it.each<[string, Error, 'sync-io' | 'sync-io-client' | 'sync-io-runtime']>([
     [
       'createSyncIOError',
       createSyncIOError(ROUTE, 'new Date()', 'time', 'external-time'),
@@ -538,7 +550,7 @@ describe('getBlockingRouteErrorDetails', () => {
     [
       'createSyncIORuntimeError',
       createSyncIORuntimeError(ROUTE, 'new Date()', 'time', 'external-time'),
-      'sync-io',
+      'sync-io-runtime',
     ],
     [
       'createSyncIOClientError',
@@ -548,10 +560,15 @@ describe('getBlockingRouteErrorDetails', () => {
   ])(
     'extracts the third-party package from %s',
     (_factory, error, expectedType) => {
-      const explanation =
-        expectedType === 'sync-io-client'
-          ? 'This value would be evaluated during the prerender, instead of recomputed on each visit.'
-          : 'This value can change between renders, so it must be either prerendered or computed later.'
+      const explanations = {
+        'sync-io-client':
+          'This value would be evaluated during the prerender, instead of recomputed on each visit.',
+        'sync-io-runtime':
+          'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.',
+        'sync-io':
+          'This value can change between renders, so it must be either prerendered or computed later.',
+      }
+      const explanation = explanations[expectedType]
       expect(error.message.split('\n\n')[1]).toBe(
         explanation + ' The call comes from the `external-time` package.'
       )
@@ -1015,6 +1032,19 @@ describe('isInstantNavigationError', () => {
     )
   })
 
+  it.each<[SyncIOApiType, string]>([
+    ['time', 'Date.now()'],
+    ['random', 'Math.random()'],
+    ['crypto', 'crypto.randomUUID()'],
+  ])(
+    'returns true for runtime prefetch sync IO errors for %s',
+    (type, cause) => {
+      expect(
+        isInstantNavigationError(createSyncIORuntimeError(ROUTE, cause, type))
+      ).toBe(true)
+    }
+  )
+
   it('returns false for prerender-phase blocking-route errors', () => {
     expect(isInstantNavigationError(createRuntimeBodyError(ROUTE))).toBe(false)
     expect(isInstantNavigationError(createDynamicBodyError(ROUTE))).toBe(false)
@@ -1030,6 +1060,11 @@ describe('isInstantNavigationError', () => {
     expect(
       isInstantNavigationError(
         createSyncIOError(ROUTE, 'Math.random()', 'random')
+      )
+    ).toBe(false)
+    expect(
+      isInstantNavigationError(
+        createSyncIOClientError(ROUTE, 'Math.random()', 'random')
       )
     ).toBe(false)
   })

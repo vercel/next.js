@@ -1246,7 +1246,7 @@ describe('runtime prefetching', () => {
           '/errors/sync-io-after-runtime-api/quickly-expiring-public-cache',
       },
     ])(
-      'aborts the prerender without logging an error $description',
+      'logs the diagnostic and returns partial content $description',
       async ({ path, route }) => {
         // In a runtime prefetch, we might encounter sync IO usages that weren't caught during build,
         // because they were hidden behind e.g. a cookies() call.
@@ -1290,7 +1290,7 @@ describe('runtime prefetching', () => {
           },
         ])
 
-        const syncIOErrorText = `Route "${route}": Next.js encountered the unstable value \`Date.now()\` while prerendering`
+        const syncIOErrorText = `Route "${route}": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching`
         if (!isNextDeploy) {
           expect(getCliOutput()).toInclude(syncIOErrorText)
         }

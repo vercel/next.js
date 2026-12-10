@@ -12,11 +12,10 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
   crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto-client',
 }
 
-const SYNC_IO_RUNTIME_DOCS: Record<SyncIOApiType, string> = {
-  time: 'https://nextjs.org/docs/messages/blocking-prerender-current-time',
-  random: 'https://nextjs.org/docs/messages/blocking-prerender-random',
-  crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto',
-}
+export const SYNC_IO_RUNTIME_CONTEXT =
+  'while preparing content for Partial Prefetching.'
+export const SYNC_IO_RUNTIME_EXPLANATION =
+  'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'
@@ -60,12 +59,17 @@ function createSyncIOErrorImpl(
   route: string,
   expression: string,
   type: SyncIOApiType,
-  docsUrl: string,
-  thirdPartyPackage: string | null
+  thirdPartyPackage: string | null,
+  runtime: boolean
 ): Error {
+  const context = runtime ? SYNC_IO_RUNTIME_CONTEXT : 'while prerendering.'
+  const explanation = runtime
+    ? SYNC_IO_RUNTIME_EXPLANATION
+    : 'This value can change between renders, so it must be either prerendered or computed later.'
+
   return new Error(
-    `Route "${route}": Next.js encountered the unstable value ${expression} while prerendering.\n\n` +
-      `This value can change between renders, so it must be either prerendered or computed later.` +
+    `Route "${route}": Next.js encountered the unstable value ${expression} ${context}\n\n` +
+      explanation +
       thirdPartyPackageSentence(thirdPartyPackage) +
       `\n\n` +
       `Ways to fix this:\n` +
@@ -73,7 +77,7 @@ function createSyncIOErrorImpl(
       `  - [cache] Prerender and cache the value with \`"use cache"\`\n` +
       `  - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary` +
       elapsedTimeBullet(type) +
-      `\n\nLearn more: ${getSyncIODocsUrl(docsUrl, thirdPartyPackage)}`
+      `\n\nLearn more: ${getSyncIODocsUrl(SYNC_IO_DOCS[type], thirdPartyPackage)}`
   )
 }
 
@@ -87,8 +91,8 @@ export function createSyncIOError(
     route,
     expression,
     type,
-    SYNC_IO_DOCS[type],
-    thirdPartyPackage
+    thirdPartyPackage,
+    false
   )
 }
 
@@ -98,13 +102,7 @@ export function createSyncIORuntimeError(
   type: SyncIOApiType,
   thirdPartyPackage: string | null = null
 ): Error {
-  return createSyncIOErrorImpl(
-    route,
-    expression,
-    type,
-    SYNC_IO_RUNTIME_DOCS[type],
-    thirdPartyPackage
-  )
+  return createSyncIOErrorImpl(route, expression, type, thirdPartyPackage, true)
 }
 
 export function createSyncIOClientError(
