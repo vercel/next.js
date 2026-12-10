@@ -143,6 +143,7 @@ export async function initialize(opts: {
   port: number
   dev: boolean
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   server?: import('http').Server
   minimalMode?: boolean
   hostname?: string
@@ -338,6 +339,7 @@ export async function initialize(opts: {
         turbo: !!process.env.TURBOPACK,
         port: opts.port,
         onDevServerCleanup: opts.onDevServerCleanup,
+        onDevServerLockAcquired: opts.onDevServerLockAcquired,
         resetFetch,
         serverFastRefresh: effectiveServerFastRefresh,
         hasVulnerabilityInsight,
@@ -1215,6 +1217,7 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
+    mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development

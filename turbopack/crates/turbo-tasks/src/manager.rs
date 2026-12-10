@@ -4,7 +4,7 @@ use std::{
     cmp::Reverse,
     fmt::{Debug, Display},
     future::Future,
-    hash::{BuildHasher, BuildHasherDefault, Hash},
+    hash::{BuildHasherDefault, Hash},
     mem::take,
     ops::Deref,
     panic::AssertUnwindSafe,
@@ -22,8 +22,8 @@ use anyhow::{Result, anyhow};
 use auto_hash_map::AutoMap;
 use bincode::{Decode, Encode};
 use either::Either;
-use futures::FutureExt;
-use rustc_hash::{FxBuildHasher, FxHashSet, FxHasher};
+use futures::{FutureExt, TryFutureExt};
+use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use tokio::{select, sync::mpsc::Receiver, task_local};
@@ -42,7 +42,7 @@ use crate::{
     dyn_task_inputs::DynTaskInputsStorage,
     event::{Event, EventDescriptor, EventListener},
     id::{ExecutionId, LocalTaskId, TraitTypeId},
-    keyed::KeyedEq,
+    keyed::{KeyedEq, key_hash},
     local_task_tracker::LocalTaskTracker,
     macro_helpers::NativeFunction,
     message_queue::{CompilationEvent, CompilationEventQueue},
@@ -153,14 +153,14 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
 
     /// Refines the [`CellKeyKind::Provisional(id)`][CellKeyKind::Provisional] dependency of the
     /// current task (`reader`) on the cell `index` of `task` to [`CellKeyKind::Hash`] dependencies
-    /// on each of the `key_hashes`. See [`Backend::refine_provisional_cell_dependency`].
+    /// on each of the `keys`. See [`Backend::refine_provisional_cell_dependency`].
     fn refine_provisional_cell_dependency(
         &self,
         task: TaskId,
         index: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: &FxHashSet<u64>,
+        keys: &FxHashSet<CellKey>,
     ) -> Result<()>;
 
     /// Reads a [`RawVcUnpacked::LocalOutput`][crate::RawVcUnpacked::LocalOutput]. If the task has
@@ -219,7 +219,7 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
     );
@@ -358,13 +358,17 @@ pub enum ReadConsistency {
 /// Identifies the part of a cell a tracked cell read depends on, when it doesn't depend on the
 /// whole cell content (which is represented by `None` in an `Option<CellKey>`).
 ///
-/// One of the [`CellKeyKind`]s, packed into a single word: the top bit tells them apart, so a key
-/// hash keeps 63 bits. Keyed dependencies are stored per dependent and per dependency, so this
-/// halves their key from the 16 bytes an enum of a `u64` and a `u32` would take. Always build
-/// keys with [`CellKey::hash`] and [`CellKey::provisional`] so equal keys compare equal.
-#[derive(Clone, Copy, Eq, PartialEq, Hash, Encode, Decode)]
+/// One of the [`CellKeyKind`]s, packed into a `u32`: the top bit tells them apart, so a key hash
+/// and a provisional id keep 31 bits each. Keyed dependencies are stored per dependent and per
+/// dependency, often many per cell, so the key is kept small. Always build keys with
+/// [`CellKey::hash`] and [`CellKey::provisional`] so equal keys compare equal.
+///
+/// Two sub-value keys whose hashes agree in those 31 bits are the same key: a change of one
+/// invalidates the readers of the other. That over-invalidation is rare and only costs a
+/// recomputation; a change is never missed.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Encode, Decode)]
 #[repr(transparent)]
-pub struct CellKey(#[bincode(fixint)] u64);
+pub struct CellKey(#[bincode(fixint)] u32);
 
 /// The unpacked form of a [`CellKey`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -372,8 +376,8 @@ pub enum CellKeyKind {
     /// The read only depends on the sub-value identified by this key hash (see
     /// [`KeyedEq`]). The dependency is only invalidated when the value of this key changes.
     ///
-    /// Only the low 63 bits of the hash are kept.
-    Hash(u64),
+    /// The 64-bit hash of the key is folded to 31 bits, see [`CellKey`].
+    Hash(u32),
     /// A provisional dependency of a [`Vc::keyed_reader`](crate::Vc::keyed_reader) or
     /// [`Vc::lazy_reader`](crate::Vc::lazy_reader) read: a temporary hold on the whole cell that
     /// is refined later. For invalidation it behaves like a dependency on the whole cell
@@ -390,22 +394,27 @@ pub enum CellKeyKind {
 }
 
 impl CellKey {
-    const PROVISIONAL: u64 = 1 << 63;
+    const PROVISIONAL: u32 = 1 << 31;
 
-    /// A dependency on the sub-value whose key hashes to `hash`, see [`CellKeyKind::Hash`]. The
-    /// top bit of `hash` is dropped.
-    pub const fn hash(hash: u64) -> Self {
+    /// The largest id [`CellKey::provisional`] accepts.
+    pub const MAX_PROVISIONAL_ID: u32 = !Self::PROVISIONAL;
+
+    /// A dependency on the sub-value whose key hashes to `hash` (see `keyed::key_hash`), see
+    /// [`CellKeyKind::Hash`]. The top bit of `hash` is dropped.
+    pub const fn hash(hash: u32) -> Self {
         Self(hash & !Self::PROVISIONAL)
     }
 
-    /// The provisional dependency with the given id, see [`CellKeyKind::Provisional`].
+    /// The provisional dependency with the given id, see [`CellKeyKind::Provisional`]. `id` must
+    /// be at most [`CellKey::MAX_PROVISIONAL_ID`].
     pub const fn provisional(id: u32) -> Self {
-        Self(Self::PROVISIONAL | id as u64)
+        debug_assert!(id <= Self::MAX_PROVISIONAL_ID);
+        Self(Self::PROVISIONAL | id)
     }
 
     pub const fn kind(self) -> CellKeyKind {
         if self.is_provisional() {
-            CellKeyKind::Provisional(self.0 as u32)
+            CellKeyKind::Provisional(self.0 & !Self::PROVISIONAL)
         } else {
             CellKeyKind::Hash(self.0)
         }
@@ -413,6 +422,11 @@ impl CellKey {
 
     pub const fn is_provisional(self) -> bool {
         self.0 & Self::PROVISIONAL != 0
+    }
+
+    /// The packed key, for writing it at its fixed width (see `bincode::Encode for CellKey`).
+    pub const fn to_bits(self) -> u32 {
+        self.0
     }
 }
 
@@ -427,18 +441,18 @@ mod cell_key_tests {
     use super::{CellKey, CellKeyKind};
 
     #[test]
-    fn packs_into_one_word() {
-        assert_eq!(size_of::<CellKey>(), 8);
+    fn packs_into_a_u32() {
+        assert_eq!(size_of::<CellKey>(), 4);
     }
 
     #[test]
-    fn hashes_keep_their_low_63_bits() {
+    fn hashes_keep_their_low_31_bits() {
         assert_eq!(CellKey::hash(0x1234).kind(), CellKeyKind::Hash(0x1234));
         // A hash with the top bit set is still a hash, without that bit.
-        let key = CellKey::hash(u64::MAX);
+        let key = CellKey::hash(0x8000_1234);
         assert!(!key.is_provisional());
-        assert_eq!(key.kind(), CellKeyKind::Hash(u64::MAX >> 1));
-        assert_eq!(key, CellKey::hash(u64::MAX >> 1));
+        assert_eq!(key.kind(), CellKeyKind::Hash(0x1234));
+        assert_eq!(key, CellKey::hash(0x1234));
     }
 
     #[test]
@@ -447,7 +461,7 @@ mod cell_key_tests {
         let mut buf = turbo_bincode::TurboBincodeBuffer::new();
         let mut encoder = turbo_bincode::new_turbo_bincode_encoder(&mut buf);
         bincode::Encode::encode(&key, &mut encoder).unwrap();
-        assert_eq!(buf.len(), 8);
+        assert_eq!(buf.len(), 4);
         let mut decoder = turbo_bincode::new_turbo_bincode_decoder(&buf);
         let decoded: CellKey = bincode::Decode::decode(&mut decoder).unwrap();
         assert_eq!(decoded, key);
@@ -455,11 +469,11 @@ mod cell_key_tests {
 
     #[test]
     fn provisional_ids_round_trip() {
-        for id in [0, 1, u32::MAX] {
+        for id in [0, 1, CellKey::MAX_PROVISIONAL_ID] {
             let key = CellKey::provisional(id);
             assert!(key.is_provisional());
             assert_eq!(key.kind(), CellKeyKind::Provisional(id));
-            assert_ne!(key, CellKey::hash(id as u64));
+            assert_ne!(key, CellKey::hash(id));
         }
     }
 }
@@ -1029,8 +1043,8 @@ impl ProvisionalReadDependency {
     /// where reads are not tracked anyway. In that case the read is tracked as a normal (full)
     /// dependency.
     ///
-    /// Panics when the `u32` ids of this execution are exhausted, which isn't possible in
-    /// practice.
+    /// Panics when the ids of this execution (up to [`CellKey::MAX_PROVISIONAL_ID`]) are exhausted,
+    /// which isn't possible in practice.
     pub(crate) fn new_for_current_task() -> Option<Self> {
         CURRENT_TASK_STATE
             .try_with(|ts| {
@@ -1038,7 +1052,9 @@ impl ProvisionalReadDependency {
                 let id = ts
                     .inner
                     .provisional_read_counter
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                        (id < CellKey::MAX_PROVISIONAL_ID).then_some(id + 1)
+                    })
                     .expect(
                         "too many `keyed_reader` / `lazy_reader` reads in a single task execution",
                     );
@@ -1246,11 +1262,9 @@ impl<B: Backend + 'static> TurboTasks<B> {
         Fut: Future<Output = Result<Vc<T>>> + Send + 'static,
     {
         let id = self.backend.create_transient_task(
-            TransientTaskType::Once(Box::pin(async move {
-                mark_top_level_task();
-                let raw_vc = future.await?.node;
-                raw_vc.to_non_local().await
-            })),
+            TransientTaskType::Once(Box::pin(
+                in_top_level_task(future).and_then(|vc| vc.node.to_non_local()),
+            )),
             self,
         );
         self.schedule(id, TaskPriority::initial());
@@ -1282,16 +1296,22 @@ impl<B: Backend + 'static> TurboTasks<B> {
         &self,
         future: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
+        self.spawn_run_once(future).await?
+    }
+
+    /// Spawns `future` as a top-level task, returning a receiver for its result. Shared by
+    /// [`run_once`](Self::run_once) and the [`TurboTasksCallApi`] `run_once*` methods.
+    fn spawn_run_once<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Result<T>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.spawn_once_task(async move {
-            mark_top_level_task();
-            let result = future.await;
+        self.spawn_once_task(in_top_level_task(future).map(move |result| {
             tx.send(result)
                 .map_err(|_| anyhow!("unable to send result"))?;
             Ok(Completion::new())
-        });
-
-        rx.await?
+        }));
+        rx
     }
 
     /// Runs `future` as a top-level task and returns its result.
@@ -2170,7 +2190,9 @@ impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
         future: Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
         let this = self.pin();
-        Box::pin(async move { this.run_once(future).await })
+        // Spawns lazily, on the first poll, like an `async fn` would. This doesn't call the
+        // `async fn run_once`, which would store `future` a second time.
+        Box::pin(async move { this.spawn_run_once(future).await? })
     }
 
     #[track_caller]
@@ -2184,7 +2206,8 @@ impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
             reason_set.insert(reason);
         }
         let this = self.pin();
-        Box::pin(async move { this.run_once(future).await })
+        // See `run_once` above.
+        Box::pin(async move { this.spawn_run_once(future).await? })
     }
 
     #[track_caller]
@@ -2284,14 +2307,14 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         index: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: &FxHashSet<u64>,
+        keys: &FxHashSet<CellKey>,
     ) -> Result<()> {
         self.backend.refine_provisional_cell_dependency(
             task,
             index,
             reader,
             id,
-            key_hashes.iter().copied(),
+            keys.iter().copied(),
             self,
         )
     }
@@ -2392,7 +2415,7 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
     ) {
@@ -2570,12 +2593,12 @@ pub async fn run_once<T: Send + 'static>(
 ) -> Result<T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
-    tt.run_once(Box::pin(async move {
-        let result = future.await?;
-        tx.send(result)
+    // `map` instead of an `async` block, which would store `future` twice in the boxed task.
+    tt.run_once(Box::pin(future.map(move |result| {
+        tx.send(result?)
             .map_err(|_| anyhow!("unable to send result"))?;
         Ok(())
-    }))
+    })))
     .await?;
 
     Ok(rx.await?)
@@ -2590,12 +2613,12 @@ pub async fn run_once_with_reason<T: Send + 'static>(
 
     tt.run_once_with_reason(
         (Arc::new(reason) as Arc<dyn InvalidationReason>).into(),
-        Box::pin(async move {
-            let result = future.await?;
-            tx.send(result)
+        // `map` instead of an `async` block, which would store `future` twice in the boxed task.
+        Box::pin(future.map(move |result| {
+            tx.send(result?)
                 .map_err(|_| anyhow!("unable to send result"))?;
             Ok(())
-        }),
+        })),
     )
     .await?;
 
@@ -2757,6 +2780,14 @@ pub fn mark_stateful() {
         })
     }
     // No-op when verify_determinism is not enabled
+}
+
+/// Equivalent to `async move { mark_top_level_task(); future.await }`.
+///
+/// Built from combinators because an `async` block would store `future` twice: once as the
+/// captured variable and once as the awaited value.
+fn in_top_level_task<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    futures::future::lazy(|_| mark_top_level_task()).then(move |()| future)
 }
 
 /// Marks the current task context as being in a top-level task. When in a top-level task,
@@ -2927,7 +2958,7 @@ type VcReadTarget<T> = <<T as VcValueType>::Read as VcRead<T>>::Target;
 /// optional hash of the value.
 type CellUpdate = (
     SharedReference,
-    Option<SmallVec<[u64; 2]>>,
+    Option<SmallVec<[u32; 2]>>,
     Option<CellHash>,
 );
 
@@ -2939,7 +2970,7 @@ impl CurrentCellRef {
     /// Updates the cell if the given `functor` returns a value.
     fn conditional_update<T>(
         &self,
-        functor: impl FnOnce(Option<&T>) -> Option<(T, Option<SmallVec<[u64; 2]>>, Option<CellHash>)>,
+        functor: impl FnOnce(Option<&T>) -> Option<(T, Option<SmallVec<[u32; 2]>>, Option<CellHash>)>,
     ) where
         T: VcValueType,
     {
@@ -3124,10 +3155,7 @@ impl CurrentCellRef {
             // whole value (see `KeyedEq::different_keys`).
             let updated_keys = old_value.different_keys(new_value_ref)?;
             // Duplicates are very unlikely, but ok since the backend is deduplicating them
-            let updated_key_hashes = updated_keys
-                .into_iter()
-                .map(|key| FxBuildHasher.hash_one(key))
-                .collect();
+            let updated_key_hashes = updated_keys.into_iter().map(key_hash).collect();
             Some((new_value, Some(updated_key_hashes), None))
         });
     }
@@ -3157,10 +3185,7 @@ impl CurrentCellRef {
             // whole value (see `KeyedEq::different_keys`).
             let updated_keys = old_value.different_keys(new_value)?;
             // Duplicates are very unlikely, but ok since the backend is deduplicating them
-            let updated_key_hashes = updated_keys
-                .into_iter()
-                .map(|key| FxBuildHasher.hash_one(key))
-                .collect();
+            let updated_key_hashes = updated_keys.into_iter().map(key_hash).collect();
             Some((new_shared_reference, Some(updated_key_hashes), None))
         });
     }

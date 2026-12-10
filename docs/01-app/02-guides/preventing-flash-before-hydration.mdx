@@ -1,8 +1,38 @@
 ---
 title: How to prevent flash before hydration
 nav_title: Preventing Flash
-description: Learn how to prevent a flash of unstyled content (FOUC) by correcting server-rendered HTML, such as a dark mode theme, before the browser paints.
+description: Learn how to prevent a flash of unstyled content (FOUC) in Next.js from stylesheets and client-only state, such as a dark mode theme, and how to reduce font swaps.
 ---
+
+A flash of unstyled content (FOUC), also described as a flicker on page load, happens when the browser paints a page before something the page depends on has arrived. The missing piece can be a stylesheet, or a value that only exists in the browser, such as a theme, a locale, or a persisted preference. A web font that arrives late causes a related flash, where text renders in a fallback font and then swaps, known as a flash of unstyled text (FOUT).
+
+Next.js prevents FOUC from the [CSS](/docs/app/getting-started/css) you import and reduces FOUT when you load fonts with [`next/font`](/docs/app/getting-started/fonts). This guide covers both, then shows how to prevent FOUC from client-only state with an inline script that runs before the first paint.
+
+## Stylesheets and fonts
+
+### Stylesheets
+
+When you [import CSS](/docs/app/getting-started/css), Next.js adds a `<link rel="stylesheet">` tag for it to the `<head>` of the server-rendered HTML. The browser waits for the stylesheets in `<head>` before it paints, so the first paint is styled. On a client-side navigation, React waits for the new route's stylesheets to load before it shows the route.
+
+### CSS-in-JS
+
+Libraries that generate CSS rules while your components render have no stylesheet file for Next.js to link. To include the rules in the server-rendered HTML, collect them in a style registry and insert them with [`useServerInsertedHTML`](/docs/app/api-reference/functions/use-server-inserted-html). Without a registry, the rules are missing from the HTML and the page can paint unstyled until the library runs in the browser. See [CSS-in-JS](/docs/app/guides/css-in-js) for the setup.
+
+### Fonts
+
+Without preloading, a web font starts downloading after the stylesheet that declares it, so text can render in a fallback font first and then swap. By default, the [`next/font`](/docs/app/api-reference/components/font) module makes the swap less visible:
+
+- It serves the font files with your other static assets, so the browser doesn't open a connection to another origin.
+- It [preloads](/docs/app/api-reference/components/font#preloading) the font files for the routes that use them.
+- It generates a [fallback font](/docs/app/api-reference/components/font#adjustfontfallback) with metrics adjusted to match the web font, so the text takes up close to the same space before and after the swap.
+
+The default [`display`](/docs/app/api-reference/components/font#display) value is `swap`, so text is readable in the fallback font while the web font loads.
+
+Font files are served from `/_next/static/` with a `Cache-Control` header of `public, max-age=31536000, immutable`, so the browser can reuse them on later visits without a request. If you self-host behind a CDN or reverse proxy, check that it forwards the header. A font that is requested again on each page load can show the fallback font each time. See [CDN caching](/docs/app/guides/cdn-caching#static-assets).
+
+Stylesheets and fonts are known when the server renders the HTML. Client-only state is not, which is what the rest of this guide addresses.
+
+## Client-only state
 
 User preferences, browser settings, and client-side storage aren't available during server rendering. The server emits a reasonable default, but UI that depends on client-only state (locale, time zone, theme, persisted interactions) may need to be updated in the browser. Correcting it after the browser has painted can produce a flash of unstyled content (FOUC).
 

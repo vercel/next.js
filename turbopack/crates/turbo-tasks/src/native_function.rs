@@ -223,37 +223,59 @@ pub fn debug_downcast_args_error_msg(expected: &str, actual: &str) -> String {
     format!("Invalid argument type, expected {expected} got {actual}")
 }
 
+/// The error for an argument of an unexpected type, built by a non-generic, out-of-line function so
+/// that the (cold) error path isn't duplicated into every instance of the generic callers.
+#[cold]
+#[inline(never)]
+pub(crate) fn invalid_argument_type_error(
+    #[cfg(debug_assertions)] expected: &str,
+    #[cfg(debug_assertions)] actual: &str,
+) -> anyhow::Error {
+    #[cfg(debug_assertions)]
+    return anyhow::anyhow!(debug_downcast_args_error_msg(expected, actual));
+    #[cfg(not(debug_assertions))]
+    return anyhow::anyhow!("Invalid argument type");
+}
+
+/// Panics with an [`invalid_argument_type_error`], with the message `Result::unwrap` would use.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn invalid_argument_type_panic(error: anyhow::Error) -> ! {
+    // Same message as the `Result::unwrap` this replaces.
+    panic!("called `Result::unwrap()` on an `Err` value: {error:?}")
+}
+
 pub fn downcast_args_owned<T: DynTaskInputs>(args: Box<dyn DynTaskInputs>) -> Box<T> {
     #[cfg(debug_assertions)]
     let args_type_name = args.dyn_type_name();
 
-    (args as Box<dyn Any>)
-        .downcast::<T>()
-        .map_err(|_args| {
+    match (args as Box<dyn Any>).downcast::<T>() {
+        Ok(args) => args,
+        Err(args) => {
             #[cfg(debug_assertions)]
-            return anyhow::anyhow!(debug_downcast_args_error_msg(
-                std::any::type_name::<T>(),
-                args_type_name,
-            ));
+            let error = invalid_argument_type_error(std::any::type_name::<T>(), args_type_name);
             #[cfg(not(debug_assertions))]
-            return anyhow::anyhow!("Invalid argument type");
-        })
-        .unwrap()
+            let error = invalid_argument_type_error();
+            // Keep the original order: build the error before dropping the failed argument.
+            drop(args);
+            invalid_argument_type_panic(error);
+        }
+    }
 }
 
 pub fn downcast_args_ref<T: DynTaskInputs>(args: &dyn DynTaskInputs) -> &T {
-    (args as &dyn Any)
-        .downcast_ref::<T>()
-        .ok_or_else(|| {
+    match (args as &dyn Any).downcast_ref::<T>() {
+        Some(args) => args,
+        None => {
             #[cfg(debug_assertions)]
-            return anyhow::anyhow!(debug_downcast_args_error_msg(
-                std::any::type_name::<T>(),
-                args.dyn_type_name(),
-            ));
+            let error =
+                invalid_argument_type_error(std::any::type_name::<T>(), args.dyn_type_name());
             #[cfg(not(debug_assertions))]
-            return anyhow::anyhow!("Invalid argument type");
-        })
-        .unwrap()
+            let error = invalid_argument_type_error();
+            invalid_argument_type_panic(error);
+        }
+    }
 }
 
 /// Downcast a `&mut dyn DynTaskInputsStorage` to a concrete [`StackDynTaskInputsStorage<T>`] and
@@ -262,14 +284,20 @@ pub fn downcast_args_ref<T: DynTaskInputs>(args: &dyn DynTaskInputs) -> &T {
 pub fn downcast_stack_args_owned<T: DynTaskInputs>(args: &mut dyn DynTaskInputsStorage) -> T {
     args.as_any_mut()
         .downcast_mut::<StackDynTaskInputsStorage<T>>()
-        .unwrap_or_else(|| {
-            panic!(
-                "downcast_stack_args_owned::<{}> called with incorrect StackDynTaskInputsStorage \
-                 type",
-                std::any::type_name::<T>(),
-            )
-        })
+        .unwrap_or_else(|| downcast_stack_args_owned_failed(std::any::type_name::<T>()))
         .take()
+}
+
+/// The failure path of [`downcast_stack_args_owned`], kept out of line and non-generic so the panic
+/// message formatting isn't duplicated into every instance.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn downcast_stack_args_owned_failed(type_name: &'static str) -> ! {
+    panic!(
+        "downcast_stack_args_owned::<{type_name}> called with incorrect StackDynTaskInputsStorage \
+         type",
+    )
 }
 
 /// A native (rust) turbo-tasks function. It's used internally by

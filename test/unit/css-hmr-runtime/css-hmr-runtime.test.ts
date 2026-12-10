@@ -122,3 +122,48 @@ describe('initial document HMR baseline', () => {
     expect(hooks.refresh).not.toHaveBeenCalled()
   })
 })
+
+describe('held chunk list updates', () => {
+  const chunkPath = 'static/chunks/styles.css'
+
+  it.each([
+    ['reloads a deleted and re-added chunk', ['deleted', 'added'], 'total'],
+    ['deletes an added then deleted chunk', ['added', 'deleted'], 'deleted'],
+    [
+      'reloads a chunk that was added, deleted and added again',
+      ['added', 'deleted', 'added'],
+      'total',
+    ],
+    [
+      'deletes a chunk that was re-added and deleted again',
+      ['deleted', 'added', 'deleted'],
+      'deleted',
+    ],
+    [
+      'reloads a re-added chunk when multiple clients reported the updates',
+      ['deleted', 'deleted', 'added', 'added'],
+      'total',
+    ],
+    ['deletes a chunk after a total update', ['total', 'deleted'], 'deleted'],
+  ] as const)('%s', (_name, updates, expected) => {
+    const { receive, callback } = setup()
+    receive({
+      type: 'turbopack-message',
+      hmrVersion: '1',
+      // Updates held while there were errors are sent together.
+      data: updates.map((type) => ({
+        type: 'partial',
+        resource: { path: 'entry.js' },
+        instruction: {
+          type: 'ChunkListUpdate',
+          chunks: { [chunkPath]: { type } },
+        },
+        issues: [],
+      })),
+    })
+    expect(callback).toHaveBeenCalledTimes(1)
+    expect(callback.mock.calls[0][0].instruction.chunks).toEqual({
+      [chunkPath]: { type: expected },
+    })
+  })
+})

@@ -8,9 +8,10 @@ import type { ReadyErrorCause } from '../../utils/get-error-by-type'
 
 type ErrorCauseProps = {
   cause: ReadyErrorCause
+  isPossibleCause?: boolean
 }
 
-export function ErrorCause({ cause }: ErrorCauseProps) {
+export function ErrorCause({ cause, isPossibleCause }: ErrorCauseProps) {
   const frames = React.use(cause.frames())
   const trimmedMessage = cause.error.message.trim()
 
@@ -28,7 +29,9 @@ export function ErrorCause({ cause }: ErrorCauseProps) {
     <div data-nextjs-error-cause>
       <div className="error-cause-header">
         <span className="error-cause-label">
-          Caused by: {cause.error.name || 'Error'}
+          {isPossibleCause
+            ? 'Possible cause'
+            : `Caused by: ${cause.error.name || 'Error'}`}
         </span>
       </div>
       {trimmedMessage ? (

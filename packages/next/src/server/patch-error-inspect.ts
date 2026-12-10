@@ -13,6 +13,7 @@ import {
 import { parseStack, type StackFrame } from './lib/parse-stack'
 import type { IgnorableStackFrame } from '../next-devtools/server/shared'
 import { workUnitAsyncStorage } from './app-render/work-unit-async-storage.external'
+import { getThirdPartyPackageName } from './lib/third-party-package'
 import { dim, italic, stdoutIsTerminal } from '../lib/picocolors'
 
 type FindSourceMapPayload = (
@@ -594,6 +595,61 @@ function parseAndSourceMap(
     sourceMappedStack +
     (sourceFrame !== null ? '\n' + sourceFrame : '')
   )
+}
+
+/**
+ * Returns the name of the third-party package whose code is on top of `error`'s
+ * stack, before any frame from code the user owns.
+ *
+ * Framework frames (Next.js, React, Node.js internals) are skipped. Returns
+ * `null` if user code is reached first, i.e. the user's own code triggered the
+ * error, or if no frame can be attributed to a package.
+ */
+export function findThirdPartyPackageInStack(error: Error): string | null {
+  // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
+  return workUnitAsyncStorage.exit(() => {
+    const stack = error.stack
+    const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
+    // This Error is captured for attribution. Only use its frames when Next.js
+    // formatted the stack without source mapping.
+    if (
+      stack === undefined ||
+      recorded === undefined ||
+      recorded.stack !== stack
+    ) {
+      return null
+    }
+
+    const frames = parseStack(stack.slice(recorded.framesStart))
+    const sourceMapCache: SourceMapCache = new Map()
+    // Frames are ordered from the innermost call outward, so an app callback
+    // is visited before the library that invoked it.
+    for (const frame of frames) {
+      if (
+        frame.file === null ||
+        frame.file === '<anonymous>' ||
+        frame.file.startsWith('node:')
+      ) {
+        continue
+      }
+      const sourcemappedFrame = getSourcemappedFrameIfPossible(
+        frame as SourcemappableStackFrame,
+        sourceMapCache,
+        {}
+      ).stack
+      if (!sourcemappedFrame.ignored) {
+        // Code the user owns triggered the error.
+        return null
+      }
+      if (sourcemappedFrame.file !== null) {
+        const packageName = getThirdPartyPackageName(sourcemappedFrame.file)
+        if (packageName !== null) {
+          return packageName
+        }
+      }
+    }
+    return null
+  })
 }
 
 function sourceMapError(

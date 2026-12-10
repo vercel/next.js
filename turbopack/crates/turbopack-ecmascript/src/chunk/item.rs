@@ -33,7 +33,7 @@ use crate::{
         chunk_type::EcmascriptChunkType, minified_module_factory,
         placeable::EcmascriptChunkPlaceable,
     },
-    emit_options::EcmascriptEmitOptions,
+    emit_options::ChunkItemMinifyOptions,
     references::async_module::{AsyncModuleOptions, OptionAsyncModuleOptions},
     runtime_functions::TURBOPACK_ASYNC_MODULE,
     utils::StringifyJs,
@@ -291,7 +291,7 @@ pub(crate) async fn chunk_item_factory_content(
     chunk_item: ResolvedVc<Box<dyn EcmascriptChunkItem>>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
     estimated: bool,
-    minify: Option<Vc<EcmascriptEmitOptions>>,
+    minify: Option<Vc<ChunkItemMinifyOptions>>,
     source_maps: bool,
 ) -> Result<ChunkItemFactoryContent> {
     let content = chunk_item

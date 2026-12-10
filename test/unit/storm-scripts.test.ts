@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -91,6 +92,62 @@ describe('storm starter cache invalidation', () => {
         )
       ).toBe(false)
       expect(env.NEXT_TEST_STARTER).toBeUndefined()
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses the Storm snapshot starter after a runner-only edit', () => {
+    const fixture = createFakeRepoAndStarter()
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: fixture.repoRoot })
+      git('init', '--quiet')
+      git('add', '--all')
+      git(
+        '-c',
+        'user.name=Storm test',
+        '-c',
+        'user.email=storm@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        `core.hooksPath=${path.join(fixture.root, 'hooks')}`,
+        'commit',
+        '--quiet',
+        '-m',
+        'snapshot source'
+      )
+      writeFile(
+        fixture.repoRoot,
+        'run-tests.js',
+        '// changed file scheduling\n'
+      )
+
+      const env = { STORM_RUN: '{}' }
+      expect(
+        applyPrewarmedStarter(
+          { bundler: 'turbo' },
+          env,
+          fixture.manifestPath,
+          fixture.repoRoot
+        )
+      ).toBe(true)
+      expect(env).toHaveProperty('NEXT_TEST_STARTER', fixture.starterDir)
+
+      writeFile(
+        fixture.repoRoot,
+        'test/lib/create-next-install.js',
+        '// changed install\n'
+      )
+      expect(
+        applyPrewarmedStarter(
+          { bundler: 'turbo' },
+          { STORM_RUN: '{}' },
+          fixture.manifestPath,
+          fixture.repoRoot
+        )
+      ).toBe(false)
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true })
     }

@@ -23,7 +23,7 @@ use crate::{
         chunk_type::{estimated_chunk_item_size, rounded_chunk_item_size},
         item::{ChunkItemFactoryContent, chunk_item_factory_content},
     },
-    emit_options::EcmascriptEmitOptions,
+    emit_options::{ChunkItemMinifyOptions, EcmascriptEmitOptions},
 };
 
 const CODE: &str = "(() => {\n  const value = 1 + 2;\n  console.log(value);\n})";
@@ -98,11 +98,12 @@ impl EcmascriptChunkItem for TestItem {
 
 /// Per-item minification options: minify without mangling.
 #[turbo_tasks::function]
-fn minify() -> Vc<EcmascriptEmitOptions> {
+fn minify() -> Vc<ChunkItemMinifyOptions> {
     EcmascriptEmitOptions::builder()
         .preset_minify_no_mangle()
         .build()
         .cell()
+        .chunk_item_minify()
 }
 
 #[turbo_tasks::value(shared, serialization = "skip")]
