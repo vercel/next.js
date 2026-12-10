@@ -663,18 +663,13 @@ program
 program
   .command('check')
   .description(
-    'Requests every route from the dev server, reports the errors it finds for each, then runs a production build.'
+    'Requests the given routes from the dev server and a headless browser, reports the errors of each, then runs a production build.'
   )
   .argument(
-    '[route]',
-    'A path to check, such as /dashboard. Every route is checked when omitted.'
+    '[routes...]',
+    'Paths to check, such as /dashboard. Only the build runs when omitted.'
   )
-  .argument(
-    '[directory]',
-    `The directory of the application. ${italic(
-      'If no directory is provided, the current directory will be used.'
-    )}`
-  )
+  .option('--all', 'Checks every route of the application.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option('--no-build', 'Skips the production build at the end.')
@@ -682,22 +677,16 @@ program
     '--no-browser',
     'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'
   )
-  .action(
-    (
-      route: string | undefined,
-      directory: string | undefined,
-      options: NextCheckOptions
-    ) => {
-      // `next check ./app-dir`: a first argument that is not a path of the app.
-      if (route !== undefined && !route.startsWith('/')) {
-        ;[route, directory] = [undefined, route]
-      }
-      return import('../cli/next-check.js').then((mod) =>
-        mod.nextCheck(options, route, directory)
-      )
-    }
-  )
-  .usage('[route] [directory] [options]')
+  .action((args: string[], options: NextCheckOptions) => {
+    // `next check /a /b ./app-dir`: an argument that is not a path of the app
+    // is the directory of the application.
+    const routes = args.filter((arg) => arg.startsWith('/'))
+    const directory = args.find((arg) => !arg.startsWith('/'))
+    return import('../cli/next-check.js').then((mod) =>
+      mod.nextCheck(options, routes, directory)
+    )
+  })
+  .usage('[routes...] [directory] [options]')
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
