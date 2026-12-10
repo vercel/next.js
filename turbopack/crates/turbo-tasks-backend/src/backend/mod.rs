@@ -72,7 +72,8 @@ use crate::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
             OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
             compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, make_task_dirty_internal, prepare_new_children, update_cell,
+            get_uppers, invalidate, invalidate_without_scheduling, make_task_dirty_internal,
+            prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -2175,16 +2176,29 @@ impl TurboTasksBackend {
         // Large batches are invalidated in parallel chunks. The chunks may run on other threads,
         // which don't have the calling task's state, so its priority (the parent priority of the
         // dirty tasks) is read once here and passed to every chunk.
+        //
+        // The tasks of all chunks are scheduled together after every chunk has propagated its dirty
+        // state, so no invalidated task starts before the whole batch is visible in the aggregated
+        // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
+        let to_schedule = Mutex::new(Vec::new());
         parallel::for_each_chunk(tasks, |chunk| {
-            invalidate(
+            let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
+            let chunk_to_schedule = invalidate_without_scheduling(
                 chunk.iter().copied(),
                 // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
-                self.execute_context_with_priority(turbo_tasks, current_task_priority),
+                &mut ctx,
             );
+            if !chunk_to_schedule.is_empty() {
+                to_schedule.lock().extend(chunk_to_schedule);
+            }
         });
+        let to_schedule = to_schedule.into_inner();
+        if !to_schedule.is_empty() {
+            turbo_tasks.schedule_many(&to_schedule);
+        }
     }
 
     fn invalidate_tasks_set(
