@@ -58,20 +58,20 @@ describe('fallback shell prefetch resume', () => {
       // The build produces a generic fallback shell for the catch-all route.
       // A blocking prefetch of an ungenerated URL resumes from that shell.
       const metadata = await next.readJSON(
-        '.next/server/app/de/de/[...slug].meta'
+        '.next/server/app/[market]/[locale]/[...slug].meta'
       )
       const postponed = metadata.postponed as string
       expect(postponed).toEqual(expect.any(String))
 
       const outputIndex = next.cliOutput.length
-      const response = await next.fetch('/de/de/[...slug]', {
+      const response = await next.fetch('/[market]/[locale]/[...slug]', {
         method: 'POST',
         headers: {
           rsc: '1',
           'next-router-prefetch': '1',
           'next-resume': '1',
           'content-type': 'text/plain',
-          'x-matched-path': '/de/de/[...slug]',
+          'x-matched-path': '/[market]/[locale]/[...slug]',
           // An empty route-matches header marks a fallback-shell render whose
           // params were filtered out by the platform.
           'x-now-route-matches': '',
