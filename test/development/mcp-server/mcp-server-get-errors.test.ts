@@ -538,6 +538,10 @@ describe('mcp-server get_errors tool with Cache Components', () => {
           route: '/blocking',
         }),
       ])
+      // Like the terminal output: the source-mapped frame and its code frame.
+      const stack = stripAnsi(errors.serverErrors[0].stack ?? '')
+      expect(stack).toContain('app/blocking/page.tsx')
+      expect(stack).toMatch(/^\s*>\s*\d+ \|/m)
     })
   })
 

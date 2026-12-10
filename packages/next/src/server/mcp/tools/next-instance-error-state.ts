@@ -27,6 +27,12 @@ export interface ServerRuntimeErrorEntry {
    * as `/blog/[slug]`. Unknown for errors outside of a render.
    */
   route: string | null
+  /**
+   * The stack as already formatted by `util.inspect` (source-mapped, with the
+   * code frame), e.g. by the dev validation worker. Inspecting the error again
+   * would rebuild the stack from its frames and drop the code frame.
+   */
+  formattedStack: string | null
 }
 
 export const MAX_SERVER_RUNTIME_ERRORS = 20
@@ -51,7 +57,8 @@ export function getServerRuntimeErrors(): ServerRuntimeErrorEntry[] {
 
 export function recordServerRuntimeError(
   error: unknown,
-  route: string | null = null
+  route: string | null = null,
+  formattedStack: string | null = null
 ): void {
   const entries = getServerRuntimeErrors()
   while (entries.length >= MAX_SERVER_RUNTIME_ERRORS) {
@@ -61,5 +68,6 @@ export function recordServerRuntimeError(
     error,
     timestamp: Date.now(),
     route,
+    formattedStack,
   })
 }
