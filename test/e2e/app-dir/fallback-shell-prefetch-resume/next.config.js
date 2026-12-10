@@ -3,7 +3,7 @@
  */
 const nextConfig = {
   cacheComponents: true,
-  partialPrefetching: false,
+  partialPrefetching: true,
 }
 
 module.exports = nextConfig
