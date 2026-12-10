@@ -16,6 +16,7 @@ import {
   PRERENDER_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
+import { parseBundlerArgs } from '../lib/bundler'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
@@ -592,9 +593,22 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
   }
 }
 
-async function lockfilePath(projectDir: string) {
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir)
-  return path.join(projectDir, config.distDir, 'lock')
+// The config is loaded once per project: loading it runs the application's
+// config file, which can be slow or start work of its own.
+const lockfilePaths = new Map<string, Promise<string>>()
+
+function lockfilePath(projectDir: string): Promise<string> {
+  let lockfile = lockfilePaths.get(projectDir)
+  if (!lockfile) {
+    // Sets the bundler the way `next dev` does, so that options only
+    // Turbopack supports are accepted.
+    parseBundlerArgs({})
+    lockfile = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
+      silent: true,
+    }).then((config) => path.join(projectDir, config.distDir, 'lock'))
+    lockfilePaths.set(projectDir, lockfile)
+  }
+  return lockfile
 }
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
