@@ -7,6 +7,7 @@ import {
 import { structuredError } from '../error'
 import {
   getReadEnvVariables,
+  normalizeEmittedFileName,
   type IpcInfoMessage,
   type IpcRequestMessage,
   type TransformIpc,
@@ -330,7 +331,8 @@ const transform = (
                 'emitFile(name, content): content must be a string or Buffer'
               )
             }
-            emittedAssets.set(name, { file: name, content })
+            const file = normalizeEmittedFileName(name)
+            emittedAssets.set(file, { file, content })
           },
           utils: { absolutify, contextify, createHash },
           getOptions(schema?: any) {

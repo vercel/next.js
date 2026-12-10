@@ -1,3 +1,5 @@
+const path = require('path')
+
 module.exports = function (source) {
   const options = this.getOptions()
   if (options.invalidName) {
@@ -7,9 +9,10 @@ module.exports = function (source) {
     this.emitFile('mutable.bin', content)
     content[0] = 255
   } else if (options.duplicate) {
-    this.emitFile('nested\\asset.txt', 'first')
-    this.emitFile('nested/asset.txt', 'middle')
-    this.emitFile('nested/asset.txt', 'last')
+    this.emitFile(path.join('nested', 'asset.txt'), 'first')
+    this.emitFile('/nested/asset.txt?v=1', 'middle')
+    this.emitFile('nested/asset.txt?v=2', 'last')
+    this.emitFile('/leading/slash.txt?query=1', 'normalized')
   } else {
     this.emitFile('text.txt', source, null, { immutable: true })
     this.emitFile('binary.bin', Buffer.from([0, 255, 128, 10]))
