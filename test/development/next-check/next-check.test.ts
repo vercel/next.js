@@ -35,7 +35,7 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Run next build before you finish: it checks the whole app.'
+      'Run next build once, when all your changes are done: it checks the whole app.'
     )
   })
 
@@ -44,7 +44,9 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain('Pass the routes to check')
-    expect(result.cliOutput).toContain('Run next build before you finish')
+    expect(result.cliOutput).toContain(
+      'Run next build once, when all your changes are done'
+    )
   })
 
   it('checks the routes it is given', async () => {

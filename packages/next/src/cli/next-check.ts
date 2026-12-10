@@ -84,7 +84,7 @@ const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
 const BUILD_REMINDER =
-  'Run next build before you finish: it checks the whole app.'
+  'Run next build once, when all your changes are done: it checks the whole app.'
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
