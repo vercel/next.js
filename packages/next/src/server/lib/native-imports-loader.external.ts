@@ -4,6 +4,7 @@
 // app bundler.
 
 import { realpathSync } from 'fs'
+import { isMainThread } from 'worker_threads'
 
 export interface CallResult {
   status:
@@ -25,13 +26,6 @@ export interface NativeAddon {
   callAsync(id: number, args: Uint8Array): Promise<CallResult>
   restoreExitSignals(signals: Array<'SIGINT' | 'SIGTERM'>): void
 }
-
-// The exit signals still on Node's default handler when this module loads,
-// before any Go library does. A signal with a listener belongs to libuv, so
-// the addon leaves it alone.
-const nodeDefaultSignals = (['SIGINT', 'SIGTERM'] as const).filter(
-  (signal) => process.listenerCount(signal) === 0
-)
 
 // Each compiled Go `.node` addon embeds its own Go runtime, and loading two
 // Go runtimes in one Node.js process is unsupported (for example, visiting two
@@ -60,10 +54,20 @@ export function loadLibrary(libraryPath: string): NativeAddon {
         `If you edited a Go package during \`next dev\`, restart the dev server.`
     )
   }
+  // Snapshot exit signals still on Node's default handler immediately before
+  // dlopen, and only on the main thread (worker threads cannot observe the
+  // main thread's signal listeners).
+  const nodeDefaultSignals = isMainThread
+    ? (['SIGINT', 'SIGTERM'] as const).filter(
+        (signal) => process.listenerCount(signal) === 0
+      )
+    : []
   const mod = { exports: {} as NativeAddon }
   process.dlopen(mod, key)
   const addon = mod.exports
-  addon.restoreExitSignals(nodeDefaultSignals)
+  if (nodeDefaultSignals.length > 0) {
+    addon.restoreExitSignals(nodeDefaultSignals)
+  }
   loadedAddonPath = key
   loadedAddon = addon
   return addon
