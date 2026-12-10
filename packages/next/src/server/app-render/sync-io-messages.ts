@@ -15,7 +15,7 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
 export const SYNC_IO_RUNTIME_CONTEXT =
   'while preparing content for Partial Prefetching.'
 export const SYNC_IO_RUNTIME_EXPLANATION =
-  'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.'
+  'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness aborts the prerender, so other components that are still rendering can be left out of the prefetched result.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'

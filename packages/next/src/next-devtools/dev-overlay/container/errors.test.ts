@@ -564,7 +564,7 @@ describe('getBlockingRouteErrorDetails', () => {
         'sync-io-client':
           'This value would be evaluated during the prerender, instead of recomputed on each visit.',
         'sync-io-runtime':
-          'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.',
+          'Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness aborts the prerender, so other components that are still rendering can be left out of the prefetched result.',
         'sync-io':
           'This value can change between renders, so it must be either prerendered or computed later.',
       }

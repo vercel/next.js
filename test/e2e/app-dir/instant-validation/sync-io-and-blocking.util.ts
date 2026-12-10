@@ -49,7 +49,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
             .toMatchInlineSnapshot(`
            "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching.
 
-           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.
+           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness aborts the prerender, so other components that are still rendering can be left out of the prefetched result.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
@@ -295,7 +295,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
             .toMatchInlineSnapshot(`
            "Error: Route "/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata": Next.js encountered the unstable value \`Date.now()\` while preparing content for Partial Prefetching.
 
-           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness interrupts that render and can reduce how much content Next.js can reuse.
+           Cookies and headers can resolve while Next.js prepares content for Partial Prefetching, including when you load the page directly. A synchronous read of time or randomness aborts the prerender, so other components that are still rendering can be left out of the prefetched result.
 
            Ways to fix this:
              - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
