@@ -61,7 +61,7 @@ use turbo_tasks::{
     ValueDefault, Vc, mark_top_level_task,
     memory::release_freed_memory,
     message_queue::{CompilationEvent, Severity, TraceEvent},
-    read_strongly_consistent_and_apply_effects, take_effects, turbo_tasks,
+    read_effects, read_strongly_consistent_and_apply_effects, turbo_tasks,
     unmark_top_level_task_may_leak_eventually_consistent_state,
 };
 use turbo_tasks_backend::{BackingStorageOptions, db_invalidation::invalidation_reasons};
@@ -750,7 +750,7 @@ async fn write_dist_dir_files_operation(
 ) -> Result<Vc<Effects>> {
     let op = write_dist_dir_files_inner_operation(container);
     op.read_strongly_consistent().await?;
-    Ok(take_effects(op).await?.cell())
+    Ok(read_effects(op).await?.cell())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2173,7 +2173,7 @@ async fn hmr_update_with_issues_operation(
     let update = update_op.read_strongly_consistent().await?;
     let filter = project.issue_filter().await?;
     let issues = get_issues(update_op, &filter, project.hmr_module_graphs(chunk_name)).await?;
-    let effects = Arc::new(take_effects(update_op).await?);
+    let effects = Arc::new(read_effects(update_op).await?);
     Ok(HmrUpdateWithIssues {
         update,
         issues,
@@ -2232,7 +2232,7 @@ async fn server_hmr_snapshot_with_effects_operation(
         project.server_hmr_module_graphs(entry_paths),
     )
     .await?;
-    let effects = Arc::new(take_effects(snapshot_op).await?);
+    let effects = Arc::new(read_effects(snapshot_op).await?);
     Ok(ServerHmrSnapshotWithEffects {
         chunk_lists: snapshot.chunk_lists.clone(),
         route: snapshot.route.clone(),
@@ -2496,7 +2496,7 @@ async fn get_client_hmr_chunk_names_with_issues_operation(
     let hmr_chunk_names = hmr_chunk_names_op.read_strongly_consistent().await?;
     let filter = container.project().issue_filter().await?;
     let issues = get_issues(hmr_chunk_names_op, &filter, ModuleGraphs::value_default()).await?;
-    let effects = Arc::new(take_effects(hmr_chunk_names_op).await?);
+    let effects = Arc::new(read_effects(hmr_chunk_names_op).await?);
     Ok(HmrChunkNamesWithIssues {
         chunk_names: hmr_chunk_names,
         issues,

@@ -12,8 +12,8 @@ use serde_json::json;
 use smallvec::{SmallVec, smallvec};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Effects, OperationVc, ResolvedVc, TurboTasks, ValueDefault, Vc,
-    read_strongly_consistent_and_apply_effects, take_effects, turbofmt,
+    Effects, OperationVc, ResolvedVc, TurboTasks, ValueDefault, Vc, read_effects,
+    read_strongly_consistent_and_apply_effects, turbofmt,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_env::DotenvProcessEnv;
@@ -305,7 +305,7 @@ async fn run(resource: PathBuf) -> Result<()> {
                 .await?;
 
             let plain_issues = out_op
-                .peek_issues()
+                .read_issues()
                 .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
                 .await?;
 
@@ -318,7 +318,7 @@ async fn run(resource: PathBuf) -> Result<()> {
         #[turbo_tasks::function(operation, root)]
         async fn extract_effects(op: OperationVc<()>) -> Result<Vc<Effects>> {
             let _ = op.resolve().strongly_consistent().await?;
-            Ok(take_effects(op).await?.cell())
+            Ok(read_effects(op).await?.cell())
         }
 
         read_strongly_consistent_and_apply_effects(
