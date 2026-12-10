@@ -16,7 +16,7 @@ use turbo_tasks::{
 use turbo_tasks_hash::Xxh3Hash64Hasher;
 
 use crate::{
-    chunk::ChunkingType,
+    chunk::{ChunkingType, worker_type::WorkerType},
     emit_collect::CollectingModule,
     module::{ActivatableModule, Module},
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
@@ -1030,11 +1030,12 @@ pub async fn compute_chunk_group_info(
         // `inherits_from[source]` is the set of chunk groups that inherit heuristics from `source`.
         let mut inherits_from: FxHashMap<u32, Bitset> = FxHashMap::default();
 
-        // The async and shared references, recorded during the traversal and resolved to chunk
-        // groups afterwards, once every module's chunk groups are final. They connect a chunk group
-        // to the chunk groups that chunking it continues into.
+        // The async, shared and web worker references, recorded during the traversal and resolved
+        // to chunk groups afterwards, once every module's chunk groups are final. They connect a
+        // chunk group to the chunk groups that chunking it continues into.
         let mut async_references: FxHashSet<AsyncReference> = FxHashSet::default();
         let mut shared_references: FxHashSet<SharedReference> = FxHashSet::default();
+        let mut web_worker_references: FxHashSet<AsyncReference> = FxHashSet::default();
 
         let visit_count = graph.traverse_edges_fixed_point_with_priority(
             entries
@@ -1078,9 +1079,14 @@ pub async fn compute_chunk_group_info(
                         } => ChunkGroupInheritance::ChunkGroup(Either::Left(std::iter::once(
                             ChunkGroupKey::Isolated(node),
                         ))),
-                        ChunkingType::Worker { .. } => ChunkGroupInheritance::ChunkGroup(
-                            Either::Left(std::iter::once(ChunkGroupKey::Worker(node))),
-                        ),
+                        ChunkingType::Worker { ty } => {
+                            if *ty == WorkerType::WebWorker {
+                                web_worker_references.insert((parent, node));
+                            }
+                            ChunkGroupInheritance::ChunkGroup(Either::Left(std::iter::once(
+                                ChunkGroupKey::Worker(node),
+                            )))
+                        }
                         ChunkingType::Shared {
                             merge_tag: None, ..
                         } => {
@@ -1363,6 +1369,7 @@ pub async fn compute_chunk_group_info(
             &async_loader_chunk_groups,
             &async_references,
             &shared_references,
+            &web_worker_references,
             collected_modules,
         )?;
 
@@ -1453,6 +1460,12 @@ type SharedReference = (
 /// - `p -> Async(m)` for an async reference to `m` from a module in `p`. Nested async chunk groups
 ///   are chunked with the availability of their parent, so what they observe is observed by the
 ///   parent as well.
+/// - `p -> Worker(w)` for a dedicated web worker reference to `w` from a module in `p`. Inside a
+///   web worker, the worker's chunk group is chunked with the availability of `p` (see
+///   `make_chunk_group`), so what it observes is observed by `p` as well. Otherwise an async chunk
+///   group shared by two workers could get one canonical availability, and a nested worker created
+///   in it would omit modules that only one of the workers has loaded. SharedWorkers and Node.js
+///   worker threads always start with root availability, so they observe nothing of `p`.
 ///
 /// The observed sets of `g` are then the chunk groups of every module that is a member of a chunk
 /// group in the closure, plus the chunk groups of every async loader created in it. Extra sets are
@@ -1478,6 +1491,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
     async_loader_chunk_groups: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
     async_references: &FxHashSet<AsyncReference>,
     shared_references: &FxHashSet<SharedReference>,
+    web_worker_references: &FxHashSet<AsyncReference>,
     collected_modules: &ReadRef<CollectedModules>,
 ) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>> {
     let _span = tracing::info_span!("compute async loader relevant chunk groups").entered();
@@ -1553,6 +1567,14 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
                 },
             };
             let target = index_of(&key).context("Shared chunk group not found")?;
+            graph.add_edge(group, target, ());
+        }
+    }
+
+    for (parent, child) in web_worker_references {
+        let target = index_of(&ChunkGroupKey::Worker(*child))
+            .context("Worker chunk group not found for web worker reference")?;
+        for group in outside_activatable(groups_of(parent)?) {
             graph.add_edge(group, target, ());
         }
     }

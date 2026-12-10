@@ -55,6 +55,25 @@ describe('self-referencing web workers', () => {
     })
   })
 
+  // Both workers load the same async chunk, which spawns a nested worker using
+  // a module that only the second worker imports. Created from the first
+  // worker, the nested worker must still get that module.
+  it.each([
+    ['partial-w1', 'w1:partial-shared:partial-shared:nested:w2-only'],
+    ['partial-w2', 'w2:partial-shared:w2-only:partial-shared:nested:w2-only'],
+  ])(
+    'roundtrips through a nested worker from an async chunk shared by workers (%s)',
+    async (button, expected) => {
+      const browser = await next.browser('/partial')
+      await browser.elementByCss(`#${button}`).click()
+      await retry(async () => {
+        expect(await browser.elementByCss('#partial-response').text()).toBe(
+          expected
+        )
+      })
+    }
+  )
+
   // A SharedWorker instance is identified by its URL, which carries the
   // worker's chunk list, so creators in different chunk groups must build the
   // same URL. Both creators here are pages: Chromium doesn't expose
