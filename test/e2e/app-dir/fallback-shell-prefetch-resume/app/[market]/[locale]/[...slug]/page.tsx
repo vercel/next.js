@@ -1,18 +1,25 @@
-export async function generateStaticParams() {
-  return [{ market: 'de', locale: 'de', slug: ['seed'] }]
-}
+import { Suspense } from 'react'
 
-export default async function Page({
+async function Content({
   params,
 }: {
   params: Promise<{ market: string; locale: string; slug: string[] }>
 }) {
   const { market, locale, slug } = await params
-  console.log(
-    `catch-all render: ${market}/${locale}/${Array.isArray(slug) ? slug.join('/') : slug}`
-  )
+  const pathname = `${market}/${locale}/${Array.isArray(slug) ? slug.join('/') : slug}`
+  console.log(`catch-all render: ${pathname}`)
 
+  return <h1>{pathname}</h1>
+}
+
+export default function Page({
+  params,
+}: {
+  params: Promise<{ market: string; locale: string; slug: string[] }>
+}) {
   return (
-    <h1>{`${market}/${locale}/${Array.isArray(slug) ? slug.join('/') : slug}`}</h1>
+    <Suspense fallback={<h1>loading</h1>}>
+      <Content params={params} />
+    </Suspense>
   )
 }
