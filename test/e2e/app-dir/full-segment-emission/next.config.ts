@@ -4,8 +4,7 @@ const nextConfig: NextConfig = {
   cacheComponents: process.env.__NEXT_TEST_AXIS !== 'A',
   partialPrefetching: process.env.__NEXT_TEST_AXIS !== 'A',
   skipProxyUrlNormalize: true,
-  experimental: {
-    cachedNavigations: process.env.__NEXT_TEST_AXIS !== 'A',
-  },
+  // The test patches the testing API opt-in into this block.
+  experimental: {},
 }
 export default nextConfig

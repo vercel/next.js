@@ -16,7 +16,7 @@ describe('webpack-loader-module-type', () => {
 
   // The bytes module type is not implemented in Webpack
   // @force-gate turbopack
-  it('should load data file as bytes and return Uint8Array', async () => {
+  it('should match the bytes rule after renaming a data file without loaders', async () => {
     const $ = await next.render$('/')
     const bytesType = $('#bytes-type').text()
     const bytesLength = $('#bytes-length').text()

@@ -30,29 +30,65 @@ let websocketFrames: Array<{ payload: string | Buffer }> = []
 
 const tracePlaywright = process.env.TRACE_PLAYWRIGHT
 
+interface BrowserTrace {
+  owner: symbol
+  context: BrowserContext
+  url: string
+}
+
+let activeTrace: BrowserTrace | undefined
+let traceExport: Promise<void> | undefined
+
 const defaultTimeout = process.env.NEXT_E2E_TEST_TIMEOUT
   ? parseInt(process.env.NEXT_E2E_TEST_TIMEOUT, 10)
   : // In development mode, compilation can take longer due to lower CPU
     // availability in GitHub Actions.
     60 * 1000
 
-// loose global to register teardown functions before quitting the browser instance.
-// This is due to `quit` can be called anytime outside of Playwright's lifecycle,
-// which can create corrupted state by terminating the context.
-// [TODO] global `quit` might need to be removed, instead should introduce per-instance teardown
-const pendingTeardown: Array<() => Promise<void>> = []
 export async function quit() {
-  await Promise.all(pendingTeardown.map((fn) => fn()))
-  await context?.close()
-  await browser?.close()
-  context = undefined
-  browser = undefined
+  await finishTracing()
+  // Closing the shared context closes its pages once the trace is exported.
+  try {
+    await context?.close()
+  } finally {
+    context = undefined
+    const closingBrowser = browser
+    browser = undefined
+    await closingBrowser?.close()
+  }
 }
 
-async function teardown(tearDownFn: () => Promise<void>) {
-  pendingTeardown.push(tearDownFn)
-  await tearDownFn()
-  pendingTeardown.splice(pendingTeardown.indexOf(tearDownFn), 1)
+function finishTracing() {
+  if (!traceExport && activeTrace) {
+    traceExport = exportTrace(activeTrace).finally(() => {
+      activeTrace = undefined
+      traceExport = undefined
+    })
+  }
+  return traceExport
+}
+
+async function exportTrace(trace: BrowserTrace) {
+  try {
+    const traceDir = path.join(__dirname, '../../traces')
+    const traceOutputPath = path.join(
+      traceDir,
+      `${path
+        .relative(path.join(__dirname, '../../'), process.env.TEST_FILE_PATH!)
+        .replace(/\//g, '-')}`,
+      ...(process.env.NEXT_TEST_RUN_NUMBER
+        ? [`run-${process.env.NEXT_TEST_RUN_NUMBER}`]
+        : []),
+      `playwright-${encodeURIComponent(trace.url)}-${Date.now()}.zip`
+    )
+
+    await fs.remove(traceOutputPath)
+    await trace.context.tracing.stop({
+      path: traceOutputPath,
+    })
+  } catch (e) {
+    require('console').warn('Failed to teardown playwright tracing', e)
+  }
 }
 
 interface ElementHandleExt extends ElementHandle {
@@ -81,58 +117,26 @@ export type PlaywrightNavigationWaitUntil =
   | 'commit'
 
 export class Playwright<TCurrent = undefined> {
-  private activeTrace?: string
+  private traceOwner?: symbol
   private eventCallbacks: Record<EventType, Set<(...args: any[]) => void>> = {
     request: new Set(),
     response: new Set(),
   }
   private async initContextTracing(url: string, context: BrowserContext) {
-    if (!tracePlaywright) {
+    // A reused context can already be tracing across webdriver calls.
+    if (!tracePlaywright || activeTrace) {
       return
     }
 
     try {
-      // Clean up if any previous traces are still active
-      await teardown(this.teardownTracing.bind(this))
-
       await context.tracing.start({
         screenshots: true,
         snapshots: true,
         sources: true,
       })
-      this.activeTrace = encodeURIComponent(url)
-    } catch (e) {
-      this.activeTrace = undefined
-    }
-  }
-
-  private async teardownTracing() {
-    if (!this.activeTrace) {
-      return
-    }
-
-    try {
-      const traceDir = path.join(__dirname, '../../traces')
-      const traceOutputPath = path.join(
-        traceDir,
-        `${path
-          .relative(path.join(__dirname, '../../'), process.env.TEST_FILE_PATH!)
-          .replace(/\//g, '-')}`,
-        ...(process.env.NEXT_TEST_RUN_NUMBER
-          ? [`run-${process.env.NEXT_TEST_RUN_NUMBER}`]
-          : []),
-        `playwright-${this.activeTrace}-${Date.now()}.zip`
-      )
-
-      await fs.remove(traceOutputPath)
-      await context!.tracing.stop({
-        path: traceOutputPath,
-      })
-    } catch (e) {
-      require('console').warn('Failed to teardown playwright tracing', e)
-    } finally {
-      this.activeTrace = undefined
-    }
+      this.traceOwner = Symbol()
+      activeTrace = { owner: this.traceOwner, context, url }
+    } catch {}
   }
 
   on(
@@ -195,7 +199,7 @@ export class Playwright<TCurrent = undefined> {
         contextPermissions !== permissions
       ) {
         // If we have switched from having JS enable/disabled we need to recreate the context.
-        await teardown(this.teardownTracing.bind(this))
+        await finishTracing()
         await context?.close()
         context = await browser.newContext({
           locale,
@@ -224,8 +228,15 @@ export class Playwright<TCurrent = undefined> {
   }
 
   async close(): Promise<void> {
-    await teardown(this.teardownTracing.bind(this))
-    await page?.close()
+    const closingPage = page
+    if (activeTrace && activeTrace.owner === this.traceOwner) {
+      await finishTracing()
+    } else if (traceExport) {
+      await traceExport
+    }
+    if (closingPage && !closingPage.isClosed()) {
+      await closingPage.close()
+    }
   }
 
   async launchBrowser(browserName: string) {

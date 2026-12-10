@@ -132,7 +132,7 @@ One line per rule, with its signs. Open a rule's file before you raise a finding
 
 **Documentation**
 
-- [no-stale-docs](review/rules/no-stale-docs.md), for docs, skills, and other agent instructions: **medium** for guidance that would lead to incorrect implementation or validation, **strong** for substantial guidance loss or changes to agent activation, permissions, consent, or stopping conditions, otherwise **comment**: docs, comments, and skills preserve correct advice. Signs: a removed safeguard or condition; contradictory prose and examples; a fix that fails in its stated mode; migration advice that hides a behavior change; a rewrite that drops useful guidance. These escalation tiers apply even when the author owns the area. Stale source-code comments remain **comment** only. A medium finding requires evidence that the advice is correct to be dismissed.
+- [no-stale-docs](review/rules/no-stale-docs.md), for docs, skills, and other agent instructions: **medium** for guidance that would lead to incorrect implementation or validation, **strong** for substantial guidance loss or changes to agent activation, permissions, consent, or stopping conditions, otherwise **comment**: docs, comments, and skills preserve correct advice. Signs: a removed safeguard or condition; contradictory prose and examples; an `<AgentsOnly>` note with inaccurate or unrelated advice; a fix that fails in its stated mode; migration advice that hides a behavior change; a rewrite that drops useful guidance. These escalation tiers apply even when the author owns the area. Stale source-code comments remain **comment** only. A medium finding requires evidence that the advice is correct to be dismissed.
 
 **Style** (comment-only, and never counts toward accumulation)
 

@@ -596,12 +596,6 @@ export interface ExperimentalConfig {
    * rewrites will get the rewrite headers.
    */
   clientParamParsingOrigins?: string[]
-  /**
-   * Caches subsets of a route, seeded from actual navigations, so subsequent
-   * navigations to the same or similar pages can be served instantly. Requires
-   * Cache Components.
-   */
-  cachedNavigations?: boolean
   dynamicOnHover?: boolean
   /**
    * Uses ReactDOM's browser rendering primitive for supported client-rendering
@@ -924,9 +918,9 @@ export interface ExperimentalConfig {
    *
    * `'workerThreads'` runs the same work in worker threads instead, which should
    * use less memory and CPU. It may become the default in a future version of
-   * Next.js. On Node.js 24.13.1 and newer, a Node.js teardown bug can abort the
-   * process when a native addon has a live Node-API threadsafe function as a
-   * worker exits. Next.js falls back to `'childProcesses'` on affected versions.
+   * Next.js. On affected Node.js versions, a teardown bug can abort the process
+   * when a native addon has a live Node-API threadsafe function as a worker
+   * exits. Next.js falls back to `'childProcesses'` on those versions.
    * See <https://github.com/nodejs/node/issues/65100>.
    *
    * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to
@@ -2577,7 +2571,6 @@ export const defaultConfig = Object.freeze({
     linkNoTouchStart: false,
     caseSensitiveRoutes: false,
     clientParamParsingOrigins: undefined,
-    cachedNavigations: false,
     dynamicOnHover: false,
     reactBrowserBailout: true,
     useOffline: false,
@@ -2807,7 +2800,6 @@ export interface NextConfigRuntime {
     | 'runtimeServerDeploymentId'
     | 'maxPostponedStateSize'
     | 'disableResumeDataCacheCompression'
-    | 'cachedNavigations'
     | 'exposeTestingApiInProductionBuild'
     | 'instantInsights'
     | 'requestInsights'
@@ -2883,7 +2875,6 @@ export function getNextConfigRuntime(
     runtimeServerDeploymentId: ex.runtimeServerDeploymentId,
     maxPostponedStateSize: ex.maxPostponedStateSize,
     disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
-    cachedNavigations: ex.cachedNavigations,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,

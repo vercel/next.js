@@ -7,6 +7,7 @@ const fs = require('fs')
 const fsp = require('fs/promises')
 const { createClient } = require('@vercel/kv')
 const { promisify } = require('util')
+const { gunzipSync } = require('node:zlib')
 const { Sema } = require('async-sema')
 const { spawn, exec: execOrig } = require('child_process')
 const treeKill = require('tree-kill')
@@ -162,6 +163,7 @@ const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
   .string('test-pattern')
+  .string('timings-data')
   .boolean('timings')
   .boolean('write-timings')
   .number('retries')
@@ -740,6 +742,33 @@ async function main() {
       return true
     })
 
+  let defaultTiming = 1
+  if (typeof argv.timingsData === 'string') {
+    prevTimings = JSON.parse(
+      gunzipSync(Buffer.from(argv.timingsData, 'base64url')).toString('utf8')
+    )
+    const knownTimings = tests
+      .map(({ file }) => prevTimings[file])
+      .filter((time) => time > 0)
+      .sort((a, b) => a - b)
+
+    if (knownTimings.length > 0) {
+      defaultTiming = knownTimings[Math.floor(knownTimings.length / 2)]
+      // Queue long suites first so they can run while the shard still has work.
+      tests.sort(
+        (a, b) =>
+          (prevTimings[b.file] || defaultTiming) -
+            (prevTimings[a.file] || defaultTiming) ||
+          a.file.localeCompare(b.file)
+      )
+      console.log(
+        `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
+      )
+    } else {
+      prevTimings = undefined
+    }
+  }
+
   if (options.group && typeof options.group === 'string') {
     const groupParts = options.group.split('/')
     const groupPos = parseInt(groupParts[0], 10)
@@ -768,7 +797,7 @@ async function main() {
           }
         }
         groups[smallestGroupIdx].push(test)
-        groupTimes[smallestGroupIdx] += prevTimings[test.file] || 1
+        groupTimes[smallestGroupIdx] += prevTimings[test.file] || defaultTiming
       }
 
       const curGroupIdx = groupPos - 1

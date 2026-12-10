@@ -185,11 +185,42 @@ export type PublicServer = {
   ) => void
 }
 
+/**
+ * Whether a dev server lock in this project names a process that is still
+ * alive. This runs before the user config is loaded, so it only knows the
+ * default build directories, and it never touches the lock: the real check is
+ * acquiring it once the config is known. A wrong answer only moves the startup
+ * banner. With a custom `distDir` the banner is printed before the lock is
+ * checked, as it always was.
+ */
+function anotherDevServerMayBeRunning(dir: string): boolean {
+  for (const distDir of [path.join('.next', 'dev'), '.next']) {
+    try {
+      const { pid } = JSON.parse(
+        fs.readFileSync(path.join(dir, distDir, 'lock'), 'utf8')
+      )
+      if (typeof pid !== 'number' || pid === process.pid) continue
+      try {
+        // Signal 0 only checks that the process exists.
+        process.kill(pid, 0)
+        return true
+      } catch (err) {
+        // The process exists but belongs to another user.
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') return true
+      }
+    } catch {
+      // No lock file, or not one a dev server wrote.
+    }
+  }
+  return false
+}
+
 export async function getRequestHandlers({
   dir,
   port,
   isDev,
   onDevServerCleanup,
+  onDevServerLockAcquired,
   server,
   hostname,
   minimalMode,
@@ -202,6 +233,7 @@ export async function getRequestHandlers({
   port: number
   isDev: boolean
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   server?: import('http').Server
   hostname?: string
   minimalMode?: boolean
@@ -215,6 +247,7 @@ export async function getRequestHandlers({
     port,
     hostname,
     onDevServerCleanup,
+    onDevServerLockAcquired,
     dev: isDev,
     minimalMode,
     server,
@@ -381,6 +414,27 @@ export async function startServer(
       port += 1
       portRetryCount += 1
       server.listen(port, hostname)
+    } else if (err.code === 'EADDRINUSE' && port) {
+      // The port was chosen explicitly, or this is `next start`, so there is no
+      // other port to fall back to. Name the process that holds it.
+      const busyPort = port
+      getProcessIdUsingPort(busyPort).then((pid) => {
+        const otherPort = 'start this server on another port with --port'
+        if (pid) {
+          const killCommand =
+            process.platform === 'win32'
+              ? `taskkill /PID ${pid} /F`
+              : `kill ${pid}`
+          Log.error(`Port ${busyPort} is already in use by process ${pid}.`)
+          console.error()
+          console.error(`Run ${killCommand} to stop it, or ${otherPort}.`)
+        } else {
+          Log.error(`Port ${busyPort} is already in use by another process.`)
+          console.error()
+          console.error(`Stop that process, or ${otherPort}.`)
+        }
+        process.exit(1)
+      })
     } else {
       Log.error(`Failed to start server`)
       console.error(err)
@@ -449,18 +503,9 @@ export async function startServer(
             ? '[::1]'
             : formatHostname(publicHostname)
 
-      if (portRetryCount) {
-        const pid = await getProcessIdUsingPort(originalPort)
-        if (pid) {
-          Log.warn(
-            `Port ${originalPort} is in use by process ${pid}, using available port ${port} instead.`
-          )
-        } else {
-          Log.warn(
-            `Port ${originalPort} is in use by an unknown process, using available port ${port} instead.`
-          )
-        }
-      }
+      const pid = portRetryCount
+        ? await getProcessIdUsingPort(originalPort)
+        : null
 
       const networkHostname =
         publicHostname ??
@@ -489,16 +534,8 @@ export async function startServer(
       // Get env info first (fast, doesn't require config)
       const envInfo = isDev ? getEnvInfo(dir) : undefined
 
-      // Log basic startup info immediately (before loading config)
-      logStartInfo({
-        networkUrl,
-        appUrl,
-        envInfo,
-        logBundler: isDev,
-      })
-
-      // Calculate and log "Ready in X" before loading config
-      // so it reflects actual framework startup time.
+      // Measure framework startup before loading the user config, so it
+      // reflects actual framework startup time wherever it is announced.
       // NEXT_PRIVATE_START_TIME is set by bin/next.ts or cli/next-start.ts.
       const startTime = parseInt(process.env.NEXT_PRIVATE_START_TIME || '0', 10)
       const endTime = Date.now()
@@ -508,7 +545,40 @@ export async function startServer(
         startServerProcessDurationMs / 1000
       )
 
-      Log.event(`Ready in ${formattedStartDuration}`)
+      let loggedStartup = false
+      const logStartup = () => {
+        if (loggedStartup) return
+        loggedStartup = true
+
+        if (portRetryCount) {
+          if (pid) {
+            Log.warn(
+              `Port ${originalPort} is in use by process ${pid}, using available port ${port} instead.`
+            )
+          } else {
+            Log.warn(
+              `Port ${originalPort} is in use by an unknown process, using available port ${port} instead.`
+            )
+          }
+        }
+
+        logStartInfo({
+          networkUrl,
+          appUrl,
+          envInfo,
+          logBundler: isDev,
+        })
+
+        Log.event(`Ready in ${formattedStartDuration}`)
+      }
+
+      // Announce right away, before loading the user config, unless another
+      // dev server looks to be running in this project. Then wait until the
+      // build directory lock is acquired: if it isn't, this server exits
+      // without having announced a URL it never served.
+      if (!isDev || !anotherDevServerMayBeRunning(dir)) {
+        logStartup()
+      }
 
       try {
         let cleanupStarted = false
@@ -611,6 +681,7 @@ export async function startServer(
           dir,
           port,
           isDev,
+          onDevServerLockAcquired: isDev ? logStartup : undefined,
           onDevServerCleanup: cleanupListeners
             ? cleanupListeners.add.bind(cleanupListeners)
             : undefined,

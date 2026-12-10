@@ -33,10 +33,16 @@ pub fn any_as_encode<T: Any>(this: &dyn Any) -> &T {
     if let Some(enc) = this.downcast_ref::<T>() {
         return enc;
     }
-    unreachable!(
-        "any_as_encode::<{}> called with invalid type",
-        type_name::<T>()
-    );
+    any_as_encode_failed(type_name::<T>());
+}
+
+/// The failure path of [`any_as_encode`], kept out of line and non-generic so the panic message
+/// formatting isn't duplicated into every instance.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn any_as_encode_failed(type_name: &'static str) -> ! {
+    unreachable!("any_as_encode::<{}> called with invalid type", type_name);
 }
 
 /// A trait for task arguments that reside on the stack (or in a future's state) with their
