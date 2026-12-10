@@ -684,6 +684,7 @@ const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
   fallbackRouteParams: true,
   fallbackRootParams: true,
   remainingPrerenderableParams: true,
+  throwOnEmptyStaticShell: true,
   dataRoute: true,
   response: true,
   compute: true,
