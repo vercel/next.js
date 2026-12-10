@@ -23,10 +23,12 @@ function getProxyRscChunks(
   return rscEntry['*'].chunks
 }
 
-// The validation worker is currently only supported with Turbopack.
-// @force-gate turbopack
+// The validation worker is only supported with Turbopack. With Webpack,
+// validation runs in process, and must pass as well. The RSC chunks of client
+// reference proxies are only emitted by Turbopack, so their assertions are
+// Turbopack-only.
 describe('dev-validation-worker-client-references', () => {
-  const { next } = nextTestSetup({
+  const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
     skipStart: true,
     env: { NEXT_TEST_LOG_VALIDATION: '1' },
@@ -58,6 +60,8 @@ describe('dev-validation-worker-client-references', () => {
         )
       ).toBe('')
       await waitForNoErrorToast(browser)
+
+      if (!isTurbopack) return
 
       // The proxy is not in the RSC entry chunks, so the manifest lists the
       // RSC chunks that contain it. They contain only the proxy, not the
@@ -93,10 +97,14 @@ describe('dev-validation-worker-client-references', () => {
     ).toBe('')
     await waitForNoErrorToast(browser)
 
-    expect(getProxyRscChunks(next, '/direct-import')).toEqual([])
+    if (isTurbopack) {
+      expect(getProxyRscChunks(next, '/direct-import')).toEqual([])
+    }
   })
 })
 
+// Only meaningful with Turbopack: Webpack never runs the validation worker,
+// and doesn't emit RSC chunks for client reference proxies.
 // @force-gate turbopack
 describe('dev-validation-worker-client-references (worker disabled)', () => {
   const { next } = nextTestSetup({
