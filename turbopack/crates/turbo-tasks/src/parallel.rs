@@ -114,6 +114,37 @@ where
     });
 }
 
+/// Like [`map_collect`], but calls `f` once per chunk instead of once per item, and collects the
+/// per-chunk results in order. A slice too small to be chunked is passed to `f` as a whole on the
+/// calling thread, and an empty slice doesn't call `f`. Uses the same chunk sizing as [`for_each`].
+pub fn map_collect_chunked<'l, Item, PerChunkResult, Result>(
+    items: &'l [Item],
+    f: impl Fn(&'l [Item]) -> PerChunkResult + Send + Sync,
+) -> Result
+where
+    Item: Sync,
+    PerChunkResult: Send + Sync + 'l,
+    Result: FromIterator<PerChunkResult>,
+{
+    if items.is_empty() {
+        return Result::from_iter(std::iter::empty());
+    }
+    let Some(Chunked {
+        chunk_size,
+        chunk_count,
+    }) = get_chunked(items.len())
+    else {
+        return Result::from_iter(std::iter::once(f(items)));
+    };
+    let f = &f;
+    scope_bounded(chunk_count, |scope| {
+        for chunk in items.chunks(chunk_size) {
+            scope.spawn(move || f(chunk))
+        }
+    })
+    .collect()
+}
+
 pub fn for_each_owned<T>(items: Vec<T>, f: impl Fn(T) + Send + Sync)
 where
     T: Send + Sync,
@@ -384,6 +415,17 @@ mod tests {
         let input = vec![1, 2, 3, 4, 5];
         let result: Vec<_> = map_collect(&input, |&x| x * 2);
         assert_eq!(result, vec![2, 4, 6, 8, 10]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_parallel_map_collect_chunked() {
+        let input: Vec<_> = (1..=10_000).collect();
+        let chunks: Vec<Vec<i32>> = map_collect_chunked(&input, |chunk| chunk.to_vec());
+        assert!(chunks.iter().all(|chunk| !chunk.is_empty()));
+        assert_eq!(chunks.concat(), input);
+
+        let empty: Vec<Vec<i32>> = map_collect_chunked(&[], |chunk: &[i32]| chunk.to_vec());
+        assert!(empty.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
