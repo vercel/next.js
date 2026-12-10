@@ -23,51 +23,15 @@ export function pageBootstrap(assetPrefix: string) {
   // Changes announced while the page's scripts are still loading before
   // hydration finishes would otherwise be dropped. Buffer them until the
   // router is ready.
-  const earlyMessages: Array<
-    Extract<
-      HmrMessageSentToBrowser,
-      {
-        type:
-          | HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE
-          | HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES
-          | HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES
-          | HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES
-      }
-    >
-  > = []
+  const earlyMessages: Array<HmrMessageSentToBrowser> = []
   let handleMessage = (message: HmrMessageSentToBrowser) => {
-    switch (message.type) {
-      case HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES:
-      case HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES:
-      case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES:
-        earlyMessages.push(message)
-        break
-      case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ERROR:
-      case HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.ADDED_PAGE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.REMOVED_PAGE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_COMPONENT_CHANGES:
-      case HMR_MESSAGE_SENT_TO_BROWSER.STATIC_PARAMS_CHANGED:
-      case HMR_MESSAGE_SENT_TO_BROWSER.SYNC:
-      case HMR_MESSAGE_SENT_TO_BROWSER.BUILT:
-      case HMR_MESSAGE_SENT_TO_BROWSER.BUILDING:
-      case HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_MESSAGE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_CONNECTED:
-      case HMR_MESSAGE_SENT_TO_BROWSER.ISR_MANIFEST:
-      case HMR_MESSAGE_SENT_TO_BROWSER.DEVTOOLS_CONFIG:
-      case HMR_MESSAGE_SENT_TO_BROWSER.VULNERABILITY_INSIGHT:
-      case HMR_MESSAGE_SENT_TO_BROWSER.VERSION_INFO:
-      case HMR_MESSAGE_SENT_TO_BROWSER.REACT_DEBUG_CHUNK:
-      case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.RUNTIME_ERRORS:
-      case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_PAGE_METADATA:
-      case HMR_MESSAGE_SENT_TO_BROWSER.CACHE_INDICATOR:
-      case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE:
-      case HMR_MESSAGE_SENT_TO_BROWSER.ERRORS_TO_SHOW_IN_BROWSER:
-        break
-      default:
-        message satisfies never
+    if (
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES
+    ) {
+      earlyMessages.push(message)
     }
   }
   addMessageListener((message) => handleMessage(message))
