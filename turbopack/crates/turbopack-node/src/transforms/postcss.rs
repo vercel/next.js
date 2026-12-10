@@ -190,7 +190,7 @@ impl Asset for PostCssTransformedAsset {
 #[turbo_tasks::value]
 struct ProcessPostCssResult {
     content: ResolvedVc<AssetContent>,
-    source_map: ResolvedVc<FileContent>,
+    source_map: ResolvedVc<AssetContent>,
     assets: Vec<ResolvedVc<VirtualSource>>,
 }
 
@@ -451,7 +451,7 @@ async fn find_config_in_location(
 #[turbo_tasks::value_impl]
 impl GenerateSourceMap for PostCssTransformedAsset {
     #[turbo_tasks::function]
-    async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<FileContent>> {
+    async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<AssetContent>> {
         Ok(*self.process().await?.source_map)
     }
 }
@@ -468,7 +468,7 @@ impl PostCssTransformedAsset {
                 .to_resolved()
                 .await?
         } else {
-            FileContent::NotFound.resolved_cell()
+            AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell()
         };
         let ExecutionContext {
             project_path,
@@ -500,9 +500,9 @@ impl PostCssTransformedAsset {
             .cell());
         };
 
-        let input_source_map = match &*source_map.await? {
-            FileContent::Content(file) => serde_json::from_str(&file.content().to_str()?)?,
-            FileContent::NotFound => serde_json::Value::Null,
+        let input_source_map = match &*source_map.as_rope().await? {
+            Some(map) => serde_json::from_str(&map.to_str()?)?,
+            None => serde_json::Value::Null,
         };
         let evaluate_context = self.evaluate_context;
         let source_map = self.source_map;
@@ -570,7 +570,8 @@ impl PostCssTransformedAsset {
             // An error happened, which has already been converted into an issue.
             return Ok(ProcessPostCssResult {
                 content: AssetContent::File(FileContent::NotFound.resolved_cell()).resolved_cell(),
-                source_map: FileContent::NotFound.resolved_cell(),
+                source_map: AssetContent::File(FileContent::NotFound.resolved_cell())
+                    .resolved_cell(),
                 assets: Vec::new(),
             }
             .cell());
@@ -581,10 +582,11 @@ impl PostCssTransformedAsset {
         let source_map = processed_css.map.map(Rope::from);
         let source_map =
             resolve_source_map_sources(source_map.as_ref(), &source_ident.path).await?;
-        let source_map = match source_map {
+        let source_map = AssetContent::File(match source_map {
             Some(map) => FileContent::Content(File::from(map)).resolved_cell(),
             None => FileContent::NotFound.resolved_cell(),
-        };
+        })
+        .resolved_cell();
         let file = File::from(processed_css.css);
         let assets = emitted_assets_to_virtual_sources(processed_css.assets).await?;
         let content =

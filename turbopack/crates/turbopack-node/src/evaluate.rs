@@ -89,7 +89,7 @@ impl EvaluateArg {
         Ok(Some(match self {
             Self::Vc(value) => value.owned().await?,
             Self::SourceContent { source, encoding } => {
-                let AssetContent::File(file) = *source.content().await? else {
+                let Some(file) = source.content().await?.as_file_content() else {
                     bail!("Only the content of file sources can be passed to an evaluation");
                 };
                 let FileContent::Content(file_content) = &*file.await? else {
@@ -116,9 +116,13 @@ impl EvaluateArg {
                 else {
                     return Ok(Some(JsonValue::Null));
                 };
-                match &*generator.generate_source_map(SourceMapType::Full).await? {
-                    FileContent::Content(file) => serde_json::from_str(&file.content().to_str()?)?,
-                    FileContent::NotFound => JsonValue::Null,
+                match &*generator
+                    .generate_source_map(SourceMapType::Full)
+                    .as_rope()
+                    .await?
+                {
+                    Some(source_map) => serde_json::from_str(&source_map.to_str()?)?,
+                    None => JsonValue::Null,
                 }
             }
             Self::Path(path) => {
