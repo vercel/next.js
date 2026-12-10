@@ -432,6 +432,8 @@ export async function POST(req) {
 
 See the [AI SDK Next.js App Router guide](https://ai-sdk.dev/docs/getting-started/nextjs-app-router) for setup and a complete chat UI.
 
+For a plain-text response streamed from a model through AI Gateway, see [How to call AI models](/docs/app/guides/ai-gateway).
+
 You can also stream responses directly using the [Web Streams API](https://developer.mozilla.org/docs/Web/API/Streams_API). Pass a `ReadableStream` to the `Response` constructor:
 
 ```ts filename="app/api/route.ts" switcher
