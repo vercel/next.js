@@ -477,7 +477,7 @@ A card dragged from "Todo" to "In Progress" now lands in the target column the m
 
 ### Step 6: Manage form lifecycle
 
-The board has a "New Task" button that opens a create dialog. The form action creates the task on the server, then refreshes the board. The examples assume a `Dialog` component with `open` and `onOpenChange` props.
+The board has a "New Task" button that opens a create dialog. The form action creates the task on the server, then refreshes the board. The examples use a `Dialog` component that accepts `open` and `onOpenChange` and unmounts its content on close, as the [Taskboard dialog](https://github.com/nextjs/async-react-demo/blob/main/src/components/ui/dialog.tsx) does.
 
 The dialog coordinates three pieces of client state while the action is pending: the submit button, the field values, and whether the dialog is open. [`useActionState`](https://react.dev/reference/react/useActionState) handles all three.
 
@@ -573,7 +573,7 @@ export function CreateTaskModal() {
 
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
-      {isOpen && <CreateTaskForm successAction={taskCreatedAction} />}
+      <CreateTaskForm successAction={taskCreatedAction} />
     </Dialog>
   )
 }
@@ -616,7 +616,7 @@ function CreateTaskForm({ successAction }) {
 
 React resets the form's uncontrolled fields after the action completes, even when it returns an error. To keep what the user typed, each input reads the returned values through `defaultValue`. See [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs. The title uses `aria-required` instead of `required`, so an empty or whitespace-only title reaches the server and shows the validation error instead of being blocked by the browser.
 
-The `isOpen` check unmounts `CreateTaskForm` when the dialog closes, clearing its action state. Reopening the dialog after a save or dismissal starts a fresh form.
+When the dialog unmounts `CreateTaskForm`, React discards the form's action state. Reopening the dialog after a save or dismissal starts a fresh form.
 
 `useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so `CreateTaskForm` calls `successAction` inside `startTransition`. As with `changeAction` in [Step 3](#handle-pending-feedback-internally), the `Action` suffix signals that the prop runs inside a transition.
 
