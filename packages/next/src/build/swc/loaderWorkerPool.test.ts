@@ -6,15 +6,13 @@ type NapiWorkerCreation = {
 }
 type NapiWorkerTermination = {
   options: { filename: string; cwd: string }
-  workerId: number
+  creationId: number
 }
 
 const mockWorkers: FakeWorker[] = []
-let mockNextThreadId = 1
 let mockConstructorError: Error | undefined
 
 class FakeWorker extends EventEmitter {
-  threadId = mockNextThreadId++
   terminate = jest.fn(() => Promise.resolve(1))
 
   constructor(
@@ -89,8 +87,8 @@ function setup() {
     ready(creationId: number) {
       pending.delete(creationId)
     },
-    terminate(worker: FakeWorker, poolOptions = options) {
-      terminator!({ options: poolOptions, workerId: worker.threadId })
+    terminate(creationId: number, poolOptions = options) {
+      terminator!({ options: poolOptions, creationId })
     },
   }
 }
@@ -113,11 +111,11 @@ describe('runLoaderWorkerPool', () => {
     })
 
     pool.ready(4)
-    pool.terminate(worker)
+    pool.terminate(4)
     expect(worker.terminate).toHaveBeenCalledTimes(1)
 
     // The worker is no longer tracked, so a second request is a no-op.
-    pool.terminate(worker)
+    pool.terminate(4)
     expect(worker.terminate).toHaveBeenCalledTimes(1)
 
     // Its exit after termination is not a creation failure.
@@ -140,7 +138,7 @@ describe('runLoaderWorkerPool', () => {
         handled: true,
       },
     ])
-    pool.terminate(worker)
+    pool.terminate(1)
     expect(worker.terminate).not.toHaveBeenCalled()
   })
 
@@ -159,7 +157,7 @@ describe('runLoaderWorkerPool', () => {
           handled: true,
         },
       ])
-      pool.terminate(worker)
+      pool.terminate(2)
       expect(worker.terminate).not.toHaveBeenCalled()
     }
   )
@@ -201,7 +199,21 @@ describe('runLoaderWorkerPool', () => {
     expect(() => worker.emit('error', error)).toThrow(error)
 
     // The ready worker is still tracked and can be terminated.
-    pool.terminate(worker)
+    pool.terminate(6)
     expect(worker.terminate).toHaveBeenCalledTimes(1)
+  })
+
+  it('terminates exactly the worker with the given creation id', () => {
+    const pool = setup()
+    const poolB = { filename: '/pool-b/worker.js', cwd: '/pool-b' }
+    const workerA = pool.create(7)
+    const workerB = pool.create(8, poolB)
+    pool.ready(7)
+    pool.ready(8)
+
+    pool.terminate(8, poolB)
+
+    expect(workerB.terminate).toHaveBeenCalledTimes(1)
+    expect(workerA.terminate).not.toHaveBeenCalled()
   })
 })

@@ -1072,7 +1072,10 @@ export interface NapiTaskMessage {
 }
 
 export interface NapiWorkerCreation {
-  /** Passed to the worker, which reports it back through `workerCreated`. */
+  /**
+   * Passed to the worker, which reports it back through `workerCreated`. It identifies the
+   * worker for its whole lifetime.
+   */
   creationId: number
   options: NapiWorkerOptions
 }
@@ -1084,11 +1087,11 @@ export interface NapiWorkerOptions {
 
 export interface NapiWorkerTermination {
   options: NapiWorkerOptions
-  workerId: number
+  creationId: number
 }
 
 export declare function recvTaskMessageInWorker(
-  workerId: number
+  creationId: number
 ): Promise<NapiTaskMessage>
 
 export declare function registerWorkerScheduler(
@@ -1099,10 +1102,7 @@ export declare function registerWorkerScheduler(
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
 /** Called by a worker thread once it is ready, with the creation id it was created with. */
-export declare function workerCreated(
-  creationId: number,
-  workerId: number
-): void
+export declare function workerCreated(creationId: number): void
 
 /**
  * Called when a worker thread failed before it was ready: its constructor threw, or it emitted

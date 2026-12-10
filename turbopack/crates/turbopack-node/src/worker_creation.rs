@@ -4,6 +4,8 @@
 //! reports itself once its script has loaded. Workers load at different speeds, so their reports
 //! arrive in any order. Each request therefore gets a unique creation id that the worker reports
 //! back, which hands every worker to exactly the request that asked for it, even across pools.
+//! The creation id is also the worker's id for its whole lifetime: tasks are routed to it and it
+//! is terminated by that id.
 //!
 //! The request that asked for a worker may be cancelled before the worker arrives. The worker then
 //! has no owner, so it is terminated with the pool options of its request.
@@ -15,8 +17,9 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::sync::oneshot;
 
-/// What a pending creation request is answered with: the worker id, or why it failed to start.
-type CreationResult = Result<u32, String>;
+/// What a pending creation request is answered with: that its worker is ready, or why it failed
+/// to start.
+type CreationResult = Result<(), String>;
 
 struct PendingCreation<O> {
     sender: oneshot::Sender<CreationResult>,
@@ -32,8 +35,8 @@ struct State<O> {
 
 /// The worker-thread creation requests that are waiting for their worker.
 ///
-/// `O` identifies the pool a worker belongs to; it's passed to `terminate` when a worker that
-/// nobody owns anymore has to be terminated.
+/// `O` identifies the pool a worker belongs to; it's passed to `terminate`, with the worker's
+/// creation id, when a worker that nobody owns anymore has to be terminated.
 pub(crate) struct PendingCreations<O> {
     state: Mutex<State<O>>,
     terminate: Box<dyn Fn(O, u32) + Send + Sync>,
@@ -87,16 +90,16 @@ impl<O: Clone> PendingCreations<O> {
         self.state.lock().pending.remove(&id);
     }
 
-    /// Hands the worker `worker_id`, created for the request `id`, to that request. If the request
-    /// was cancelled, the worker is terminated instead. Reports for unknown or already handled ids
-    /// are ignored.
-    pub(crate) fn created(&self, id: u32, worker_id: u32) {
+    /// Hands the worker created for the request `id` to that request. If the request was
+    /// cancelled, the worker is terminated instead. Reports for unknown or already handled ids are
+    /// ignored.
+    pub(crate) fn created(&self, id: u32) {
         let Some(PendingCreation { sender, options }) = self.state.lock().pending.remove(&id)
         else {
             return;
         };
-        if sender.send(Ok(worker_id)).is_err() {
-            (self.terminate)(options, worker_id);
+        if sender.send(Ok(())).is_err() {
+            (self.terminate)(options, id);
         }
     }
 
@@ -134,10 +137,10 @@ impl<O: Clone> CreationWaiter<O> {
         self.id
     }
 
-    /// Waits for the worker id.
+    /// Waits until the worker is ready, and returns its id: the creation id.
     pub(crate) async fn wait(mut self) -> Result<u32> {
         match (&mut self.receiver).await {
-            Ok(Ok(worker_id)) => Ok(worker_id),
+            Ok(Ok(())) => Ok(self.id),
             Ok(Err(reason)) => bail!("The worker thread failed to start: {reason}"),
             Err(_) => bail!("The worker thread creation was abandoned"),
         }
@@ -149,8 +152,8 @@ impl<O: Clone> Drop for CreationWaiter<O> {
         // Closing first makes a later `created` see the request as cancelled, so it terminates
         // the worker itself. A worker that was sent before can still be received here.
         self.receiver.close();
-        if let Ok(Ok(worker_id)) = self.receiver.try_recv() {
-            (self.pending.terminate)(self.options.clone(), worker_id);
+        if let Ok(Ok(())) = self.receiver.try_recv() {
+            (self.pending.terminate)(self.options.clone(), self.id);
         }
     }
 }
@@ -185,10 +188,11 @@ mod tests {
     async fn successful_creation_hands_the_worker_to_its_request() {
         let (pending, terminated_workers) = pending();
         let waiter = pending.register("pool-a").unwrap();
+        let id = waiter.id();
 
-        pending.created(waiter.id(), 7);
+        pending.created(id);
 
-        assert_eq!(waiter.wait().await.unwrap(), 7);
+        assert_eq!(waiter.wait().await.unwrap(), id);
         assert_eq!(pending.len(), 0);
         assert!(terminated(&terminated_workers).is_empty());
     }
@@ -204,11 +208,11 @@ mod tests {
         // The request stays registered until its worker arrives.
         assert_eq!(pending.len(), 1);
 
-        pending.created(id, 7);
+        pending.created(id);
         // A repeated report changes nothing.
-        pending.created(id, 7);
+        pending.created(id);
 
-        assert_eq!(terminated(&terminated_workers), vec![("pool-a", 7)]);
+        assert_eq!(terminated(&terminated_workers), vec![("pool-a", id)]);
         assert_eq!(pending.len(), 0);
     }
 
@@ -216,13 +220,14 @@ mod tests {
     async fn worker_sent_to_a_request_cancelled_before_receiving_it_is_terminated_once() {
         let (pending, terminated_workers) = pending();
         let waiter = pending.register("pool-a").unwrap();
+        let id = waiter.id();
 
-        pending.created(waiter.id(), 7);
+        pending.created(id);
         assert!(terminated(&terminated_workers).is_empty());
 
         drop(waiter);
 
-        assert_eq!(terminated(&terminated_workers), vec![("pool-a", 7)]);
+        assert_eq!(terminated(&terminated_workers), vec![("pool-a", id)]);
         assert_eq!(pending.len(), 0);
     }
 
@@ -232,15 +237,16 @@ mod tests {
         let waiter_a = pending.register("pool-a").unwrap();
         let waiter_b = pending.register("pool-b").unwrap();
         let id_a = waiter_a.id();
-        assert_ne!(id_a, waiter_b.id());
+        let id_b = waiter_b.id();
+        assert_ne!(id_a, id_b);
 
         drop(waiter_a);
         // The workers start in the reverse order of their requests.
-        pending.created(waiter_b.id(), 20);
-        pending.created(id_a, 10);
+        pending.created(id_b);
+        pending.created(id_a);
 
-        assert_eq!(waiter_b.wait().await.unwrap(), 20);
-        assert_eq!(terminated(&terminated_workers), vec![("pool-a", 10)]);
+        assert_eq!(waiter_b.wait().await.unwrap(), id_b);
+        assert_eq!(terminated(&terminated_workers), vec![("pool-a", id_a)]);
         assert_eq!(pending.len(), 0);
     }
 
@@ -280,16 +286,16 @@ mod tests {
         let id = waiter.id();
 
         // Unknown ids.
-        pending.created(id + 1, 5);
+        pending.created(id + 1);
         assert!(!pending.failed(id + 1, "unknown"));
         assert_eq!(pending.len(), 1);
 
-        pending.created(id, 7);
-        assert_eq!(waiter.wait().await.unwrap(), 7);
+        pending.created(id);
+        assert_eq!(waiter.wait().await.unwrap(), id);
 
         // Already handled id: e.g. the `exit` of a worker that was delivered.
         assert!(!pending.failed(id, "exited with code 0"));
-        pending.created(id, 8);
+        pending.created(id);
 
         let failed_waiter = pending.register("pool-b").unwrap();
         let failed_id = failed_waiter.id();
@@ -325,8 +331,8 @@ mod tests {
         assert!(pending.register("pool-c").is_err());
         assert_eq!(pending.len(), 1);
 
-        pending.created(last.id(), 3);
-        assert_eq!(last.wait().await.unwrap(), 3);
+        pending.created(last.id());
+        assert_eq!(last.wait().await.unwrap(), u32::MAX);
         assert!(terminated(&terminated_workers).is_empty());
     }
 }

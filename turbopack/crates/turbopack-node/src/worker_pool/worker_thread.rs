@@ -53,7 +53,8 @@ fn register_worker_scheduler(
         .map_err(|_| napi::Error::from_reason("Worker terminator already registered"))
 }
 
-/// Creates a worker thread for the pool `options` and waits until it is ready.
+/// Creates a worker thread for the pool `options`, waits until it is ready and returns its id: the
+/// creation id it was created with.
 ///
 /// Cancelling the returned future doesn't leak the worker: it's terminated once it reports itself.
 pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<u32> {
@@ -84,8 +85,8 @@ pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn worker_created(creation_id: u32, worker_id: u32) {
-    PENDING_CREATIONS.created(creation_id, worker_id);
+fn worker_created(creation_id: u32) {
+    PENDING_CREATIONS.created(creation_id);
 }
 
 /// Called when a worker thread failed before it was ready: its constructor threw, or it emitted
@@ -98,12 +99,12 @@ fn worker_creation_failed(creation_id: u32, reason: String) -> bool {
     PENDING_CREATIONS.failed(creation_id, reason)
 }
 
-pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
+pub(super) fn terminate_worker(options: Arc<WorkerOptions>, creation_id: u32) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(
             NapiWorkerTermination {
                 options: options.into(),
-                worker_id,
+                creation_id,
             },
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -112,7 +113,8 @@ pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
 
 #[napi(object)]
 struct NapiWorkerCreation {
-    /// Passed to the worker, which reports it back through `workerCreated`.
+    /// Passed to the worker, which reports it back through `workerCreated`. It identifies the
+    /// worker for its whole lifetime.
     pub creation_id: u32,
     pub options: NapiWorkerOptions,
 }
@@ -139,7 +141,7 @@ where
 #[napi(object)]
 struct NapiWorkerTermination {
     pub options: NapiWorkerOptions,
-    pub worker_id: u32,
+    pub creation_id: u32,
 }
 
 // Allow dead_code for test builds where napi exports are not entry points
@@ -170,9 +172,9 @@ impl From<NapiTaskMessage> for TaskMessage {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-async fn recv_task_message_in_worker(worker_id: u32) -> napi::Result<NapiTaskMessage> {
+async fn recv_task_message_in_worker(creation_id: u32) -> napi::Result<NapiTaskMessage> {
     let (task_id, message) = WORKER_POOL_OPERATION
-        .recv_task_message_in_worker(worker_id)
+        .recv_task_message_in_worker(creation_id)
         .await?;
     Ok(NapiTaskMessage {
         task_id,
