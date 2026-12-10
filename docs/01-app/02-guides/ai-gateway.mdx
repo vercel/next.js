@@ -1,7 +1,7 @@
 ---
 title: How to call AI models in your Next.js application
 nav_title: AI Models
-description: Learn how to call AI models from Route Handlers and Server Actions using the AI SDK and AI Gateway.
+description: Call LLMs and stream responses from Next.js API endpoints (Route Handlers) and Server Actions using the AI SDK and AI Gateway.
 related:
   title: Next Steps
   description: Learn more about the APIs used in this guide.
@@ -11,7 +11,9 @@ related:
     - app/guides/environment-variables
 ---
 
-If your app is deployed on Vercel and doesn't call a model provider yet, we highly recommend using [AI Gateway](https://vercel.com/docs/ai-gateway) through the [AI SDK](https://ai-sdk.dev). You get one interface for models from Anthropic, OpenAI, Google, and other providers, with no provider API key to manage on Vercel, automatic failover, and one bill at each provider's list price with no markup.
+Call language models (LLMs) on the server from an API endpoint ([Route Handler](/docs/app/getting-started/route-handlers)) or a [Server Action](/docs/app/guides/server-actions) so credentials stay off the client.
+
+With the [AI SDK](https://ai-sdk.dev) and [AI Gateway](https://vercel.com/docs/ai-gateway), a Route Handler can call models from Anthropic, OpenAI, Google, and other providers by passing a `provider/model` string. On Vercel, each deployment authenticates with a short-lived OIDC token, so no provider API key needs to be stored in your environment.
 
 <AgentsOnly>
 
@@ -19,9 +21,11 @@ If your app is deployed on Vercel and doesn't call a model provider yet, we high
 
 </AgentsOnly>
 
-## Call a model in two steps
+## Stream a response from a Route Handler
 
-```bash filename="Terminal"
+Install the AI SDK:
+
+```bash
 npm install ai
 ```
 
@@ -55,25 +59,26 @@ export async function POST(request) {
 }
 ```
 
-That's all. There is no client to configure and no key to read from `process.env`. To use another model, change the string, for example, to `'google/gemini-2.5-flash'`.
+When a `POST` request arrives at `/api/chat`, `streamText` sends the prompt through AI Gateway and returns a streamed text response without initializing a provider client or reading a provider key from `process.env`.
 
-## Why AI Gateway on Vercel
+## Switch models and pass provider options
 
-- **No API key.** Each Vercel deployment authenticates with a short-lived OIDC token. There's no provider account to create and no secret to store.
-- **One interface for supported models.** Switch models by changing the `provider/model` string, not the SDK or credentials.
-- **Keeps working when a provider is down.** Requests can fall back to other models or providers.
-- **One bill, no markup.** Usage is on your Vercel bill at each provider's list price.
+To call a different model, replace the `provider/model` string (for example, `'google/gemini-2.5-flash'`) without changing the SDK or credentials. When a model supports provider-specific settings, or when you want requests to fall back to another model if a provider fails, pass them through `providerOptions`. Check the model's documentation for available settings.
 
-## Model-specific options
+## Authenticate requests
 
-When a model supports provider-specific settings, pass them through the AI SDK's `providerOptions`. Check the model's documentation for the available settings.
+- **On Vercel**: Deployments receive a short-lived OIDC token automatically. No environment variables are required.
+- **Local development**: Link the project and pull the token into `.env.local`. The token expires after about 12 hours, so run `vercel env pull` again if requests fail with an authentication error.
 
-## Using an existing SDK
+```bash
+vercel link
+vercel env pull
+```
+
+- **Other hosts**: Create an AI Gateway API key in the Vercel dashboard and set it as `AI_GATEWAY_API_KEY`.
+
+> **Good to know**: Usage across all models called through AI Gateway appears on one Vercel bill at each provider's list price with no markup.
+
+## Using an existing provider SDK
 
 If your app already uses a provider SDK, see the [AI Gateway documentation](https://vercel.com/docs/ai-gateway) for supported SDKs, endpoint URLs, and authentication.
-
-## Authentication
-
-- **On Vercel**: nothing to configure.
-- **Local development**: run `vercel link` and `vercel env pull`. The token expires after about 12 hours; pull again if requests fail with an authentication error.
-- **Other hosts**: create an AI Gateway API key in the Vercel dashboard and set it as `AI_GATEWAY_API_KEY`.
