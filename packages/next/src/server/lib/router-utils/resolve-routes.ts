@@ -37,7 +37,7 @@ import {
   getPathnameCandidatesFromMarkdownPathname,
   MARKDOWN_SUFFIX,
 } from '../accept-markdown'
-import { encodeURIPath } from '../../../shared/lib/encode-uri-path'
+import { decodePathParams } from './decode-path-params'
 
 import { addRequestMeta, getRequestMeta } from '../../request-meta'
 import { isRSCRequestHeader } from '../is-rsc-request'
@@ -322,11 +322,11 @@ export function getResolveRoutes(
         p === '/' && hasBasePath
           ? config.basePath
           : addPathPrefix(p, hasBasePath ? config.basePath : '')
-      // Request pathnames are percent-encoded; the build records decoded
-      // pathnames, like prerender manifest keys.
+      // Request pathnames are percent-encoded; the build records prerender
+      // pathnames, which keep path delimiters escaped (see `decodePathParams`).
       let decoded: string
       try {
-        decoded = decodeURIComponent(unprefixed)
+        decoded = decodePathParams(unprefixed)
       } catch {
         return
       }
@@ -354,6 +354,10 @@ export function getResolveRoutes(
       }
 
       const candidates = getPathnameCandidatesFromMarkdownPathname(decoded)
+      // The page's own request pathname: the `.md` URL without its suffix.
+      const encodedBase = unprefixed.slice(0, -MARKDOWN_SUFFIX.length)
+      const toRequestPathname = (candidate: string) =>
+        candidate === '/' ? '/' : encodedBase
       let pagePathname: string | undefined
       if (fsChecker.markdownAlternates) {
         pagePathname = candidates.find((candidate) =>
@@ -365,7 +369,9 @@ export function getResolveRoutes(
         for (const candidate of candidates) {
           if (
             candidates.length === 1 ||
-            (await fsChecker.getItem(withBasePath(encodeURIPath(candidate))))
+            (await fsChecker.getItem(
+              withBasePath(toRequestPathname(candidate))
+            ))
           ) {
             existing.push(candidate)
           }
@@ -374,7 +380,7 @@ export function getResolveRoutes(
       }
       if (!pagePathname) return
 
-      parsedUrl.pathname = withBasePath(encodeURIPath(pagePathname))
+      parsedUrl.pathname = withBasePath(toRequestPathname(pagePathname))
       addRequestMeta(req, 'isMarkdownRequest', true)
     }
 

@@ -4879,6 +4879,11 @@ export default async function build(
             warnings,
           } = generateMarkdownRewrites({
             prerenderedPaths: Object.keys(prerenderManifest.routes),
+            encodedPathnames: new Map(
+              [...staticPaths.values(), ...additionalPaths.values()]
+                .flat()
+                .map((route) => [route.pathname, route.encodedPathname])
+            ),
             distDir,
             publicDir: hasPublicDir ? publicDir : undefined,
             routePathnames: new Set([

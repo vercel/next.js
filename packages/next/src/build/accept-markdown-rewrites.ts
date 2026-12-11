@@ -56,6 +56,7 @@ const caseInsensitiveEscapes = (regex: string) =>
  */
 export function generateMarkdownRewrites({
   prerenderedPaths,
+  encodedPathnames,
   distDir,
   publicDir,
   routePathnames,
@@ -63,6 +64,12 @@ export function generateMarkdownRewrites({
 }: {
   /** Prerendered paths (without basePath). */
   prerenderedPaths: Iterable<string>
+  /**
+   * The URL-encoded form of prerendered paths generated from params, by
+   * pathname. Prerender pathnames keep only path delimiters escaped, so they
+   * can't be re-encoded reliably.
+   */
+  encodedPathnames: ReadonlyMap<string, string>
   distDir: string
   /** The project's `public` directory, when it exists. */
   publicDir: string | undefined
@@ -109,15 +116,16 @@ export function generateMarkdownRewrites({
       continue
     }
 
-    // Prerendered pathnames are decoded; requests arrive percent-encoded, so
-    // the rules match the encoded form, e.g. `/a%20b` for `/a b`.
-    const source = encodeURIPath(
-      pathname === '/' ? basePath || '/' : `${basePath}${pathname}`
-    )
+    // Requests arrive percent-encoded, so the rules match the encoded form,
+    // e.g. `/a%20b` for `/a b`. Paths without params are literal folder
+    // names.
+    const encode = (p: string) => encodedPathnames.get(p) ?? encodeURIPath(p)
+    const source =
+      pathname === '/' ? basePath || '/' : `${basePath}${encode(pathname)}`
     rewrites.push({
       source: escapeSource(source),
       destination: encodeMarkdownPathChars(
-        encodeURIPath(`${basePath}${markdownPathname}`)
+        `${basePath}${getMarkdownPathname(encode(pathname))}`
       ),
       // Concrete paths are matched literally rather than as path-to-regexp
       // patterns, like interception rewrites.
