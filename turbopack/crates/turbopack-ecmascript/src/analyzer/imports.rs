@@ -1136,6 +1136,22 @@ impl Analyzer<'_> {
             }
         }
     }
+
+    fn mark_namespace_member_write(&mut self, expr: &Expr) {
+        let obj = match expr.unwrap_parens() {
+            Expr::Member(member) => &*member.obj,
+            Expr::OptChain(opt) => match &*opt.base {
+                OptChainBase::Member(member) => &*member.obj,
+                OptChainBase::Call(_) => return,
+            },
+            _ => return,
+        };
+        if let Expr::Ident(ident) = obj
+            && let Some(module_path) = self.namespace_imports_to_specifier.get(&ident.to_id())
+        {
+            self.data.full_star_imports.insert(module_path.clone());
+        }
+    }
 }
 
 impl Visit for Analyzer<'_> {
@@ -1578,21 +1594,41 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_pat(&mut self, pat: &Pat) {
-        if let Pat::Ident(i) = pat {
-            self.register_assignment_scope(i.to_id());
-            if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
-                self.data.full_star_imports.insert(module_path.clone());
+        match pat {
+            Pat::Ident(i) => {
+                self.register_assignment_scope(i.to_id());
+                if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
             }
+            Pat::Expr(expr) => {
+                self.mark_namespace_member_write(expr);
+            }
+            _ => {}
         }
         pat.visit_children_with(self);
     }
 
     fn visit_simple_assign_target(&mut self, node: &SimpleAssignTarget) {
-        if let SimpleAssignTarget::Ident(i) = node {
-            self.register_assignment_scope(i.to_id());
-            if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
-                self.data.full_star_imports.insert(module_path.clone());
+        match node {
+            SimpleAssignTarget::Ident(i) => {
+                self.register_assignment_scope(i.to_id());
+                if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
             }
+            SimpleAssignTarget::Member(member) => {
+                if let Expr::Ident(ident) = &*member.obj
+                    && let Some(module_path) =
+                        self.namespace_imports_to_specifier.get(&ident.to_id())
+                {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
+            }
+            SimpleAssignTarget::Paren(paren) => {
+                self.mark_namespace_member_write(&paren.expr);
+            }
+            _ => {}
         }
         node.visit_children_with(self);
     }
@@ -1707,6 +1743,14 @@ impl Visit for Analyzer<'_> {
         if let Some(key) = node.arg.as_ident() {
             // node.arg can also be a member expression
             self.register_assignment_scope(key.to_id());
+        }
+        self.mark_namespace_member_write(&node.arg);
+        node.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, node: &UnaryExpr) {
+        if node.op == UnaryOp::Delete {
+            self.mark_namespace_member_write(&node.arg);
         }
         node.visit_children_with(self);
     }
