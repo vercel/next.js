@@ -224,6 +224,9 @@ pub struct ModuleOptions {
     pub rules: Vec<ModuleRule>,
     // Directory-selected options before any rule-specific effects.
     pub(crate) ecmascript_options: ResolvedVc<EcmascriptOptions>,
+    /// The module type of an ES module (`.mjs`) in this directory, for generated modules that
+    /// are processed as ES modules without matching the module rules.
+    pub(crate) esm_module_type: ResolvedVc<ModuleType>,
 }
 
 #[turbo_tasks::value_impl]
@@ -761,7 +764,7 @@ impl ModuleOptions {
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".mjs".to_string()),
-                vec![ModuleRuleEffect::ModuleType(esm_module_type)],
+                vec![ModuleRuleEffect::ModuleType(esm_module_type.clone())],
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".cjs".to_string()),
@@ -1097,6 +1100,7 @@ impl ModuleOptions {
         Ok(ModuleOptions::cell(ModuleOptions {
             rules,
             ecmascript_options: ecmascript_options_vc,
+            esm_module_type: esm_module_type.resolved_cell(),
         }))
     }
 }
