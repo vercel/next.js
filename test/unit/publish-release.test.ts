@@ -64,6 +64,14 @@ function writeJson(file: string, value: unknown) {
 
 function runPublishRelease(outcomes: Outcome[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-release-'))
+  try {
+    return runPublishReleaseIn(dir, outcomes)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function runPublishReleaseIn(dir: string, outcomes: Outcome[]) {
   // The script reads the release version relative to its own location, so
   // run a copy of it inside the fixture.
   fs.mkdirSync(path.join(dir, 'scripts'))
@@ -110,8 +118,14 @@ function runPublishRelease(outcomes: Outcome[]) {
         FAKE_PNPM_DIR: dir,
         __NEXT_PUBLISH_RETRY_DELAY_MS: '0',
       },
+      // The fake replays its last outcome forever, so a retry loop that
+      // doesn't terminate would otherwise hang the test.
+      timeout: 30_000,
     }
   )
+  if (result.error) {
+    throw result.error
+  }
   const callsFile = path.join(dir, 'calls.json')
   const calls: string[][] = fs.existsSync(callsFile)
     ? JSON.parse(fs.readFileSync(callsFile, 'utf8'))
@@ -122,7 +136,6 @@ function runPublishRelease(outcomes: Outcome[]) {
         .publishedPackages.map((pkg: { name: string }) => pkg.name)
         .sort()
     : []
-  fs.rmSync(dir, { recursive: true, force: true })
 
   return {
     status: result.status,
