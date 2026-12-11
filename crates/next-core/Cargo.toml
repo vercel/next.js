@@ -89,6 +89,7 @@ turbopack-trace-utils = { workspace = true }
 turbopack-wasm = { workspace = true }
 
 [dev-dependencies]
+browserslist-rs = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 turbo-tasks-backend = { workspace = true }
