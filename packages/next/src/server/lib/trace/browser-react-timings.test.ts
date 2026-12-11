@@ -13,6 +13,7 @@ import {
   clearRequestInsightsForTest,
   completeRequestInsight,
   getRequestInsightForDebugRequest,
+  getRequestInsightsSnapshot,
   registerRequestInsightsExporter,
   setRequestInsightRootParent,
   startRequestInsight,
@@ -50,6 +51,7 @@ function finish(requestId = 'server-owned') {
     spanId: 'server-parent',
     startTime: Date.now() - 20,
     durationMs: 20,
+    status: 'ok',
     attributes: { 'next.span_type': 'BaseServer.handleRequest' },
   })
   completeRequestInsight({ requestId })
@@ -288,19 +290,25 @@ describe('browser React timing transport', () => {
     ).toBe(false)
   })
 
-  it('does not mark a request errored for a rejected await', () => {
+  it('keeps late React timing errors separate from the completed request status', () => {
     startFinishedRequest()
+    const [before] = getRequestInsightsSnapshot().requests
+    expect(before.status).toBe('ok')
+    expect(before.completedAt).toBeDefined()
+
     const ingest = receiver()
-    for (const payload of [
-      message({ id: 'decoded:0', kind: 'await', outcome: 'errored' }),
-      message({ id: 'decoded:1', outcome: 'errored' }),
-    ]) {
-      ingest.receive(payload, JSON.stringify(payload).length)
-    }
-    expect(spans.map(({ name, status }) => ({ name, status }))).toEqual([
+    const rejectedAwait = message({ kind: 'await', outcome: 'errored' })
+    ingest.receive(rejectedAwait, JSON.stringify(rejectedAwait).length)
+    expect(getRequestInsightsSnapshot().requests[0].status).toBe('ok')
+
+    const erroredComponent = message({ id: 'decoded:1', outcome: 'errored' })
+    ingest.receive(erroredComponent, JSON.stringify(erroredComponent).length)
+    const [after] = getRequestInsightsSnapshot().requests
+    expect(after.spans.slice(-2)).toMatchObject([
       { name: 'ReactServerComponents.await', status: undefined },
       { name: 'ReactServerComponents.component', status: 'error' },
     ])
+    expect(after.status).toBe('ok')
   })
 
   it('marks bounded client transport loss as partial observation', () => {

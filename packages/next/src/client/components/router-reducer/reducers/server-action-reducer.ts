@@ -249,7 +249,9 @@ async function fetchServerAction(
 
   if (isRscResponse) {
     const timing =
-      process.env.__NEXT_DEV_SERVER && process.env.__NEXT_REQUEST_INSIGHTS
+      process.env.TURBOPACK &&
+      process.env.__NEXT_DEV_SERVER &&
+      process.env.__NEXT_REQUEST_INSIGHTS
         ? (
             require('../../../dev/react-render-timing') as typeof import('../../../dev/react-render-timing')
           ).createBrowserReactTiming(headers)

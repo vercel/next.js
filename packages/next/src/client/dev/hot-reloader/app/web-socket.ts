@@ -48,7 +48,12 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
   let setReactTimingSender:
     | typeof import('../../react-render-timing').setReactTimingSender
     | undefined
-  if (process.env.__NEXT_DEV_SERVER && process.env.__NEXT_REQUEST_INSIGHTS) {
+  // Only the Turbopack HMR server consumes React timing batches.
+  if (
+    process.env.TURBOPACK &&
+    process.env.__NEXT_DEV_SERVER &&
+    process.env.__NEXT_REQUEST_INSIGHTS
+  ) {
     setReactTimingSender = (
       require('../../react-render-timing') as typeof import('../../react-render-timing')
     ).setReactTimingSender

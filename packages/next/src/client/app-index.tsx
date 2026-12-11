@@ -313,7 +313,11 @@ if (
   debugChannel = createDebugChannel(undefined)
 }
 
-if (process.env.__NEXT_DEV_SERVER && process.env.__NEXT_REQUEST_INSIGHTS) {
+if (
+  process.env.TURBOPACK &&
+  process.env.__NEXT_DEV_SERVER &&
+  process.env.__NEXT_REQUEST_INSIGHTS
+) {
   const { createBrowserReactTiming } =
     require('./dev/react-render-timing') as typeof import('./dev/react-render-timing')
   if (self.__next_r) {

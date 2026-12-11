@@ -166,12 +166,18 @@ class InMemoryRequestInsightsStore {
     if (insight.completedAt === undefined) {
       this.updateTiming(insight, spanStartTime, span.durationMs, isRequestSpan)
     }
-    insight.status =
-      insight.status === 'error' || span.status === 'error'
-        ? 'error'
-        : span.status === 'ok'
-          ? 'ok'
-          : insight.status
+    // A decoded component failure describes a React interval, not the request.
+    if (
+      span.category !== 'application' ||
+      span.attributes?.['next.rsc.observation'] !== 'decoded'
+    ) {
+      insight.status =
+        insight.status === 'error' || span.status === 'error'
+          ? 'error'
+          : span.status === 'ok'
+            ? 'ok'
+            : insight.status
+    }
 
     if (insight.completedAt === undefined) {
       // Spans end children-first, so evicting the oldest keeps every retained
