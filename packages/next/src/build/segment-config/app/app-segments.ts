@@ -273,7 +273,7 @@ async function collectAppPageSegments(
     parentChildren.push([segment, children])
 
     // Add all parallel routes to the queue
-    for (const parallelRoute of Object.values(parallelRoutes)) {
+    for (const [, parallelRoute] of parallelRoutes) {
       queue.push({
         loaderTree: parallelRoute,
         visibleParamNames: currentVisibleParamNames,

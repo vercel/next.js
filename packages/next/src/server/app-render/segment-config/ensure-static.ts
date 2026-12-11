@@ -134,8 +134,7 @@ async function resolveEnsureStaticConfigImpl(
   let slotsResult: EnsureStaticWithSource | null = null
   let slotResultKey: string | null = null
   const { parallelRoutes } = parseLoaderTree(tree)
-  for (const parallelRouteKey in parallelRoutes) {
-    const parallelRoute = parallelRoutes[parallelRouteKey]
+  for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
     const childResult = await resolveEnsureStaticConfigImpl(parallelRoute)
     if (!slotsResult) {
       slotsResult = childResult

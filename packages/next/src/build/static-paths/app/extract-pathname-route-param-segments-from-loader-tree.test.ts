@@ -4,7 +4,7 @@ import { extractPathnameRouteParamSegmentsFromLoaderTree } from './extract-pathn
 // Helper to create LoaderTree structures for testing
 type TestLoaderTree = [
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree },
+  parallelRoutes: Array<[key: string, tree: TestLoaderTree]>,
   modules: Record<string, unknown>,
   staticSiblings: readonly string[] | null,
 ]
@@ -14,7 +14,10 @@ function createLoaderTree(
   parallelRoutes: { [key: string]: TestLoaderTree } = {},
   children?: TestLoaderTree
 ): TestLoaderTree {
-  const routes = children ? { ...parallelRoutes, children } : parallelRoutes
+  // `children` must always be at index 0 of the parallel routes array.
+  const routes: Array<[string, TestLoaderTree]> = children
+    ? [['children', children], ...Object.entries(parallelRoutes)]
+    : Object.entries(parallelRoutes)
   return [segment, routes, {}, null]
 }
 

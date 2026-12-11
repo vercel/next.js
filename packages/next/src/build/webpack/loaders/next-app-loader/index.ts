@@ -420,7 +420,7 @@ async function createTreeCodeFromPath(
 
           // Use '' for segment as it's the page. There can't be a segment called '' so this is the safest way to add it.
           props[normalizeParallelKey(parallelKey)] =
-            `['${PAGE_SEGMENT_KEY}', {}, {
+            `['${PAGE_SEGMENT_KEY}', [], {
           page: [${varName}, ${JSON.stringify(resolvedPagePath)}],
           ${createMetadataExportsCode(metadata)}
         }]`
@@ -594,9 +594,9 @@ async function createTreeCodeFromPath(
             nestedCollectedDeclarations.push([varName, matchedGlobalNotFound])
             const layoutName = `layout${nestedCollectedDeclarations.length}`
             nestedCollectedDeclarations.push([layoutName, defaultEmptyStubPath])
-            subtreeCode = `{
-              children: [${JSON.stringify(UNDERSCORE_NOT_FOUND_ROUTE)}, {
-                children: ['${PAGE_SEGMENT_KEY}', {}, {
+            subtreeCode = `[
+              ['children', [${JSON.stringify(UNDERSCORE_NOT_FOUND_ROUTE)}, [
+                ['children', ['${PAGE_SEGMENT_KEY}', [], {
                   layout: [
                     ${varName},
                     ${JSON.stringify(matchedGlobalNotFound)}
@@ -605,9 +605,9 @@ async function createTreeCodeFromPath(
                     ${layoutName},
                     ${JSON.stringify(defaultEmptyStubPath)}
                   ]
-                }]
-              }, {}]
-            }`
+                }]]
+              ], {}]]
+            ]`
           } else {
             // If custom not-found.js is found, use it and layout to compose the page,
             // and fallback to built-in not-found component if doesn't exist.
@@ -616,16 +616,16 @@ async function createTreeCodeFromPath(
               defaultNotFoundPath
             const varName = `notFound${nestedCollectedDeclarations.length}`
             nestedCollectedDeclarations.push([varName, notFoundPath])
-            subtreeCode = `{
-              children: [${JSON.stringify(UNDERSCORE_NOT_FOUND_ROUTE.slice(1))}, {
-                children: ['${PAGE_SEGMENT_KEY}', {}, {
+            subtreeCode = `[
+              ['children', [${JSON.stringify(UNDERSCORE_NOT_FOUND_ROUTE.slice(1))}, [
+                ['children', ['${PAGE_SEGMENT_KEY}', [], {
                   page: [
                     ${varName},
                     ${JSON.stringify(notFoundPath)}
                   ]
-                }]
-              }, {}]
-            }`
+                }]]
+              ], {}]]
+            ]`
           }
         }
       }
@@ -634,16 +634,16 @@ async function createTreeCodeFromPath(
       if (isAppErrorRoute) {
         const varName = `appError${nestedCollectedDeclarations.length}`
         nestedCollectedDeclarations.push([varName, appErrorPath])
-        subtreeCode = `{
-          children: [${JSON.stringify(UNDERSCORE_GLOBAL_ERROR_ROUTE.slice(1))}, {
-            children: ['${PAGE_SEGMENT_KEY}', {}, {
+        subtreeCode = `[
+          ['children', [${JSON.stringify(UNDERSCORE_GLOBAL_ERROR_ROUTE.slice(1))}, [
+            ['children', ['${PAGE_SEGMENT_KEY}', [], {
               page: [
                 ${varName},
                 ${JSON.stringify(appErrorPath)}
               ]
-            }]
-          }, {}]
-        }`
+            }]]
+          ], {}]]
+        ]`
       }
 
       // For 404 route
@@ -730,7 +730,7 @@ async function createTreeCodeFromPath(
       nestedCollectedDeclarations.push([varName, defaultPath])
       props[key] = `[
         '${DEFAULT_SEGMENT_KEY}',
-        {},
+        [],
         {
           defaultPage: [${varName}, ${JSON.stringify(defaultPath)}],
         }
@@ -811,12 +811,25 @@ async function createTreeCodeFromPath(
         )
       }
     }
+    // Parallel routes are serialized as an array of [key, subtree] tuples.
+    // `children` must always be at index 0 (see `ParallelRoutes`). Synthetic
+    // defaults may have added `children` after the named slots, so move it to
+    // the front here; named slots keep their relative order.
+    const parallelRouteEntries = Object.entries(props)
+    const childrenIndex = parallelRouteEntries.findIndex(
+      ([key]) => key === 'children'
+    )
+    if (childrenIndex > 0) {
+      parallelRouteEntries.unshift(
+        ...parallelRouteEntries.splice(childrenIndex, 1)
+      )
+    }
     return {
-      treeCode: `{
-        ${Object.entries(props)
-          .map(([key, value]) => `${key}: ${value}`)
+      treeCode: `[
+        ${parallelRouteEntries
+          .map(([key, value]) => `[${JSON.stringify(key)}, ${value}]`)
           .join(',\n')}
-      }`,
+      ]`,
       containsInterception:
         isInterceptionRouteAppPath(segmentPath) ||
         interceptingParallelKeys.size > 0,
@@ -844,7 +857,9 @@ async function createTreeCodeFromPath(
   }
 
   return {
-    treeCode: `${treeCode}.children;`,
+    // The root layer only has a `children` parallel route (at index 0), which
+    // is the actual root of the loader tree.
+    treeCode: `${treeCode}[0][1];`,
     rootLayout,
     globalError,
     globalNotFound,

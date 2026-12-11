@@ -5,14 +5,16 @@ import {
   isAppRouteRouteModule,
 } from '../../../server/route-modules/checks'
 import type { RouteModule } from '../../../server/route-modules/route-module'
+import type { LoaderTree } from '../../../server/lib/app-dir-module'
 import { InvariantError } from '../../../shared/lib/invariant-error'
+import { getChildrenParallelRoute } from '../../../shared/lib/router/utils/parse-loader-tree'
 
 function collectAppPageRootParamKeys(
   routeModule: AppPageRouteModule
 ): readonly string[] {
   let rootParams: string[] = []
 
-  let current = routeModule.userland.loaderTree
+  let current: LoaderTree | undefined = routeModule.userland.loaderTree
   while (current) {
     const [name, parallelRoutes, modules] = current
 
@@ -31,7 +33,7 @@ function collectAppPageRootParamKeys(
     // This didn't include a root layout, so we need to continue. We don't need
     // to collect from other parallel routes because we can't have a parallel
     // route above a root layout.
-    current = parallelRoutes.children
+    current = getChildrenParallelRoute(parallelRoutes)
   }
 
   // If we didn't find a root layout, then we don't have any params.
