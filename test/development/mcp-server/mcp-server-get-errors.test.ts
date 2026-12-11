@@ -351,6 +351,10 @@ export default function Page() {
     const socket = await connectToHmr(next.url)
     try {
       await retry(async () => {
+        const response = await next.fetch('/runtime-error')
+        expect(response.status).toBe(500)
+        await response.text()
+
         const errors = await getErrors('unresponsive-browser-' + Date.now())
         expect(errors.browserConnected).toBe(true)
         expect(errors.error).toBeUndefined()
@@ -358,7 +362,12 @@ export default function Page() {
           'Could not collect errors from the connected browser sessions'
         )
         expect(errors.sessionErrors).toEqual([])
-        expect(errors.serverErrors.length).toBeGreaterThan(0)
+        expect(errors.serverErrors).toContainEqual(
+          expect.objectContaining({
+            route: '/runtime-error',
+            message: 'Test runtime error',
+          })
+        )
       }, 20_000)
     } finally {
       socket.terminate()
@@ -385,11 +394,20 @@ export default function Page() {
       })
 
       await retry(async () => {
+        const response = await next.fetch('/runtime-error')
+        expect(response.status).toBe(500)
+        await response.text()
+
         const errors = await getErrors('partial-browser-' + Date.now())
         expect(errors.browserConnected).toBe(true)
         expect(errors.note).toContain('1 of 2 browser sessions responded')
         expect(errors.sessionErrors).toEqual([])
-        expect(errors.serverErrors.length).toBeGreaterThan(0)
+        expect(errors.serverErrors).toContainEqual(
+          expect.objectContaining({
+            route: '/runtime-error',
+            message: 'Test runtime error',
+          })
+        )
       })
     } finally {
       responding.terminate()
