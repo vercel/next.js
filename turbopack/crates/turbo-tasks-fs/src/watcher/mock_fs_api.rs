@@ -1,9 +1,10 @@
 use std::{
     fs::{canonicalize, metadata},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
 };
 
+use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tempfile::TempDir;
 use tokio::{runtime::Handle, sync::RwLock};
@@ -83,7 +84,7 @@ impl MockFileSystem {
                     .unwrap();
             };
 
-            let mut run_counts = fs.run_counts.lock().unwrap();
+            let mut run_counts = fs.run_counts.lock();
             let count = run_counts.entry(path).or_default();
             *count += 1;
         }
@@ -98,7 +99,6 @@ impl MockFileSystem {
         *self
             .run_counts
             .lock()
-            .unwrap()
             .get(&Arc::new(path.to_owned()))
             .unwrap()
     }
