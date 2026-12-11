@@ -1,7 +1,7 @@
 'use server'
 
 import { headers, cookies } from 'next/headers'
-import { redirect } from 'next/navigation'
+import { redirect, permanentRedirect } from 'next/navigation'
 
 export async function setCookieWithMaxAge() {
   ;(await cookies()).set({
@@ -28,4 +28,9 @@ export async function setCookie(name, value) {
 export async function setCookieAndRedirect(name, value, path, type) {
   ;(await cookies()).set(name, value)
   redirect(path, type)
+}
+
+export async function setCookieAndPermanentRedirect(name, value, path, type) {
+  ;(await cookies()).set(name, value)
+  permanentRedirect(path, type)
 }
