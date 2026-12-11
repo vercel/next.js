@@ -10,10 +10,8 @@ package main
 
 /*
 #cgo darwin LDFLAGS: -Wl,-undefined,dynamic_lookup
-
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
+#cgo linux CFLAGS: -D_GNU_SOURCE
+#cgo linux LDFLAGS: -ldl
 
 #include <dlfcn.h>
 #include <pthread.h>
