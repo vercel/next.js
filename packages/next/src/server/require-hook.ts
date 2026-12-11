@@ -45,20 +45,82 @@ export function addHookAliases(aliases: [string, string][] = []) {
 
 addHookAliases(toResolveMap(defaultOverrides))
 
+const nextDistPrefix = path.resolve(__dirname, '..') + path.sep
+const styledJsxPrefix = defaultOverrides['styled-jsx']
+  ? defaultOverrides['styled-jsx'] + path.sep
+  : undefined
+const reactRequest = /^(?:react|react-dom)(?:\/|$)/
+let projectReactDir: string | undefined
+
+/** Returns the app directory if Next.js resolves to a different React pair. */
+export function getProjectReactDir(dir: string): string | undefined {
+  const resolution = { paths: [dir] }
+  let needsBinding = false
+  for (const name of ['react', 'react-dom']) {
+    let fromProject: string
+    try {
+      fromProject = resolve(name, resolution)
+    } catch {
+      // Leave missing dependency diagnostics to the caller.
+      return
+    }
+    try {
+      needsBinding ||= fromProject !== resolve(name)
+    } catch {
+      // Next can be installed above both of its React peer dependencies.
+      needsBinding = true
+    }
+  }
+  return needsBinding ? dir : undefined
+}
+
+/**
+ * Used only by the single-project production CLI and its build workers.
+ * Custom servers must not share a process-wide binding across projects.
+ */
+export function bindProjectReactForCli(dir: string) {
+  projectReactDir = getProjectReactDir(dir)
+}
+
+export function getBoundProjectReactDir() {
+  return projectReactDir
+}
+
+if (process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR) {
+  bindProjectReactForCli(process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR)
+  delete process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR
+}
+
 // @ts-expect-error
 mod._resolveFilename = function (
   originalResolveFilename: (
     request: string,
-    parent: string,
+    parent: NodeModule | undefined,
     isMain: boolean,
     opts: any
   ) => string,
   requestMap: Map<string, string>,
   request: string,
-  parent: string,
+  parent: NodeModule | undefined,
   isMain: boolean,
   options: any
 ) {
+  // App code resolves from its own location. Redirect only framework imports
+  // that would otherwise pick the copy beside a hoisted Next.js installation.
+  if (
+    projectReactDir &&
+    !options?.paths &&
+    reactRequest.test(request) &&
+    parent?.filename &&
+    (parent.filename.startsWith(nextDistPrefix) ||
+      (styledJsxPrefix && parent.filename.startsWith(styledJsxPrefix)))
+  ) {
+    return originalResolveFilename.call(mod, request, parent, isMain, {
+      ...options,
+      paths: [projectReactDir],
+    })
+  }
+
   const hookResolved = requestMap.get(request)
   if (hookResolved) request = hookResolved
 

@@ -1,0 +1,8 @@
+{
+  "name": "pages-workspace-react-app",
+  "private": true,
+  "dependencies": {
+    "react": "19.1.10",
+    "react-dom": "19.1.10"
+  }
+}

@@ -1,3 +1,4 @@
+import { getBoundProjectReactDir } from '../server/require-hook'
 import {
   getRouteCacheKey,
   ROUTE_CACHE_DIRECTORY,
@@ -1165,6 +1166,7 @@ export function createStaticWorker(
       : undefined),
     forkOptions: {
       env: {
+        __NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR: getBoundProjectReactDir(),
         ...(process.env.NEXT_CPU_PROF
           ? {
               NEXT_CPU_PROF: '1',
