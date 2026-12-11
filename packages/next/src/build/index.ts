@@ -4890,12 +4890,17 @@ export default async function build(
           config.output !== 'export' &&
           !isAppCacheComponentsEnabled
         ) {
+          // The prerendered paths, i.e. the keys of the prerender manifest's
+          // `routes`, which is only assembled after this manifest is written.
+          const prerenderedPaths = [...prerenderRoutes.values()].flatMap(
+            (entry) => Object.keys(entry.routes)
+          )
           const {
             rewrites: markdownRewrites,
             alternates,
             warnings,
           } = generateMarkdownRewrites({
-            prerenderedPaths: Object.keys(prerenderManifest.routes),
+            prerenderedPaths,
             encodedPathnames: new Map(
               [...staticPaths.values(), ...additionalPaths.values()]
                 .flat()
@@ -4907,7 +4912,7 @@ export default async function build(
               ...(pageKeys.app ?? []).map((p) => normalizeAppPath(p)),
               ...pageKeys.pages,
               // Concrete prerendered paths, e.g. a generated `/files/a.md`.
-              ...Object.keys(prerenderManifest.routes),
+              ...prerenderedPaths,
             ]),
             basePath: config.basePath,
             trailingSlash: Boolean(config.trailingSlash),
