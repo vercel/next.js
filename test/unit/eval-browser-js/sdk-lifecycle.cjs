@@ -213,22 +213,34 @@ const mocks = {
     }
   )
   runner.exports.readEvalSuites()
-  const selectedEvals = [
-    'agent-059-bundle-optimizer-next-dynamic',
-    'agent-046-adopt-partial-prefetching',
-  ]
+  const browserJsEval = 'agent-059-bundle-optimizer-next-dynamic'
+  const otherSkillEval = 'agent-046-adopt-partial-prefetching'
+  const selectedEvals = [browserJsEval, otherSkillEval]
   const { variants, timeout } =
     runner.exports.getExperimentSettings(selectedEvals)
   runner.exports.writeExperiments(selectedEvals, variants, timeout, 1)
+  // Skill variant names are derived from each eval's configured skills in
+  // evals/eval.config.json, so look them up instead of hard-coding them.
+  const skillExperiment = (evalName) => {
+    const matches = variants.filter(
+      (variant) => variant.skills && variant.evals.includes(evalName)
+    )
+    assert.equal(matches.length, 1, `one skill variant runs ${evalName}`)
+    const content = experiments.get(`${matches[0].suffix}.ts`)
+    assert.equal(typeof content, 'string', `${matches[0].suffix}.ts written`)
+    return { suffix: matches[0].suffix, content }
+  }
+  const browserJsVariant = skillExperiment(browserJsEval)
+  const otherSkillVariant = skillExperiment(otherSkillEval)
+  assert.notEqual(browserJsVariant.suffix, otherSkillVariant.suffix)
   assert.match(experiments.get('baseline.ts'), /createBrowserJsHooks/)
+  assert.match(browserJsVariant.content, /createBrowserJsHooks/)
   assert.match(
-    experiments.get('skills-next-bundle-optimizer-next-dev-loop.ts'),
+    browserJsVariant.content,
     /agent-059-bundle-optimizer-next-dynamic/
   )
   assert.doesNotMatch(
-    experiments.get(
-      'skills-next-dev-loop-next-partial-prefetching-adoption.ts'
-    ),
+    otherSkillVariant.content,
     /createBrowserJsHooks|agent-059-bundle-optimizer-next-dynamic/
   )
 
