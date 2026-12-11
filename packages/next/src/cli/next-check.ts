@@ -414,9 +414,16 @@ async function checkInBrowser(
   } finally {
     child.kill()
     await exited
-    // Chromium subprocesses can still write to the profile after the
-    // main process exits. Retry if the directory changes during removal.
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+    try {
+      // Chromium subprocesses can still write to the profile after the
+      // main process exits.
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+    } catch (error) {
+      // Preserve the browser findings if profile cleanup still fails.
+      console.warn(
+        `Could not remove the temporary Chromium profile: ${String(error)}`
+      )
+    }
   }
   if (!connected) {
     const reason = browserOutput.trim().split('\n').pop()
