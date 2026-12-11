@@ -4,7 +4,6 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { createFromReadableStream as createFromReadableStreamBrowser } from 'react-server-dom-webpack/client'
 
-import { InvariantError } from '../../../shared/lib/invariant-error'
 import { fetch } from '../segment-cache/fetch'
 import type {
   DynamicNavigationFlightResponse,
@@ -149,6 +148,14 @@ if (typeof window !== 'undefined') {
 export async function fetchServerResponse(
   url: URL,
   options: FetchServerResponseOptions
+): Promise<FetchServerResponseResult> {
+  return fetchServerResponseWithRetry(url, options, false)
+}
+
+async function fetchServerResponseWithRetry(
+  url: URL,
+  options: FetchServerResponseOptions,
+  hasRetriedWhileOnline: boolean
 ): Promise<FetchServerResponseResult> {
   const { flightRouterState, nextUrl } = options
 
@@ -328,10 +335,15 @@ export async function fetchServerResponse(
         require('../offline') as typeof import('../offline')
       if (checkOfflineError(err)) {
         const offline = getOffline()
-        if (offline !== null) {
-          await waitForConnection(offline)
+        const wasConfirmedOffline =
+          offline !== null ? await waitForConnection(offline) : false
+        if (wasConfirmedOffline || !hasRetriedWhileOnline) {
+          return fetchServerResponseWithRetry(
+            originalUrl,
+            options,
+            !wasConfirmedOffline
+          )
         }
-        return fetchServerResponse(url, options)
       }
     }
 
@@ -727,12 +739,7 @@ export async function createFetch(
   // isn't Flight data, so it's stripped before anyone reads the body.
   let body: ReadableStream<Uint8Array> | null = browserResponse.body
   let isPartial = false
-  if (process.env.__NEXT_CACHE_COMPONENTS) {
-    if (!body) {
-      throw new InvariantError(
-        'Expected RSC navigation response to have a body'
-      )
-    }
+  if (process.env.__NEXT_CACHE_COMPONENTS && body !== null) {
     const stripped = await stripIsPartialByte(body)
     body = stripped.stream
     isPartial = stripped.isPartial

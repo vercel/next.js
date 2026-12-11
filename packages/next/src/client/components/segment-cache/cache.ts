@@ -36,6 +36,7 @@ import {
 } from '../router-reducer/fetch-server-response'
 import { fetch } from './fetch'
 import {
+  pingPrefetchScheduler,
   pingPrefetchTask,
   isPrefetchTaskDirty,
   type PrefetchTask,
@@ -128,21 +129,70 @@ export function getStaleTimeMs(staleTimeSeconds: number): number {
 const REJECTION_BACKOFF_MS = 10 * 1000
 
 /**
- * The staleAt to reject entries with when a prefetch fails: if we're
- * offline, expire immediately (-1) so the entry is re-fetched once the
- * scheduler is re-pinged after connectivity is restored; otherwise apply a
- * short backoff. (Unlike navigations and server actions, prefetches don't
- * await `waitForConnection`.)
+ * Marks rejected cache entries as stale and wakes up the scheduler so they are
+ * re-fetched after connectivity returns.
  */
-function getPrefetchErrorStaleAt(error: unknown): number {
+function expireRejectedEntries(
+  entries: Iterable<RouteCacheEntry | SegmentCacheEntry>
+): void {
+  let expiredAny = false
+  for (const entry of entries) {
+    if (entry.status === EntryStatus.Rejected) {
+      entry.staleAt = -1
+      expiredAny = true
+    }
+  }
+  if (expiredAny) {
+    pingPrefetchScheduler()
+  }
+}
+
+/**
+ * The staleAt to reject entries with when a prefetch fails: if connectivity loss
+ * is already confirmed, expire immediately (-1) so the entry is re-fetched once
+ * the scheduler is re-pinged after connectivity is restored. If we only entered
+ * offline probing because this fetch failed, use a short backoff first and
+ * expire the entries only if the HEAD probe confirms we are actually offline.
+ * (Unlike navigations and server actions, prefetches don't await
+ * `waitForConnection`.)
+ */
+function getPrefetchErrorStaleAt(
+  error: unknown,
+  onConfirmedOffline?: () => void
+): number {
   if (process.env.__NEXT_USE_OFFLINE) {
-    const { checkOfflineError } =
+    const { checkOfflineError, getOffline, waitForConnection } =
       require('../offline') as typeof import('../offline')
     if (checkOfflineError(error)) {
-      return -1
+      const offline = getOffline()
+      if (offline !== null) {
+        if (offline.confirmedOffline) {
+          return -1
+        }
+        if (onConfirmedOffline) {
+          waitForConnection(offline).then((wasConfirmedOffline) => {
+            if (wasConfirmedOffline) {
+              onConfirmedOffline()
+            }
+          })
+        }
+      }
     }
   }
   return Date.now() + REJECTION_BACKOFF_MS
+}
+
+function rejectSegmentEntriesOnError(
+  spawnedEntries: Map<SegmentRequestKey, SegmentCacheEntry>,
+  error: unknown
+): void {
+  let rejectedEntries: Array<SegmentCacheEntry>
+  rejectedEntries = rejectSegmentEntriesIfStillPending(
+    spawnedEntries,
+    getPrefetchErrorStaleAt(error, () => {
+      expireRejectedEntries(rejectedEntries)
+    })
+  )
 }
 
 // A note on async/await when working in the prefetch cache:
@@ -1661,19 +1711,20 @@ function fulfillSegmentCacheEntry(
 function rejectRouteCacheEntry(
   entry: PendingRouteCacheEntry,
   staleAt: number
-): void {
+): RejectedRouteCacheEntry {
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
   const rejectedEntry: RejectedRouteCacheEntry = entry as any
   rejectedEntry.status = EntryStatus.Rejected
   rejectedEntry.staleAt = staleAt
   pingBlockedTasks(entry)
+  return rejectedEntry
 }
 
 function rejectSegmentCacheEntry(
   entry: PendingSegmentCacheEntry,
   staleAt: number
-): void {
+): RejectedSegmentCacheEntry {
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
   const rejectedEntry: RejectedSegmentCacheEntry = entry as any
@@ -1686,6 +1737,7 @@ function rejectSegmentCacheEntry(
     entry.promise = null
   }
   pingBlockedTasks(entry)
+  return rejectedEntry
 }
 
 export type RouteTreeAccumulator = {
@@ -2087,7 +2139,13 @@ export async function fetchRouteOnCacheMiss(
   } catch (error) {
     // Either the connection itself failed, or something bad happened while
     // decoding the response.
-    rejectRouteCacheEntry(entry, getPrefetchErrorStaleAt(error))
+    let rejectedEntry: RejectedRouteCacheEntry
+    rejectedEntry = rejectRouteCacheEntry(
+      entry,
+      getPrefetchErrorStaleAt(error, () => {
+        expireRejectedEntries([rejectedEntry])
+      })
+    )
     return null
   }
 }
@@ -2141,10 +2199,7 @@ export async function fetchSegmentPrefetchesUsingStaticRequest(
     // pending entries so they don't stay Pending forever, and get retried
     // once the entry expires.
     markCacheCompleteEntriesAsNeedingRuntime(spawnedEntries)
-    rejectSegmentEntriesIfStillPending(
-      spawnedEntries,
-      getPrefetchErrorStaleAt(error)
-    )
+    rejectSegmentEntriesOnError(spawnedEntries, error)
     return null
   }
 
@@ -2875,10 +2930,7 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
     // the scheduler can track the number of concurrent network connections.
     return { value: null, closed: closed.promise }
   } catch (error) {
-    rejectSegmentEntriesIfStillPending(
-      spawnedEntries,
-      getPrefetchErrorStaleAt(error)
-    )
+    rejectSegmentEntriesOnError(spawnedEntries, error)
     return null
   }
 }
@@ -2903,12 +2955,14 @@ function markCacheCompleteEntriesAsNeedingRuntime(
 function rejectSegmentEntriesIfStillPending(
   entries: Map<SegmentRequestKey, SegmentCacheEntry>,
   staleAt: number
-): void {
+): Array<RejectedSegmentCacheEntry> {
+  const rejectedEntries: Array<RejectedSegmentCacheEntry> = []
   for (const entry of entries.values()) {
     if (entry.status === EntryStatus.Pending) {
-      rejectSegmentCacheEntry(entry, staleAt)
+      rejectedEntries.push(rejectSegmentCacheEntry(entry, staleAt))
     }
   }
+  return rejectedEntries
 }
 
 /**
