@@ -11,6 +11,14 @@ const stylusPlugin = path.resolve(
   __dirname,
   './stylus-build-dependency-plugin.js'
 )
+const testLoader = './loader.js'
+// Check require conditions and application aliases independently in the existing loader chain.
+const testLoaders = [
+  'test-resolution-loader',
+  'test-resolution-loader/aliased',
+  'test-resolution-loader/conditions',
+  testLoader,
+]
 const postcssLoaders = [
   cssToJsLoader,
   {
@@ -48,10 +56,19 @@ const nextConfig = {
   turbopack: {
     resolveAlias: {
       'build-dependency-package': './aliased-build-dependency.js',
+      'test-resolution-loader/aliased': './resolution-loader/wrong.js',
     },
     rules: {
+      '*.external-loader-test': {
+        loaders: [process.env.EXTERNAL_LOADER],
+        as: '*.js',
+      },
+      '*.cache-test': {
+        loaders: ['./leaf-loader.js'],
+        as: '*.js',
+      },
       '*.ts': {
-        loaders: [path.resolve(__dirname, './loader.js')],
+        loaders: testLoaders,
       },
       '*.postcss-test': {
         loaders: postcssLoaders,
@@ -68,9 +85,21 @@ const nextConfig = {
       __dirname,
       './aliased-build-dependency.js'
     )
+    config.resolve.alias['test-resolution-loader/aliased'] = path.resolve(
+      __dirname,
+      './resolution-loader/wrong.js'
+    )
+    config.module.rules.push({
+      test: /\.external-loader-test$/,
+      use: [process.env.EXTERNAL_LOADER],
+    })
+    config.module.rules.push({
+      test: /\.cache-test$/,
+      use: ['./leaf-loader.js'],
+    })
     config.module.rules.push({
       test: /\.ts$/,
-      use: [path.resolve(__dirname, './loader.js')],
+      use: testLoaders.map((loader) => require.resolve(loader)),
     })
     config.module.rules.push({
       test: /\.postcss-test$/,
