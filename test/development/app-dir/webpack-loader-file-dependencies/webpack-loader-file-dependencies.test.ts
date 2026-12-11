@@ -1,12 +1,13 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-describe('turbopack-loader-file-dependencies', () => {
+describe('webpack-loader-file-dependencies', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     dependencies: {
       'build-dependency-esm-package': 'file:./build-dependency-esm-package',
       'build-dependency-package': 'file:./build-dependency-package',
+      'directory-only-package': 'file:./directory-only-package',
     },
   })
 
@@ -143,5 +144,44 @@ describe('turbopack-loader-file-dependencies', () => {
         }, 10000)
       }
     )
+  })
+
+  it('resolves a package directory build dependency', async () => {
+    const $ = await next.render$('/package-directory')
+    expect($('p').text()).toContain(
+      'package directory build dependency: directory-one'
+    )
+  })
+
+  // @force-gate turbopack
+  it('updates a directory-only package build dependency', async () => {
+    await next.render$('/package-directory')
+    await next.patchFile(
+      'node_modules/directory-only-package/data.txt',
+      'directory-two',
+      async () => {
+        await retry(async () => {
+          const $ = await next.render$('/package-directory')
+          expect($('p').text()).toContain(
+            'package directory build dependency: directory-two'
+          )
+        })
+      }
+    )
+  })
+
+  // @force-gate turbopack
+  it('warns without failing for unresolved module and package-directory dependencies', async () => {
+    const outputIndex = next.cliOutput.length
+    const $ = await next.render$('/unresolved')
+    expect($('p').text()).toContain('unresolved dependency warning')
+    await retry(() => {
+      const output = next.cliOutput.slice(outputIndex)
+      expect(output).toContain(
+        'Unable to resolve webpack loader build dependency'
+      )
+      expect(output).toContain('missing-build-dependency-package')
+      expect(output).toContain('missing-build-dependency-module')
+    })
   })
 })
