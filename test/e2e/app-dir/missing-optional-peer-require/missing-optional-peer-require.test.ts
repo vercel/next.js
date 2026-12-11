@@ -5,25 +5,44 @@ const missing = '@optional-peer-fixture/missing'
 
 // Webpack intentionally emits an empty module instead of throwing at runtime.
 // @force-gate turbopack
-describe('Node.js server optional peer requires', () => {
+describe('optional peer requires', () => {
   const { next } = nextTestSetup({ files: __dirname })
 
-  it('starts without the missing optional peer and uses an installed optional peer', async () => {
-    const response = await next.fetch('/optional-peer')
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      installed: 'real optional package',
-    })
-    expect(next.cliOutput).not.toContain(`Can't resolve '${missing}'`)
-  })
+  const serverRoutes = {
+    'Node.js': '/optional-peer',
+    Edge: '/api/optional-peer-edge',
+  }
 
-  it('throws MODULE_NOT_FOUND if the missing optional peer is required at runtime', async () => {
-    const response = await next.fetch('/optional-peer?loadMissing=1')
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
+  for (const [runtime, route] of Object.entries(serverRoutes)) {
+    it(`${runtime} resolves installed optional peers without reporting the missing one`, async () => {
+      const response = await next.fetch(route)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        installed: 'real optional package',
+      })
+      expect(next.cliOutput).not.toContain(`Can't resolve '${missing}'`)
+    })
+
+    it(`${runtime} throws MODULE_NOT_FOUND when the missing require runs`, async () => {
+      const response = await next.fetch(`${route}?loadMissing=1`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        code: 'MODULE_NOT_FOUND',
+        message: expect.stringContaining(missing),
+      })
+    })
+  }
+
+  it('resolves installed optional peers and throws MODULE_NOT_FOUND for missing ones in the browser', async () => {
+    const browser = await next.browser('/optional-peer-client')
+    await browser.elementByCss('button').click()
+    const result = await browser.waitForElementByCss('#result').text()
+    expect(JSON.parse(result)).toEqual({
+      installed: 'real optional package',
       code: 'MODULE_NOT_FOUND',
       message: expect.stringContaining(missing),
     })
+    expect(next.cliOutput).not.toContain(`Can't resolve '${missing}'`)
   })
 })
 

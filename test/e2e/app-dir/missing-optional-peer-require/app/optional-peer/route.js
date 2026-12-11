@@ -1,7 +1,5 @@
 import fixture from 'optional-peer-fixture'
 
-export const runtime = 'nodejs'
-
 export function GET(request) {
   if (new URL(request.url).searchParams.has('loadMissing')) {
     try {

@@ -79,8 +79,6 @@ pub struct ResolveOptionsContext {
     pub before_resolve_plugins: Vec<ResolvedVc<Box<dyn BeforeResolvePlugin>>>,
     /// Warn instead of error for resolve errors
     pub loose_errors: bool,
-    /// Allow unresolved CommonJS requires of absent packages marked optional by the issuer.
-    pub allow_missing_optional_peer_requires: bool,
     /// Collect affecting sources for each resolve result.  Useful for tracing.
     pub collect_affecting_sources: bool,
     /// The directory that a request starting with `/` resolves from, e.g. `/dir/file.js`. When

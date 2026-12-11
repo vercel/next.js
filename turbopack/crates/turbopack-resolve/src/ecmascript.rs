@@ -145,7 +145,8 @@ pub async fn cjs_resolve(
 }
 
 /// Resolve a CommonJS `require` call, rather than another CommonJS reference such as
-/// `require.resolve` or a dependency found by file tracing.
+/// `require.resolve` or a dependency found by file tracing. Missing optional peers do not
+/// produce a build diagnostic for ordinary `require` calls, regardless of the target.
 #[turbo_tasks::function]
 pub async fn cjs_require_resolve(
     origin: Vc<Box<dyn ResolveOrigin>>,
@@ -155,7 +156,6 @@ pub async fn cjs_require_resolve(
 ) -> Result<Vc<ModuleResolveResult>> {
     let origin_ref = origin.into_trait_ref().await?;
     let options = apply_cjs_specific_options(origin_ref.resolve_options());
-    let allow_missing = options.await?.allow_missing_optional_peer_requires;
     specific_resolve(
         origin_ref,
         request,
@@ -163,7 +163,7 @@ pub async fn cjs_require_resolve(
         ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
         error_mode,
         Some(issue_source),
-        allow_missing,
+        true,
     )
     .await
 }
@@ -203,7 +203,7 @@ async fn specific_resolve(
     reference_type: ReferenceType,
     error_mode: ResolveErrorMode,
     issue_source: Option<IssueSource>,
-    allow_missing_optional_peers: bool,
+    is_cjs_require: bool,
 ) -> Result<Vc<ModuleResolveResult>> {
     let result = origin
         .asset_context()
@@ -216,7 +216,7 @@ async fn specific_resolve(
         .await;
 
     // Keep the unresolved result so code generation still throws MODULE_NOT_FOUND if called.
-    let error_mode = if allow_missing_optional_peers
+    let error_mode = if is_cjs_require
         && error_mode != ResolveErrorMode::Ignore
         && let Ok(result) = &result
         && let Ok(resolved) = result.await
