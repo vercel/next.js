@@ -40,6 +40,7 @@ describe('request insights disabled through config', () => {
       expect(syncMessages.length).toBeGreaterThan(0)
       for (const sync of syncMessages) {
         expect(sync).not.toHaveProperty('requestInsights')
+        expect(sync).not.toHaveProperty('requestInsightsResync')
       }
     })
   })

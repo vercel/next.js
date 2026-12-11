@@ -94,7 +94,10 @@ export interface Dispatcher {
     tree: FlightRouterState | null
   ): void
   instantNavsToggle(): void
-  onRequestInsightsSnapshot(snapshot: RequestInsightsSnapshot): boolean
+  onRequestInsightsSnapshot(
+    snapshot: RequestInsightsSnapshot,
+    requireWindow?: boolean
+  ): boolean
   onRequestInsightsUpdate(
     insight: RequestInsightDelta | RequestInsightWindowDelta
   ): boolean
@@ -336,8 +339,8 @@ export const dispatcher: Dispatcher = {
   instantNavsToggle: createQueuable((dispatch: Dispatch) => {
     dispatch({ type: ACTION_INSTANT_NAVS_TOGGLE })
   }),
-  onRequestInsightsSnapshot(snapshot) {
-    if (!isValidRequestInsightsSnapshot(snapshot)) {
+  onRequestInsightsSnapshot(snapshot, requireWindow) {
+    if (!isValidRequestInsightsSnapshot(snapshot, requireWindow)) {
       waitingForRequestInsightsSnapshot = true
       return false
     }

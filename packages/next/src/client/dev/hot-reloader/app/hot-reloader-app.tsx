@@ -24,6 +24,7 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import type {
   HmrMessageSentToBrowser,
+  RequestInsightsSnapshotMessage,
   TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
 import type { McpErrorStateResponse } from '../../../../shared/lib/mcp-error-types'
@@ -256,7 +257,7 @@ function tryApplyUpdatesWebpack(
 
 /** Handles messages from the server for the App Router. */
 export function processMessage(
-  message: HmrMessageSentToBrowser,
+  message: Exclude<HmrMessageSentToBrowser, RequestInsightsSnapshotMessage>,
   sendMessage: (message: string) => void,
   processTurbopackMessage: (msg: TurbopackMessageSentToBrowser) => void,
   staticIndicatorState: StaticIndicatorState,
