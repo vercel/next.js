@@ -29,6 +29,7 @@ import { parseUrl } from '../../../shared/lib/router/utils/parse-url'
 import { detectDomainLocale } from '../../../shared/lib/i18n/detect-domain-locale'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
+import { removeTrailingSlash } from '../../../shared/lib/router/utils/remove-trailing-slash'
 import { NextDataPathnameNormalizer } from '../../normalizers/request/next-data'
 import { BasePathPathnameNormalizer } from '../../normalizers/request/base-path'
 import { RouteKind } from '../../route-kind'
@@ -315,13 +316,30 @@ export function getResolveRoutes(
         config.basePath && pathHasPrefix(pathname, config.basePath)
       )
       if (config.basePath && !hasBasePath) return
-      const unprefixed = hasBasePath
+      const withoutBasePath = hasBasePath
         ? removePathPrefix(pathname, config.basePath) || '/'
         : pathname
-      const withBasePath = (p: string) =>
-        p === '/' && hasBasePath
+      // App Router pages have no locale segment: drop the default-locale
+      // prefix the Pages Router i18n handling inferred above, and restore it
+      // when rewriting so the rest of routing sees the shape it expects.
+      const localePrefix =
+        localePathWasInferred && defaultLocale ? `/${defaultLocale}` : ''
+      const withoutLocale =
+        localePrefix && pathHasPrefix(withoutBasePath, localePrefix)
+          ? withoutBasePath.slice(localePrefix.length) || '/'
+          : withoutBasePath
+      // The build records pathnames without a trailing slash.
+      const unprefixed = removeTrailingSlash(withoutLocale)
+      const withBasePath = (p: string) => {
+        const localized = localePrefix
+          ? p === '/'
+            ? localePrefix
+            : `${localePrefix}${p}`
+          : p
+        return localized === '/' && hasBasePath
           ? config.basePath
-          : addPathPrefix(p, hasBasePath ? config.basePath : '')
+          : addPathPrefix(localized, hasBasePath ? config.basePath : '')
+      }
       // Request pathnames are percent-encoded; the build records prerender
       // pathnames, which keep path delimiters escaped (see `decodePathParams`).
       let decoded: string

@@ -255,6 +255,7 @@ import {
 import { generateRoutesManifest } from './generate-routes-manifest'
 import { buildCustomRoute } from '../lib/build-custom-route'
 import { generateMarkdownRewrites } from './accept-markdown-rewrites'
+import { MARKDOWN_ARTIFACT_DIRECTORY } from '../server/lib/accept-markdown'
 import { validateAppPaths } from './validate-app-paths'
 import { throwMissingGspErrorInStaticRoute } from '../shared/lib/errors/ensure-static-gsp-errors'
 import { isEmptyParams } from '../server/lib/params-utils'
@@ -1139,6 +1140,22 @@ async function writeStandaloneDirectory(
               'app'
             ),
             { overwrite: true, filter: excludeNftFilter }
+          )
+        }
+
+        // `experimental.acceptMarkdown` alternates are read at runtime from
+        // outside `server/app`, so they aren't traced.
+        const originalMarkdown = path.join(distDir, MARKDOWN_ARTIFACT_DIRECTORY)
+        if (existsSync(originalMarkdown)) {
+          await recursiveCopy(
+            originalMarkdown,
+            path.join(
+              distDir,
+              STANDALONE_DIRECTORY,
+              path.relative(outputFileTracingRoot, distDir),
+              MARKDOWN_ARTIFACT_DIRECTORY
+            ),
+            { overwrite: true }
           )
         }
       }
@@ -4893,6 +4910,7 @@ export default async function build(
               ...Object.keys(prerenderManifest.routes),
             ]),
             basePath: config.basePath,
+            trailingSlash: Boolean(config.trailingSlash),
           })
           for (const warning of warnings) Log.warn(warning)
           routesManifest.rewrites.beforeFiles.push(

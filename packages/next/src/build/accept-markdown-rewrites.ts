@@ -92,6 +92,7 @@ export function generateMarkdownRewrites({
   publicDir,
   routePathnames,
   basePath,
+  trailingSlash = false,
 }: {
   /** Prerendered paths (without basePath). */
   prerenderedPaths: Iterable<string>
@@ -107,6 +108,8 @@ export function generateMarkdownRewrites({
   /** Pathnames of all app and pages routes, e.g. `/notes.md` for `app/notes.md/route.ts`. */
   routePathnames: ReadonlySet<string>
   basePath: string
+  /** `trailingSlash` from next.config. */
+  trailingSlash?: boolean
 }): { rewrites: Rewrite[]; alternates: string[]; warnings: string[] } {
   const byMarkdownPathname = new Map<string, string[]>()
   for (const pathname of prerenderedPaths) {
@@ -155,7 +158,9 @@ export function generateMarkdownRewrites({
       pathname === '/' ? basePath || '/' : `${basePath}${encode(pathname)}`
     const { source, regex } = encodedPathMatchers(encoded)
     rewrites.push({
-      source,
+      // With `trailingSlash`, requests are redirected to the trailing-slash
+      // URL, and `source` is matched strictly.
+      source: trailingSlash && encoded !== '/' ? `${source}/` : source,
       destination: encodeMarkdownPathChars(
         `${basePath}${getMarkdownPathname(encode(pathname))}`
       ),
