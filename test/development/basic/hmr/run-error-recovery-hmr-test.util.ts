@@ -11,138 +11,31 @@ import {
   trimEndMultiline,
   getDistDir,
 } from 'next-test-utils'
-import { nextTestSetup } from 'e2e-utils'
+import { nextTestSetup, type NextInstance } from 'e2e-utils'
 import { outdent } from 'outdent'
 
-export function runErrorRecoveryHmrTest(nextConfig: {
+type HmrConfig = {
   basePath: string
   assetPrefix: string
-}) {
-  const { next } = nextTestSetup({
+}
+
+function setupErrorRecoveryHmrTest(nextConfig: HmrConfig) {
+  return nextTestSetup({
     files: __dirname,
     nextConfig,
     patchFileDelay: 500,
   })
+}
+
+export function runErrorRecoveryHmrTest(nextConfig: HmrConfig) {
+  const { next, isTurbopack, isRspack } = setupErrorRecoveryHmrTest(nextConfig)
   const { basePath } = nextConfig
+  const runPageLoadsSeparately = isTurbopack && !isRspack
 
-  it('should recover from 404 after a page has been added', async () => {
-    const browser = await next.browser(basePath + '/hmr/new-page')
-
-    expect(await browser.elementByCss('body').text()).toMatch(
-      /This page could not be found/
-    )
-
-    expect(next.cliOutput).toContain('GET /hmr/new-page 404')
-    let cliOutputLength = next.cliOutput.length
-
-    // Add the page
-    await next.patchFile(
-      join('pages', 'hmr', 'new-page.js'),
-      'export default () => (<div id="new-page">the-new-page</div>)',
-      async () => {
-        await retry(async () => {
-          expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
-        })
-        expect(next.cliOutput.slice(cliOutputLength)).toContain(
-          'GET /hmr/new-page 200'
-        )
-        cliOutputLength = next.cliOutput.length
-      }
-    )
-
-    // page was deleted at the end of patchFile
-    await retry(async () => {
-      expect(await getBrowserBodyText(browser)).toMatch(
-        /This page could not be found/
-      )
-    })
-    expect(next.cliOutput.slice(cliOutputLength)).toContain(
-      'GET /hmr/new-page 404'
-    )
-  })
-
-  it('should recover from 404 after a page has been added with dynamic segments', async () => {
-    const browser = await next.browser(basePath + '/hmr/foo/page')
-
-    expect(await browser.elementByCss('body').text()).toMatch(
-      /This page could not be found/
-    )
-
-    expect(next.cliOutput).toContain('GET /hmr/foo/page 404')
-    let cliOutputLength = next.cliOutput.length
-
-    // Add the page
-    await next.patchFile(
-      join('pages', 'hmr', '[foo]', 'page.js'),
-      'export default () => (<div id="new-page">the-new-page</div>)',
-      async () => {
-        await retry(async () => {
-          expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
-        })
-        expect(next.cliOutput.slice(cliOutputLength)).toContain(
-          'GET /hmr/foo/page 200'
-        )
-        cliOutputLength = next.cliOutput.length
-      }
-    )
-
-    // page was deleted at the end of patchFile
-    await retry(async () => {
-      expect(await getBrowserBodyText(browser)).toMatch(
-        /This page could not be found/
-      )
-    })
-    expect(next.cliOutput.slice(cliOutputLength)).toContain(
-      'GET /hmr/foo/page 404'
-    )
-  })
-  ;(process.env.IS_TURBOPACK_TEST ? it.skip : it)(
-    // this test fails frequently with turbopack
-    'should not continously poll a custom error page',
-    async () => {
-      await next.patchFile(
-        join('pages', '_error.js'),
-        outdent`
-          function Error({ statusCode, message, count }) {
-            return (
-              <div>
-                Error Message: {message}
-              </div>
-            )
-          }
-
-          Error.getInitialProps = async ({ res, err }) => {
-            const statusCode = res ? res.statusCode : err ? err.statusCode : 404
-            console.log('getInitialProps called');
-            return {
-              statusCode,
-              message: err ? err.message : 'Oops...',
-            }
-          }
-
-          export default Error
-        `,
-        async () => {
-          // navigate to a 404 page
-          await next.browser(basePath + '/does-not-exist')
-
-          await retry(() => {
-            expect(next.cliOutput).toMatch(/getInitialProps called/)
-          })
-
-          const outputIndex = next.cliOutput.length
-
-          // wait a few seconds to ensure polling didn't happen
-          await waitFor(3000)
-
-          const logOccurrences =
-            next.cliOutput.slice(outputIndex).split('getInitialProps called')
-              .length - 1
-          expect(logOccurrences).toBe(0)
-        }
-      )
-    }
-  )
+  // Webpack and Rspack collect the final trace across these cases in one fixture.
+  if (!runPageLoadsSeparately) {
+    registerPageAvailabilityCases(next, basePath)
+  }
 
   it('should detect syntax errors and recover', async () => {
     const browser = await next.browser(basePath + '/hmr/about2')
@@ -411,6 +304,151 @@ export function runErrorRecoveryHmrTest(nextConfig: {
     await waitForNoRedbox(browser)
   })
 
+  if (!runPageLoadsSeparately) {
+    registerPageLoadErrorCases(next, basePath)
+  }
+
+  if (!process.env.IS_TURBOPACK_TEST) {
+    it('should have client HMR events in trace file', async () => {
+      const traceData = await next.readFile(`${getDistDir()}/trace`)
+      expect(traceData).toContain('client-hmr-latency')
+      expect(traceData).toContain('client-error')
+      expect(traceData).toContain('client-success')
+      expect(traceData).toContain('client-full-reload')
+    })
+  }
+}
+
+export function runErrorRecoveryPageLoadsHmrTest(nextConfig: HmrConfig) {
+  const { next } = setupErrorRecoveryHmrTest(nextConfig)
+  const { basePath } = nextConfig
+
+  registerPageAvailabilityCases(next, basePath)
+  registerPageLoadErrorCases(next, basePath)
+}
+
+function registerPageAvailabilityCases(next: NextInstance, basePath: string) {
+  it('should recover from 404 after a page has been added', async () => {
+    const browser = await next.browser(basePath + '/hmr/new-page')
+
+    expect(await browser.elementByCss('body').text()).toMatch(
+      /This page could not be found/
+    )
+
+    expect(next.cliOutput).toContain('GET /hmr/new-page 404')
+    let cliOutputLength = next.cliOutput.length
+
+    // Add the page
+    await next.patchFile(
+      join('pages', 'hmr', 'new-page.js'),
+      'export default () => (<div id="new-page">the-new-page</div>)',
+      async () => {
+        await retry(async () => {
+          expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
+        })
+        expect(next.cliOutput.slice(cliOutputLength)).toContain(
+          'GET /hmr/new-page 200'
+        )
+        cliOutputLength = next.cliOutput.length
+      }
+    )
+
+    // page was deleted at the end of patchFile
+    await retry(async () => {
+      expect(await getBrowserBodyText(browser)).toMatch(
+        /This page could not be found/
+      )
+    })
+    expect(next.cliOutput.slice(cliOutputLength)).toContain(
+      'GET /hmr/new-page 404'
+    )
+  })
+
+  it('should recover from 404 after a page has been added with dynamic segments', async () => {
+    const browser = await next.browser(basePath + '/hmr/foo/page')
+
+    expect(await browser.elementByCss('body').text()).toMatch(
+      /This page could not be found/
+    )
+
+    expect(next.cliOutput).toContain('GET /hmr/foo/page 404')
+    let cliOutputLength = next.cliOutput.length
+
+    // Add the page
+    await next.patchFile(
+      join('pages', 'hmr', '[foo]', 'page.js'),
+      'export default () => (<div id="new-page">the-new-page</div>)',
+      async () => {
+        await retry(async () => {
+          expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
+        })
+        expect(next.cliOutput.slice(cliOutputLength)).toContain(
+          'GET /hmr/foo/page 200'
+        )
+        cliOutputLength = next.cliOutput.length
+      }
+    )
+
+    // page was deleted at the end of patchFile
+    await retry(async () => {
+      expect(await getBrowserBodyText(browser)).toMatch(
+        /This page could not be found/
+      )
+    })
+    expect(next.cliOutput.slice(cliOutputLength)).toContain(
+      'GET /hmr/foo/page 404'
+    )
+  })
+  ;(process.env.IS_TURBOPACK_TEST ? it.skip : it)(
+    // this test fails frequently with turbopack
+    'should not continously poll a custom error page',
+    async () => {
+      await next.patchFile(
+        join('pages', '_error.js'),
+        outdent`
+          function Error({ statusCode, message, count }) {
+            return (
+              <div>
+                Error Message: {message}
+              </div>
+            )
+          }
+
+          Error.getInitialProps = async ({ res, err }) => {
+            const statusCode = res ? res.statusCode : err ? err.statusCode : 404
+            console.log('getInitialProps called');
+            return {
+              statusCode,
+              message: err ? err.message : 'Oops...',
+            }
+          }
+
+          export default Error
+        `,
+        async () => {
+          // navigate to a 404 page
+          await next.browser(basePath + '/does-not-exist')
+
+          await retry(() => {
+            expect(next.cliOutput).toMatch(/getInitialProps called/)
+          })
+
+          const outputIndex = next.cliOutput.length
+
+          // wait a few seconds to ensure polling didn't happen
+          await waitFor(3000)
+
+          const logOccurrences =
+            next.cliOutput.slice(outputIndex).split('getInitialProps called')
+              .length - 1
+          expect(logOccurrences).toBe(0)
+        }
+      )
+    }
+  )
+}
+
+function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
   it('should recover after webpack parse error in an imported file', async () => {
     const browser = await next.browser(basePath + '/hmr/about8')
 
@@ -657,14 +695,4 @@ export function runErrorRecoveryHmrTest(nextConfig: {
       )
     })
   })
-
-  if (!process.env.IS_TURBOPACK_TEST) {
-    it('should have client HMR events in trace file', async () => {
-      const traceData = await next.readFile(`${getDistDir()}/trace`)
-      expect(traceData).toContain('client-hmr-latency')
-      expect(traceData).toContain('client-error')
-      expect(traceData).toContain('client-success')
-      expect(traceData).toContain('client-full-reload')
-    })
-  }
 }

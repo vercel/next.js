@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/n.js"],"sourcesContent":["import { w2only } from './w2only.js'\n\nself.postMessage(w2only)\n"],"names":["self","postMessage"],"mappings":";AAAA;;AAEAA,KAAKC,WAAW,CAAC,8OAAM"}}]
+}

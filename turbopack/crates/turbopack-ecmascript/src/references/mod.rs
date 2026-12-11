@@ -73,6 +73,7 @@ use turbo_tasks::{
 };
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
+    chunk::worker_type::WorkerType,
     compile_time_info::{
         CompileTimeDefineValue, CompileTimeDefines, CompileTimeInfo, DefinableNameSegment,
         DefinableNameSegmentRef, FreeVarReference, FreeVarReferences, FreeVarReferencesMembers,
@@ -81,7 +82,7 @@ use turbopack_core::{
     environment::Rendering,
     issue::{IssueExt, IssueSeverity, IssueSource, analyze::AnalyzeIssue},
     module::Module,
-    reference::{ModuleReference, ModuleReferences},
+    reference::{ModuleReference, ModuleReferences, SingleChunkableModuleReference},
     reference_type::{CommonJsReferenceSubType, InnerAssets},
     resolve::{
         ExportUsage, FindContextFileResult, ImportUsage, ModulePart, ResolveErrorMode,
@@ -107,7 +108,7 @@ use crate::{
         WellKnownFunctionKind, WellKnownObjectKind,
         builtin::{early_replace_builtin, replace_builtin},
         graph::{ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph, create_graph},
-        imports::{Export, ImportAnnotations, ImportAttributes, ImportMap},
+        imports::{ImportAnnotations, ImportAttributes, ImportMap},
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
@@ -155,6 +156,7 @@ use crate::{
     },
     source_map::parse_source_map_comment,
     utils::{AstPathRange, js_value_to_pattern, module_value_to_well_known_object},
+    worker_chunk::module::create_worker_module,
 };
 
 #[turbo_tasks::value(shared)]
@@ -428,12 +430,44 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         })
     }
 
-    /// Builds the final analysis result. Resolves internal Vcs.
-    pub async fn build(
-        mut self,
+    /// Moves the collected code gens (including the ESM bindings) into a [`CodeGens`] cell, to be
+    /// passed to [`Self::build`].
+    pub async fn finalize_code_gens(&mut self) -> Result<ResolvedVc<CodeGens>> {
+        if let Some(esm_bindings) = std::mem::take(&mut self.esm_bindings).build() {
+            self.add_code_gen(CodeGen::EsmBindings(esm_bindings));
+        }
+
+        if !self.analyze_mode.is_codegen {
+            debug_assert!(self.code_gens.is_empty());
+        }
+
+        if self.code_gens.is_empty() {
+            return CodeGens::empty().to_resolved().await;
+        }
+
+        let mut code_gens = std::mem::take(&mut self.code_gens);
+        code_gens.shrink_to_fit();
+        #[cfg(debug_assertions)]
+        let code_gens = code_gens.into_iter().collect::<Vec<_>>();
+
+        Ok(CodeGens {
+            code_gens,
+            ast_paths: self.ast_paths.take().build(),
+        }
+        .resolved_cell())
+    }
+
+    /// Builds the final analysis result, with `code_generation` from
+    /// [`Self::finalize_code_gens`].
+    ///
+    /// This is intentionally not `async`, so that an `async fn` doesn't store the builder a second
+    /// time while it is suspended.
+    pub fn build(
+        self,
         import_references: &[ResolvedVc<EsmAssetReference>],
         track_reexport_references: bool,
-    ) -> Result<Vc<AnalyzeEcmascriptModuleResult>> {
+        code_generation: ResolvedVc<CodeGens>,
+    ) -> Vc<AnalyzeEcmascriptModuleResult> {
         // esm_references_rewritten (and esm_references_synthetic) needs to be spliced in at the
         // correct index into esm_references and esm_local_references
         let mut esm_references = Vec::with_capacity(
@@ -482,52 +516,25 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             }
         }
 
-        if let Some(esm_bindings) = std::mem::take(&mut self.esm_bindings).build() {
-            self.add_code_gen(CodeGen::EsmBindings(esm_bindings));
-        }
-
         let references: Vec<_> = self.references.into_iter().collect();
 
-        if !self.analyze_mode.is_codegen {
-            debug_assert!(self.code_gens.is_empty());
-        }
-
-        self.code_gens.shrink_to_fit();
-
-        #[cfg(debug_assertions)]
-        let code_generation = self.code_gens.into_iter().collect::<Vec<_>>();
-        #[cfg(not(debug_assertions))]
-        let code_generation = self.code_gens;
-
-        Ok(AnalyzeEcmascriptModuleResult::cell(
-            AnalyzeEcmascriptModuleResult {
-                references,
-                esm_references: ResolvedVc::cell(esm_references),
-                esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
-                esm_reexport_references: ResolvedVc::cell(
-                    esm_reexport_references.unwrap_or_default(),
-                ),
-                code_generation: if code_generation.is_empty() {
-                    CodeGens::empty().to_resolved().await?
-                } else {
-                    CodeGens {
-                        code_gens: code_generation,
-                        ast_paths: self.ast_paths.into_inner().build(),
-                    }
-                    .resolved_cell()
-                },
-                async_module: self.async_module,
-                successful: self.successful,
-                source_map: self.source_map,
-                cjs_static_exports: self.cjs_static_exports,
-                has_direct_eval: self.has_direct_eval,
-                env_var_info: EnvVarInfo {
-                    runtime: self.env_var_info_runtime.into(),
-                    runtime_all: self.env_var_info_runtime_all,
-                }
-                .resolved_cell(),
-            },
-        ))
+        AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
+            references,
+            esm_references: ResolvedVc::cell(esm_references),
+            esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
+            esm_reexport_references: ResolvedVc::cell(esm_reexport_references.unwrap_or_default()),
+            code_generation,
+            async_module: self.async_module,
+            successful: self.successful,
+            source_map: self.source_map,
+            cjs_static_exports: self.cjs_static_exports,
+            has_direct_eval: self.has_direct_eval,
+            env_var_info: EnvVarInfo {
+                runtime: self.env_var_info_runtime.into(),
+                runtime_all: self.env_var_info_runtime_all,
+            }
+            .resolved_cell(),
+        })
     }
 }
 
@@ -770,7 +777,8 @@ async fn analyze_ecmascript_module_internal(
         program_source: _,
     } = &*parsed
     else {
-        return analysis.build(Default::default(), false).await;
+        let code_generation = analysis.finalize_code_gens().await?;
+        return Ok(analysis.build(Default::default(), false, code_generation));
     };
 
     for i in esm_reexport_reference_idxs {
@@ -956,24 +964,6 @@ async fn analyze_ecmascript_module_internal(
         };
 
         static UNREACHABLE_COMMENT: RcStr = rcstr!("TURBOPACK unreachable");
-
-        // Re-exporting `env` lets it escape, e.g. `import { env } from 'process'; export { env }`
-        // or `export { env } from 'process'`. Re-exports don't create effects.
-        for export in eval_context.imports.exports.values() {
-            if analysis.has_runtime_env_var_reference_all() {
-                break;
-            }
-            if let Export::ImportedBinding(esm_reference_index, name, _) = export
-                && name == "env"
-            {
-                let value = eval_context.imports.get_import_for_idx(
-                    arena.get_or_default(),
-                    *esm_reference_index,
-                    Some(atom!("env").into()),
-                );
-                set_runtime_all_if_process_env(value, &analysis_state, &mut analysis).await?;
-            }
-        }
 
         // This is a stack of effects to process. We use a stack since during processing
         // of an effect we might want to add more effects into the middle of the
@@ -1372,13 +1362,9 @@ async fn analyze_ecmascript_module_internal(
                         .link_value(take(&mut *prop), ImportAttributes::empty_ref())
                         .await?;
 
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let obj =
-                        analysis_state.link_value(take(&mut *obj), ImportAttributes::empty_ref());
-
                     let replaced = handle_membership(
                         &ast_path,
-                        obj,
+                        take(&mut *obj),
                         prop,
                         span,
                         &analysis_state,
@@ -1439,17 +1425,13 @@ async fn analyze_ecmascript_module_internal(
                     ast_path,
                     span,
                 } => {
-                    // Intentionally not awaited because `handle_member` reads this only when needed
-                    let right =
-                        analysis_state.link_value(take(&mut *right), ImportAttributes::empty_ref());
-
                     let left = analysis_state
                         .link_value(take(&mut *left), ImportAttributes::empty_ref())
                         .await?;
 
                     let replaced = handle_membership(
                         &ast_path,
-                        right,
+                        take(&mut *right),
                         left,
                         span,
                         &analysis_state,
@@ -1655,12 +1637,12 @@ async fn analyze_ecmascript_module_internal(
 
     collector.emit(false).await?;
 
-    analysis
-        .build(
-            import_references,
-            options.follow_reexports && !options.module_fragments_enabled,
-        )
-        .await
+    let code_generation = analysis.finalize_code_gens().await?;
+    Ok(analysis.build(
+        import_references,
+        options.follow_reexports && !options.module_fragments_enabled,
+        code_generation,
+    ))
 }
 
 #[turbo_tasks::function]
@@ -2358,6 +2340,20 @@ where
                         } else {
                             ResolveErrorMode::Error
                         };
+                        // Include the createWorker runtime code in the caller's graph; codegen
+                        // passes its exported function to the late worker loader.
+                        if !tracing_only {
+                            add_create_worker_reference(
+                                analysis,
+                                origin,
+                                if is_shared {
+                                    WorkerType::SharedWebWorker
+                                } else {
+                                    WorkerType::WebWorker
+                                },
+                            )
+                            .await?;
+                        }
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2462,6 +2458,12 @@ where
                     } else {
                         get_traced_project_dirs().await?
                     };
+                    // Include the createWorker runtime code in the caller's graph; codegen
+                    // passes its exported function to the late worker loader.
+                    if !tracing_only {
+                        add_create_worker_reference(analysis, origin, WorkerType::NodeWorkerThread)
+                            .await?;
+                    }
                     analysis.add_reference_code_gen(
                         WorkerAssetReference::new_node_worker_thread(
                             origin,
@@ -3840,9 +3842,12 @@ enum MembershipType {
     In,
 }
 
+/// `obj` is passed unlinked and only linked when it's actually needed. Linking it lazily inside
+/// this function (instead of passing a pre-built `link_value` future) also keeps the large
+/// `link_value` future out of this function's state for the awaits before and after it.
 async fn handle_membership<'a>(
     ast_path: &[AstParentKind],
-    link_obj: impl Future<Output = Result<JsValue<'a>>> + Send + Sync,
+    obj: JsValue<'a>,
     prop: JsValue<'a>,
     span: Span,
     state: &AnalysisState<'a>,
@@ -3853,7 +3858,7 @@ async fn handle_membership<'a>(
         let has_member = state.free_var_references_members.contains_key(prop).await?;
         let is_prop_cache = prop == "cache";
 
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if prop == "env" && !analysis.has_runtime_env_var_reference_all() {
             // e.g. `foo(process.env)`
             set_runtime_all_if_process_escapes(&obj, &ty, state, analysis).await?;
@@ -3947,7 +3952,7 @@ async fn handle_membership<'a>(
             return Ok(false);
         }
     } else if !analysis.has_runtime_env_var_reference_all() {
-        let obj = link_obj.await?;
+        let obj = state.link_value(obj, ImportAttributes::empty_ref()).await?;
         if could_be_process_env(&obj, state) {
             // `process.env[unknown]` or `unknown in process.env`
             analysis.set_runtime_env_var_reference_all();
@@ -4199,6 +4204,33 @@ async fn set_runtime_all_if_process_env<'a>(
     if could_be_process_env(&value, state) {
         analysis.set_runtime_env_var_reference_all();
     }
+    Ok(())
+}
+
+/// Declares a reference to the `createWorker` runtime helper for `worker_type`.
+///
+/// The `WorkerLoaderModule` is created during chunking, after the module graph is built, so
+/// its own `references()` are never traversed and cannot put the helper into the graph. Declaring
+/// it here — on the module containing `new Worker(...)` — makes the helper reachable during
+/// graph construction and chunks it into the same group as the loader. This has to be a separate
+/// parallel reference: the `WorkerAssetReference` itself is a `ChunkingType::Worker` edge.
+/// Worker codegen derives the same (memoized) helper module and passes its exported function to
+/// the loader at runtime.
+async fn add_create_worker_reference(
+    analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
+    origin: ResolvedVc<Box<dyn ResolveOrigin>>,
+    worker_type: WorkerType,
+) -> Result<()> {
+    let asset_context = origin.into_trait_ref().await?.asset_context();
+    analysis.add_reference(
+        SingleChunkableModuleReference::new(
+            create_worker_module(*asset_context, worker_type),
+            rcstr!("createWorker"),
+            ExportUsage::named(rcstr!("default")),
+        )
+        .to_resolved()
+        .await?,
+    );
     Ok(())
 }
 

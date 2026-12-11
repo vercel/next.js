@@ -13,8 +13,6 @@ export function registerHeadAndReportingTests(
   const {
     isNextDev,
     navigateTo,
-    warmCachesAndNavigateTo,
-    restartDevServerToEnsureColdCaches,
     expectNoDevValidationErrors,
     getInstantInsight,
     prerender,
@@ -296,7 +294,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ multi-depth-deferred-fallback/
            │ │  │  │  ├─ inner/
-           │             └─ page.tsx ← dropped from rendering
+           │             └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -309,14 +307,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/multi-depth-deferred-fallback/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/multi-depth-deferred-fallback/inner/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -353,7 +351,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-firstmod/
            │ │  │  │  ├─ inter/
-           │             └─ layout.tsx ← dropped from rendering
+           │             └─ layout.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -366,14 +364,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-firstmod/inter/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/test-firstmod/inter/layout.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -408,8 +406,8 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-multi-unrendered/
            │ │  │  │  ├─ @sidebar/
-           │ │  │  │  │  └─ page.tsx ← dropped from rendering
-           │          └─ page.tsx ← dropped from rendering
+           │ │  │  │  │  └─ page.tsx ← not reached during validation
+           │          └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -422,15 +420,15 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-multi-unrendered": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segments:
+         Affected segments:
            app/suspense-in-root/static/test-multi-unrendered/@sidebar/page.tsx
            app/suspense-in-root/static/test-multi-unrendered/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -444,6 +442,18 @@ export function registerHeadAndReportingTests(
       }
     })
   })
+}
+
+export function registerValidationOptOutTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('disabling validation', () => {
     it('in a layout', async () => {
@@ -561,183 +571,226 @@ export function registerHeadAndReportingTests(
       }
     })
   })
+}
 
-  if (!partialPrefetching) {
-    describe('non-app shell validation', () => {
-      it('valid - unguarded static params', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-static-params/123'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-static-params/[slug]'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-      it('valid - unguarded navigation', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-      it('valid - unguarded prefetch', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
+type NonAppShellValidationGroup =
+  | 'all'
+  | 'routes'
+  | 'short-stale-cache'
+  | 'short-expire-cache'
 
-      describe('excluded caches', () => {
-        describe('valid - unguarded cache with a shorter-than-shell staleTime', () => {
-          // Caches with `stale < MIN_SHELL_STALE` are allowed in static prerenders.
-          // Without Partial Prefetching, we don't use shells, so shell-related properties
-          // do not matter.
-          beforeEach(async () => {
-            await restartDevServerToEnsureColdCaches()
-          })
-          const route =
-            '/suspense-in-root/non-app-shell/valid-unguarded-non-shell-cache'
+export function registerNonAppShellValidationTests(
+  ctx: InstantValidationCaseContext,
+  group: NonAppShellValidationGroup
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    warmCachesAndNavigateTo,
+    restartDevServerToEnsureColdCaches,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
-          it('with cold caches', async () => {
-            if (isNextDev) {
-              const browser = await navigateTo(route)
-              await expectNoDevValidationErrors(browser, await browser.url())
-            } else {
-              const result = await prerender(route)
-              expectNoBuildValidationErrors(result)
-            }
-          })
-          if (isNextDev) {
-            it('with warm caches', async () => {
-              const browser = await warmCachesAndNavigateTo(route)
-              await expectNoDevValidationErrors(browser, await browser.url())
-            })
-          }
-        })
-
-        describe('invalid - unguarded non-prerenderable cache with short expire', () => {
-          // Caches with `expire < MIN_PRERENDERABLE_EXPIRE` are not allowed
-          // in static prerenders.
-
-          // TODO(app-shells): We currently report these caches as runtime data.
-          // The suggested fixes might be confusing, because they don't mention
-          // that increasing `expire` would help.
-
-          beforeEach(async () => {
-            await restartDevServerToEnsureColdCaches()
-          })
-
-          const route =
-            '/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache'
-
-          it('with cold caches', async () => {
-            if (isNextDev) {
-              const browser = await navigateTo(route)
-              expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
-               {
-                 "cause": [
-                   {
-                     "label": "Caused by: Instant Validation",
-                     "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
-               > 4 | export const instant: Instant = {
-                   |                                 ^",
-                     "stack": [
-                       "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
-                       "Set.forEach <anonymous>",
-                     ],
-                   },
-                 ],
-                 "description": "Next.js encountered runtime data during a navigation.",
-                 "environmentLabel": "Server",
-                 "label": "Instant",
-                 "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
-               > 22 |   await nonPrerenderableCache()
-                    |         ^",
-                 "stack": [
-                   "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
-                   "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
-                 ],
-               }
-              `)
-            } else {
-              const result = await prerender(route)
-              expect(extractBuildValidationError(result.cliOutput))
-                .toMatchInlineSnapshot(`
-               "Error: Route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache": Next.js encountered runtime data during prerendering or a navigation.
-
-               \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` accessed outside of \`<Suspense>\` prevents the route from being prerendered or the navigation from being instant, leading to a slower user experience.
-
-               Ways to fix this:
-                 - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-                 - [block] Set \`export const instant = false\` to allow a blocking route
-
-               Learn more: https://nextjs.org/docs/messages/blocking-prerender-runtime
-                   at main (<anonymous>)
-                   at body (<anonymous>)
-                   at html (<anonymous>)
-                   at a (<anonymous>)
-               Build-time instant validation failed for route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache".
-               To get a more detailed stack trace and pinpoint the issue, try one of the following:
-                 - Start the app in development mode by running \`next dev\`, then open "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache" in your browser to investigate the error.
-                 - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-               Stopping prerender due to instant validation errors."
-              `)
-              expect(result.exitCode).toBe(1)
-            }
-          })
-          if (isNextDev) {
-            it('with warm caches', async () => {
-              const browser = await warmCachesAndNavigateTo(route)
-
-              expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
-               {
-                 "cause": [
-                   {
-                     "label": "Caused by: Instant Validation",
-                     "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
-               > 4 | export const instant: Instant = {
-                   |                                 ^",
-                     "stack": [
-                       "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
-                       "Set.forEach <anonymous>",
-                     ],
-                   },
-                 ],
-                 "description": "Next.js encountered runtime data during a navigation.",
-                 "environmentLabel": "Server",
-                 "label": "Instant",
-                 "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
-               > 22 |   await nonPrerenderableCache()
-                    |         ^",
-                 "stack": [
-                   "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
-                   "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
-                 ],
-               }
-              `)
-            })
-          }
-        })
-      })
+  function registerRoutes() {
+    it('valid - unguarded static params', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-static-params/123'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-static-params/[slug]'
+        )
+        expectNoBuildValidationErrors(result)
+      }
+    })
+    it('valid - unguarded navigation', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
+        )
+        expectNoBuildValidationErrors(result)
+      }
+    })
+    it('valid - unguarded prefetch', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
+        )
+        expectNoBuildValidationErrors(result)
+      }
     })
   }
+
+  describe('non-app shell validation', () => {
+    if (group === 'all' || group === 'routes') {
+      registerRoutes()
+    }
+    if (group === 'routes') return
+
+    describe('excluded caches', () => {
+      if (group === 'all' || group === 'short-stale-cache') {
+        registerShortStaleCache()
+      }
+      if (group === 'all' || group === 'short-expire-cache') {
+        registerShortExpireCache()
+      }
+    })
+
+    function registerShortStaleCache() {
+      describe('valid - unguarded cache with a shorter-than-shell staleTime', () => {
+        // Caches with `stale < MIN_SHELL_STALE` are allowed in static prerenders.
+        // Without Partial Prefetching, we don't use shells, so shell-related properties
+        // do not matter.
+        beforeEach(async () => {
+          await restartDevServerToEnsureColdCaches()
+        })
+        const route =
+          '/suspense-in-root/non-app-shell/valid-unguarded-non-shell-cache'
+
+        it('with cold caches', async () => {
+          if (isNextDev) {
+            const browser = await navigateTo(route)
+            await expectNoDevValidationErrors(browser, await browser.url())
+          } else {
+            const result = await prerender(route)
+            expectNoBuildValidationErrors(result)
+          }
+        })
+        if (isNextDev) {
+          it('with warm caches', async () => {
+            const browser = await warmCachesAndNavigateTo(route)
+            await expectNoDevValidationErrors(browser, await browser.url())
+          })
+        }
+      })
+    }
+
+    function registerShortExpireCache() {
+      describe('invalid - unguarded non-prerenderable cache with short expire', () => {
+        // Caches with `expire < MIN_PRERENDERABLE_EXPIRE` are not allowed
+        // in static prerenders.
+
+        // TODO(app-shells): We currently report these caches as runtime data.
+        // The suggested fixes might be confusing, because they don't mention
+        // that increasing `expire` would help.
+
+        beforeEach(async () => {
+          await restartDevServerToEnsureColdCaches()
+        })
+
+        const route =
+          '/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache'
+
+        it('with cold caches', async () => {
+          if (isNextDev) {
+            const browser = await navigateTo(route)
+            expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
+             {
+               "cause": [
+                 {
+                   "label": "Caused by: Instant Validation",
+                   "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
+             > 4 | export const instant: Instant = {
+                 |                                 ^",
+                   "stack": [
+                     "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
+                     "Set.forEach <anonymous>",
+                   ],
+                 },
+               ],
+               "description": "Next.js encountered runtime data during a navigation.",
+               "environmentLabel": "Server",
+               "label": "Instant",
+               "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
+             > 22 |   await nonPrerenderableCache()
+                  |         ^",
+               "stack": [
+                 "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
+                 "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
+               ],
+             }
+            `)
+          } else {
+            const result = await prerender(route)
+            expect(extractBuildValidationError(result.cliOutput))
+              .toMatchInlineSnapshot(`
+             "Error: Route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache": Next.js encountered runtime data during prerendering or a navigation.
+
+             \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` accessed outside of \`<Suspense>\` prevents the route from being prerendered or the navigation from being instant, leading to a slower user experience.
+
+             Ways to fix this:
+               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
+               - [block] Set \`export const instant = false\` to allow a blocking route
+
+             Learn more: https://nextjs.org/docs/messages/blocking-prerender-runtime
+                 at main (<anonymous>)
+                 at body (<anonymous>)
+                 at html (<anonymous>)
+                 at a (<anonymous>)
+             Build-time instant validation failed for route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache".
+             To get a more detailed stack trace and pinpoint the issue, try one of the following:
+               - Start the app in development mode by running \`next dev\`, then open "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache" in your browser to investigate the error.
+               - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
+             Stopping prerender due to instant validation errors."
+            `)
+            expect(result.exitCode).toBe(1)
+          }
+        })
+        if (isNextDev) {
+          it('with warm caches', async () => {
+            const browser = await warmCachesAndNavigateTo(route)
+
+            expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
+             {
+               "cause": [
+                 {
+                   "label": "Caused by: Instant Validation",
+                   "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
+             > 4 | export const instant: Instant = {
+                 |                                 ^",
+                   "stack": [
+                     "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
+                     "Set.forEach <anonymous>",
+                   ],
+                 },
+               ],
+               "description": "Next.js encountered runtime data during a navigation.",
+               "environmentLabel": "Server",
+               "label": "Instant",
+               "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
+             > 22 |   await nonPrerenderableCache()
+                  |         ^",
+               "stack": [
+                 "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
+                 "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
+               ],
+             }
+            `)
+          })
+        }
+      })
+    }
+  })
+}
+
+export function registerBlockingAwaitReportingTests(
+  ctx: InstantValidationCaseContext
+) {
+  const { isNextDev, navigateTo, getInstantInsight, prerender } = ctx
 
   describe('validation failures point to the first blocking await', () => {
     it('multiple dynamic awaits in sequence', async () => {

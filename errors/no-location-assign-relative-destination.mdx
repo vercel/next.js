@@ -2,11 +2,11 @@
 title: No location.assign or location.href navigation to relative URLs
 ---
 
-> Prevent usage of `location.assign()` or `location.href` assignment to navigate to internal Next.js pages.
+> Prefer Next.js navigation APIs when navigating to internal pages.
 
 ## Why This Error Occurred
 
-`location.assign()` or `location.href = ...` was used to navigate to a relative URL. In Next.js, this bypasses the client-side router, causing a full page reload and losing any prefetched data or state managed by the framework.
+`location.assign()` or `location.href = ...` was used with a relative URL. For a page destination, this bypasses the client-side router, causing a full page reload and losing any prefetched data or state managed by the framework. The rule checks the URL or its static prefix. A relative URL can also point to a Route Handler.
 
 ## Possible Ways to Fix It
 
@@ -54,6 +54,23 @@ export default function MyButton() {
   return (
     <button onClick={() => router.push('/dashboard')}>Go to Dashboard</button>
   )
+}
+```
+
+### Intentional full document navigation
+
+Keep `location.assign()` or `location.href` when the browser needs to perform a full document navigation. For example, a Route Handler at `/api/auth/github` can redirect the browser to an external OAuth provider. Disable the rule on that line and document why the full navigation is intentional.
+
+```jsx filename="app/components/sign-in-button.js"
+'use client'
+
+export default function SignInButton() {
+  function signIn() {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- The Route Handler redirects to the OAuth provider.
+    window.location.assign('/api/auth/github?returnTo=/dashboard')
+  }
+
+  return <button onClick={signIn}>Sign in with GitHub</button>
 }
 ```
 

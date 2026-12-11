@@ -1,0 +1,4 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_workers_shared-cycle-self_input_shared-worker_06o0ohc8wirc6.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-self/input/shared-worker.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/0ce9_turbopack-tests_tests_snapshot_workers_shared-cycle-self_output_0uy0mninb8pht._.js", ["output/[root-of-the-server]__1g57agwmt1y3k._.js","output/1ece_tests_snapshot_workers_shared-cycle-self_input_shared-worker_04d8dh5j47-ap.js"])(WorkerConstructor, workerOptions));
+})]);

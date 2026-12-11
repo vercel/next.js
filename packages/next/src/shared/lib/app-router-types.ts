@@ -58,10 +58,11 @@ export type CacheNode = {
   varyParams: VaryParams | null
 
   /**
-   * A shared mutable ref that tracks whether this segment should be scrolled
-   * to. All new segments created during a single navigation share the same
-   * ref. When any segment's scroll handler fires, it sets `current` to
-   * `false` so no other segment scrolls for the same navigation.
+   * A shared mutable ref that tracks scroll intent for this segment's
+   * navigation (both route scroll via `current` and pending hash scroll via
+   * `hashFragment`). All new segments created during a single navigation share
+   * the same ref so that only one segment scrolls and any consumption or
+   * invalidation is immediately visible everywhere.
    *
    * `null` means this segment is not a scroll target (e.g., a reused shared
    * layout segment).
@@ -82,10 +83,20 @@ export type CacheNode = {
 }
 
 /**
- * A mutable ref shared across all new segments created during a single
- * navigation. Used to ensure that only one segment scrolls per navigation.
+ * Mutable scroll state shared across all new segments created during a single
+ * navigation.
+ *
+ * `current` tracks whether the new route still needs to be scrolled into view.
+ * `hashFragment` tracks a pending hash target that may not have mounted yet
+ * (e.g. a page suspended inside a loading boundary). Keeping both on the same
+ * mutable ref ensures that consuming or invalidating them is immediately
+ * visible across all segments and across any concurrently queued router states
+ * (such as an in-flight refresh).
  */
-export type ScrollRef = { current: boolean }
+export type ScrollRef = {
+  current: boolean
+  hashFragment: string | null
+}
 
 export type DynamicParamTypes =
   | 'catchall'

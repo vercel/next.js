@@ -397,7 +397,7 @@ export default async function Page(props) {
 
 #### Synchronous Page
 
-```tsx
+```tsx filename="app/page.tsx" switcher
 'use client'
 
 // Before
@@ -432,7 +432,7 @@ export default function Page(props: {
 }
 ```
 
-```jsx
+```jsx filename="app/page.js" switcher
 // Before
 export default function Page({ params, searchParams }) {
   const { slug } = params

@@ -1,19 +1,5 @@
-import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
-import path from 'path'
-
-const describeCase = (
-  caseName: string,
-  callback: (context: ReturnType<typeof nextTestSetup>) => void
-) => {
-  describe(caseName, () => {
-    const context = nextTestSetup({
-      files: path.join(__dirname, caseName),
-    })
-
-    callback(context)
-  })
-}
+import { describeCase } from './instrumentation-hook.util'
 
 describe('Instrumentation Hook', () => {
   describeCase('with-esm-import', ({ next }) => {
@@ -44,55 +30,6 @@ describe('Instrumentation Hook', () => {
       expect(await result.text()).toContain(
         'Page Node instrumentationFinished=nodejs'
       )
-    })
-  })
-
-  describeCase('with-edge-api', ({ next }) => {
-    it('with-edge-api should run the instrumentation hook', async () => {
-      const result = await next.render('/api')
-      expect(result).toContain('API Edge instrumentationFinished=edge')
-    })
-  })
-
-  describeCase('with-edge-page', ({ next }) => {
-    it('with-edge-page should run the instrumentation hook', async () => {
-      const result = await next.render('/')
-      expect(result).toContain('Page Edge instrumentationFinished=edge')
-    })
-  })
-
-  describeCase('with-node-api', ({ next }) => {
-    it('with-node-api should run the instrumentation hook', async () => {
-      const result = await next.render('/api')
-      expect(result).toContain('API Node instrumentationFinished=nodejs')
-    })
-  })
-
-  describeCase('with-node-page', ({ next }) => {
-    it('with-node-page should run the instrumentation hook', async () => {
-      const result = await next.render('/')
-      expect(result).toContain('Page Node instrumentationFinished=nodejs')
-    })
-  })
-
-  describeCase('with-async-node-page', ({ next }) => {
-    it('with-async-node-page should run the instrumentation hook', async () => {
-      const result = await next.render('/')
-      expect(result).toContain('Page Node instrumentationFinished=nodejs')
-    })
-  })
-
-  describeCase('with-async-edge-page', ({ next }) => {
-    it('with-async-edge-page should run the instrumentation hook', async () => {
-      const result = await next.render('/')
-      expect(result).toContain('Page Edge instrumentationFinished=edge')
-    })
-  })
-
-  describeCase('with-async-node-app-route', ({ next }) => {
-    it('with-async-node-app-route should run the instrumentation hook before the app-route handler', async () => {
-      const result = await next.render('/api/check')
-      expect(result).toContain('API Node instrumentationFinished=nodejs')
     })
   })
 

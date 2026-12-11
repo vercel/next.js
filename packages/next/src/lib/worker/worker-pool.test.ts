@@ -208,6 +208,115 @@ describe('WorkerPool', () => {
       .mockClear()
   })
 
+  describe('pinned dispatch', () => {
+    it('runs queued calls only on their requested slot', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 3,
+        maxBootingWorkers: 2,
+      })
+      try {
+        const left = pool.dispatch('left', [], 0)
+        const right = pool.dispatch('right', [], 2)
+        const [leftWorker, rightWorker] = spawnedProcesses
+        replyReady(rightWorker)
+        replyReady(leftWorker)
+
+        for (const [worker, name] of [
+          [leftWorker, 'left'],
+          [rightWorker, 'right'],
+        ] as const) {
+          const calls = worker.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+          expect(calls).toHaveLength(1)
+          expect(calls[0][2]).toBe(name)
+          replyOk(worker, calls[0][1] as number, name)
+        }
+        await expect(Promise.all([left, right])).resolves.toEqual([
+          'left',
+          'right',
+        ])
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
+    it.each(['load error', 'spawn error', 'repeated exit before ready'])(
+      'starts another queued slot after a %s',
+      async (failure) => {
+        const pool = new WorkerPool({
+          workerPath: '/fake/worker.js',
+          maxWorkers: 3,
+          maxBootingWorkers: 1,
+        })
+        try {
+          const first = pool.dispatch('first', [], 0)
+          const healthy = latestProcess()
+          replyReady(healthy)
+          const firstCall = healthy.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL
+          )!
+          replyOk(healthy, firstCall[1] as number, 'ok')
+          await first
+
+          const failed = pool.dispatch('failed', [], 1)
+          const alsoFailed = pool.dispatch('alsoFailed', [], 1)
+          const waiting = pool.dispatch('waiting', [], 2)
+          const failures = Promise.allSettled([failed, alsoFailed])
+          void waiting.catch(() => {})
+          expect(spawnedProcesses).toHaveLength(2)
+          const broken = latestProcess()
+          if (failure === 'load error') {
+            replyLoadError(broken, 'Error', failure)
+          } else if (failure === 'spawn error') {
+            broken.emit('error', new Error(failure))
+          } else {
+            for (let i = 0; i < 3; i++) {
+              latestProcess().emit('exit', 1, null)
+            }
+          }
+
+          const expectedError =
+            failure === 'repeated exit before ready' ? WorkerExitError : Error
+          expect(await failures).toEqual([
+            { status: 'rejected', reason: expect.any(expectedError) },
+            { status: 'rejected', reason: expect.any(expectedError) },
+          ])
+          expect(spawnedProcesses).toHaveLength(
+            failure === 'repeated exit before ready' ? 5 : 3
+          )
+          const replacement = latestProcess()
+          replyReady(replacement)
+          const call = replacement.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL
+          )!
+          expect(call[2]).toBe('waiting')
+          replyOk(replacement, call[1] as number, 'completed')
+          await expect(waiting).resolves.toBe('completed')
+        } finally {
+          pool.shutdownNow()
+        }
+      }
+    )
+
+    it.each([-1, 3, 1.5])(
+      'rejects invalid slot %s without spawning',
+      async (slot) => {
+        const pool = new WorkerPool({
+          workerPath: '/fake/worker.js',
+          maxWorkers: 3,
+        })
+        try {
+          await expect(pool.dispatch('render', [], slot)).rejects.toThrow(
+            'Invalid worker slot'
+          )
+          expect(spawnedProcesses).toHaveLength(0)
+        } finally {
+          pool.shutdownNow()
+        }
+      }
+    )
+  })
+
   // -----------------------------------------------------------------------
   // Lazy spawning
   // -----------------------------------------------------------------------
@@ -222,15 +331,178 @@ describe('WorkerPool', () => {
       pool.shutdownNow()
     })
 
-    it('spawns one worker on first dispatch', () => {
+    it('spawns one worker on first dispatch', async () => {
       const pool = new WorkerPool({
         workerPath: '/fake/worker.js',
         maxWorkers: 4,
       })
-      pool.dispatch('testMethod', [])
+      const call = pool.dispatch('testMethod', [])
       expect(spawnedProcesses).toHaveLength(1)
       expect(pool.getWorkerCount()).toBe(1)
       pool.shutdownNow()
+      await expect(call).rejects.toThrow('Worker pool closed')
+    })
+
+    it('probes existing workers by slot without replacing a worker that exits', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 4,
+      })
+      const render = pool.dispatch('render', [], 2)
+      const [worker] = spawnedProcesses
+      replyReady(worker)
+      const renderCall = worker.sent.find(
+        (message) => message[0] === CHILD_MESSAGE_CALL
+      )!
+      replyOk(worker, renderCall[1] as number, 'rendered')
+      await render
+
+      const probe = pool.probeExistingWorkers('probe', [], 1000)
+      const [method, requestId, name] = worker.sent.at(-1)!
+      expect([method, name]).toEqual([CHILD_MESSAGE_CALL, 'probe'])
+      replyOk(worker, requestId as number, 'sample')
+      await expect(probe).resolves.toEqual(new Map([[2, 'sample']]))
+
+      const probeBeforeExit = pool.probeExistingWorkers('probe', [], 1000)
+      worker.emit('exit', null, 'SIGKILL')
+      await expect(probeBeforeExit).resolves.toEqual(new Map())
+      expect(spawnedProcesses).toHaveLength(1)
+      pool.shutdownNow()
+    })
+
+    it('probes a spare worker still booting after analysis finishes', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 4,
+      })
+      try {
+        const first = pool.dispatch('analyzeFirst', [])
+        const ready = latestProcess()
+        replyReady(ready)
+        const second = pool.dispatch('analyzeSecond', [])
+        // The second call starts a worker, but the first worker frees up and
+        // accepts it before the spare announces readiness.
+        const booting = latestProcess()
+        expect(spawnedProcesses.length).toBe(2)
+        for (const method of ['analyzeFirst', 'analyzeSecond']) {
+          const call = ready.sent.find(
+            (m) => m[0] === CHILD_MESSAGE_CALL && m[2] === method
+          )!
+          replyOk(ready, call[1] as number, method)
+        }
+        await Promise.all([first, second])
+
+        const probe = pool.probeExistingWorkers('probe', [], 1000)
+        expect(
+          booting.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+        ).toHaveLength(0)
+        const readyCall = ready.sent.at(-1)!
+        expect(readyCall[2]).toBe('probe')
+        replyOk(ready, readyCall[1] as number, 'ready sample')
+        replyReady(booting)
+        const bootingCall = booting.sent.at(-1)!
+        expect(bootingCall[2]).toBe('probe')
+        replyOk(booting, bootingCall[1] as number, 'booted sample')
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, 'ready sample'],
+            [1, 'booted sample'],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
+    it('keeps other samples when a live worker rejects its probe', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 2,
+        maxBootingWorkers: 2,
+      })
+      try {
+        const analysis = [
+          pool.dispatch('analyze', [], 0),
+          pool.dispatch('analyze', [], 1),
+        ]
+        const [first, second] = spawnedProcesses
+        for (const worker of spawnedProcesses) {
+          replyReady(worker)
+          replyOk(worker, worker.sent.at(-1)![1] as number, 'done')
+        }
+        await Promise.all(analysis)
+
+        const probe = pool.probeExistingWorkers('probe', [], 1000)
+        replyClientError(
+          first,
+          first.sent.at(-1)![1] as number,
+          'Error',
+          'probe failed'
+        )
+        replyOk(second, second.sent.at(-1)![1] as number, 'sample')
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, undefined],
+            [1, 'sample'],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+      }
+    })
+
+    it('reports workers that miss the probe deadline and releases probe capacity', async () => {
+      jest.useFakeTimers()
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 3,
+      })
+      try {
+        const render = pool.dispatch('render', [], 0)
+        const ready = latestProcess()
+        replyReady(ready)
+        const renderCall = ready.sent.at(-1)!
+        replyOk(ready, renderCall[1] as number, 'rendered')
+        await render
+
+        const queuedRender = pool.dispatch('queuedRender', [], 1)
+        void queuedRender.catch(() => {})
+        const booting = latestProcess()
+        const probe = pool.probeExistingWorkers('probe', [], 250)
+        const probeCall = ready.sent.at(-1)!
+        expect(probeCall[2]).toBe('probe')
+        await jest.advanceTimersByTimeAsync(250)
+        await expect(probe).resolves.toEqual(
+          new Map([
+            [0, undefined],
+            [1, undefined],
+          ])
+        )
+        expect(spawnedProcesses.length).toBe(2)
+
+        // Both workers accept ordinary work, including a worker whose probe
+        // has already been abandoned.
+        const followup = pool.dispatch('followup', [], 0)
+        void followup.catch(() => {})
+        const followupCall = ready.sent.at(-1)!
+        expect(followupCall[2]).toBe('followup')
+        replyOk(ready, probeCall[1] as number, 'late sample')
+        replyOk(ready, followupCall[1] as number, 'done')
+        await expect(followup).resolves.toBe('done')
+        replyReady(booting)
+        const bootingCalls = booting.sent.filter(
+          (m) => m[0] === CHILD_MESSAGE_CALL
+        )
+        expect(bootingCalls.map((call) => call[2])).toEqual(['queuedRender'])
+        replyOk(booting, bootingCalls[0][1] as number, 'done')
+        await expect(queuedRender).resolves.toBe('done')
+        expect(spawnedProcesses.length).toBe(2)
+      } finally {
+        pool.shutdownNow()
+        jest.useRealTimers()
+      }
     })
 
     it('reuses existing worker when it has capacity', () => {
