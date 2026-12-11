@@ -308,7 +308,7 @@ export async function adapter(
         routes: {},
         dynamicRoutes: {},
         notFoundRoutes: [],
-        preview: previewProps,
+        preview: getEdgePreviewProps(),
       },
     })
   }
