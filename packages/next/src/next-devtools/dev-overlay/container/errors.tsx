@@ -9,6 +9,10 @@ import { VulnerabilityInsight } from '../components/vulnerability-insight/vulner
 import type { DebugInfo } from '../../shared/types'
 import { Overlay, OverlayBackdrop } from '../components/overlay'
 import { RuntimeError } from './runtime-error'
+import {
+  SYNC_IO_RUNTIME_CONTEXT,
+  SYNC_IO_RUNTIME_EXPLANATION,
+} from '../../../server/app-render/sync-io-messages'
 import { getErrorSource } from '../../../shared/lib/error-source'
 import { HotlinkedText } from '../components/hot-linked-text'
 import { PseudoHtmlDiff } from './runtime-error/component-stack-pseudo-html'
@@ -120,11 +124,12 @@ export function getErrorTypeLabel(
     }
     return `Blocking Route`
   }
-  if (errorDetails.type === 'sync-io') {
-    return `Blocking Route`
-  }
-  if (errorDetails.type === 'sync-io-client') {
-    return `Blocking Route`
+  if (
+    errorDetails.type === 'sync-io' ||
+    errorDetails.type === 'sync-io-runtime' ||
+    errorDetails.type === 'sync-io-client'
+  ) {
+    return 'Blocking Route'
   }
   if (errorDetails.type === 'unrendered-segment') {
     return `Instant`
@@ -196,7 +201,7 @@ type DynamicViewportErrorDetails = {
 }
 
 type SyncIOErrorDetails = {
-  type: 'sync-io'
+  type: 'sync-io' | 'sync-io-runtime'
   cause: string
   thirdPartyPackage: string | null
 }
@@ -535,11 +540,17 @@ export function getBlockingRouteErrorDetails(
   }
 
   if (isSyncIOError(message)) {
-    const isClient = isSyncIOClientError(message)
+    let type: 'sync-io-client' | 'sync-io-runtime' | 'sync-io' = 'sync-io'
+    if (isSyncIOClientError(message)) {
+      type = 'sync-io-client'
+    } else if (message.split('\n', 1)[0].endsWith(SYNC_IO_RUNTIME_CONTEXT)) {
+      type = 'sync-io-runtime'
+    }
+
     for (const api of SYNC_IO_APIS) {
       if (message.includes(api)) {
         return {
-          type: isClient ? 'sync-io-client' : 'sync-io',
+          type,
           cause: api,
           thirdPartyPackage: SYNC_IO_PACKAGE_PATTERN.exec(message)?.[1] ?? null,
         }
@@ -1280,18 +1291,26 @@ export function Errors({
       )
     }
     case 'sync-io':
+    case 'sync-io-runtime':
       return (
         <ErrorOverlayLayout
           errorType={errorType}
           errorMessage={
             <>
               Next.js encountered the unstable value{' '}
-              <code>{errorDetails.cause}</code> while prerendering.
+              <code>{errorDetails.cause}</code>{' '}
+              {errorDetails.type === 'sync-io-runtime'
+                ? SYNC_IO_RUNTIME_CONTEXT
+                : 'while prerendering.'}
             </>
           }
           headerChildren={
             <InstantHeaderExplanation
-              explanation="This value can change between renders, so it must be either prerendered or computed later."
+              explanation={
+                errorDetails.type === 'sync-io-runtime'
+                  ? SYNC_IO_RUNTIME_EXPLANATION
+                  : 'This value can change between renders, so it must be either prerendered or computed later.'
+              }
               docsUrl={SYNC_IO_DOCS[errorDetails.cause]}
               thirdPartyPackage={errorDetails.thirdPartyPackage}
             />

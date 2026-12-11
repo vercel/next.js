@@ -127,7 +127,7 @@ describe('cached-navigations-sync-io', () => {
     // No CLI logs in deploy
     if (!(await gate('deploy'))) {
       expect(getCliOutput()).not.toInclude(
-        'Route "/uncached-time": Next.js encountered the unstable value `Date.now()` while prerendering'
+        'Route "/uncached-time": Next.js encountered the unstable value `Date.now()`'
       )
     }
     const timestamp = await browser.elementById('timestamp').text()
