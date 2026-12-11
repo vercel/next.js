@@ -84,16 +84,15 @@ const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
 const BUILD_REMINDER =
-  'Run next build once, when all your changes are done: it checks the whole app.'
+  'Development checks are usually enough while you iterate. Use next build when you need a production build for final verification or to reproduce a production-only issue.'
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
- * of the check. It does not build: the production build is what checks the
- * whole app, and the result ends with a reminder to run it. Requesting every
- * route from a dev server compiles them one by one, so that is opt-in
- * (`--all`).
+ * of the check. The result describes when a production build is useful.
+ * Requesting every route from a dev server compiles them one by one,
+ * so that is opt-in (`--all`).
  */
 export async function nextCheck(
   options: NextCheckOptions,
