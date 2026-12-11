@@ -3,6 +3,7 @@ package greet
 import (
 	gocontext "context"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -24,13 +25,51 @@ func Describe(_ gocontext.Context, name string) Person {
 	return Person{Name: name, Tags: []string{"gopher"}, Address: &Address{City: "Lisbon"}}
 }
 
-// Sleep returns after ms milliseconds, or when ctx is done.
-func Sleep(ctx gocontext.Context, ms int) error {
+type rendezvousSlot struct {
+	firstVal  string
+	secondVal chan string
+}
+
+var (
+	rendezvousMu    sync.Mutex
+	rendezvousSlots = map[string]*rendezvousSlot{}
+)
+
+// Rendezvous waits for a second concurrent call with the same key and swaps
+// their values. Both calls can only complete if the JS thread isn't blocked by
+// the first call and both Go calls execute concurrently.
+func Rendezvous(ctx gocontext.Context, key string, value string) (string, error) {
+	rendezvousMu.Lock()
+	if slot, waiting := rendezvousSlots[key]; waiting {
+		delete(rendezvousSlots, key)
+		rendezvousMu.Unlock()
+		slot.secondVal <- value
+		return slot.firstVal, nil
+	}
+	slot := &rendezvousSlot{
+		firstVal:  value,
+		secondVal: make(chan string, 1),
+	}
+	rendezvousSlots[key] = slot
+	rendezvousMu.Unlock()
+
 	select {
-	case <-time.After(time.Duration(ms) * time.Millisecond):
-		return nil
+	case peer := <-slot.secondVal:
+		return peer, nil
+	case <-time.After(5 * time.Second):
+		rendezvousMu.Lock()
+		if rendezvousSlots[key] == slot {
+			delete(rendezvousSlots, key)
+		}
+		rendezvousMu.Unlock()
+		return "", errors.New("timed out waiting for concurrent Rendezvous peer")
 	case <-ctx.Done():
-		return ctx.Err()
+		rendezvousMu.Lock()
+		if rendezvousSlots[key] == slot {
+			delete(rendezvousSlots, key)
+		}
+		rendezvousMu.Unlock()
+		return "", ctx.Err()
 	}
 }
 

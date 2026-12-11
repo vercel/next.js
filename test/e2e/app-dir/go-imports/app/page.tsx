@@ -1,23 +1,23 @@
 import { Suspense } from 'react'
-import { Describe, Greet, Sleep } from '../greet/greet.go'
+import { Describe, Greet, Rendezvous } from '../greet/greet.go'
+
+let nextRendezvousId = 0
 
 async function Results() {
-  // Start two 200ms Go sleeps concurrently. Calling Sleep must return a Promise
-  // immediately without blocking the JS thread, and both goroutines must run in
-  // parallel so total wall time stays well below 400ms.
-  const t0 = performance.now()
-  const p1 = Sleep(200)
-  const p2 = Sleep(200)
-  const syncElapsed = Math.round(performance.now() - t0)
-  await Promise.all([p1, p2])
-  const totalElapsed = Math.round(performance.now() - t0)
+  // Start two Rendezvous calls concurrently before awaiting either. Each call
+  // blocks in Go until its peer arrives, so both can only settle if the first
+  // call returns a Promise without blocking the JS thread and both goroutines
+  // execute in parallel.
+  const key = `req-${++nextRendezvousId}`
+  const p1 = Rendezvous(key, 'first')
+  const p2 = Rendezvous(key, 'second')
+  const [fromFirst, fromSecond] = await Promise.all([p1, p2])
 
   return (
     <>
       <p id="greeting">{await Greet('Andrew')}</p>
       <p id="person">{JSON.stringify(await Describe('Andrew'))}</p>
-      <p id="sync-elapsed">{syncElapsed}</p>
-      <p id="total-elapsed">{totalElapsed}</p>
+      <p id="rendezvous">{`${fromFirst},${fromSecond}`}</p>
     </>
   )
 }
