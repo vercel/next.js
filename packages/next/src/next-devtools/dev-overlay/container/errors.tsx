@@ -124,14 +124,12 @@ export function getErrorTypeLabel(
     }
     return `Blocking Route`
   }
-  if (errorDetails.type === 'sync-io') {
-    return `Blocking Route`
-  }
-  if (errorDetails.type === 'sync-io-runtime') {
-    return 'Instant'
-  }
-  if (errorDetails.type === 'sync-io-client') {
-    return `Blocking Route`
+  if (
+    errorDetails.type === 'sync-io' ||
+    errorDetails.type === 'sync-io-runtime' ||
+    errorDetails.type === 'sync-io-client'
+  ) {
+    return 'Blocking Route'
   }
   if (errorDetails.type === 'unrendered-segment') {
     return `Instant`
@@ -621,7 +619,6 @@ export function isInstantNavigationError(error: Error): boolean {
   if (getLinkPrefetchPartialErrorDetails(error)) return true
   const details = getBlockingRouteErrorDetails(error)
   if (details?.type === 'blocking-route') return details.inNavigation
-  if (details?.type === 'sync-io-runtime') return true
   if (
     details?.type === 'dynamic-metadata' ||
     details?.type === 'dynamic-viewport'

@@ -26,9 +26,9 @@ During [prerendering](/docs/app/glossary#prerendering), a Server Component calle
 
 The dev overlay shows **Blocking Route** when the read runs during static prerendering. A build that reaches the read fails even inside [`<Suspense>`](https://react.dev/reference/react/Suspense).
 
-With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching) enabled, Next.js can use request data such as [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) while rendering content for a prefetch. A synchronous read can cut that render short before other components finish.
+With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching) enabled, Next.js can use request data such as [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) while rendering content for a prefetch. A synchronous read aborts that render and leaves unfinished components out of the prefetch.
 
-When you open the route in `next dev`, Next.js checks what it can prefetch. If the read interrupts that prefetch render, the dev overlay shows **Instant**. The same read can fail the build if you enable build-time instant validation. Wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) and [call `await io()` before the read](#generate-on-every-request) to defer only that boundary to request time so the rest of the tree stays in the prefetch.
+In `next dev`, the overlay reports **Blocking Route** with a message that identifies prefetching. The same read can fail the build if you enable build-time instant validation. Wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) and [call `await io()` before the read](#generate-on-every-request) to defer only that boundary to request time so the rest of the tree stays in the prefetch.
 
 Other unpredictable APIs ([`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random), [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)) have parallel error pages: see [`Math.random()`](/docs/messages/blocking-prerender-random) and [`Date.now()`](/docs/messages/blocking-prerender-current-time). The Client Component case is handled at [Crypto APIs in a Client Component](/docs/messages/blocking-prerender-crypto-client).
 
@@ -277,7 +277,7 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## What `instant = false` changes
 
-Setting [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) can suppress the Insight on client navigations in `next dev`. A direct page load can still report it. The read can still abort a production prefetch, and the build still fails if static prerendering reaches the read.
+Setting [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) can skip validation for the segment on client navigations in `next dev`. A direct page load can still report it. The read can still abort a production prefetch, and the build still fails if static prerendering reaches the read.
 
 ## Related validation errors
 

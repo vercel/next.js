@@ -27,7 +27,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            {
              "description": "Next.js encountered the unstable value Date.now() during prefetching.",
              "environmentLabel": "Server",
-             "label": "Instant",
+             "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies/page.tsx (29:15) @ SyncIOAfterCookies
            > 29 |   return Date.now()
                 |               ^",
@@ -204,7 +204,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            {
              "description": "Next.js encountered the unstable value Date.now() during prefetching.",
              "environmentLabel": "Server",
-             "label": "Instant",
+             "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input/page.tsx (49:15) @ SyncIOAfterCache
            > 49 |   return Date.now()
                 |               ^",
@@ -273,7 +273,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            {
              "description": "Next.js encountered the unstable value Date.now() during prefetching.",
              "environmentLabel": "Server",
-             "label": "Instant",
+             "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata/page.tsx (8:20) @ Module.generateMetadata
            >  8 |   const now = Date.now()
                 |                    ^",

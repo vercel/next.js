@@ -66,7 +66,7 @@ describe('getErrorTypeLabel', () => {
   function getLabel(instance: Error) {
     const details = getBlockingRouteErrorDetails(instance)
     if (!details) {
-      throw new Error('Expected Instant Insight details')
+      throw new Error('Expected diagnostic details')
     }
     return getErrorTypeLabel(instance, 'runtime', details)
   }
@@ -79,10 +79,10 @@ describe('getErrorTypeLabel', () => {
     expect(getLabel(createLinkBodyErrorInNavigation(ROUTE))).toBe('Instant')
   })
 
-  it('labels runtime prefetch sync IO as Instant', () => {
+  it('labels runtime prefetch sync IO as Blocking Route', () => {
     expect(
       getLabel(createSyncIORuntimeError(ROUTE, 'Date.now()', 'time'))
-    ).toBe('Instant')
+    ).toBe('Blocking Route')
   })
 
   it('labels prerender failures as Blocking Route', () => {
@@ -1037,11 +1037,11 @@ describe('isInstantNavigationError', () => {
     ['random', 'Math.random()'],
     ['crypto', 'crypto.randomUUID()'],
   ])(
-    'returns true for runtime prefetch sync IO errors for %s',
+    'returns false for runtime prefetch sync IO errors for %s',
     (type, cause) => {
       expect(
         isInstantNavigationError(createSyncIORuntimeError(ROUTE, cause, type))
-      ).toBe(true)
+      ).toBe(false)
     }
   )
 
