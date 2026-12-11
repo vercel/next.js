@@ -42,6 +42,94 @@ export function pageBootstrap(assetPrefix: string) {
 
     let reloading = false
 
+    // A navigation can fetch a page's data before a change to it, and finish
+    // after the change was announced. A change to the current page is also
+    // deferred while a navigation is in flight. Track the latest change per
+    // page against the change count when the shown data was fetched.
+    let serverChanges = 0
+    const lastServerChangeByPage = new Map<string, number>()
+    const shownServerChangesByPage = new Map<string, number>()
+    let serverChangesAtNavigationStart = 0
+    let routeAtNavigationStart = router.route
+    let activeRefresh: Promise<unknown> | null = null
+
+    function refreshPageData() {
+      console.log('Refreshing page data due to server-side change')
+      dispatcher.buildingIndicatorShow()
+      const clearIndicator = dispatcher.buildingIndicatorHide
+
+      const refresh = router
+        .replace(
+          router.pathname +
+            '?' +
+            String(
+              assign(
+                urlQueryToSearchParams(router.query),
+                new URLSearchParams(location.search)
+              )
+            ),
+          router.asPath,
+          { scroll: false }
+        )
+        .catch(() => {
+          // trigger hard reload when failing to refresh data
+          // to show error overlay properly
+          reloading = true
+          location.reload()
+        })
+        .finally(() => {
+          if (activeRefresh === refresh) activeRefresh = null
+          clearIndicator()
+        })
+      activeRefresh = refresh
+    }
+
+    function refreshIfChangedDuringNavigation() {
+      if (reloading) return
+      if (
+        (lastServerChangeByPage.get(router.pathname) ?? 0) >
+        (shownServerChangesByPage.get(router.pathname) ?? 0)
+      ) {
+        refreshPageData()
+      }
+    }
+
+    router.events.on('routeChangeStart', () => {
+      serverChangesAtNavigationStart = serverChanges
+      routeAtNavigationStart = router.route
+    })
+
+    router.events.on(
+      'routeChangeComplete',
+      (_url: string, { shallow }: { shallow: boolean }) => {
+        activeRefresh = null
+        // Only a same-route shallow navigation skips fetching the page's data;
+        // cross-route navigations ignore `shallow` and fetch fresh data.
+        const isShallow = shallow && router.route === routeAtNavigationStart
+        if (!isShallow) {
+          shownServerChangesByPage.set(
+            router.pathname,
+            serverChangesAtNavigationStart
+          )
+        }
+      }
+    )
+
+    router.events.on('routeChangeError', (err: { cancelled?: boolean }) => {
+      // Clear `activeRefresh` on cancellation so recovery isn't blocked while
+      // the canceled fetch settles. Keep it set on real errors so the refresh's
+      // `.catch` triggers `location.reload()` instead of starting another one.
+      if (err?.cancelled) {
+        activeRefresh = null
+      }
+    })
+
+    router._onNavigationIdle = () => {
+      if (!activeRefresh) {
+        refreshIfChangedDuringNavigation()
+      }
+    }
+
     handleMessage = (message) => {
       if (reloading) return
 
@@ -95,6 +183,14 @@ export function pageBootstrap(assetPrefix: string) {
           }
 
           const { pages } = message
+          serverChanges++
+          for (const page of pages) {
+            lastServerChangeByPage.set(page, serverChanges)
+          }
+          // Drop cached and in-flight data promises so navigations starting
+          // after this change fetch fresh data instead of reusing a pre-edit
+          // `sdc` entry and marking it up to date.
+          router.sdc = {}
 
           // Make sure to reload when the dev-overlay is showing for an
           // API route
@@ -104,30 +200,12 @@ export function pageBootstrap(assetPrefix: string) {
             return window.location.reload()
           }
 
-          if (!router.clc && pages.includes(router.pathname)) {
-            console.log('Refreshing page data due to server-side change')
-            dispatcher.buildingIndicatorShow()
-            const clearIndicator = dispatcher.buildingIndicatorHide
-
-            router
-              .replace(
-                router.pathname +
-                  '?' +
-                  String(
-                    assign(
-                      urlQueryToSearchParams(router.query),
-                      new URLSearchParams(location.search)
-                    )
-                  ),
-                router.asPath,
-                { scroll: false }
-              )
-              .catch(() => {
-                // trigger hard reload when failing to refresh data
-                // to show error overlay properly
-                location.reload()
-              })
-              .finally(clearIndicator)
+          if (
+            !router._activeNavigations?.size &&
+            !router.clc &&
+            !activeRefresh
+          ) {
+            refreshIfChangedDuringNavigation()
           }
           break
         }
