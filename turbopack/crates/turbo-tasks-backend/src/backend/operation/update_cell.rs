@@ -19,8 +19,26 @@ use crate::{
         },
         storage_schema::TaskStorageAccessors,
     },
-    data::CellRef,
+    data::{CellRef, KeyedDependentOrder},
 };
+
+/// The number of hashed keyed dependents (`cell_dependents_keyed`) above which a keyed change may
+/// switch the set to its ordered form. A smaller set is scanned in full (at most 1024 entries of
+/// 12 bytes).
+const ORDERED_LOOKUP_THRESHOLD: usize = 1024;
+
+/// Whether a change of `changed_keys()` keys of a task with `entries` hashed keyed dependents
+/// looks up the dependents of each changed key in the ordered set (ordering it first) instead of
+/// scanning the set. A lookup costs about `log2(entries)` steps per changed key, the scan one
+/// step per entry, so it is only used when `changed_keys * ceil(log2(entries)) < entries`.
+/// `changed_keys` is only called for a set above [`ORDERED_LOOKUP_THRESHOLD`].
+fn use_ordered_lookup(entries: usize, changed_keys: impl FnOnce() -> usize) -> bool {
+    if entries <= ORDERED_LOOKUP_THRESHOLD {
+        return false;
+    }
+    let ceil_log2 = (usize::BITS - (entries - 1).leading_zeros()) as usize;
+    changed_keys().saturating_mul(ceil_log2) < entries
+}
 
 pub fn update_cell(
     task_id: TaskId,
@@ -132,32 +150,85 @@ pub fn update_cell(
                         .push(None);
                 }
             }
-            for (
-                CellRef {
-                    task: dependent_task,
-                    cell: dependent_cell,
-                },
-                key,
-            ) in task.iter_keyed_cell_dependents()
-            {
-                if dependent_cell != cell {
-                    continue;
+            // A sparse keyed change of a large `cell_dependents_keyed` set switches the set to a
+            // tree ordered by cell and key (it stays ordered until it is shrunk), to visit only
+            // the dependents of the changed keys. Other changes scan it.
+            let ordered_lookup = updated_key_hashes_set
+                .as_ref()
+                .filter(|updated_key_hashes_set| {
+                    use_ordered_lookup(task.cell_dependents_keyed_len(), || {
+                        updated_key_hashes_set.len()
+                    })
+                });
+            if let Some(updated_key_hashes_set) = ordered_lookup {
+                task.cell_dependents_keyed_make_ordered();
+                let dependents = task
+                    .cell_dependents_keyed()
+                    .expect("a large set is allocated");
+                // Hashed dependents: invalidate only when the changed sub-value (key) matches.
+                for &key in updated_key_hashes_set.iter() {
+                    let (from, to) = KeyedDependentOrder::dependents_of(cell, key);
+                    for &(
+                        CellRef {
+                            task: dependent_task,
+                            ..
+                        },
+                        key,
+                    ) in dependents
+                        .ordered_range(from, to)
+                        .expect("the set was ordered above")
+                    {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
                 }
-                let affected = match key.kind() {
-                    // Hashed dependents: invalidate only when the changed sub-value (key)
-                    // matches.
-                    CellKeyKind::Hash(_) => updated_key_hashes_set
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&key)),
-                    // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
-                    // invalidate, like keyless dependents.
-                    CellKeyKind::Provisional(_) => true,
-                };
-                if affected {
-                    dependent_tasks
-                        .entry(dependent_task)
-                        .or_default()
-                        .push(Some(key));
+                // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                // invalidate, like keyless dependents.
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_cell_dependents_provisional()
+                {
+                    if dependent_cell == cell {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+            } else {
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_keyed_cell_dependents()
+                {
+                    if dependent_cell != cell {
+                        continue;
+                    }
+                    let affected = match key.kind() {
+                        // Hashed dependents: invalidate only when the changed sub-value (key)
+                        // matches.
+                        CellKeyKind::Hash(_) => updated_key_hashes_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&key)),
+                        // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                        // invalidate, like keyless dependents.
+                        CellKeyKind::Provisional(_) => true,
+                    };
+                    if affected {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
                 }
             }
         }

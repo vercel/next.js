@@ -412,15 +412,17 @@ pub mod cell_ref_set {
 /// Keys are hashes, so they are written at their fixed 4 bytes (little endian, like their bincode
 /// encoding).
 ///
-/// Format: `[len]`, then for a single entry `[task] [cell] [key]`, and otherwise `[grouping]` (a
-/// byte: 0 by task and cell, 1 by cell and key) and groups until `len` entries are read:
+/// The encoding is canonical (the entries are sorted first), so it doesn't depend on the set's
+/// representation: flat, hashed, or ordered by `KeyedDependentOrder`. Decoding gives a flat set.
+/// `[task] [cell] [key]`, and otherwise `[grouping]` (a byte: 0 by task and cell, 1 by cell and
+/// key) and groups until `len` entries are read:
 /// - by task and cell: `[task] [cell] [count] [key]*`. The task is the gap to the previous group's
 ///   task (0 for the same task), the cells are a [`CellIdWriter`] that restarts when the task
 ///   changes, and the keys are sorted.
 /// - by cell and key: `[cell] [key] [tasks]`. The cells are a [`CellIdWriter`] across groups that
 ///   may repeat a cell, and the group's tasks are like [`task_id_set`].
 pub mod keyed_cell_ref_set {
-    use auto_hash_map::EdgeSet;
+    use auto_hash_map::{EdgeOrder, EdgeSet};
 
     use super::*;
 
@@ -497,9 +499,9 @@ pub mod keyed_cell_ref_set {
         len
     }
 
-    pub fn decode<const INLINE: usize, D: Decoder>(
+    pub fn decode<const INLINE: usize, O: EdgeOrder<(CellRef, CellKey)>, D: Decoder>(
         decoder: &mut D,
-    ) -> Result<EdgeSet<(CellRef, CellKey), INLINE>, DecodeError> {
+    ) -> Result<EdgeSet<(CellRef, CellKey), INLINE, O>, DecodeError> {
         const UNSORTED: DecodeError = DecodeError::Other("keyed cell ref keys are not sorted");
         let len = decode_count(decoder)?;
         // Both groupings write each entry once, which the checks below enforce for the keys, so
@@ -610,7 +612,7 @@ mod tests {
     use turbo_bincode::{new_turbo_bincode_decoder, new_turbo_bincode_encoder};
 
     use super::*;
-    use crate::backend::counter_map::CounterMap;
+    use crate::{backend::counter_map::CounterMap, data::KeyedDependentOrder};
 
     fn id(id: u32) -> TaskId {
         TaskId::new(id).unwrap()
@@ -804,16 +806,27 @@ mod tests {
         (cell_ref(task, ty, index), CellKey::hash(key))
     }
 
-    /// Round trips `entries` and returns the encoding.
+    /// Round trips `entries` and returns the encoding, which is the same from a flat, a hashed and
+    /// an ordered set.
     fn roundtrip_keyed(entries: &[(CellRef, CellKey)]) -> Vec<u8> {
-        let set: EdgeSet<(CellRef, CellKey), 1> = entries.iter().copied().collect();
+        let set: EdgeSet<(CellRef, CellKey), 1, KeyedDependentOrder> =
+            entries.iter().copied().collect();
         let (buf, count) = encode_with(|e| keyed_cell_ref_set::encode(set.iter(), e));
         assert_eq!(count, entries.len());
         let mut decoder = new_turbo_bincode_decoder(&buf);
-        let decoded: EdgeSet<(CellRef, CellKey), 1> =
+        let decoded: EdgeSet<(CellRef, CellKey), 1, KeyedDependentOrder> =
             keyed_cell_ref_set::decode(&mut decoder).unwrap();
         assert!(decoder.reader().buffer.is_empty());
+        assert!(!decoded.is_ordered() && !decoded.is_hash_table());
         assert_eq!(decoded, set);
+        let mut hashed = set.clone();
+        hashed.inflate();
+        let mut ordered = set.clone();
+        ordered.make_ordered();
+        for other in [hashed, ordered] {
+            let (other_buf, _) = encode_with(|e| keyed_cell_ref_set::encode(other.iter(), e));
+            assert_eq!(other_buf, buf);
+        }
         buf
     }
 
@@ -867,7 +880,10 @@ mod tests {
     #[test]
     fn keyed_cell_ref_set_rejects_corrupt_input() {
         let decode = |bytes: &[u8]| {
-            keyed_cell_ref_set::decode::<1, _>(&mut new_turbo_bincode_decoder(bytes)).map(|_| ())
+            keyed_cell_ref_set::decode::<1, KeyedDependentOrder, _>(&mut new_turbo_bincode_decoder(
+                bytes,
+            ))
+            .map(|_| ())
         };
         assert!(decode(&[2, 0, 9, 3, 2, 2, 5, 0, 0, 0, 7, 0, 0, 0]).is_ok());
         // Keys of a group out of order, or repeated.

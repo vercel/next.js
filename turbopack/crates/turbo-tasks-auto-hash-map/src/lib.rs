@@ -6,7 +6,7 @@ pub mod tiny_vec;
 
 use std::hash::BuildHasherDefault;
 
-pub use edge_set::EdgeSet;
+pub use edge_set::{EdgeOrder, EdgeSet};
 use hashbrown::HashMap;
 use indexmap::IndexMap;
 pub use map::RawAutoMap;
