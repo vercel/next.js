@@ -10,7 +10,7 @@ import '../require-hook'
 import '../node-environment'
 
 import { isAbsolute, relative } from 'path'
-import { readFileSync, realpathSync } from 'fs'
+import { readFileSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { installBindings } from '../../build/swc/install-bindings'
 import { installCodeFrameSupport } from '../lib/install-code-frame'
@@ -28,7 +28,11 @@ import {
   setManifestsSingleton,
 } from '../app-render/manifests-singleton'
 import { setBundlerFindSourceMapImplementation } from '../patch-error-inspect'
-import type { ModernSourceMapPayload } from '../lib/source-maps'
+import {
+  setBundlerFindSourceMapURLImplementation,
+  type ModernSourceMapPayload,
+} from '../lib/source-maps'
+import { getSourceMapURLFromTurbopack } from './turbopack-source-map-url'
 import { registerLocalSpanRecorder } from '../lib/trace/local-span-recorder'
 import { runWithLocalSpanSink } from '../lib/trace/span-store'
 
@@ -95,7 +99,7 @@ function createWorkerSpanCollector() {
 
 /**
  * Resolves a chunk's source map by reading the `.map` file the bundler emitted
- * next to it, for chunks inside `distDir`.
+ * next to it, for chunks inside `canonicalDistDir` (the resolved `distDir`).
  *
  * The main thread answers the same question through the Turbopack project
  * handle, which cannot cross a thread boundary. Reading from disk is
@@ -115,16 +119,8 @@ function createWorkerSpanCollector() {
  * dependencies appear as chunks inside `distDir` like any other code.
  */
 function createDiskSourceMapLookup(
-  distDir: string
+  canonicalDistDir: string
 ): (sourceURL: string) => ModernSourceMapPayload | undefined {
-  // The frames carry resolved paths, so compare against the resolved `distDir`
-  // to keep the containment check meaningful when the project sits behind a
-  // symlink.
-  let canonicalDistDir = distDir
-  try {
-    canonicalDistDir = realpathSync(distDir)
-  } catch {}
-
   const payloads = new Map<string, ModernSourceMapPayload | undefined>()
 
   return function findSourceMapPayloadOnDisk(sourceURL) {
@@ -434,7 +430,16 @@ async function runDevValidationOperation(
   await installBindings()
   installCodeFrameSupport()
   setBundlerFindSourceMapImplementation(
-    createDiskSourceMapLookup(message.distDir)
+    createDiskSourceMapLookup(message.canonicalDistDir)
+  )
+  // The URL React attaches to each fake stack frame function it creates while
+  // decoding the transported payload. Without this, `findSourceMapURLDEV`
+  // falls back to inlining the whole chunk source map as a `data:` URL, and
+  // React's fake function cache keeps one copy of it alive per distinct frame
+  // for the lifetime of this worker. Same lookup as the dev server's (see
+  // `hot-reloader-turbopack.ts`).
+  setBundlerFindSourceMapURLImplementation(
+    getSourceMapURLFromTurbopack.bind(null, message.canonicalDistDir)
   )
   setHttpClientAndAgentOptions({
     httpAgentOptions: message.nextConfigSerializable.httpAgentOptions,

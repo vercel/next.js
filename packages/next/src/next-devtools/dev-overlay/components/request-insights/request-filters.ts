@@ -1,10 +1,9 @@
-import { getRequestInsightKind } from '../../../shared/request-insights'
+import type { RequestInsight } from '../../../shared/request-insights'
 import {
   getRequestInsightTags,
   matchesRequestInsightFilters,
   REQUEST_INSIGHT_FILTERS,
   type RequestInsightFilter,
-  type RequestInsightListItem,
 } from '../../../shared/request-insights-summary'
 
 export type { RequestInsightFilter } from '../../../shared/request-insights-summary'
@@ -42,6 +41,7 @@ export const REQUEST_INSIGHT_FILTER_GROUPS: readonly RequestInsightFilterGroup[]
       options: [
         { value: 'activity:proxy', label: 'Matched proxy' },
         { value: 'activity:instant-insights', label: 'Instant Insights' },
+        { value: 'activity:opentelemetry', label: 'OpenTelemetry' },
       ],
     },
     {
@@ -71,21 +71,21 @@ export const REQUEST_INSIGHT_FILTER_GROUPS: readonly RequestInsightFilterGroup[]
   ]
 
 type RequestInsightFilterResult = Readonly<{
-  requests: RequestInsightListItem[]
+  requests: RequestInsight[]
   matchingRequestCount: number
   totalRequestCount: number
   optionCounts: Readonly<Record<RequestInsightFilter, number>>
 }>
 
 export function getRequestInsightFilterResult(
-  requests: readonly RequestInsightListItem[],
+  requests: readonly RequestInsight[],
   activeFilters: readonly RequestInsightFilter[],
   showInternal = false
 ): RequestInsightFilterResult {
   const revealInternal =
     showInternal || activeFilters.includes('activity:instant-insights')
   const visibleRequests = requests.filter(
-    (request) => getRequestInsightKind(request) === 'request' || revealInternal
+    (request) => request.kind === 'request' || revealInternal
   )
   const optionCounts = Object.fromEntries(
     REQUEST_INSIGHT_FILTERS.map((filter) => [filter, 0])
@@ -93,7 +93,7 @@ export function getRequestInsightFilterResult(
 
   for (const request of requests) {
     const tags = getRequestInsightTags(request)
-    if (getRequestInsightKind(request) === 'request' || showInternal) {
+    if (request.kind === 'request' || showInternal) {
       for (const tag of tags) {
         optionCounts[tag] += 1
       }

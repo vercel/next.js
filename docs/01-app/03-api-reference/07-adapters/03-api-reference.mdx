@@ -1,6 +1,6 @@
 ---
 title: API Reference
-description: Reference for `modifyConfig` and `onBuildComplete` in the `NextAdapter` interface.
+description: Reference for `modifyConfig`, `getCapabilities`, and `onBuildComplete` in the `NextAdapter` interface.
 ---
 
 ## `async modifyConfig(config, context)`
@@ -15,6 +15,19 @@ Called for any CLI command that loads the `next.config.js` file to allow modific
 - `context.projectDir`: Absolute path to the Next.js project directory
 
 **Returns:** The modified configuration object (can be async)
+
+## `getCapabilities(context)`
+
+Called before Next.js creates the adapter outputs to declare what the deployment target supports. The hook is optional and synchronous.
+
+**Parameters:**
+
+- `context.config`: The final Next.js configuration (with `modifyConfig` applied)
+
+**Returns:** An object with the following optional capabilities. An omitted or `false` capability keeps the default output behavior.
+
+- `supportsHtmlLimitedBotPrerenders`: The deployment target honors the configured [`htmlLimitedBots`](/docs/app/api-reference/config/next-config-js/htmlLimitedBots) pattern when serving prerendered pages, so matching user agents receive complete metadata in the initial HTML `<head>`. Next.js then omits the user agent condition from `config.bypassFor` on [prerender outputs](/docs/app/api-reference/adapters/output-types#prerenders-outputsprerenders).
+- `supportsPrerenderMethodBypass`: The deployment target supports HTTP method conditions in prerender cache bypass rules. Next.js then replaces the Server Action header and multipart conditions in `config.bypassFor` with one `{ type: 'method', value: 'POST' }` condition.
 
 ## `async onBuildComplete(context)`
 

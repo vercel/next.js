@@ -11,5 +11,5 @@ describe('Cache Components Errors', () => {
   runCacheComponentsErrorsTests((ctx) => {
     registerDynamicRootAndBoundaryTests(ctx)
     registerSyncDynamicTests(ctx)
-  })
+  }, 'standard')
 })

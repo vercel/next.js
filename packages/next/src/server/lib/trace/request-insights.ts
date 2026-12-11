@@ -1,91 +1,54 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
-  getRequestInsightKey,
-  getRequestInsightKind,
-  getRequestInsightSource,
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightFetch,
-  type RequestInsightKind,
   type RequestInsightProxyStatus,
+  type RequestInsightRelation,
   type RequestInsightSource,
   type RequestInsightSpan,
   type RequestInsightsSnapshot,
 } from '../../../shared/lib/request-insights'
 import {
   isRequestInsightsEnabled,
-  recordSpans,
   setLocalSpanExporter,
-  type LocalSpanBatch,
-  type LocalSpanParent,
   type SpanStoreRecord,
 } from './span-store'
-import type {
-  RequestInsightFilter,
-  RequestInsightsHistoryPage,
-} from '../../../shared/lib/request-insights-summary'
-import type { RequestInsightsIdentity } from './request-insights-identity'
-import { reparentLocalSpans } from './local-span-recorder'
+import { getLatestPageRequestIds } from '../../../shared/lib/request-insights-summary'
 import { AppRenderSpan } from './constants'
 export { isRequestInsightsEnabled }
 
 const MAX_REQUEST_INSIGHT_URL_LENGTH = 2048
 const MAX_REQUEST_INSIGHT_RAW_URL_LENGTH = 64 * 1024
 const REQUEST_INSIGHTS_STORE_KEY = Symbol.for('@next/request-insights-store')
-const REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY = Symbol.for(
-  `@next/request-insights-history-provider@${process.env.__NEXT_VERSION}`
-)
 const CLIENT_COMPONENT_LOADING_SPAN_TYPE =
   'NextNodeServer.clientComponentLoading'
 
 type RequestInsightsListener = (insight: RequestInsight) => void
 type RequestInsightIdentity = Readonly<{
   requestId?: string
-  kind?: RequestInsightKind
   source?: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId?: string
   route?: string
   url?: string
 }>
-
-export type RequestInsightsHistoryQuery = {
-  cursor?: string
-  filters?: readonly RequestInsightFilter[]
-  liveRequestKeys?: readonly string[]
-  limit?: number
-  showInternal?: boolean
-}
-
-export type RequestInsightsJournalQuery = {
-  requestId?: string
-  htmlRequestId?: string
-  kind?: RequestInsight['kind']
-  limit?: number
-}
-
-export type RequestInsightsHistoryProvider = {
-  append(request: RequestInsight): void
-  appendUpdate?(request: RequestInsight, update: RequestInsightUpdate): void
-  appendArchivedUpdate?(
-    identity: Pick<RequestInsight, 'requestId' | 'kind'>,
-    update: RequestInsightUpdate
-  ): boolean
-  getHistory(
-    query?: RequestInsightsHistoryQuery
-  ): Promise<RequestInsightsHistoryPage>
-  read(query?: RequestInsightsJournalQuery): Promise<RequestInsight[]>
-}
-
-export type RequestInsightUpdate = {
-  span?: RequestInsightSpan
-  fetch?: RequestInsightFetch
-}
+type RequestInsightStart = Readonly<{
+  requestId: string
+  // Set only for Instant Insights: the request it validated.
+  parentRequestId?: string
+  // Instant Insights knows its route at start; spans only carry it on the root.
+  route?: string
+}>
 
 const REDACTED_VALUE = 'redacted'
+// The scheme can only start a run of scheme characters, so long runs like
+// `a-a-a…` are scanned once instead of once per position.
+const ABSOLUTE_URL_IN_TEXT =
+  /(?<![a-z\d+.-])[a-z][a-z\d+.-]{0,31}:\/\/[^\s"'<>]+/gi
 const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'http.method',
   'http.route',
@@ -105,7 +68,12 @@ const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'next.span_type',
 ])
 class InMemoryRequestInsightsStore {
-  private readonly activeRequests = new Set<string>()
+  // A row can be created after the router selects a route or an Instant
+  // Insights render starts. Keep that metadata for the active request only.
+  private readonly activeRequests = new Map<
+    string,
+    RequestInsightStart & { matchedRoute?: string }
+  >()
   private readonly requests = new Map<string, RequestInsight>()
   private readonly requestTimings = new Map<
     string,
@@ -115,16 +83,10 @@ class InMemoryRequestInsightsStore {
   private readonly completedRequestOrder: string[] = []
   private readonly listeners = new Set<RequestInsightsListener>()
 
-  startRequest(identity: RequestInsightIdentity): void {
-    if (!identity.requestId) {
-      return
-    }
-    const insightKey = getRequestInsightKey({
-      requestId: identity.requestId,
-      kind: identity.kind,
-    })
-    if (this.requests.get(insightKey)?.completedAt === undefined) {
-      this.activeRequests.add(insightKey)
+  startRequest(identity: RequestInsightStart): void {
+    const { requestId } = identity
+    if (this.requests.get(requestId)?.completedAt === undefined) {
+      this.activeRequests.set(requestId, identity)
     }
   }
 
@@ -138,24 +100,9 @@ class InMemoryRequestInsightsStore {
 
     const recordedSpan = sanitizeRecordedSpan(span)
     const fetch = getFetchInsight(span) ?? undefined
-    const identity = {
-      requestId: span.requestId,
-      kind: span.requestInsightKind,
-    }
-    if (
-      !this.requests.has(getRequestInsightKey(identity)) &&
-      getRequestInsightsHistoryProvider()?.appendArchivedUpdate?.(identity, {
-        span: recordedSpan,
-        fetch,
-      })
-    ) {
-      return
-    }
-
     const insight = this.getOrCreateRequest(
       {
         requestId: span.requestId,
-        kind: span.requestInsightKind,
         source: span.requestInsightSource,
         proxyStatus: span.requestInsightProxyStatus,
         htmlRequestId: span.htmlRequestId,
@@ -173,13 +120,11 @@ class InMemoryRequestInsightsStore {
     this.updateClassification(
       insight,
       {
-        kind: span.requestInsightKind,
         source: span.requestInsightSource,
         proxyStatus: span.requestInsightProxyStatus,
       },
       span
     )
-    insight.route = insight.route ?? span.route
     insight.url = insight.url ?? sanitizeUrl(span.url)
     const spanType = span.attributes?.['next.span_type']
     const isRequestSpan = spanType === REQUEST_INSIGHT_REQUEST_SPAN_TYPE
@@ -194,13 +139,7 @@ class InMemoryRequestInsightsStore {
           : insight.status
 
     insight.spans.push(recordedSpan)
-    const addedFetch = fetch && this.recordFetchForInsight(insight, fetch)
-    if (insight.completedAt !== undefined) {
-      getRequestInsightsHistoryProvider()?.appendUpdate?.(insight, {
-        span: recordedSpan,
-        fetch: addedFetch ? fetch : undefined,
-      })
-    }
+    if (fetch) this.recordFetchForInsight(insight, fetch)
 
     if (
       span.durationMs !== undefined &&
@@ -234,19 +173,6 @@ class InMemoryRequestInsightsStore {
     }
 
     const sanitizedFetch = sanitizeFetchInsight(fetch)
-    const requestIdentity = {
-      requestId: identity.requestId,
-      kind: identity.kind,
-    }
-    if (
-      !this.requests.has(getRequestInsightKey(requestIdentity)) &&
-      getRequestInsightsHistoryProvider()?.appendArchivedUpdate?.(
-        requestIdentity,
-        { fetch: sanitizedFetch }
-      )
-    ) {
-      return
-    }
     const fetchStartTime = fetch.startTime ?? getCurrentTimestamp()
     const insight = this.getOrCreateRequest(identity, fetchStartTime)
     if (!insight) {
@@ -255,12 +181,7 @@ class InMemoryRequestInsightsStore {
     if (insight.completedAt === undefined) {
       this.updateTiming(insight, fetchStartTime, fetch.durationMs, false)
     }
-    const addedFetch = this.recordFetchForInsight(insight, sanitizedFetch)
-    if (addedFetch && insight.completedAt !== undefined) {
-      getRequestInsightsHistoryProvider()?.appendUpdate?.(insight, {
-        fetch: sanitizedFetch,
-      })
-    }
+    this.recordFetchForInsight(insight, sanitizedFetch)
     this.notify(insight)
   }
 
@@ -269,12 +190,7 @@ class InMemoryRequestInsightsStore {
       return
     }
 
-    const insight = this.requests.get(
-      getRequestInsightKey({
-        requestId: identity.requestId,
-        kind: identity.kind,
-      })
-    )
+    const insight = this.requests.get(identity.requestId)
     if (!insight) {
       return
     }
@@ -283,17 +199,28 @@ class InMemoryRequestInsightsStore {
     this.notify(insight)
   }
 
+  recordMatchedRoute(requestId: string, route: string): void {
+    const active = this.activeRequests.get(requestId)
+    if (!active || active.parentRequestId) {
+      return
+    }
+
+    this.activeRequests.set(requestId, { ...active, matchedRoute: route })
+    const insight = this.requests.get(requestId)
+    if (insight && insight.route !== route) {
+      insight.route = route
+      this.notify(insight)
+    }
+  }
+
   completeRequest(identity: RequestInsightIdentity): void {
     if (!identity.requestId) {
       return
     }
 
-    const insightKey = getRequestInsightKey({
-      requestId: identity.requestId,
-      kind: identity.kind,
-    })
-    this.activeRequests.delete(insightKey)
-    const insight = this.requests.get(insightKey)
+    const requestId = identity.requestId
+    this.activeRequests.delete(requestId)
+    const insight = this.requests.get(requestId)
     if (!insight || insight.completedAt !== undefined) {
       return
     }
@@ -305,7 +232,7 @@ class InMemoryRequestInsightsStore {
   getSnapshot(): RequestInsightsSnapshot {
     return {
       requests: this.requestOrder
-        .map((insightKey) => this.requests.get(insightKey))
+        .map((requestId) => this.requests.get(requestId))
         .filter((request): request is RequestInsight => request !== undefined),
     }
   }
@@ -331,9 +258,9 @@ class InMemoryRequestInsightsStore {
     durationMs: number | undefined,
     isRequestSpan: boolean
   ): void {
-    const insightKey = getRequestInsightKey(insight)
+    const requestId = insight.requestId
     if (isRequestSpan && durationMs !== undefined) {
-      const previousTiming = this.requestTimings.get(insightKey) ?? {
+      const previousTiming = this.requestTimings.get(requestId) ?? {
         startTime,
         durationMs,
       }
@@ -346,13 +273,13 @@ class InMemoryRequestInsightsStore {
             startTime + durationMs
           ) - requestStart,
       }
-      this.requestTimings.set(insightKey, requestTiming)
+      this.requestTimings.set(requestId, requestTiming)
       insight.startTime = requestTiming.startTime
       insight.durationMs = requestTiming.durationMs
       return
     }
 
-    const requestTiming = this.requestTimings.get(insightKey)
+    const requestTiming = this.requestTimings.get(requestId)
     if (requestTiming) {
       insight.startTime = requestTiming.startTime
       insight.durationMs = requestTiming.durationMs
@@ -376,33 +303,33 @@ class InMemoryRequestInsightsStore {
     startTime: number
   ): RequestInsight | undefined {
     const requestId = identity.requestId!
-    const insightKey = getRequestInsightKey({
-      requestId,
-      kind: identity.kind,
-    })
-    let insight = this.requests.get(insightKey)
+    let insight = this.requests.get(requestId)
 
     if (!insight) {
+      const start = this.activeRequests.get(requestId)
       // Only request start can authorize a new row. Missing history may have
       // been discarded, even when a late span still carries its request ID.
-      if (!this.activeRequests.has(insightKey)) {
+      if (!start) {
         return
       }
+      const parentRequestId = start.parentRequestId
+      const relation: RequestInsightRelation = parentRequestId
+        ? { kind: 'instant-insights', parentRequestId }
+        : { kind: 'request', source: identity.source ?? 'unknown' }
       insight = {
+        ...relation,
         requestId,
-        kind: getRequestInsightKind(identity),
-        source: getRequestInsightSource(identity),
         proxyStatus: identity.proxyStatus,
         htmlRequestId: identity.htmlRequestId ?? requestId,
-        route: identity.route,
+        route: start.matchedRoute ?? identity.route ?? start.route,
         url: sanitizeUrl(identity.url),
         startTime,
         status: 'pending',
         spans: [],
         fetches: [],
       }
-      this.requests.set(insightKey, insight)
-      this.requestOrder.push(insightKey)
+      this.requests.set(requestId, insight)
+      this.requestOrder.push(requestId)
     }
 
     insight.htmlRequestId = identity.htmlRequestId ?? insight.htmlRequestId
@@ -421,25 +348,24 @@ class InMemoryRequestInsightsStore {
     identity: RequestInsightIdentity,
     span?: SpanStoreRecord
   ): void {
-    const source = identity.source ?? getSourceFromSpan(span)
-    insight.source = refineSource(insight.source, source)
+    if (insight.kind === 'request') {
+      const source = identity.source ?? getSourceFromSpan(span)
+      insight.source = refineSource(insight.source, source)
+    }
     insight.proxyStatus = identity.proxyStatus ?? insight.proxyStatus
   }
 
   private recordFetchForInsight(
     insight: RequestInsight,
-    fetch: RequestInsightFetch
-  ): boolean {
+    sanitizedFetch: RequestInsightFetch
+  ): void {
     if (
-      insight.fetches.some((existingFetch) =>
-        isSameRequestInsightFetch(existingFetch, fetch)
+      !insight.fetches.some((existingFetch) =>
+        isSameRequestInsightFetch(existingFetch, sanitizedFetch)
       )
     ) {
-      return false
+      insight.fetches.push(sanitizedFetch)
     }
-
-    insight.fetches.push(sanitizeFetchInsight(fetch))
-    return true
   }
 
   private complete(insight: RequestInsight, completedAt: number): void {
@@ -447,26 +373,39 @@ class InMemoryRequestInsightsStore {
       return
     }
 
-    const insightKey = getRequestInsightKey(insight)
-    this.activeRequests.delete(insightKey)
+    const requestId = insight.requestId
+    this.activeRequests.delete(requestId)
     insight.completedAt = completedAt
-    this.completedRequestOrder.push(insightKey)
-    appendCompletedRequestInsight(insight)
+    this.completedRequestOrder.push(requestId)
 
-    const requestIndex = this.requestOrder.indexOf(insightKey)
+    const requestIndex = this.requestOrder.indexOf(requestId)
     if (requestIndex !== -1) {
       this.requestOrder.splice(requestIndex, 1)
-      this.requestOrder.push(insightKey)
+      this.requestOrder.push(requestId)
     }
 
+    if (
+      this.completedRequestOrder.length <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+    ) {
+      return
+    }
+    const retained = getLatestPageRequestIds(
+      this.completedRequestOrder.flatMap((id) => this.requests.get(id) ?? [])
+    )
     while (
       this.completedRequestOrder.length > MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
     ) {
-      const completedInsightKey = this.completedRequestOrder.shift()
-      if (completedInsightKey) {
-        this.requests.delete(completedInsightKey)
-        this.requestTimings.delete(completedInsightKey)
-        const completedIndex = this.requestOrder.indexOf(completedInsightKey)
+      const evictIndex = this.completedRequestOrder.findIndex(
+        (id) => !retained.has(id)
+      )
+      const [evictedRequestId] = this.completedRequestOrder.splice(
+        evictIndex,
+        1
+      )
+      if (evictedRequestId) {
+        this.requests.delete(evictedRequestId)
+        this.requestTimings.delete(evictedRequestId)
+        const completedIndex = this.requestOrder.indexOf(evictedRequestId)
         if (completedIndex !== -1) {
           this.requestOrder.splice(completedIndex, 1)
         }
@@ -491,66 +430,44 @@ export function registerRequestInsightsExporter(): void {
 }
 
 function sanitizeRecordedSpan(span: SpanStoreRecord): RequestInsightSpan {
+  // Spans from the user's own OpenTelemetry SDK are opted in by registering
+  // the processor, so they keep every attribute apart from URL secrets.
+  const isUserOpenTelemetrySpan = span.category === 'opentelemetry'
   return {
     name: sanitizeSpanName(span),
+    category: span.category,
     startTime: span.startTime ?? span.timestamp,
     durationMs: span.durationMs,
     status: span.status,
     traceId: span.traceId,
     spanId: span.spanId,
     parentSpanId: span.parentSpanId,
-    attributes: sanitizeSpanAttributes(span.attributes),
-    links: sanitizeSpanLinks(span.links),
-    events: sanitizeSpanEvents(span.events),
-    error: span.error,
+    ...(isUserOpenTelemetrySpan
+      ? {
+          attributes: redactOpenTelemetryUrls(span.attributes),
+          links: span.links?.map((link) => ({
+            ...link,
+            attributes: redactOpenTelemetryUrls(link.attributes),
+          })),
+          events: span.events?.map((event) => ({
+            ...event,
+            name: redactUrls(event.name),
+            attributes: redactOpenTelemetryUrls(event.attributes),
+          })),
+        }
+      : {
+          attributes: sanitizeSpanAttributes(span.attributes),
+          links: sanitizeSpanLinks(span.links),
+          events: sanitizeSpanEvents(span.events),
+        }),
+    error:
+      isUserOpenTelemetrySpan && span.error
+        ? {
+            type: span.error.type && redactUrls(span.error.type),
+            message: span.error.message && redactUrls(span.error.message),
+          }
+        : span.error,
   }
-}
-
-function appendCompletedRequestInsight(insight: RequestInsight): void {
-  if (process.env.__NEXT_DEV_SERVER) {
-    if (process.env.__NEXT_REQUEST_INSIGHTS) {
-      getRequestInsightsHistoryProvider()?.append(insight)
-    }
-  } else {
-    return
-  }
-}
-
-export function configureRequestInsightsHistoryProvider(
-  provider: RequestInsightsHistoryProvider
-): void {
-  const globalStore = globalThis as typeof globalThis & {
-    [REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY]?: RequestInsightsHistoryProvider
-  }
-  globalStore[REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY] = provider
-}
-
-export function clearRequestInsightsHistoryProvider(): void {
-  const globalStore = globalThis as typeof globalThis & {
-    [REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY]?: RequestInsightsHistoryProvider
-  }
-  delete globalStore[REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY]
-}
-
-export async function getRequestInsightsHistory(
-  query: RequestInsightsHistoryQuery = {}
-): Promise<RequestInsightsHistoryPage | undefined> {
-  return getRequestInsightsHistoryProvider()?.getHistory(query)
-}
-
-export async function readRequestInsightsHistory(
-  query: RequestInsightsJournalQuery = {}
-): Promise<RequestInsight[]> {
-  return (await getRequestInsightsHistoryProvider()?.read(query)) ?? []
-}
-
-function getRequestInsightsHistoryProvider():
-  | RequestInsightsHistoryProvider
-  | undefined {
-  const globalStore = globalThis as typeof globalThis & {
-    [REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY]?: RequestInsightsHistoryProvider
-  }
-  return globalStore[REQUEST_INSIGHTS_HISTORY_PROVIDER_KEY]
 }
 
 function refineSource(
@@ -564,8 +481,7 @@ function refineSource(
     candidate === 'app-route' ||
     candidate === 'pages-api' ||
     candidate === 'image' ||
-    candidate === 'asset' ||
-    candidate === 'instant-insights'
+    candidate === 'asset'
   ) {
     return candidate
   }
@@ -583,28 +499,7 @@ export function recordRequestInsightSpan(span: SpanStoreRecord): void {
   getRequestInsightsStore().recordSpan(span)
 }
 
-export function importRequestInsightSpans(
-  identity: RequestInsightsIdentity,
-  parent: LocalSpanParent,
-  batch: LocalSpanBatch
-): void {
-  recordSpans(
-    reparentLocalSpans(
-      parent,
-      batch.spans.filter(shouldRecordRequestInsightSpan)
-    ).map((span) => ({
-      ...span,
-      requestId: identity.requestId,
-      requestInsightKind: identity.kind,
-      requestInsightSource: identity.source,
-      requestInsightProxyStatus: identity.proxyStatus,
-      htmlRequestId: identity.htmlRequestId,
-      url: identity.url,
-    }))
-  )
-}
-
-function shouldRecordRequestInsightSpan(span: SpanStoreRecord): boolean {
+export function shouldRecordRequestInsightSpan(span: SpanStoreRecord): boolean {
   return (
     span.attributes?.['next.span_type'] !== CLIENT_COMPONENT_LOADING_SPAN_TYPE
   )
@@ -624,11 +519,18 @@ export function recordRequestInsightSource(
   getRequestInsightsStore().recordClassification({ ...identity, source })
 }
 
+export function recordRequestInsightMatchedRoute(
+  requestId: string,
+  route: string
+): void {
+  getRequestInsightsStore().recordMatchedRoute(requestId, route)
+}
+
 export function completeRequestInsight(identity: RequestInsightIdentity): void {
   getRequestInsightsStore().completeRequest(identity)
 }
 
-export function startRequestInsight(identity: RequestInsightIdentity): void {
+export function startRequestInsight(identity: RequestInsightStart): void {
   if (isRequestInsightsEnabled()) {
     getRequestInsightsStore().startRequest(identity)
   }
@@ -742,11 +644,53 @@ function sanitizeSpanAttributes(
 }
 
 function sanitizeSpanName(span: SpanStoreRecord): string {
-  if (span.attributes?.['next.span_type'] !== 'AppRender.fetch') {
-    return span.name
+  if (span.attributes?.['next.span_type'] === 'AppRender.fetch') {
+    return getSanitizedFetchSpanName(span.attributes, span.url)
   }
+  return span.category === 'opentelemetry' ? redactUrls(span.name) : span.name
+}
 
-  return getSanitizedFetchSpanName(span.attributes, span.url)
+// The dev endpoint and MCP are reachable from the network, so drop URL
+// credentials and query strings from SDK spans.
+function redactUrls(text: string): string {
+  return text.replace(
+    ABSOLUTE_URL_IN_TEXT,
+    (url) => sanitizeUrl(url) ?? REDACTED_VALUE
+  )
+}
+
+function redactOpenTelemetryUrls(
+  attributes: SpanStoreRecord['attributes']
+): SpanStoreRecord['attributes'] {
+  return (
+    attributes &&
+    Object.fromEntries(
+      Object.entries(attributes).map(([key, value]) => {
+        if (key === 'url.query') {
+          return [key, REDACTED_VALUE]
+        }
+        const redact = key === 'http.target' ? sanitizeUrlAttribute : redactUrls
+        if (typeof value === 'string') {
+          return [key, redact(value)]
+        }
+        if (
+          Array.isArray(value) &&
+          value.every(
+            (item): item is string | null | undefined =>
+              item == null || typeof item === 'string'
+          )
+        ) {
+          return [
+            key,
+            value.map((item) =>
+              typeof item === 'string' ? redact(item) : item
+            ),
+          ]
+        }
+        return [key, value]
+      })
+    )
+  )
 }
 
 function getSanitizedFetchSpanName(

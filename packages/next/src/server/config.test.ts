@@ -53,6 +53,113 @@ describe('loadConfig', () => {
     }
   )
 
+  describe('experimental.turbopackPluginRuntimeStrategy', () => {
+    const originalVersions = Object.getOwnPropertyDescriptor(
+      process,
+      'versions'
+    )!
+
+    beforeEach(() => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      Object.defineProperty(process, 'versions', originalVersions)
+      jest.restoreAllMocks()
+    })
+
+    function loadWithStrategy(
+      node: string,
+      strategy: 'auto' | 'workerThreads' | 'childProcesses' = 'auto'
+    ) {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node },
+      })
+      return loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: { turbopackPluginRuntimeStrategy: strategy },
+        },
+      })
+    }
+
+    it('falls back silently for auto on affected Node.js versions', async () => {
+      const result = await loadWithStrategy('24.13.1', 'auto')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('turbopackPluginRuntimeStrategy')
+      )
+    })
+
+    it('defaults to worker threads on unaffected Node.js versions', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '22.24.0' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+    })
+
+    it('defaults to child processes silently on affected Node.js versions', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('turbopackPluginRuntimeStrategy')
+      )
+    })
+
+    it('forces worker threads on affected Node.js versions with a warning', async () => {
+      const result = await loadWithStrategy('24.13.1', 'workerThreads')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
+
+    it('forces child processes on unaffected Node.js versions', async () => {
+      const result = await loadWithStrategy('22.24.0', 'childProcesses')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+    })
+
+    it('maps deprecated forceWorkerThreads to workerThreads with a warning', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: {
+            turbopackPluginRuntimeStrategy:
+              'forceWorkerThreads' as unknown as 'workerThreads',
+          },
+        },
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("'forceWorkerThreads'` is deprecated")
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
+  })
+
   describe('nextConfig.images defaults', () => {
     it('should assign a `images.remotePatterns` when using assetPrefix', async () => {
       const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
@@ -383,42 +490,6 @@ describe('loadConfig', () => {
         customConfig: { experimental: { cssChunking: 'graph' } },
       })
       expect(result.experimental.cssChunking).toBe('graph')
-    })
-  })
-
-  describe('experimental.durableUseCacheEntries', () => {
-    const originalTurbopack = process.env.TURBOPACK
-
-    afterEach(() => {
-      if (originalTurbopack === undefined) {
-        delete process.env.TURBOPACK
-      } else {
-        process.env.TURBOPACK = originalTurbopack
-      }
-    })
-
-    it('throws when using webpack', async () => {
-      delete process.env.TURBOPACK
-
-      await expect(
-        loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
-          customConfig: {
-            experimental: { durableUseCacheEntries: true },
-          },
-        })
-      ).rejects.toThrow(/only supported with Turbopack/)
-    })
-
-    it('is preserved when using Turbopack', async () => {
-      process.env.TURBOPACK = '1'
-
-      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
-        customConfig: {
-          experimental: { durableUseCacheEntries: true },
-        },
-      })
-
-      expect(result.experimental.durableUseCacheEntries).toBe(true)
     })
   })
 

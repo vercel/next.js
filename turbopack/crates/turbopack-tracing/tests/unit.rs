@@ -46,8 +46,12 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // TODO fix failures
 #[rstest]
 #[case::amd_disable("amd-disable")]
+// This fixture only tests nft's hardcoded `argon2` special case, which emits the package's native
+// binary directories when `argon2/argon2.cjs` is traced. The stub `argon2.cjs` doesn't load them.
+// #[case::argon2_cjs("argon2-cjs")]
 #[case::array_emission("array-emission")]
 #[case::array_holes("array-holes")]
+#[case::asset_cjs_dependency("asset-cjs-dependency")]
 // Ternary currently becomes Unknown as opposed to Alternatives when the condition isn't static
 // #[case::asset_conditional("asset-conditional")]
 #[case::asset_fs_array_expr("asset-fs-array-expr")]
@@ -87,6 +91,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::browserify_minify("browserify-minify")]
 // #[case::browserify_uglify("browserify-uglify")]
 #[case::class_static("class-static")]
+#[case::computed_object_key("computed-object-key")]
 // #[case::datadog_pprof_node_gyp("datadog-pprof-node-gyp")]
 // The `depth-*` cases rely on nft's `depth` option (from `test-opts.json`), which this harness
 // doesn't implement, so the full dependency graph is traced instead.
@@ -98,10 +103,15 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::dirname_emit_concat("dirname-emit-concat")]
 #[case::dirname_len("dirname-len")]
 #[case::dot_dot("dot-dot")]
+// The package reads `.env` with `fs.readFileSync(path.resolve(process.cwd(), '.env'))`. Turbopack
+// intentionally doesn't resolve `process.cwd()` in files inside `node_modules`
+// (`allow_project_root_tracing`), so packages can't trace the whole project. nft does resolve it.
+// #[case::env_file_from_pkg("env-file-from-pkg")]
 #[case::esm_dynamic_import("esm-dynamic-import")]
 #[case::esm_export_wildcard("esm-export-wildcard")]
 #[case::esm_paths("esm-paths")]
 #[case::esm_paths_trailer("esm-paths-trailer")]
+#[case::esm_require_exports_conditions("esm-require-exports-conditions")]
 // nft traces a package's legacy `main` in addition to the target its `exports` field
 // resolves to (unless nft's `exportsOnly` option is set), so its reference output lists
 // `index.js` next to `require-main.cjs`, while Turbopack only traces the file it actually
@@ -127,13 +137,29 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::import_assertions("import-assertions")]
 #[case::import_attributes("import-attributes")]
 // #[case::import_meta_bad_url("import-meta-bad-url")]
+// `import.meta.dirname` isn't resolved inside a template literal (`${import.meta.dirname}/...`) or
+// with computed member access (`import.meta['dirname']`), so two of the assets are missed.
+// #[case::import_meta_dirname("import-meta-dirname")]
+#[case::import_meta_dirname_deps("import-meta-dirname-deps")]
+// `readFileSync(new URL(import.meta.resolve('dep/asset.wasm')))` misses the package's `exports`
+// target and `package.json`; the trace includes this case's `output.js` instead.
+// #[case::import_meta_resolve("import-meta-resolve")]
 // #[case::import_meta_tpl_cnd("import-meta-tpl-cnd")]
 #[case::import_meta_url("import-meta-url")]
+#[case::import_meta_url_replace("import-meta-url-replace")]
 #[case::imports("imports")]
+#[case::imports_hash_slash("imports-hash-slash")]
 #[case::imports_module_sync("imports-module-sync")]
 #[case::imports_module_sync_cjs("imports-module-sync-cjs")]
 #[case::imports_wildcard("imports-wildcard")]
 #[case::jsonc_parser_wrapper("jsonc-parser-wrapper")]
+// `require(false || (process.env.USE_A ? './a' : './b'))` traces neither `a.js` nor `b.js`.
+// #[case::logical_conditional("logical-conditional")]
+// `path.join(__dirname, filePath ?? 'other.json')` joins the dynamic part with an optional `/`, so
+// the pattern also matches the sibling `logical-fallback-wildcard` directory. The snapshot lists
+// those over-traced files and changes if that fixture changes.
+#[case::logical_fallback("logical-fallback")]
+#[case::logical_fallback_wildcard("logical-fallback-wildcard")]
 // #[case::jsx_input("jsx-input")]
 // #[case::microtime_node_gyp("microtime-node-gyp")]
 #[case::mixed_esm_cjs("mixed-esm-cjs")]
@@ -142,10 +168,13 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::module_create_require_destructure("module-create-require-destructure")]
 #[case::module_create_require_ignore_other("module-create-require-ignore-other")]
 #[case::module_create_require_named_import("module-create-require-named-import")]
+#[case::module_create_require_named_import_alias("module-create-require-named-import-alias")]
 #[case::module_create_require_named_require("module-create-require-named-require")]
+#[case::module_create_require_namespace_alias("module-create-require-namespace-alias")]
 #[case::module_create_require_no_mixed("module-create-require-no-mixed")]
 // #[case::module_register("module-register")]
 // #[case::module_require("module-require")]
+#[case::module_sync_catchall("module-sync-catchall")]
 #[case::module_sync_condition_cjs("module-sync-condition-cjs")]
 // Turbopack always includes the module-sync version, regardless of the current Node version
 // #[case::module_sync_condition_cjs_node20("module-sync-condition-cjs-node20")]
@@ -156,6 +185,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // install: merging the results of both must not drop either target.
 #[case::module_sync_condition_cjs_nested_symlink("module-sync-condition-cjs-nested-symlink")]
 #[case::module_sync_condition_es("module-sync-condition-es")]
+#[case::module_sync_condition_es_default("module-sync-condition-es-default")]
 #[case::module_sync_condition_es_nested("module-sync-condition-es-nested")]
 // Turbopack always includes the module-sync version, regardless of the current Node version
 // #[case::module_sync_condition_es_node20("module-sync-condition-es-node20")]
@@ -173,6 +203,10 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::pixelmatch("pixelmatch")]
 #[case::pkg_dir_outside_base("pkg-dir-outside-base")]
 #[case::pkg_file_outside_base("pkg-file-outside-base")]
+// The package's `main` is `index.html`. Turbopack has no module type for `.html`, so the resolved
+// file becomes an unknown module and is dropped from the trace, along with the package's
+// `package.json`. nft emits it as a plain asset. `main: "index.js"` traces both files.
+// #[case::pkg_main_html("pkg-main-html")]
 #[case::pkg_project_root_static("pkg-project-root-static")]
 #[case::pkg_project_root_directory("pkg-project-root-directory")]
 #[case::pkg_project_root_mixed_directory("pkg-project-root-mixed-directory")]
@@ -191,6 +225,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::require_dot("require-dot")]
 #[case::require_dynamic_fallback("require-dynamic-fallback")]
 #[case::require_empty("require-empty")]
+#[case::require_trailing_slash("require-trailing-slash")]
 // #[case::require_resolve("require-resolve")]
 // #[case::require_symlink("require-symlink")]
 // #[case::require_symlink_subdir("require-symlink-subdir")]
@@ -414,6 +449,8 @@ fn node_file_trace(input_path: &str) -> Result<()> {
         "module-create-require-no-mixed"
         | "module-create-require-named-require"
         | "module-create-require-named-import"
+        | "module-create-require-named-import-alias"
+        | "module-create-require-namespace-alias"
         | "module-create-require-ignore-other"
         | "module-create-require-destructure" => &["input.mjs"],
         "multi-input" => &["input.js", "input-2.js", "input-3.js", "input-4.js"],

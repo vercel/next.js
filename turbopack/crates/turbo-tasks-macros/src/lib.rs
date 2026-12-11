@@ -98,6 +98,20 @@ pub fn function(args: TokenStream, input: TokenStream) -> TokenStream {
     function_macro::function(args, input)
 }
 
+/// Only valid on methods of a `#[turbo_tasks::value_trait]` trait and its
+/// `#[turbo_tasks::value_impl]` implementations, which handle the attribute themselves. Used
+/// anywhere else, it reports an error.
+#[proc_macro_error]
+#[proc_macro_attribute]
+pub fn plain_function(_args: TokenStream, input: TokenStream) -> TokenStream {
+    proc_macro_error::emit_call_site_error!(
+        "#[turbo_tasks::plain_function] is only supported on methods of a \
+         #[turbo_tasks::value_trait] trait and its #[turbo_tasks::value_impl] implementations, \
+         use a plain `async fn` instead"
+    );
+    input
+}
+
 #[allow_internal_unstable(min_specialization, into_future, trivial_bounds)]
 #[proc_macro_error]
 #[proc_macro_attribute]
