@@ -12,9 +12,9 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
   crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto-client',
 }
 
-export const SYNC_IO_RUNTIME_CONTEXT = 'during prefetching.'
+export const SYNC_IO_RUNTIME_CONTEXT = 'during runtime prerendering.'
 export const SYNC_IO_RUNTIME_EXPLANATION =
-  'This value can change between renders, so Next.js stopped the prefetch render early.'
+  'This value can change before navigation. Next.js stopped the render to keep it out of reusable content, so the prefetch may be incomplete.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'
