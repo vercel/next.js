@@ -1468,6 +1468,10 @@ export async function createHotReloaderTurbopack(
       } catch (error) {
         // Keep both routing and compiler state from the last valid update.
         // At startup they remain empty until the user fixes the invalid routes.
+        // The old route watcher logged this failure the same way under both
+        // bundlers. setHmrServerError, which Webpack uses for strict
+        // route-matching errors, does nothing in this hot reloader yet; those
+        // errors arrive as issues (reportRouteStructureIssues above).
         Log.warn('Failed to reload dynamic routes:', error)
         // Route types stay with the routes the router still serves.
         await routePublisher.publish(hotReloader)

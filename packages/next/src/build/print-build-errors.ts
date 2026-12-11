@@ -21,6 +21,11 @@ export function isStrictRouteMatchingIssue(issue: Issue): boolean {
   )
 }
 
+// The titles of the `PagesFileIssue`s emitted in
+// crates/next-core/src/pages_structure.rs. Keep the two in sync: each title has
+// a dev test that expects the issue in the terminal while routes are still
+// served, which only this list prints (turbopack-native-route-discovery for the
+// first two, config-output-export for the third).
 const PAGES_FILE_ISSUE_TITLES = new Set([
   'Duplicate page detected',
   'Nested Middleware is not allowed',

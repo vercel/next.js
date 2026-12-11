@@ -71,6 +71,11 @@ export async function createTurbopackRoutePublisher(
     const development = entrypoints.development
     if (!development) return
     if (!enabledTypeScript && development.hasTypeScriptFiles) {
+      // As in the old route watcher, a failure after startup is tolerated:
+      // setting TypeScript up is best effort here, and verifyAndRunTypeScript
+      // prints every error before rethrowing it (the manual install command
+      // when installing fails). Only the startup call above fails the dev
+      // server. Route types stay off until a later update retries.
       enabledTypeScript = await verifyTypeScript(opts).catch(() => false)
     }
     if (!enabledTypeScript) return

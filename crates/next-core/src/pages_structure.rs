@@ -631,6 +631,9 @@ fn emit_pages_file_issues(
     }
 }
 
+/// The dev server prints these issues while it keeps serving routes, and finds
+/// them by title: a new or changed title must also change
+/// `PAGES_FILE_ISSUE_TITLES` in packages/next/src/build/print-build-errors.ts.
 #[turbo_tasks::value(shared)]
 struct PagesFileIssue {
     severity: IssueSeverity,

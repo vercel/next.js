@@ -1254,6 +1254,21 @@ function bindingToApi(
     }
   }
 
+  function normalizeNativeMatcherRegexp(regexp: string): string {
+    try {
+      return normalizeMatcherRegexp(regexp)
+    } catch {
+      // A matcher source that doesn't parse is reported by the Proxy file
+      // check in dev-root-file-diagnostics.ts, which prints the source as the
+      // user wrote it and stops the dev server, as Webpack does. The native
+      // update can arrive before that check runs; throwing here would end the
+      // entrypoints subscription with the expanded source instead. Until the
+      // check stops the server, run the Proxy for every path rather than skip
+      // the paths it protects.
+      return '^/.*$'
+    }
+  }
+
   function napiEntrypointsToRawEntrypoints(
     entrypoints: TurbopackResult<NapiEntrypoints>
   ): TurbopackResult<RawEntrypoints> {
@@ -1328,7 +1343,7 @@ function bindingToApi(
       // as middleware manifests. Normalize before request routing uses them.
       matchers: middleware.matchers.map((matcher) => ({
         ...matcher,
-        regexp: normalizeMatcherRegexp(matcher.regexp),
+        regexp: normalizeNativeMatcherRegexp(matcher.regexp),
       })),
     })
     const middleware = entrypoints.value.middleware
