@@ -14,7 +14,7 @@ This page provides best practices that you can use as a reference when [building
 >
 > - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. Add `--no-browser` for faster checks when you only need server diagnostics or have already verified the browser behavior. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
 > - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
-> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
+> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries. For changes that affect layout, [check cold loads at mobile and desktop widths](#core-web-vitals).
 > - **Verify production when needed.** Development checks are usually enough while you iterate. If you need to verify production behavior during final checks or reproduce a production-only issue, run [`next build`](/docs/app/api-reference/cli/next#next-build-options) and test the result with [`next start`](/docs/app/api-reference/cli/next#next-start-options).
 
 </AgentsOnly>
@@ -141,6 +141,7 @@ Before going to production, you can run `next build` to build your application l
 
 ### Core Web Vitals
 
+- **Layout stability:** Record a cold page load at mobile and desktop widths in the Chrome Performance panel. Use the **Layout shifts** track to see which elements move as fonts, images, or streamed content load.
 - **[Lighthouse](https://developers.google.com/web/tools/lighthouse):** Run lighthouse in incognito to gain a better understanding of how your users will experience your site, and to identify areas for improvement. This is a simulated test and should be paired with looking at field data (such as Core Web Vitals).
 
 <AppOnly>

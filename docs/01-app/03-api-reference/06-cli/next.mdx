@@ -225,7 +225,7 @@ To ensure `next-env.d.ts` is present before type-checking run `next typegen`. Th
 next check /dashboard /settings
 ```
 
-Use `next check` on changed routes as you iterate. Use `next build` when you need to check the whole application in production mode.
+Use `next check` on changed routes as you iterate. It includes warnings from the development server, such as incompatible settings in `next.config`. A warning alone does not cause the command to fail. Use `next build` when you need to check the whole application in production mode.
 
 The following options are available for the `next check` command:
 

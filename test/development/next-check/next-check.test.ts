@@ -2,9 +2,14 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
 
+const partialPrefetchingWarning =
+  'Set `partialPrefetching` to either `true` or `false`.'
+
 describe('next check', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
+    // The fixture omits partialPrefetching to exercise its config warning.
+    env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
   })
 
   beforeAll(async () => {
@@ -85,10 +90,26 @@ describe('next check', () => {
       devServer: 'running',
       routes: [{ route: '/streaming', status: 200, errors: [] }],
       buildErrors: [],
-      configErrors: [],
+      configErrors: [
+        expect.objectContaining({
+          message: expect.stringContaining(partialPrefetchingWarning),
+        }),
+      ],
       otherErrors: [],
       browser: 'skipped',
     })
+  })
+
+  it('prints config warnings without failing a healthy route', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '--no-browser',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain('next.config warning:')
+    expect(result.cliOutput).toContain(partialPrefetchingWarning)
   })
 
   it('checks a dynamic route without generateStaticParams when given a path', async () => {

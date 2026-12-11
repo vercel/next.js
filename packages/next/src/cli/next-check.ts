@@ -16,6 +16,7 @@ import {
   PRERENDER_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
+import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
@@ -36,8 +37,10 @@ type ServerError = {
   route: string | null
 }
 
+type ConfigErrors = FormattedErrorsOutput['configErrors']
+
 type ErrorsOutput = {
-  configErrors?: unknown[]
+  configErrors?: ConfigErrors
   buildErrors?: { message: string }[]
   serverErrors?: ServerError[]
   browserConnected?: boolean
@@ -68,7 +71,7 @@ export type CheckResult = {
   devServer: 'running' | 'started'
   routes: RouteResult[]
   buildErrors: string[]
-  configErrors: unknown[]
+  configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
   otherErrors: { name: string; message: string }[]
   /** `not found`: no browser to load the pages in. */
@@ -739,8 +742,8 @@ function printResult(result: CheckResult) {
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
   for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)
-  if (result.configErrors.length > 0) {
-    line(yellow('-'), `${result.configErrors.length} next.config warning(s)`)
+  for (const { message } of result.configErrors) {
+    line(yellow('-'), `next.config warning: ${message}`)
   }
   console.log(
     result.ok
