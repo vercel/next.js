@@ -13,7 +13,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/textproto"
+	"strings"
 )
 
 // Version is the route table format this package reads.
@@ -35,12 +37,60 @@ type Table struct {
 	// Paths answered by a route.go, to its route id. A dynamic route's path
 	// (with brackets) can be in here too; no request path matches it.
 	goExact map[string]string
-	// Dynamic routes in Node's order; the first match wins.
-	dynamic []dynamicRoute
+	// Read-only prefix index of dynamic routes, keyed by leading literal
+	// segments. Nil when there are no dynamic routes.
+	dynamicRoot *dynamicPrefixNode
+}
+
+type dynamicPrefixNode struct {
+	// Lowest original dynamic-route index in this node or any descendant.
+	minOrder int
+	// Lowest original dynamic-route index strictly in descendants.
+	// math.MaxInt when this node has no children.
+	minChildOrder int
+	// Dynamic routes whose leading literal prefix ends at this node, in
+	// ascending order of their original position in the route table.
+	routes []dynamicRoute
+	// Single-child fast path for prefix chains (e.g. "/" -> "api"); once a
+	// second child is added, children holds all child nodes instead.
+	childKey string
+	child    *dynamicPrefixNode
+	children map[string]*dynamicPrefixNode
+}
+
+func (n *dynamicPrefixNode) lookupChild(seg string) *dynamicPrefixNode {
+	if n.children != nil {
+		return n.children[seg]
+	}
+	if n.child != nil && n.childKey == seg {
+		return n.child
+	}
+	return nil
+}
+
+func (n *dynamicPrefixNode) addChild(seg string, child *dynamicPrefixNode) {
+	if n.children == nil {
+		if n.child == nil {
+			n.childKey = seg
+			n.child = child
+			return
+		}
+		n.children = map[string]*dynamicPrefixNode{
+			n.childKey: n.child,
+			seg:        child,
+		}
+		n.childKey = ""
+		n.child = nil
+		return
+	}
+	n.children[seg] = child
 }
 
 type dynamicRoute struct {
-	path []entry
+	// Original 0-based position in the dynamic route table; lower wins.
+	order int
+	// Remaining pattern entries after the leading literal prefix.
+	tail []entry
 	// The route.go route id, or "" for a route Node answers.
 	route string
 }
@@ -117,9 +167,50 @@ func Load(data []byte) (*Table, error) {
 		if err != nil {
 			return nil, fmt.Errorf("route table: dynamic route %d: %w", i, err)
 		}
-		t.dynamic = append(t.dynamic, dynamicRoute{path: path, route: d.Go})
+		t.addDynamic(i, path, d.Go)
 	}
 	return t, nil
+}
+
+func (t *Table) addDynamic(order int, path []entry, route string) {
+	if t.dynamicRoot == nil {
+		t.dynamicRoot = &dynamicPrefixNode{
+			minOrder:      order,
+			minChildOrder: math.MaxInt,
+		}
+	}
+	prefixLen := 0
+	for prefixLen < len(path) && path[prefixLen].kind == literal {
+		prefixLen++
+	}
+	node := t.dynamicRoot
+	if order < node.minOrder {
+		node.minOrder = order
+	}
+	for i := 0; i < prefixLen; i++ {
+		if order < node.minChildOrder {
+			node.minChildOrder = order
+		}
+		seg := path[i].text
+		child := node.lookupChild(seg)
+		if child == nil {
+			child = &dynamicPrefixNode{
+				minOrder:      order,
+				minChildOrder: math.MaxInt,
+			}
+			node.addChild(seg, child)
+		}
+		node = child
+	}
+	var tail []entry
+	if prefixLen < len(path) {
+		tail = path[prefixLen:]
+	}
+	node.routes = append(node.routes, dynamicRoute{
+		order: order,
+		tail:  tail,
+		route: route,
+	})
 }
 
 // parsePattern reads a pattern written as a segment list, as in the router
@@ -168,22 +259,25 @@ func parsePattern(items []json.RawMessage) ([]entry, error) {
 	return path, nil
 }
 
-// matches reports whether segments (non-empty, already checked by the
-// request gate) fit the pattern.
-func matches(pattern []entry, segments []string) bool {
-	for i, e := range pattern {
+// matchesPath reports whether the validated remaining path (empty for zero
+// segments, otherwise non-empty '/'-separated segments with no leading or
+// trailing slash) fits the pattern.
+func matchesPath(pattern []entry, remaining string) bool {
+	for _, e := range pattern {
 		switch e.kind {
 		case rest:
-			return len(segments) > i
+			return remaining != ""
 		case optionalRest:
 			return true
 		}
-		if i >= len(segments) {
+		if remaining == "" {
 			return false
 		}
-		if e.kind == literal && segments[i] != e.text {
+		seg, next, _ := strings.Cut(remaining, "/")
+		if e.kind == literal && seg != e.text {
 			return false
 		}
+		remaining = next
 	}
-	return len(pattern) == len(segments)
+	return remaining == ""
 }
