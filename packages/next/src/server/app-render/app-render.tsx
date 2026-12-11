@@ -671,7 +671,11 @@ async function generateDynamicRSCPayload(
         key: getFlightViewportKey(requestId),
       }),
       createElement(Metadata, {
-        key: getFlightMetadataKey(requestId),
+        // The App Router keys the head by route. Keep the metadata boundary
+        // mounted when the same route receives a new Flight response.
+        key: ctx.renderOpts.cacheComponents
+          ? undefined
+          : getFlightMetadataKey(requestId),
       })
     )
 
