@@ -240,9 +240,9 @@ The following options are available for the `next check` command:
 > **Good to know**:
 >
 > - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next check`, for the routes you give.
-> - Each route is loaded once. `next check` does not click, navigate or compare how the page looks: use a browser for that.
+> - For custom viewports, screenshots, and interactions, use the [browser inspection guide](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser).
 > - A route that redirects is listed with its destination and is not checked. Pass the destination to check it.
-> - The browser is the Chromium of the project's Playwright, an installed Chrome, or the browser at `CHROME_PATH`.
+> - `next check` launches headless Chromium directly at its default viewport. It can use a browser binary installed by Playwright, a system Chrome installation, or the executable at `CHROME_PATH`.
 > - With `--all`, a dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
 
 ### `next upgrade` options

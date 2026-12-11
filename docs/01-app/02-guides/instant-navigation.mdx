@@ -19,7 +19,12 @@ This guide walks through understanding instant navigations, writing a route that
 
 <AgentsOnly>
 
-> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with the routes you changed, such as `next check /dashboard`. It loads each route once and reports its errors on the server and in a browser. To check an interaction, a navigation or how the page looks, open it in a browser yourself. Run `next build` once, when all your changes are done, not after each check.
+> **For coding agents**
+>
+> - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
+> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
+> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
+> - **Verify production.** Save [`next build`](/docs/app/api-reference/cli/next#next-build-options) for the final build check. Use [`next start`](/docs/app/api-reference/cli/next#next-start-options) with that build when you need to verify behavior in production mode.
 
 </AgentsOnly>
 
