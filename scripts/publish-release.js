@@ -16,6 +16,11 @@ const publishRetryDelaySeconds = 15
 // a package published by an earlier attempt yet. Wait longer before retrying
 // the workspace publish to give it time to catch up.
 const workspacePublishRetryDelaySeconds = 60
+// Lets tests (test/unit/publish-release.test.ts) skip the retry delays.
+const retryDelayOverrideMs =
+  process.env.__NEXT_PUBLISH_RETRY_DELAY_MS !== undefined
+    ? Number(process.env.__NEXT_PUBLISH_RETRY_DELAY_MS)
+    : undefined
 
 // npm rejects publishing a version that already exists with one of these
 // messages. The 409 "staged" variant is returned for a version that was
@@ -194,7 +199,9 @@ const mergePublishSummary = async (publishedPackages, output) => {
 
   /** @param {number} seconds */
   const sleep = (seconds) =>
-    new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+    new Promise((resolve) =>
+      setTimeout(resolve, retryDelayOverrideMs ?? seconds * 1000)
+    )
 
   /**
    * Publishes a single package, retrying failures. "Version already exists"
