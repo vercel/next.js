@@ -42,7 +42,8 @@ Context.prototype.P = resolveAbsolutePath
  * context are in the `/ROOT/<path>` form. Other requests are returned unchanged.
  *
  * The keys keep the segments of the request as written (e.g. `__dirname + '/../a.js'`), so the
- * part of the request after the root is kept as is. Only the native separators are replaced.
+ * part of the request after the root (or, for modules outside of it, after the root of the
+ * filesystem) is kept as is. Only the native separators are replaced.
  */
 function toProjectPath(request: string, root: string): string {
   if (
@@ -55,30 +56,30 @@ function toProjectPath(request: string, root: string): string {
   // On Windows, requests can mix `\` (e.g. from `__dirname`) and `/` separators.
   const toSlashes =
     path.sep === '\\' ? (p: string) => p.replace(/\\/g, '/') : (p: string) => p
-  const absoluteRoot = toSlashes(ABSOLUTE_ROOT)
-  const rootPrefix = absoluteRoot.endsWith('/')
-    ? absoluteRoot
-    : absoluteRoot + '/'
+  const withTrailingSlash = (p: string) => (p.endsWith('/') ? p : p + '/')
   const slashRequest = toSlashes(request)
+  const rootPrefix = withTrailingSlash(toSlashes(ABSOLUTE_ROOT))
+  if (withTrailingSlash(slashRequest) === rootPrefix) {
+    return root ? `/ROOT/${root}` : '/ROOT'
+  }
   if (slashRequest.startsWith(rootPrefix)) {
     const rest = slashRequest.slice(rootPrefix.length)
     return root ? `/ROOT/${root}/${rest}` : `/ROOT/${rest}`
   }
-  // e.g. a module outside of the root
-  const relativePath = path.relative(ABSOLUTE_ROOT, request)
-  if (path.isAbsolute(relativePath)) {
-    // e.g. on another drive on Windows
+  if (!root) {
+    // The root is the root of the filesystem, so the request is outside of it.
     return request
   }
-  const projectPath = path.posix.join(
-    root,
-    relativePath.split(path.sep).join('/')
-  )
-  if (projectPath === '..' || projectPath.startsWith('../')) {
-    // outside of the project
-    return request
+  // e.g. a module outside of the root, but in the same filesystem. `root` is the path of
+  // `ABSOLUTE_ROOT` in the filesystem, so going up as many directories gives the location of
+  // the filesystem root.
+  const fsRoot = path.resolve(ABSOLUTE_ROOT, ...root.split('/').map(() => '..'))
+  const fsRootPrefix = withTrailingSlash(toSlashes(fsRoot))
+  if (slashRequest.startsWith(fsRootPrefix)) {
+    return `/ROOT/${slashRequest.slice(fsRootPrefix.length)}`
   }
-  return `/ROOT/${projectPath}`
+  // e.g. outside of the filesystem, or on another drive on Windows
+  return request
 }
 Context.prototype.p = toProjectPath
 

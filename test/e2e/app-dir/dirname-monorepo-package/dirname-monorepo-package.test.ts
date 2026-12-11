@@ -63,4 +63,19 @@ describe('dirname-monorepo-package', () => {
       })
     }
   })
+
+  // The package is outside of the Next.js project directory, which is the root
+  // of the generated code, so this covers requests outside of that root.
+  it.each(['a', 'b'])(
+    'should run workers selected with a path built from __dirname (%s)',
+    async (name) => {
+      const res = await next.fetch(`/api/dynamic-worker?name=${name}`)
+      const text = await res.text()
+      expect({ status: res.status, text }).toMatchObject({ status: 200 })
+      expect(JSON.parse(text)).toEqual({
+        concatenated: `worker ${name}`,
+        joined: `worker ${name}`,
+      })
+    }
+  )
 })
