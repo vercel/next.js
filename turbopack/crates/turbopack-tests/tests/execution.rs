@@ -13,8 +13,8 @@ use serde::Deserialize;
 use tracing_subscriber::{Registry, layer::SubscriberExt, util::SubscriberInitExt};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, Vc,
-    debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects, take_effects,
+    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, ValueDefault,
+    Vc, debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_env::CommandLineProcessEnv;
@@ -43,7 +43,7 @@ use turbopack_core::{
     ident::Layer,
     issue::{CollectibleIssuesExt, IssueFilter},
     module_graph::{
-        ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        ModuleGraph, ModuleGraphOptions, ModuleGraphs, SingleModuleGraph,
         binding_usage_info::compute_binding_usage_info,
     },
     reference_type::{InnerAssets, ReferenceType},
@@ -80,6 +80,8 @@ use crate::util::REPO_ROOT;
 struct RunTestResult {
     js_result: ResolvedVc<JsResult>,
     path: FileSystemPath,
+    /// The graphs the test was compiled with, for the import traces of its issues.
+    module_graphs: ResolvedVc<ModuleGraphs>,
 }
 
 #[turbo_tasks::value]
@@ -648,6 +650,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
     }
     let module_graph = module_graph.connect();
+    let module_graphs = ResolvedVc::cell(vec![module_graph.to_resolved().await?]);
 
     let mut builder = NodeJsChunkingContext::builder(
         project_root.clone(),
@@ -750,6 +753,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
             }
             .resolved_cell(),
             path: path.clone(),
+            module_graphs,
         }
         .cell());
     };
@@ -757,6 +761,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     Ok(RunTestResult {
         js_result: JsResult::resolved_cell(parse_json_with_source_context(str)?),
         path: path.clone(),
+        module_graphs,
     }
     .cell())
 }
@@ -767,11 +772,14 @@ async fn snapshot_issues(
     run_result_op: OperationVc<RunTestResult>,
 ) -> Result<()> {
     let PreparedTest { path, .. } = &*prepared_test.await?;
-    let _ = run_result_op.resolve().strongly_consistent().await;
+    let module_graphs = match run_result_op.read_strongly_consistent().await {
+        Ok(result) => *result.module_graphs,
+        Err(_) => ModuleGraphs::value_default(),
+    };
 
     let plain_issues = run_result_op
         .peek_issues()
-        .get_plain_issues(&IssueFilter::everything())
+        .get_plain_issues(&IssueFilter::everything(), module_graphs)
         .await?;
 
     turbopack_test_utils::snapshot::snapshot_issues(plain_issues, path.join("issues")?, &REPO_ROOT)

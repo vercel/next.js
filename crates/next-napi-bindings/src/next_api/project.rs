@@ -58,7 +58,7 @@ use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Effects, FxIndexSet, GcRoot, OperationValue, OperationVc, PrettyPrintError, ReadRef,
     ResolvedVc, TransientInstance, TryJoinIterExt, TurboTasksApi, TurboTasksCallApi, UpdateInfo,
-    Vc, mark_top_level_task,
+    ValueDefault, Vc, mark_top_level_task,
     memory::release_freed_memory,
     message_queue::{CompilationEvent, Severity, TraceEvent},
     read_strongly_consistent_and_apply_effects, take_effects, turbo_tasks,
@@ -76,6 +76,7 @@ use turbo_unix_path::{get_relative_path_to, unix_to_sys};
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME, SOURCE_URL_PROTOCOL,
     issue::PlainIssue,
+    module_graph::ModuleGraphs,
     output::{OutputAsset, OutputAssets},
     source_map::{SourceMap, Token},
     version::{PartialUpdate, TotalUpdate, Update, VersionState},
@@ -1179,8 +1180,13 @@ async fn get_entrypoints_with_issues_operation(
     let entrypoints_operation =
         EntrypointsOperation::new(project_container_entrypoints_operation(container));
     let filter = container.project().issue_filter().await?;
-    let (entrypoints, issues, effects) =
-        strongly_consistent_catch_collectables(entrypoints_operation, &filter).await?;
+    // Computing the entrypoints doesn't build module graphs, so there are no import traces.
+    let (entrypoints, issues, effects) = strongly_consistent_catch_collectables(
+        entrypoints_operation,
+        &filter,
+        ModuleGraphs::value_default(),
+    )
+    .await?;
     Ok(EntrypointsWithIssues {
         entrypoints,
         issues,
@@ -1721,8 +1727,17 @@ async fn get_all_written_entrypoints_with_issues_operation(
         write_phase,
     ));
     let filter = container.project().issue_filter().await?;
-    let (entrypoints, issues, effects) =
-        strongly_consistent_catch_collectables(entrypoints_operation, &filter).await?;
+    let (entrypoints, issues, effects) = strongly_consistent_catch_collectables(
+        entrypoints_operation,
+        &filter,
+        build_module_graphs_for_import_traces(
+            entrypoints_operation,
+            *container,
+            app_dir_only,
+            vec![write_phase],
+        ),
+    )
+    .await?;
     Ok(AllWrittenEntrypointsWithIssues {
         entrypoints,
         issues,
@@ -1796,7 +1811,7 @@ async fn emit_all_output_assets_once_operation(
         output_assets_for_single_emit_operation(container, app_dir_only, has_deferred_entrypoints);
     container
         .project()
-        .emit_all_output_assets(output_assets_operation)
+        .emit_all_output_assets(output_assets_operation, ModuleGraphs::value_default())
         .as_side_effect()
         .await?;
 
@@ -1819,8 +1834,25 @@ async fn emit_all_output_assets_once_with_issues_operation(
                 has_deferred_entrypoints,
             ));
         let filter = container.project().issue_filter().await?;
-        let (_, issues, effects) =
-            strongly_consistent_catch_collectables(entrypoints_operation, &filter).await?;
+        let write_phases = if has_deferred_entrypoints {
+            vec![
+                EntrypointsWritePhase::NonDeferred,
+                EntrypointsWritePhase::Deferred,
+            ]
+        } else {
+            vec![EntrypointsWritePhase::All]
+        };
+        let (_, issues, effects) = strongly_consistent_catch_collectables(
+            entrypoints_operation,
+            &filter,
+            build_module_graphs_for_import_traces(
+                entrypoints_operation,
+                *container,
+                app_dir_only,
+                write_phases,
+            ),
+        )
+        .await?;
         Ok(OperationResult { issues, effects }.cell())
     }
     .await;
@@ -1834,12 +1866,70 @@ async fn emit_all_output_assets_once_with_issues_operation(
     result
 }
 
+/// The graphs for the import traces of the issues of `build`, a build that computed the outputs of
+/// `write_phases`: the whole-app graph, and the graphs of the service workers those endpoint
+/// outputs compiled.
+///
+/// The [`compiled_output_operation`]s are only read when `build` completed, so they have been
+/// computed. Otherwise the service workers' issues are reported without import traces.
+#[turbo_tasks::function]
+async fn build_module_graphs_for_import_traces(
+    build: OperationVc<EntrypointsOperation>,
+    container: ResolvedVc<ProjectContainer>,
+    app_dir_only: bool,
+    write_phases: Vec<EntrypointsWritePhase>,
+) -> Result<Vc<ModuleGraphs>> {
+    let mut graphs = container
+        .project()
+        .whole_app_module_graphs_for_import_traces()
+        .owned()
+        .await?
+        .into_iter()
+        .collect::<FxIndexSet<_>>();
+    if build.connect().await.is_err() {
+        return Ok(Vc::cell(graphs.into_iter().collect()));
+    }
+    for write_phase in write_phases {
+        if let Ok(output) = compiled_output_operation(container, app_dir_only, write_phase)
+            .connect()
+            .await
+            && let Ok(service_worker_module_graphs) = output.service_worker_module_graphs.await
+        {
+            graphs.extend(service_worker_module_graphs.iter().copied());
+        }
+    }
+    Ok(Vc::cell(graphs.into_iter().collect()))
+}
+
 #[turbo_tasks::function(operation)]
 async fn output_assets_operation(
     container: ResolvedVc<ProjectContainer>,
     app_dir_only: bool,
     write_phase: EntrypointsWritePhase,
 ) -> Result<Vc<OutputAssets>> {
+    Ok(
+        *compiled_output_operation(container, app_dir_only, write_phase)
+            .connect()
+            .await?
+            .output_assets,
+    )
+}
+
+/// The output of [`compiled_output_operation`].
+#[turbo_tasks::value]
+struct CompiledOutput {
+    output_assets: ResolvedVc<OutputAssets>,
+    /// The graphs of the service workers that the endpoint outputs compiled. See
+    /// [`next_api::route::EndpointOutput::service_worker_module_graphs`].
+    service_worker_module_graphs: ResolvedVc<ModuleGraphs>,
+}
+
+#[turbo_tasks::function(operation)]
+async fn compiled_output_operation(
+    container: ResolvedVc<ProjectContainer>,
+    app_dir_only: bool,
+    write_phase: EntrypointsWritePhase,
+) -> Result<Vc<CompiledOutput>> {
     let project = container.project();
     let deferred_entries = project.deferred_entries().owned().await?;
     let app_route_filter =
@@ -1861,24 +1951,45 @@ async fn output_assets_operation(
         })
         .collect::<Vec<_>>();
 
-    let endpoint_assets = endpoints
+    let endpoint_outputs = endpoints
         .iter()
-        .map(async |endpoint| endpoint.output().await?.output_assets.await)
+        .map(async |endpoint| endpoint.output().await)
         .try_join();
     // Start the whole-app style groups while the endpoints are being chunked, rather than when
     // the first endpoint's CSS chunking asks for them.
-    let (endpoint_assets, ()) = futures_util::try_join!(
-        endpoint_assets,
+    let (endpoint_outputs, ()) = futures_util::try_join!(
+        endpoint_outputs,
         compute_whole_app_client_style_groups_early(project)
     )?;
 
+    let endpoint_assets = endpoint_outputs
+        .iter()
+        .map(async |output| output.output_assets.await)
+        .try_join()
+        .await?;
     let output_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = endpoint_assets
         .iter()
         .flat_map(|assets| assets.iter().copied())
         .collect();
 
+    let mut service_worker_module_graphs = FxIndexSet::default();
+    for output in &endpoint_outputs {
+        if let Some(graphs) = output.service_worker_module_graphs {
+            service_worker_module_graphs.extend(graphs.await?.iter().copied());
+        }
+    }
+    let compiled_output = |output_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>| {
+        CompiledOutput {
+            output_assets: ResolvedVc::cell(output_assets),
+            service_worker_module_graphs: ResolvedVc::cell(
+                service_worker_module_graphs.iter().copied().collect(),
+            ),
+        }
+        .cell()
+    };
+
     if write_phase == EntrypointsWritePhase::NonDeferred {
-        return Ok(Vc::cell(output_assets.into_iter().collect()));
+        return Ok(compiled_output(output_assets.into_iter().collect()));
     }
 
     let whole_app_module_graphs = project.whole_app_module_graphs();
@@ -1891,7 +2002,7 @@ async fn output_assets_operation(
         immutable_hashes_manifest_asset_if_enabled(project).await?;
     let route_bundle_stats = route_bundle_stats_asset_if_enabled(project, app_dir_only).await?;
 
-    Ok(Vc::cell(
+    Ok(compiled_output(
         output_assets
             .into_iter()
             .chain(nft.iter().copied())
@@ -2023,14 +2134,14 @@ async fn hmr_update_with_issues_operation(
     state: ResolvedVc<VersionState>,
 ) -> Result<Vc<HmrUpdateWithIssues>> {
     tracing::info!(chunk_name = %chunk_name, "hmr subscription");
-    let update_op = project_hmr_update_operation(project, chunk_name, state);
+    let update_op = project_hmr_update_operation(project, chunk_name.clone(), state);
     // NOTE: we do not use `strongly_consistent_catch_collectables` here. The JS HMR
     // consumers in `hot-reloader-turbopack.ts` (`subscribeToServerHmr` and
     // `subscribeToClientHmrEvents`) rely on this read *throwing* on build-graph
     // failures to trigger their recovery paths
     let update = update_op.read_strongly_consistent().await?;
     let filter = project.issue_filter().await?;
-    let issues = get_issues(update_op, &filter).await?;
+    let issues = get_issues(update_op, &filter, project.hmr_module_graphs(chunk_name)).await?;
     let effects = Arc::new(take_effects(update_op).await?);
     Ok(HmrUpdateWithIssues {
         update,
@@ -2077,14 +2188,19 @@ async fn server_hmr_snapshot_with_effects_operation(
     entry_paths: Vec<RcStr>,
 ) -> Result<Vc<ServerHmrSnapshotWithEffects>> {
     tracing::info!("server hmr snapshot");
-    let snapshot_op = project_server_hmr_snapshot_operation(project, entry_paths);
+    let snapshot_op = project_server_hmr_snapshot_operation(project, entry_paths.clone());
     // Build-graph failures must reach the JS recovery path.
     let snapshot = snapshot_op
         .read_strongly_consistent()
         .final_read_hint()
         .await?;
     let filter = project.issue_filter().await?;
-    let issues = get_issues(snapshot_op, &filter).await?;
+    let issues = get_issues(
+        snapshot_op,
+        &filter,
+        project.server_hmr_module_graphs(entry_paths),
+    )
+    .await?;
     let effects = Arc::new(take_effects(snapshot_op).await?);
     Ok(ServerHmrSnapshotWithEffects {
         chunk_lists: snapshot.chunk_lists.clone(),
@@ -2348,7 +2464,7 @@ async fn get_client_hmr_chunk_names_with_issues_operation(
     // failure from the dev server log.
     let hmr_chunk_names = hmr_chunk_names_op.read_strongly_consistent().await?;
     let filter = container.project().issue_filter().await?;
-    let issues = get_issues(hmr_chunk_names_op, &filter).await?;
+    let issues = get_issues(hmr_chunk_names_op, &filter, ModuleGraphs::value_default()).await?;
     let effects = Arc::new(take_effects(hmr_chunk_names_op).await?);
     Ok(HmrChunkNamesWithIssues {
         chunk_names: hmr_chunk_names,
@@ -3021,7 +3137,14 @@ async fn get_all_compilation_issues_operation(
 ) -> Result<Vc<OperationResult>> {
     let inner_op = get_all_compilation_issues_inner_operation(container);
     let filter = container.project().issue_filter().await?;
-    let (_, issues, effects) = strongly_consistent_catch_collectables(inner_op, &filter).await?;
+    let (_, issues, effects) = strongly_consistent_catch_collectables(
+        inner_op,
+        &filter,
+        container
+            .project()
+            .whole_app_module_graphs_for_import_traces(),
+    )
+    .await?;
     Ok(OperationResult { issues, effects }.cell())
 }
 

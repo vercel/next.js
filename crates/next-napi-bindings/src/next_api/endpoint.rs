@@ -11,15 +11,17 @@ use next_api::{
     operation::OptionEndpoint,
     paths::AssetPath,
     route::{
-        Endpoint, EndpointOutputPaths, WrittenEndpoint, endpoint_client_changed_operation,
-        endpoint_lazy_changed_operation, endpoint_server_changed_operation,
-        endpoint_write_to_disk_operation, read_with_validated_endpoint,
+        Endpoint, EndpointOutputPaths, ModuleGraphs, WrittenEndpoint,
+        endpoint_client_changed_operation, endpoint_lazy_changed_operation,
+        endpoint_server_changed_operation, endpoint_write_to_disk_operation,
+        read_with_validated_endpoint,
     },
 };
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Effects, FixintU64, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects,
+    Effects, FixintU64, OperationVc, ReadRef, ValueDefault, Vc,
+    read_strongly_consistent_and_apply_effects,
 };
 use turbopack_core::issue::{IssueFilter, IssueSeverity, PlainIssue};
 
@@ -148,6 +150,17 @@ async fn issue_filter_from_endpoint(
     }
 }
 
+/// The graphs that the endpoint was compiled with, for the import traces of its issues.
+#[turbo_tasks::function]
+async fn module_graphs_of_endpoint(
+    endpoint_op: OperationVc<OptionEndpoint>,
+) -> Result<Vc<ModuleGraphs>> {
+    Ok(match *endpoint_op.connect().await? {
+        Some(endpoint) => endpoint.module_graphs(),
+        None => ModuleGraphs::value_default(),
+    })
+}
+
 #[turbo_tasks::value(serialization = "skip")]
 struct WrittenEndpointWithIssues {
     written: Option<ReadRef<WrittenEndpoint>>,
@@ -161,8 +174,12 @@ async fn get_written_endpoint_with_issues_operation(
 ) -> Result<Vc<WrittenEndpointWithIssues>> {
     let write_to_disk_op = endpoint_write_to_disk_operation(endpoint_op);
     let filter = issue_filter_from_endpoint(endpoint_op).await;
-    let (written, issues, effects) =
-        strongly_consistent_catch_collectables(write_to_disk_op, &filter).await?;
+    let (written, issues, effects) = strongly_consistent_catch_collectables(
+        write_to_disk_op,
+        &filter,
+        module_graphs_of_endpoint(endpoint_op),
+    )
+    .await?;
     Ok(WrittenEndpointWithIssues {
         written,
         issues,
@@ -274,8 +291,12 @@ async fn subscribe_issues_and_diags_operation(
     // When `should_include_issues` is false the caller doesn't need the Issue
     // payload, but we still need the catch path to avoid the FATAL.
     let filter = issue_filter_from_endpoint(endpoint_op).await;
-    let (changed_value, issues, effects) =
-        strongly_consistent_catch_collectables(changed_op, &filter).await?;
+    let (changed_value, issues, effects) = strongly_consistent_catch_collectables(
+        changed_op,
+        &filter,
+        module_graphs_of_endpoint(endpoint_op),
+    )
+    .await?;
     Ok(EndpointIssuesAndDiags {
         changed: changed_value.map(|changed| *changed),
         issues: if should_include_issues {
@@ -330,7 +351,7 @@ async fn changed_or_error_issue(
         Err(err) => err,
     };
     let filter = issue_filter_from_endpoint(endpoint_op).await;
-    let issues = get_issues(changed_op, &filter).await?;
+    let issues = get_issues(changed_op, &filter, module_graphs_of_endpoint(endpoint_op)).await?;
     if issues.iter().any(|i| i.severity <= IssueSeverity::Error) {
         Ok(Vc::cell(u64::MAX))
     } else {
