@@ -541,6 +541,10 @@ function assignDefaultsAndValidate(
   // always wins.
   result.experimental.turbopackSeedCacheFromWorktree ??= !isStableBuild()
 
+  // Adapt builds to memory pressure by default on canary, for the same
+  // reason. An explicit value always wins.
+  result.experimental.adaptBuildToMemoryPressure ??= !isStableBuild()
+
   // Normalize the user-facing `turbopackMemoryEviction` (`false | 'full' |
   // 'auto' | undefined`) into the `turbopackMemoryEvictionMode` enum expected by
   // napi (`'off' | 'full' | 'auto'`).

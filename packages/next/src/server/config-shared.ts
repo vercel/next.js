@@ -1137,6 +1137,17 @@ export interface ExperimentalConfig {
   turbopackSeedCacheFromWorktree?: boolean
 
   /**
+   * Adapt `next build` to memory pressure: when the machine (or the build's
+   * memory cgroup) runs low on memory, wait for Turbopack to release its
+   * memory before starting the next memory-hungry step, and have static
+   * generation workers collect garbage more often. Without memory pressure
+   * the build is unchanged.
+   *
+   * Defaults to `true` on canary releases and `false` on stable releases.
+   */
+  adaptBuildToMemoryPressure?: boolean
+
+  /**
    * The maximum age, in milliseconds, of Turbopack development output kept
    * between dev server sessions. Defaults to one week.
    */
