@@ -271,7 +271,7 @@ export function createVaryingSearchParams(
   originalSearchParamsObject: SearchParams
 ): SearchParams {
   // Search params have no fixed schema, so any access — missing-key reads, `in`
-  // checks, or enumeration — must register as varying. A Proxy is required
+  // checks, `Object.hasOwn()` checks, or enumeration — must register as varying. A Proxy is required
   // (rather than per-property getters) so that enumeration of an empty
   // searchParams object still triggers a vary. All accesses bucket into the
   // single search params id; the segment is keyed by the whole query string.
@@ -292,6 +292,12 @@ export function createVaryingSearchParams(
     ownKeys(target) {
       accumulateVaryParam(accumulator, SEARCH_PARAMS_VARY_ID)
       return Reflect.ownKeys(target)
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (typeof prop === 'string') {
+        accumulateVaryParam(accumulator, SEARCH_PARAMS_VARY_ID)
+      }
+      return Reflect.getOwnPropertyDescriptor(target, prop)
     },
   })
 }
