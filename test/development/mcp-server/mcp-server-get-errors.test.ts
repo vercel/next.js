@@ -156,16 +156,19 @@ describe('mcp-server get_errors tool without a browser session', () => {
       'app/runtime-error/page.tsx',
       `export default function Page() { return <p>Fixed</p> }`,
       async () => {
+        // The old code can serve requests until the rebuild is done, and they
+        // record the error again. It is gone once the fixed page is served.
         await retry(async () => {
+          const fixed = await next.fetch('/runtime-error')
+          await fixed.text()
+          expect(fixed.status).toBe(200)
+
           const errors = await getErrors(
             'server-error-after-edit-' + Date.now()
           )
           expect(errors.browserConnected).toBe(false)
           expect(errors.serverErrors).toEqual([])
         })
-
-        const fixed = await next.fetch('/runtime-error')
-        expect(fixed.status).toBe(200)
       }
     )
   })

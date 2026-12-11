@@ -1483,15 +1483,28 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Clear the recorded server errors once a rebuild for changed files is
     // done, not when the change is detected: until then the old code serves
-    // requests and records the errors again. `modifiedFiles` is empty when an
-    // on-demand build only added an entry.
-    this.multiCompiler.hooks.done.tap('NextjsHotReloaderForMcp', (stats) => {
-      if (
-        stats.stats.some(
-          ({ compilation }) =>
-            (compilation.compiler.modifiedFiles?.size ?? 0) > 0
-        )
-      ) {
+    // requests and records the errors again. The multi-compiler's stats keep
+    // compilers that did not run again, so note the changes per compilation.
+    // On-demand builds that only add an entry have no changed files.
+    const compilersWithChangedFiles = new Set<webpack.Compiler>()
+    for (const compiler of this.multiCompiler.compilers) {
+      // Before the multi-compiler's own tap, which calls its `done` hook once
+      // the last compiler is done.
+      compiler.hooks.done.tap(
+        { name: 'NextjsHotReloaderForMcp', before: 'MultiCompiler' },
+        () => {
+          if (
+            (compiler.modifiedFiles?.size ?? 0) > 0 ||
+            (compiler.removedFiles?.size ?? 0) > 0
+          ) {
+            compilersWithChangedFiles.add(compiler)
+          }
+        }
+      )
+    }
+    this.multiCompiler.hooks.done.tap('NextjsHotReloaderForMcp', () => {
+      if (compilersWithChangedFiles.size > 0) {
+        compilersWithChangedFiles.clear()
         clearServerRuntimeErrors()
       }
     })
