@@ -632,8 +632,6 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js",
            "/node_modules/next/dist/compiled/next-server/flight-turbopack-client.runtime.prod.js",
            "/node_modules/next/dist/compiled/next-server/flight-turbopack-server.runtime.prod.js",
-           "/node_modules/next/dist/compiled/next-server/flight-webpack-client.runtime.prod.js",
-           "/node_modules/next/dist/compiled/next-server/flight-webpack-server.runtime.prod.js",
            "/node_modules/next/dist/compiled/source-map/source-map.js",
            "/node_modules/next/dist/compiled/stacktrace-parser/stack-trace-parser.cjs.js",
            "/node_modules/next/dist/compiled/ws/index.js",
