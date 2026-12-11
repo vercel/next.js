@@ -89,7 +89,7 @@ If an operation already suspends prerendering, such as an uncached `fetch` or as
 
 During build-time prerendering, [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), they can resolve during runtime prerendering.
 
-In this example, omitting `await io()` lets `Date.now()` run as soon as the cookie resolves. Next.js aborts the render to keep the timestamp out of the prefetched result, and unfinished sibling components are left out. Calling `await io()` before reading the clock suspends the `<Suspense>` boundary so the rest of the prefetch can finish.
+In this example, omitting `await io()` lets `Date.now()` run as soon as the cookie resolves. Next.js aborts the render to keep the timestamp out of content the router can reuse. Unfinished sibling components are left out of the result. Calling `await io()` before reading the clock suspends that `<Suspense>` boundary so the rest of the render can finish.
 
 ```tsx filename="app/page.tsx" highlight={15} switcher
 import { Suspense } from 'react'

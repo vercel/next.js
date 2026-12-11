@@ -564,7 +564,7 @@ describe('getBlockingRouteErrorDetails', () => {
         'sync-io-client':
           'This value would be evaluated during the prerender, instead of recomputed on each visit.',
         'sync-io-runtime':
-          'This value can change before navigation. Next.js stopped the render to keep it out of reusable content, so the prefetch may be incomplete.',
+          'This value can change between renders. Next.js stopped the render to keep it out of content the router can reuse, so unfinished components may need to render again.',
         'sync-io':
           'This value can change between renders, so it must be either prerendered or computed later.',
       }

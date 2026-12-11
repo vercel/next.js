@@ -14,7 +14,7 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
 
 export const SYNC_IO_RUNTIME_CONTEXT = 'during runtime prerendering.'
 export const SYNC_IO_RUNTIME_EXPLANATION =
-  'This value can change before navigation. Next.js stopped the render to keep it out of reusable content, so the prefetch may be incomplete.'
+  'This value can change between renders. Next.js stopped the render to keep it out of content the router can reuse, so unfinished components may need to render again.'
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'

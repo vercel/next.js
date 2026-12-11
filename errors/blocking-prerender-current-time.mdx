@@ -27,7 +27,7 @@ During [prerendering](/docs/app/glossary#prerendering), a Server Component calle
 The dev overlay reports **Blocking Route** for both static and runtime prerendering. The message identifies which render reached the read.
 
 - **Static prerendering.** If `next build` reaches the read, the build fails even inside [`<Suspense>`](https://react.dev/reference/react/Suspense).
-- **Runtime prerendering.** With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) can resolve during a prefetch render. A synchronous read stops that render early, leaving unfinished components out of the prefetch. The build can pass when request data suspends static prerendering before the read. If build-time instant validation reaches the read, it fails the build.
+- **Runtime prerendering.** With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) can resolve while rendering an App Shell or a prefetch, including [`prefetch="navigation"`](/docs/app/api-reference/components/link#prefetch). A synchronous read stops the render early, leaving unfinished components out of the result. The build can pass when request data suspends static prerendering before the read. If build-time instant validation reaches the read, it fails the build.
 
 Wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) and [call `await io()` before the read](#generate-on-every-request) to defer that boundary to request time. The rest of the tree can finish prerendering.
 
@@ -337,7 +337,7 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 Setting [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) opts the segment out of instant-navigation validation. Prerendering still checks for synchronous IO.
 
 - **Static prerendering.** The build still fails if it reaches the read.
-- **Runtime prerendering.** The opt-out can suppress the validation report on client navigations in `next dev`. A direct page load can still report the error, and a production prefetch can still abort.
+- **Runtime prerendering.** The opt-out can suppress the validation report on client navigations in `next dev`. A direct page load can still report the error, and runtime prerendering can still abort in production.
 
 ## Related validation errors
 
