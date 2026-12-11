@@ -919,9 +919,10 @@ impl EvaluateContext for WebpackLoaderContext {
                         .iter()
                         .map(|p| track_loader_file(&self.cwd, p, started))
                         .try_join();
-                    // Build files are subscribed to (and errors reported) by
-                    // `build_files_changed` below, which also supports build dependencies that
-                    // aren't files. This only adds the timestamp check.
+                    // Build files keep their content subscription in `build_files_changed` below,
+                    // which also reports an issue for build dependencies that aren't files. This
+                    // only adds a best-effort timestamp check: its errors are ignored, since a
+                    // build dependency that isn't a file can't be read.
                     let build_file_timestamps = build_file_paths
                         .iter()
                         .map(async |p| {
