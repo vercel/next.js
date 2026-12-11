@@ -16,7 +16,7 @@ export async function openInEditor({ file, line1, column1 }: EditorLocation) {
   const response = await self.fetch(
     `${process.env.__NEXT_ROUTER_BASEPATH || ''}/__nextjs_launch-editor?${params}`
   )
-  if (!response.ok) throw new Error('Failed to open source in editor')
+  return response.ok
 }
 
 export function useOpenInEditor({ file, line1, column1 }: EditorLocation = {}) {
