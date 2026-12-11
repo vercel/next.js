@@ -12,6 +12,7 @@ use turbo_tasks::{
     ValueToStringRef, Vc,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
+use turbopack_browser::ecmascript::EcmascriptBrowserChunk;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
@@ -19,9 +20,13 @@ use turbopack_core::{
         OutputChunk,
     },
     module_graph::async_module_info::AsyncModulesInfo,
-    output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
+    output::{
+        ExpandedOutputAssets, OutputAsset, OutputAssets, OutputAssetsReference,
+        OutputAssetsWithReferenced,
+    },
 };
 use turbopack_ecmascript::utils::StringifyJs;
+use turbopack_nodejs::EcmascriptBuildNodeChunk;
 
 use crate::{
     mode::NextMode,
@@ -205,6 +210,8 @@ pub struct ClientReferenceManifest {
     pub entry_name: RcStr,
     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
+    /// The existing RSC entry's complete asset graph, including nested async chunks.
+    pub rsc_assets: ResolvedVc<ExpandedOutputAssets>,
     /// In development, the page's HMR chunk list register chunk(s). They are appended to the
     /// chunks of every client component (`clientModules[].chunks`), so when a client-side
     /// navigation loads the page's client components, it also loads the chunk list and
@@ -267,6 +274,7 @@ async fn build_manifest(
         entry_name,
         client_references,
         client_references_chunks,
+        rsc_assets,
         hmr_chunk_list,
         client_chunking_context,
         ssr_chunking_context,
@@ -401,6 +409,36 @@ async fn build_manifest(
         } else {
             Vec::new()
         };
+
+        // A server consumer of Flight (i.e. one that uses `rscModuleMapping` as the
+        // `serverConsumerManifest`) needs to be able to load any client reference proxy module.
+        // When decoding an RSC payload that came from a different thread, e.g. passed from the main
+        // thread to a worker, we need to make sure that all the relevant chunks are loaded.
+        // Notably, it's not enough to just load the main chunk, because a client reference proxy
+        // may be placed in a different chunk when it's behind a an async import.
+        //
+        // To achieve this, we make each proxy module in `rscModuleMapping`
+        // depend on *all* RSC chunks (at least the ones that register module factories - not entry
+        // bootstraps, runtimes, source maps, and other assets). This ensures that even if a proxy
+        // was placed in a different chunk, React can still `__turbopack_require__` it.
+        //
+        // TODO: This may load more code that's strictly necessary, and could be optimized to find
+        // only the chunks needed by client proxies.
+        let rsc_chunks = rsc_assets.await?;
+        let rsc_chunks = rsc_chunks.iter().copied().filter(|&asset| {
+            ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunk>(asset).is_some()
+                || ResolvedVc::try_downcast_type::<EcmascriptBrowserChunk>(asset).is_some()
+        });
+        let mut rsc_chunk_paths = Vec::new();
+        for (chunk, path) in cached_chunk_paths(&mut ssr_chunk_path_cache, rsc_chunks).await? {
+            if let Some(path) = node_root_ref.get_path_to(&path)
+                && path.starts_with("server/")
+            {
+                references.insert(chunk);
+                rsc_chunk_paths.push(RcStr::from(path));
+            }
+        }
+        let rsc_chunk_list = chunk_tables.chunk_paths(rsc_chunk_paths);
 
         for (client_reference_module, client_reference_module_ref) in client_references_ecmascript {
             let app_client_reference_ty =
@@ -552,7 +590,7 @@ async fn build_manifest(
                     rcstr!("*"),
                     ManifestNodeEntry {
                         id: rsc_chunk_item_id.into(),
-                        chunks: chunk_tables.chunk_paths([]),
+                        chunks: rsc_chunk_list,
                         r#async: rsc_is_async,
                     },
                 );
