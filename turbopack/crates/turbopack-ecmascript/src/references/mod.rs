@@ -2565,6 +2565,7 @@ where
                         resolve_override,
                         call_usage.clone(),
                         state.cjs_tree_shaking,
+                        true,
                     ),
                     analysis.intern_path(ast_path),
                     link_context,
@@ -2624,6 +2625,8 @@ where
                         None,
                         call_usage.clone(),
                         state.cjs_tree_shaking,
+                        // The lookup location supplied to createRequire is not the issuer.
+                        false,
                     ),
                     analysis.intern_path(ast_path),
                     link_context,

@@ -1489,6 +1489,75 @@ pub async fn find_context_file_or_package_key(
     Ok(find_context_file(lookup_path.parent(), names, false))
 }
 
+/// Check the issuer's package metadata after a literal package request fails to resolve.
+/// Only an absent package is optional, not a broken entry point or unavailable export.
+#[turbo_tasks::function]
+pub async fn is_missing_optional_peer_package(
+    issuer_path: FileSystemPath,
+    request: Vc<Request>,
+    options: Vc<ResolveOptions>,
+) -> Result<Vc<bool>> {
+    let request = request.await?;
+    let Request::Module {
+        module,
+        path,
+        query,
+        fragment,
+    } = &*request
+    else {
+        return Ok(Vc::cell(false));
+    };
+    let Some(name) = module.as_constant_string() else {
+        return Ok(Vc::cell(false));
+    };
+    if path.as_constant_string().is_none() || !query.is_empty() || !fragment.is_empty() {
+        return Ok(Vc::cell(false));
+    }
+
+    let lookup_path = issuer_path.parent();
+    let context_file = find_context_file(lookup_path.clone(), package_json(), false).await?;
+    let FindContextFileResult::Found(package_json_path, _) = &*context_file else {
+        return Ok(Vc::cell(false));
+    };
+    // A package with no manifest must not inherit the metadata of the app that installed it.
+    if !package_json_path
+        .parent()
+        .get_path_to(&issuer_path)
+        .is_some_and(|path| !path.split('/').any(|segment| segment == "node_modules"))
+    {
+        return Ok(Vc::cell(false));
+    }
+    let manifest =
+        read_package_json(Vc::upcast(FileSource::new(package_json_path.clone()))).await?;
+    let Some(manifest) = &*manifest else {
+        return Ok(Vc::cell(false));
+    };
+    let optional = manifest
+        .get("peerDependenciesMeta")
+        .and_then(|meta| meta.get(&**name))
+        .and_then(|peer| peer.get("optional"))
+        .and_then(|value| value.as_bool());
+    if optional != Some(true) {
+        return Ok(Vc::cell(false));
+    }
+    if let FindSelfReferencePackageResult::Found {
+        name: self_name, ..
+    } = &*find_self_reference(lookup_path.clone()).await?
+        && name == self_name
+    {
+        return Ok(Vc::cell(false));
+    }
+
+    let packages = find_package(
+        lookup_path,
+        module.clone(),
+        resolve_modules_options(options),
+        false,
+    )
+    .await?;
+    Ok(Vc::cell(packages.packages.is_empty()))
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, NonLocalValue, Encode, Decode)]
 enum FindPackageItem {
     PackageDirectory { name: RcStr, dir: FileSystemPath },
