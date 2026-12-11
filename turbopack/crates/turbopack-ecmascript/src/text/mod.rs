@@ -4,7 +4,9 @@ use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::FileContent;
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::source_output_assets,
     ident::AssetIdent,
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
 };
 
@@ -58,5 +60,13 @@ impl Asset for TextContentFileSource {
         let code: RcStr = format!("export default {};", StringifyJs(&text)).into();
         let content = FileContent::Content(code.into()).cell();
         Ok(AssetContent::file(content))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for TextContentFileSource {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }

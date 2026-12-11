@@ -479,6 +479,7 @@ pub(crate) trait EvaluateContext {
     type RequestMessage: DeserializeOwned;
     type ResponseMessage: Serialize;
     type State: Default;
+    type Output: Default;
 
     fn pool(&self) -> OperationVc<EvaluatePool>;
     fn keep_alive(&self) -> bool {
@@ -507,7 +508,7 @@ pub(crate) trait EvaluateContext {
         &self,
         state: Self::State,
         pool: &EvaluatePool,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<Self::Output>> + Send;
 
     /// Optional human-readable prefix describing *what was being evaluated*,
     /// included verbatim in the message of the synthetic [`StructuredError`]
@@ -519,15 +520,15 @@ pub(crate) trait EvaluateContext {
     }
 }
 
-pub(crate) async fn custom_evaluate(
-    evaluate_context: impl EvaluateContext,
-) -> Result<Vc<Option<RcStr>>> {
+pub(crate) async fn custom_evaluate<C: EvaluateContext>(
+    evaluate_context: C,
+) -> Result<(Option<RcStr>, C::Output)> {
     let cwd = evaluate_context.cwd().owned().await?;
     let args_op = evaluated_args_operation(evaluate_context.args().to_vec(), cwd);
     // Read this strongly consistent, see `evaluated_args_operation`.
     let args = args_op.read_strongly_consistent().await?;
     let EvaluatedArgs::Args(args) = &*args else {
-        return Ok(Vc::cell(None));
+        return Ok((None, C::Output::default()));
     };
 
     let pool_op = evaluate_context.pool();
@@ -565,13 +566,13 @@ pub(crate) async fn custom_evaluate(
     // and ferry that along.
     let result = pull_operation(&mut operation, &pool, &evaluate_context, &mut state).await?;
 
-    evaluate_context.finish(state, &pool).await?;
+    let output = evaluate_context.finish(state, &pool).await?;
 
     if kill {
         operation.wait_or_kill().await?;
     }
 
-    Ok(Vc::cell(result.map(RcStr::from)))
+    Ok((result.map(RcStr::from), output))
 }
 
 #[turbo_tasks::value]
@@ -699,7 +700,7 @@ pub async fn evaluate(
     additional_invalidation: ResolvedVc<Completion>,
     debug: bool,
 ) -> Result<Vc<Option<RcStr>>> {
-    custom_evaluate(BasicEvaluateContext {
+    let (result, ()) = custom_evaluate(BasicEvaluateContext {
         entries,
         cwd,
         env,
@@ -711,7 +712,8 @@ pub async fn evaluate(
         additional_invalidation,
         debug,
     })
-    .await
+    .await?;
+    Ok(Vc::cell(result))
 }
 
 /// Emits an issue for a Node.js process or worker thread that stopped before
@@ -827,6 +829,7 @@ impl EvaluateContext for BasicEvaluateContext {
     type RequestMessage = ();
     type ResponseMessage = ();
     type State = ();
+    type Output = ();
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(

@@ -1,0 +1,30 @@
+const path = require('path')
+
+module.exports = function (source) {
+  const options = this.getOptions()
+  if (options.invalidName) {
+    this.emitFile(null, source)
+  } else if (options.mutableBuffer) {
+    const content = Buffer.from([0])
+    this.emitFile('mutable.bin', content)
+    content[0] = 255
+  } else if (options.duplicate) {
+    this.emitFile(path.join('nested', 'asset.txt'), 'first')
+    this.emitFile('/nested/asset.txt?v=1', 'middle')
+    this.emitFile('nested/asset.txt?v=2', 'last')
+    this.emitFile('/leading/slash.txt?query=1', 'normalized')
+  } else {
+    this.emitFile('text.txt', source, null, { immutable: true })
+    this.emitFile('binary.bin', Buffer.from([0, 255, 128, 10]))
+    this.emitFile('empty.txt', '')
+    this.emitFile('empty.bin', Buffer.alloc(0))
+  }
+  return `export default ${JSON.stringify(source)}`
+}
+
+module.exports.pitch = function () {
+  if (this.getOptions().pitch) {
+    this.emitFile('pitch.txt', 'pitched')
+    return 'export default "pitched"'
+  }
+}

@@ -10,9 +10,9 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
 };
 use turbopack_core::{
-    compile_time_info::CompileTimeInfo, condition::ContextCondition, environment::Environment,
-    loader::WebpackLoaderItems, resolve::options::ImportMapping,
-    source_map::SourceMapGenerationOptions,
+    compile_time_info::CompileTimeInfo, condition::ContextCondition,
+    emitted_output::EmittedFilesLocation, environment::Environment, loader::WebpackLoaderItems,
+    resolve::options::ImportMapping, source_map::SourceMapGenerationOptions,
 };
 use turbopack_ecmascript::{
     AnalyzeMode, TypeofWindow,
@@ -86,6 +86,8 @@ pub struct WebpackLoadersOptions {
     pub schema_utils_package: Option<ResolvedVc<ImportMapping>>,
     pub target: ResolvedVc<RcStr>,
     pub mode: RcStr,
+    /// Where files emitted by loaders are written. `None` discards them.
+    pub emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
 }
 
 pub enum WebpackLoaderBuiltinConditionSetMatch {
