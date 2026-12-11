@@ -170,11 +170,33 @@ function normalizeInfiniteDuration(
   )
 }
 
+function createConfigWarningLogger(phase: PHASE_TYPE, silent: boolean) {
+  function record(message: string) {
+    if (phase === PHASE_DEVELOPMENT_SERVER && !silent) {
+      NextInstanceErrorState.nextConfigWarnings.add(message)
+    }
+  }
+
+  return {
+    warn(message: string) {
+      record(message)
+      Log.warn(message)
+    },
+    warnOnce(message: string) {
+      record(message)
+      Log.warnOnce(message)
+    },
+  }
+}
+
+type ConfigWarningLogger = ReturnType<typeof createConfigWarningLogger>
+
 export function warnOptionHasBeenDeprecated(
   config: NextConfig,
   nestedPropertyKey: string,
   reason: string,
-  silent: boolean
+  silent: boolean,
+  warnOnce = Log.warnOnce
 ): boolean {
   let hasWarned = false
   if (!silent) {
@@ -194,7 +216,7 @@ export function warnOptionHasBeenDeprecated(
       }
     }
     if (found) {
-      Log.warnOnce(reason)
+      warnOnce(reason)
       hasWarned = true
     }
   }
@@ -205,59 +227,68 @@ function checkDeprecations(
   userConfig: NextConfig,
   configFileName: string,
   silent: boolean,
-  dir: string
+  dir: string,
+  warnOnce: ConfigWarningLogger['warnOnce']
 ) {
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.middlewarePrefetch',
     `\`experimental.middlewarePrefetch\` is deprecated. Please use \`experimental.proxyPrefetch\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.middlewareClientMaxBodySize',
     `\`experimental.middlewareClientMaxBodySize\` is deprecated. Please use \`experimental.proxyClientMaxBodySize\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.externalMiddlewareRewritesResolve',
     `\`experimental.externalMiddlewareRewritesResolve\` is deprecated. Please use \`experimental.externalProxyRewritesResolve\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'skipMiddlewareUrlNormalize',
     `\`skipMiddlewareUrlNormalize\` is deprecated. Please use \`skipProxyUrlNormalize\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.instrumentationHook',
     `\`experimental.instrumentationHook\` is no longer needed, because \`instrumentation.js\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.after',
     `\`experimental.after\` is no longer needed, because \`after\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.rootParams',
     `\`experimental.rootParams\` is no longer needed, because \`next/root-params\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'eslint',
     `\`eslint\` configuration in ${configFileName} is no longer supported. See more info here: https://nextjs.org/docs/app/api-reference/cli/next#next-lint-options`,
-    silent
+    silent,
+    warnOnce
   )
 
   if (userConfig.images?.domains?.length) {
@@ -265,7 +296,8 @@ function checkDeprecations(
       userConfig,
       'images.domains',
       `\`images.domains\` is deprecated in favor of \`images.remotePatterns\`. Please update ${configFileName} to protect your application from malicious users.`,
-      silent
+      silent,
+      warnOnce
     )
   }
 
@@ -277,7 +309,8 @@ function checkDeprecations(
         userConfig,
         'i18n',
         `i18n configuration in ${configFileName} is unsupported in App Router.\nLearn more about internationalization in App Router: https://nextjs.org/docs/app/building-your-application/routing/internationalization`,
-        silent
+        silent,
+        warnOnce
       )
     }
   }
@@ -288,7 +321,8 @@ function checkDeprecations(
       userConfig,
       'experimental.browserDebugInfoInTerminal',
       `\`experimental.browserDebugInfoInTerminal\` has been moved to \`logging.browserToTerminal\`. Please update your ${configFileName} file accordingly.`,
-      silent
+      silent,
+      warnOnce
     )
   }
 }
@@ -298,11 +332,12 @@ export function warnOptionHasBeenMovedOutOfExperimental(
   oldExperimentalKey: string,
   newKey: string,
   configFileName: string,
-  silent: boolean
+  silent: boolean,
+  warn = Log.warn
 ) {
   if (config.experimental && oldExperimentalKey in config.experimental) {
     if (!silent) {
-      Log.warn(
+      warn(
         `\`experimental.${oldExperimentalKey}\` has been moved to \`${newKey}\`. ` +
           `Please update your ${configFileName} file accordingly.`
       )
@@ -335,7 +370,8 @@ function warnCustomizedOption(
   defaultValue: any,
   customMessage: string,
   configFileName: string,
-  silent: boolean
+  silent: boolean,
+  warn: ConfigWarningLogger['warn']
 ) {
   const segs = key.split('.')
   let current = config
@@ -351,7 +387,7 @@ function warnCustomizedOption(
   }
 
   if (!silent && current !== defaultValue) {
-    Log.warn(
+    warn(
       `The "${key}" option has been modified. ${customMessage ? customMessage + '. ' : ''}It should be removed from your ${configFileName}.`
     )
   }
@@ -370,6 +406,7 @@ function assignDefaultsAndValidate(
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
   phase: PHASE_TYPE,
+  configLog: ConfigWarningLogger,
   { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
@@ -377,7 +414,7 @@ function assignDefaultsAndValidate(
   // eslint-disable-next-line @next/internal/no-as-any
   if (typeof (userConfig as any).exportTrailingSlash !== 'undefined') {
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `The "exportTrailingSlash" option has been renamed to "trailingSlash". Please update your ${configFileName}.`
       )
     }
@@ -713,7 +750,7 @@ function assignDefaultsAndValidate(
     result.partialPrefetching === undefined &&
     !silent
   ) {
-    Log.warnOnce(
+    configLog.warnOnce(
       [
         '`cacheComponents` is enabled without a corresponding `partialPrefetching` option. Set `partialPrefetching` to either `true` or `false`.',
         "The only reason to set `partialPrefetching` to `false` is if you're migrating an older Cache Components app. The initial release of Cache Components did not include Partial Prefetching. New projects should enable both Cache Components and Partial Prefetching.",
@@ -738,17 +775,17 @@ function assignDefaultsAndValidate(
 
     if (!hasNextSupport) {
       if (result.rewrites) {
-        Log.warn(
+        configLog.warn(
           'Specified "rewrites" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
       if (result.redirects) {
-        Log.warn(
+        configLog.warn(
           'Specified "redirects" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
       if (result.headers) {
-        Log.warn(
+        configLog.warn(
           'Specified "headers" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
@@ -990,7 +1027,7 @@ function assignDefaultsAndValidate(
       // image optimization provider that supports the output format, and then
       // document that in the warning. E.g. Vercel does this at the proxy layer
       // for `_next/image`, so we can't know that here.
-      Log.warnOnce(
+      configLog.warnOnce(
         `Some "images.formats" are ignored when using "experimental.imgOptSafeMode": ${unsupportedFormats.join(', ')}`
       )
     }
@@ -1002,7 +1039,8 @@ function assignDefaultsAndValidate(
     true,
     'experimental.esmExternals is not recommended to be modified as it may disrupt module resolution',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
 
   warnOptionHasBeenMovedOutOfExperimental(
@@ -1010,133 +1048,151 @@ function assignDefaultsAndValidate(
     'bundlePagesExternals',
     'bundlePagesRouterDependencies',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'serverComponentsExternalPackages',
     'serverExternalPackages',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'relay',
     'compiler.relay',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'styledComponents',
     'compiler.styledComponents',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'emotion',
     'compiler.emotion',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'reactRemoveProperties',
     'compiler.reactRemoveProperties',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'removeConsole',
     'compiler.removeConsole',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'swrDelta',
     'expireTime',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'typedRoutes',
     'typedRoutes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingRoot',
     'outputFileTracingRoot',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingIncludes',
     'outputFileTracingIncludes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingExcludes',
     'outputFileTracingExcludes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'reactCompiler',
     'reactCompiler',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'enablePrerenderSourceMaps',
     'enablePrerenderSourceMaps',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheComponents',
     'cacheComponents',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheLife',
     'cacheLife',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheHandlers',
     'cacheHandlers',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'adapterPath',
     'adapterPath',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
 
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
   if ((result.experimental as any).outputStandalone) {
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `experimental.outputStandalone has been renamed to "output: 'standalone'", please move the config.`
       )
     }
@@ -1279,21 +1335,24 @@ function assignDefaultsAndValidate(
     'transpilePackages',
     'transpilePackages',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'skipMiddlewareUrlNormalize',
     'skipMiddlewareUrlNormalize',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'skipTrailingSlashRedirect',
     'skipTrailingSlashRedirect',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
 
   if (
@@ -1302,7 +1361,7 @@ function assignDefaultsAndValidate(
   ) {
     result.outputFileTracingRoot = resolve(result.outputFileTracingRoot)
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `outputFileTracingRoot should be absolute, using: ${result.outputFileTracingRoot}`
       )
     }
@@ -1311,7 +1370,7 @@ function assignDefaultsAndValidate(
   if (result?.turbopack?.root && !isAbsolute(result.turbopack.root)) {
     result.turbopack.root = resolve(result.turbopack.root)
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `turbopack.root should be absolute, using: ${result.turbopack.root}`
       )
     }
@@ -1364,7 +1423,7 @@ function assignDefaultsAndValidate(
 
   // If both provided, validate they match. If not, use outputFileTracingRoot.
   if (tracingRoot && turbopackRoot && tracingRoot !== turbopackRoot) {
-    Log.warn(
+    configLog.warn(
       `Both \`outputFileTracingRoot\` and \`turbopack.root\` are set, but they must have the same value.\n` +
         `Using \`outputFileTracingRoot\` value: ${tracingRoot}.`
     )
@@ -1409,7 +1468,7 @@ function assignDefaultsAndValidate(
     }
 
     if (i18n.locales.length > 100 && !silent) {
-      Log.warn(
+      configLog.warn(
         `Received ${i18n.locales.length} i18n.locales items which exceeds the recommended max of 100.\nSee more info here: https://nextjs.org/docs/advanced-features/i18n-routing#how-does-this-work-with-static-generation`
       )
     }
@@ -1818,11 +1877,11 @@ function assignDefaultsAndValidate(
 
     if (!silent) {
       if (result.cacheComponents) {
-        Log.warnOnce(
+        configLog.warnOnce(
           `\`experimental.useCache\` is no longer needed, because \`cacheComponents\` already enables the \`"use cache"\` directive. You can remove it from ${configFileName}.`
         )
       } else {
-        Log.warnOnce(
+        configLog.warnOnce(
           `\`experimental.useCache\` is deprecated. Please use the top-level \`cacheComponents\` option instead in ${configFileName}.`
         )
       }
@@ -1844,7 +1903,7 @@ function assignDefaultsAndValidate(
     | 'forceWorkerThreads'
     | undefined
   if (pluginRuntimeStrategy === 'forceWorkerThreads') {
-    Log.warn(
+    configLog.warn(
       `\`experimental.turbopackPluginRuntimeStrategy = 'forceWorkerThreads'\` is deprecated and has been replaced by \`'workerThreads'\`. Please update your ${configFileName}.`
     )
     pluginRuntimeStrategy = 'workerThreads'
@@ -1867,7 +1926,7 @@ function assignDefaultsAndValidate(
         })
       ) {
         if (pluginRuntimeStrategy === 'workerThreads') {
-          Log.warn(
+          configLog.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
               `'workerThreads'\` is enabled, bypassing protection ` +
               `against a known potential crash in Node.js ${nodeVersion}.\n` +
@@ -2175,6 +2234,9 @@ async function loadConfigImpl(
     // Reset next.config errors before loading config
     // This happens on every config load to ensure fresh validation
     NextInstanceErrorState.nextConfig = []
+    if (phase === PHASE_DEVELOPMENT_SERVER && !silent) {
+      NextInstanceErrorState.nextConfigWarnings.clear()
+    }
   }
 
   // Original implementation continues below...
@@ -2211,6 +2273,7 @@ async function loadConfigImpl(
     return [standaloneConfig, meta]
   }
 
+  const configLog = createConfigWarningLogger(phase, silent)
   const curLog = silent
     ? {
         warn: () => {},
@@ -2226,7 +2289,13 @@ async function loadConfigImpl(
 
   if (customConfig) {
     // Check deprecation warnings on the custom config before merging with defaults
-    checkDeprecations(customConfig as NextConfig, configFileName, silent, dir)
+    checkDeprecations(
+      customConfig as NextConfig,
+      configFileName,
+      silent,
+      dir,
+      configLog.warnOnce
+    )
 
     const config = finalizeConfig(
       await applyModifyConfig(
@@ -2240,6 +2309,7 @@ async function loadConfigImpl(
           },
           silent,
           phase,
+          configLog,
           { skipBundlerValidation }
         ),
         phase,
@@ -2358,7 +2428,13 @@ async function loadConfigImpl(
     const userConfig = cloneObject(loadedConfig)
 
     // Check deprecation warnings on the actual user config before merging with defaults
-    checkDeprecations(userConfig, configFileName, silent, dir)
+    checkDeprecations(
+      userConfig,
+      configFileName,
+      silent,
+      dir,
+      configLog.warnOnce
+    )
 
     if (
       userConfig.supportsImmutableAssets === undefined &&
@@ -2428,10 +2504,11 @@ async function loadConfigImpl(
       !userConfig.experimental?.useLightningcss &&
       bundler !== Bundler.Turbopack
     ) {
-      curLog.warn(
-        `experimental.lightningCssFeatures is set but experimental.useLightningcss is not enabled. ` +
-          `The lightningCssFeatures option has no effect without useLightningcss.`
-      )
+      if (!silent)
+        configLog.warn(
+          `experimental.lightningCssFeatures is set but experimental.useLightningcss is not enabled. ` +
+            `The lightningCssFeatures option has no effect without useLightningcss.`
+        )
     }
 
     if (
@@ -2445,9 +2522,10 @@ async function loadConfigImpl(
       )?.css?.lightning
 
       if (!isLightningSupported) {
-        curLog.warn(
-          `experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`
-        )
+        if (!silent)
+          configLog.warn(
+            `experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`
+          )
         userConfig.experimental.useLightningcss = false
       }
     }
@@ -2475,6 +2553,7 @@ async function loadConfigImpl(
       },
       silent,
       phase,
+      configLog,
       { skipBundlerValidation }
     )
 
@@ -2549,6 +2628,7 @@ async function loadConfigImpl(
     { ...clonedDefaultConfig, configFileName },
     silent,
     phase,
+    configLog,
     { skipBundlerValidation }
   )
 

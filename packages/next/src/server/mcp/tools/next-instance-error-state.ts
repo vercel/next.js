@@ -17,6 +17,8 @@
  */
 export const NextInstanceErrorState: {
   nextConfig: unknown[]
+  nextConfigWarnings: Set<string>
 } = {
   nextConfig: [],
+  nextConfigWarnings: new Set(),
 }

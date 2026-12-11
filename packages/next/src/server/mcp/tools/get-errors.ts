@@ -37,7 +37,7 @@ export function registerGetErrorsTool(
     'get_errors',
     {
       description:
-        'Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Warnings about invalid next.config options are available even when no browser is connected.',
+        'Read errors shown in the Next.js dev overlay for open pages, such as a JSX syntax error or a component that throws while rendering. Warnings from loading next.config are available even when no browser is connected.',
       inputSchema: {},
     },
     async (_request) => {
@@ -81,7 +81,9 @@ export function registerGetErrorsTool(
         const hasRouteErrors = Array.from(routesErrorState.values()).some(
           (state) => state.errors.length > 0 || !!state.buildError
         )
-        const hasInstanceErrors = NextInstanceErrorState.nextConfig.length > 0
+        const hasInstanceErrors =
+          NextInstanceErrorState.nextConfig.length > 0 ||
+          NextInstanceErrorState.nextConfigWarnings.size > 0
 
         if (!hasRouteErrors && !hasInstanceErrors) {
           return {
