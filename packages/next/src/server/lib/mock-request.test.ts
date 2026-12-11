@@ -16,6 +16,30 @@ describe('MockedRequest', () => {
       'x-foo': 'bar',
     })
   })
+
+  it('exposes synthetic request headers as alternating names and values', () => {
+    const req = new MockedRequest({
+      url: '/image.png',
+      method: 'GET',
+      headers: {
+        'x-single': 'one',
+        'x-empty': '',
+        'x-repeated': ['first', 'second'],
+        'x-unset': undefined,
+      },
+    })
+
+    expect(req.rawHeaders).toEqual([
+      'x-single',
+      'one',
+      'x-empty',
+      '',
+      'x-repeated',
+      'first',
+      'x-repeated',
+      'second',
+    ])
+  })
 })
 
 describe('MockedResponse', () => {
