@@ -16,6 +16,7 @@ import {
   getMarkdownPathname,
 } from '../server/lib/accept-markdown'
 import { escapeStringRegexp } from '../shared/lib/escape-regexp'
+import { encodeURIPath } from '../shared/lib/encode-uri-path'
 
 /**
  * Requests that keep their normal handling instead of being rewritten to a
@@ -36,6 +37,14 @@ const MARKDOWN_REWRITE_MISSING: NonNullable<Rewrite['missing']> = [
 // isn't an escape, so they're percent-encoded instead.
 const escapeSource = (pathname: string) =>
   pathname.replace(/[:()*?+{}\\]/g, '\\$&')
+
+// Clients may send percent-escapes in either case (`%C3%BC` or `%c3%bc`).
+const caseInsensitiveEscapes = (regex: string) =>
+  regex.replace(/%([0-9A-F])([0-9A-F])/g, (_, a: string, b: string) => {
+    const hex = (c: string) =>
+      /[A-F]/.test(c) ? `[${c}${c.toLowerCase()}]` : c
+    return `%${hex(a)}${hex(b)}`
+  })
 
 /**
  * `experimental.acceptMarkdown`: turns the alternates written while
@@ -100,13 +109,19 @@ export function generateMarkdownRewrites({
       continue
     }
 
-    const source = pathname === '/' ? basePath || '/' : `${basePath}${pathname}`
+    // Prerendered pathnames are decoded; requests arrive percent-encoded, so
+    // the rules match the encoded form, e.g. `/a%20b` for `/a b`.
+    const source = encodeURIPath(
+      pathname === '/' ? basePath || '/' : `${basePath}${pathname}`
+    )
     rewrites.push({
       source: escapeSource(source),
-      destination: encodeMarkdownPathChars(`${basePath}${markdownPathname}`),
+      destination: encodeMarkdownPathChars(
+        encodeURIPath(`${basePath}${markdownPathname}`)
+      ),
       // Concrete paths are matched literally rather than as path-to-regexp
       // patterns, like interception rewrites.
-      regex: `^${escapeStringRegexp(source)}(?:/)?$`,
+      regex: `^${caseInsensitiveEscapes(escapeStringRegexp(source))}(?:/)?$`,
       internal: true,
       has: [{ type: 'header', key: 'accept', value: ACCEPT_MARKDOWN_PATTERN }],
       missing: MARKDOWN_REWRITE_MISSING,

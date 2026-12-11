@@ -1,6 +1,7 @@
-// Generated paths containing characters that path-to-regexp treats specially.
+// Generated paths containing characters that path-to-regexp treats specially,
+// and characters that clients percent-encode.
 export function generateStaticParams() {
-  return [{ name: 'c(d)' }, { name: 'e*f' }]
+  return [{ name: 'c(d)' }, { name: 'e*f' }, { name: 'g h' }, { name: 'ü' }]
 }
 
 export const dynamicParams = false

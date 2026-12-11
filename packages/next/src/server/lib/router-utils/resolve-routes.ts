@@ -33,11 +33,11 @@ import { NextDataPathnameNormalizer } from '../../normalizers/request/next-data'
 import { BasePathPathnameNormalizer } from '../../normalizers/request/base-path'
 import { RouteKind } from '../../route-kind'
 import {
-  decodeMarkdownPathChars,
   getMarkdownPathname,
   getPathnameCandidatesFromMarkdownPathname,
   MARKDOWN_SUFFIX,
 } from '../accept-markdown'
+import { encodeURIPath } from '../../../shared/lib/encode-uri-path'
 
 import { addRequestMeta, getRequestMeta } from '../../request-meta'
 import { isRSCRequestHeader } from '../is-rsc-request'
@@ -322,11 +322,19 @@ export function getResolveRoutes(
         p === '/' && hasBasePath
           ? config.basePath
           : addPathPrefix(p, hasBasePath ? config.basePath : '')
+      // Request pathnames are percent-encoded; the build records decoded
+      // pathnames, like prerender manifest keys.
+      let decoded: string
+      try {
+        decoded = decodeURIComponent(unprefixed)
+      } catch {
+        return
+      }
 
       if (!unprefixed.endsWith(MARKDOWN_SUFFIX)) {
         let isAvailable: boolean
         if (fsChecker.markdownAlternates) {
-          isAvailable = fsChecker.markdownAlternates.has(unprefixed)
+          isAvailable = fsChecker.markdownAlternates.has(decoded)
         } else {
           // Dev: like the build, skip when the `.md` URL belongs to a file or
           // route, or when `/` and `/index` both claim `/index.md`.
@@ -345,10 +353,7 @@ export function getResolveRoutes(
         return
       }
 
-      const candidates = getPathnameCandidatesFromMarkdownPathname(
-        // Generated rewrite destinations percent-encode pattern characters.
-        decodeMarkdownPathChars(unprefixed)
-      )
+      const candidates = getPathnameCandidatesFromMarkdownPathname(decoded)
       let pagePathname: string | undefined
       if (fsChecker.markdownAlternates) {
         pagePathname = candidates.find((candidate) =>
@@ -360,7 +365,7 @@ export function getResolveRoutes(
         for (const candidate of candidates) {
           if (
             candidates.length === 1 ||
-            (await fsChecker.getItem(withBasePath(candidate)))
+            (await fsChecker.getItem(withBasePath(encodeURIPath(candidate))))
           ) {
             existing.push(candidate)
           }
@@ -369,7 +374,7 @@ export function getResolveRoutes(
       }
       if (!pagePathname) return
 
-      parsedUrl.pathname = withBasePath(pagePathname)
+      parsedUrl.pathname = withBasePath(encodeURIPath(pagePathname))
       addRequestMeta(req, 'isMarkdownRequest', true)
     }
 

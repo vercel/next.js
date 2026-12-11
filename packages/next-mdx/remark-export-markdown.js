@@ -1,7 +1,19 @@
-// Used when `experimental.acceptMarkdown` is enabled: exports the MDX file's
+// Used when `experimental.acceptMarkdown` is enabled: exports an MDX page's
 // original source as `markdown`, so Next.js can serve it to requests that
 // prefer `Accept: text/markdown`. A `markdown` export written by the author
 // takes precedence, and the plugin then leaves the module unchanged.
+//
+// Only page files (`page.mdx`, `page.md`, ...) get the export: Next.js only
+// reads `markdown` from pages, and embedding the source in MDX imported as a
+// component would ship it in that component's bundles.
+
+const path = require('node:path')
+
+function isPageFile(file) {
+  if (!file.path) return false
+  const { name } = path.parse(file.path)
+  return name === 'page'
+}
 
 function exportsMarkdown(statement) {
   if (statement.type !== 'ExportNamedDeclaration') return false
@@ -21,6 +33,8 @@ function exportsMarkdown(statement) {
 
 module.exports = function remarkExportMarkdown() {
   return (tree, file) => {
+    if (!isPageFile(file)) return
+
     const authored = tree.children.some(
       (node) =>
         node.type === 'mdxjsEsm' &&
