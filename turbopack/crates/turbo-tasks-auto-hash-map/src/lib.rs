@@ -1,4 +1,5 @@
 pub mod edge_set;
+pub mod grouped_edge_set;
 pub mod map;
 pub mod set;
 pub mod storage;
@@ -7,6 +8,7 @@ pub mod tiny_vec;
 use std::hash::BuildHasherDefault;
 
 pub use edge_set::EdgeSet;
+pub use grouped_edge_set::{EdgeGroup, GroupedEdgeSet};
 use hashbrown::HashMap;
 use indexmap::IndexMap;
 pub use map::RawAutoMap;

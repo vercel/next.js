@@ -5,13 +5,14 @@ use std::{
 };
 
 use anyhow::Result;
+use auto_hash_map::EdgeGroup;
 use bincode::{Decode, Encode};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::TaskDirtyCause;
 use turbo_tasks::{
-    CellId, RawVc, TaskExecutionReason, TaskId, TaskPriority, TraitTypeId,
+    CellId, CellKey, RawVc, TaskExecutionReason, TaskId, TaskPriority, TraitTypeId,
     backend::TransientTaskRoot,
     event::{Event, EventDescription, EventListener},
 };
@@ -50,6 +51,25 @@ impl CellRef {
     /// Returns true if this cell reference points to a transient task.
     pub fn is_transient(&self) -> bool {
         self.task.is_transient()
+    }
+}
+
+/// How a task's grouped keyed cell dependents (`cell_dependents_keyed`, see
+/// [`GroupedEdgeSet::make_grouped`](auto_hash_map::GroupedEdgeSet::make_grouped)) are grouped: by
+/// the task's cell and the key, with the dependent tasks (`CellRef.task`) as members. So the
+/// dependents of one key of one cell are one group.
+pub enum KeyedDependentGroup {}
+
+impl EdgeGroup<(CellRef, CellKey)> for KeyedDependentGroup {
+    type Key = (CellId, CellKey);
+    type Member = TaskId;
+
+    fn split(&(CellRef { task, cell }, key): &(CellRef, CellKey)) -> ((CellId, CellKey), TaskId) {
+        ((cell, key), task)
+    }
+
+    fn join((cell, key): (CellId, CellKey), task: TaskId) -> (CellRef, CellKey) {
+        (CellRef { task, cell }, key)
     }
 }
 

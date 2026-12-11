@@ -22,7 +22,7 @@ use std::{
     sync::Arc,
 };
 
-use auto_hash_map::EdgeSet;
+use auto_hash_map::{EdgeGroup, EdgeSet, GroupedEdgeSet};
 use parking_lot::Mutex;
 use rustc_hash::FxHasher;
 use turbo_tasks::{
@@ -37,7 +37,8 @@ use crate::{
     backend::{cell_data::CellData, counter_map::CounterMap},
     data::{
         ActivenessState, AggregationNumber, CellRef, CollectibleRef, CollectiblesRef, Dirtyness,
-        InProgressCellState, InProgressState, LeafDistance, OutputValue, RootType, TransientTask,
+        InProgressCellState, InProgressState, KeyedDependentGroup, LeafDistance, OutputValue,
+        RootType, TransientTask,
     },
 };
 
@@ -382,7 +383,9 @@ struct TaskStorageSchema {
     /// Tasks that depend on this task's cells with a `CellKeyKind::Hash` key, only invalidated
     /// when that sub-value changes. Reverse of `cell_dependencies_keyed`, together with
     /// `cell_dependents_provisional`. Only grows until the edges become outdated, so it stays a
-    /// flat array even for widely read cells.
+    /// flat array even for widely read cells. A sparse keyed change of a large set (see
+    /// `update_cell`) groups it by cell and key ([`KeyedDependentGroup`]), to visit only the
+    /// dependents of the changed keys. It stays grouped until it is shrunk (flattened).
     #[field(
         storage = "auto_set",
         category = "data",
@@ -390,7 +393,7 @@ struct TaskStorageSchema {
         drop_on_completion_if_immutable,
         bincode_codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
-    cell_dependents_keyed: EdgeSet<(CellRef, CellKey), 1>,
+    cell_dependents_keyed: GroupedEdgeSet<(CellRef, CellKey), KeyedDependentGroup, 1>,
 
     /// Tasks that depend on this task's cells with a `CellKeyKind::Provisional` key, invalidated
     /// like `cell_dependents`. These are removed again soon, when the reader's `KeyedReadRef` or
@@ -1147,6 +1150,19 @@ impl<V: Copy + Eq + Hash, const I: usize> MergeRestore for EdgeSet<V, I> {
         self.shrink_to_fit();
     }
 }
+impl<V: Copy + Eq + Hash, G: EdgeGroup<V>, const I: usize> MergeRestore
+    for GroupedEdgeSet<V, G, I>
+{
+    type Item = V;
+    fn merge_restore(&mut self, items: impl IntoIterator<Item = Self::Item>) {
+        // The transient residue and the restored persistent entries are disjoint, so append them
+        // without looking them up (or inflating the set).
+        for item in items {
+            self.push(item);
+        }
+        self.shrink_to_fit();
+    }
+}
 
 /// Outcome of a `drop_partial` call: did residue (transient entries that
 /// can't be reconstructed from disk) survive the drop?
@@ -1275,6 +1291,19 @@ impl<T: IsTransient + Hash + Eq, const I: usize> DropPartial for AutoSet<T, I> {
 }
 
 impl<T: IsTransient + Copy + Eq + Hash, const I: usize> DropPartial for EdgeSet<T, I> {
+    fn drop_partial(&mut self) -> DropPartialOutcome {
+        self.retain(|t| t.is_transient());
+        if self.is_empty() {
+            DropPartialOutcome::Empty
+        } else {
+            self.shrink_to_fit();
+            DropPartialOutcome::HasResidue
+        }
+    }
+}
+impl<T: IsTransient + Copy + Eq + Hash, G: EdgeGroup<T>, const I: usize> DropPartial
+    for GroupedEdgeSet<T, G, I>
+{
     fn drop_partial(&mut self) -> DropPartialOutcome {
         self.retain(|t| t.is_transient());
         if self.is_empty() {
