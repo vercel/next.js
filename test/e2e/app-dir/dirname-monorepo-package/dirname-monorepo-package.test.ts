@@ -21,6 +21,10 @@ describe('dirname-monorepo-package', () => {
     files: {
       apps: new FileRef(path.resolve(__dirname, 'apps')),
       packages: new FileRef(path.resolve(__dirname, 'packages')),
+      'root-launcher.js': new FileRef(
+        path.resolve(__dirname, 'root-launcher.js')
+      ),
+      'root-workers': new FileRef(path.resolve(__dirname, 'root-workers')),
       'vercel.json': new FileRef(path.resolve(__dirname, 'vercel.json')),
       'pnpm-workspace.yaml': `packages:
       - 'apps/*'
@@ -78,6 +82,17 @@ describe('dirname-monorepo-package', () => {
         concatenated: `worker ${name}`,
         joined: `worker ${name}`,
       })
+    }
+  )
+
+  // `__dirname` of a module directly in the root is the root directory itself.
+  it.each(['a', 'b'])(
+    'should run workers selected with a path built from __dirname of a module in the root (%s)',
+    async (name) => {
+      const res = await next.fetch(`/api/root-worker?name=${name}`)
+      const text = await res.text()
+      expect({ status: res.status, text }).toMatchObject({ status: 200 })
+      expect(JSON.parse(text)).toEqual({ result: `root worker ${name}` })
     }
   )
 })

@@ -4424,17 +4424,13 @@ async fn analyze_amd_define_with_deps(
     Ok(())
 }
 
-/// Used to generate the "root" path to a __filename/__dirname/import.meta.url
-/// reference.
+/// Used to generate the "root" path to a __filename/__dirname reference, or of `process.cwd()`.
 ///
 /// Paths are in the form `/ROOT/<path>`. The root directory itself is `/ROOT`, without a trailing
-/// separator, like any other directory, so that e.g. `__dirname + '/' + name` has no `//` in it.
+/// separator, like any other directory (and like the real path that the Node.js runtime resolves
+/// it to, see `InputRelativeCodeGen`), so that e.g. `__dirname + '/' + name` has no `//` in it.
 /// Use [`root_relative_path`] to recognize paths in this form.
 pub fn as_abs_path(path: FileSystemPath) -> String {
-    // TODO: This should be updated to generate a real system path on the fly
-    // during runtime, so that the generated code is constant between systems
-    // but the runtime evaluation can take into account the project's
-    // actual root directory.
     if path.path.is_empty() {
         return ROOT_PATH.to_string();
     }
