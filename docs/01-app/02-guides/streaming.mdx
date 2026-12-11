@@ -128,9 +128,7 @@ Use `fallback={null}` when showing nothing is intentional. This can fit nonvisua
 
 For a boundary around the document body, an empty fallback means accepting a blank initial loading state. Use this only when the whole document must wait for request-time data, such as a [dynamic viewport](/docs/app/api-reference/functions/generate-viewport#with-cache-components), and that delay is acceptable. For content that can load independently, keep the surrounding shell visible and give the loading region its own fallback.
 
-### Debug layout shifts
-
-Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
+If content moves as a fallback is replaced, [debug the layout shift](#debug-layout-shifts).
 
 ### When a fallback shows around static content
 
@@ -621,6 +619,21 @@ When a Suspense fallback is replaced by the resolved content, the browser reflow
 
 - Design skeleton fallbacks that **match the dimensions** of the content they represent. A skeleton with the same height and width as the final card grid prevents shifts.
 - Use fixed or min-height containers around Suspense boundaries so the space is reserved before content arrives.
+
+#### Debug layout shifts
+
+Load the affected page directly in a browser, then pick a tool for what you need to know:
+
+| Tool                                                                                                                                                | What it shows                                                                                                                                             | Use it when                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`experimental.suspenseLayoutShiftWarning`](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning)                               | A `Suspense layout shift` warning for each fallback that shifts the layout on initial page load, with the component, file and line when React knows them. | You run `next dev` and want each shift named as it happens.                     |
+| Chrome DevTools **Performance** panel, [**Layout shifts** track](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts)    | The elements that moved. Record a page reload, then select a shift after the content appears.                                                             | You need to see what moved, or the shift happens during client-side navigation. |
+| React DevTools **Suspense** tab ([Visualize loading states](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools)) | A boundary toggled between its fallback and its resolved content.                                                                                         | You need to see a fallback again after it was replaced.                         |
+| `agent-browser react suspense --json` ([List Suspense boundaries](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries))         | The candidate boundaries on a route opened with React inspection enabled.                                                                                 | You work from the terminal.                                                     |
+
+On a page with many boundaries, type `Suspense layout shift` into the browser console's filter to see only the warnings.
+
+Once you find the boundary, [choose a fallback that matches the final layout](#choosing-a-fallback). If the shift is intended, [allow it](/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning#allowing-a-shift) to stop the warning for that boundary. Repeat the recording at narrow and wide viewports if the content wraps or changes columns.
 
 ### INP (Interaction to Next Paint)
 
