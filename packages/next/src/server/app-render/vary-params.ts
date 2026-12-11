@@ -208,11 +208,13 @@ export function createVaryingParams(
   optionalCatchAllParamName: string | null
 ): Params {
   if (optionalCatchAllParamName !== null) {
-    // When there's an optional catch-all param with no value (e.g.,
-    // [[...slug]] at /), the param doesn't exist as a property on the params
-    // object. Use a Proxy to track all param access — both existing params
-    // and the missing optional param — including enumeration patterns like
-    // Object.keys(), spread, for...in, and `in` checks.
+    // When an optional catch-all param has no value (e.g., [[...slug]] at /),
+    // the param doesn't exist as a property on the params object. So whether
+    // the property is there differs between pages of the same route, and code
+    // can depend on it without reading the value. Use a Proxy to track all
+    // param access — both existing params and the optional param, whether
+    // it's missing or present — including enumeration patterns like
+    // Object.keys(), spread, for...in, and `in` and Object.hasOwn() checks.
     return new Proxy(originalParamsObject, {
       get(target, prop, receiver) {
         if (typeof prop === 'string') {
@@ -237,6 +239,12 @@ export function createVaryingParams(
         // param as accessed.
         accumulateVaryParam(accumulator, optionalCatchAllParamName)
         return Reflect.ownKeys(target)
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === optionalCatchAllParamName) {
+          accumulateVaryParam(accumulator, optionalCatchAllParamName)
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop)
       },
     })
   }
