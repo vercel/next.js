@@ -1,5 +1,9 @@
+//! The key spaces of the persistent cache database.
+
 use turbo_persistence::{Compression, FamilyConfig, FamilyKind, shard::ShardBits};
 
+/// Logical key namespaces within the database, each stored as a separate `turbo-persistence`
+/// family.
 #[derive(Debug, Clone, Copy)]
 pub enum KeySpace {
     Infra = 0,

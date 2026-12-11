@@ -353,6 +353,8 @@ pub fn get_aggregation_number(task: &TaskGuard<'_>) -> u32 {
         .unwrap_or_default()
 }
 
+/// Input for computing how a task's dirty/clean state change affects the aggregated counters of
+/// its upper nodes.
 #[derive(Debug)]
 pub struct ComputeDirtyAndCleanUpdate {
     pub old_dirty_container_count: i32,
@@ -365,6 +367,7 @@ pub struct ComputeDirtyAndCleanUpdate {
     pub new_current_session_self_clean: bool,
 }
 
+/// The computed delta to propagate to the upper nodes in the aggregation tree.
 pub struct ComputeDirtyAndCleanUpdateResult {
     pub dirty_count_update: i32,
     pub current_session_clean_update: i32,
@@ -426,6 +429,8 @@ impl ComputeDirtyAndCleanUpdateResult {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersHasNewFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has the new followers `new_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersHasNewFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -438,6 +443,8 @@ impl From<InnerOfUppersHasNewFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersLostFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has lost the followers `lost_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersLostFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -450,6 +457,8 @@ impl From<InnerOfUppersLostFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::AggregatedDataUpdate`]: propagates an aggregated data
+/// update to the upper nodes `upper_ids`.
 #[derive(Clone, Debug)]
 pub struct AggregatedDataUpdateJob {
     pub upper_ids: TaskIdVec,

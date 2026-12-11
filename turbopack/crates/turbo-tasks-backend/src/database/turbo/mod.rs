@@ -1,3 +1,10 @@
+//! The persistent cache database, backed by `turbo-persistence`.
+//!
+//! [`TurboKeyValueDatabase`] uses the `turbo_persistence` crate, an embedded database optimized for
+//! the turbo-tasks workload of large batch writes followed by random reads. Compaction depends on
+//! the session: short sessions don't compact while running, and CI runs fully compact on shutdown
+//! to reduce the cache size.
+
 use std::{
     cmp::max,
     path::PathBuf,
@@ -48,6 +55,11 @@ pub const COMPACT_CONFIG: CompactConfig = CompactConfig {
     max_merge_jobs: 16,
 };
 
+/// The persistent cache database, backed by `turbo_persistence::TurboPersistence` with one family
+/// per [`KeySpace`].
+///
+/// Supports concurrent writes to a write batch and compaction. See the module documentation for how
+/// compaction depends on [`BackingStorageOptions`].
 pub struct TurboKeyValueDatabase {
     db: TurboPersistence<TurboTasksParallelScheduler, FAMILIES>,
     options: BackingStorageOptions,
@@ -207,6 +219,8 @@ fn do_compact(
     Ok(stats)
 }
 
+/// A write batch of the [`TurboKeyValueDatabase`]. Writes take `&self`, so multiple threads can
+/// write to the same batch concurrently.
 pub struct TurboWriteBatch<'a> {
     batch: turbo_persistence::WriteBatch<
         'a,

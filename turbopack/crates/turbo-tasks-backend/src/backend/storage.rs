@@ -1,3 +1,11 @@
+//! In-memory task storage with snapshot support.
+//!
+//! [`Storage`] is a concurrent map from [`TaskId`] to [`TaskStorage`]. Mutations of persisted data
+//! set the task's `meta_modified` / `data_modified` flags. A snapshot captures the modified tasks
+//! and marks them as pending. When a pending task is modified again before it is persisted, a
+//! copy-on-write snapshot of its captured state is stored, so the persistence layer serializes a
+//! consistent view while mutations continue.
+
 use std::{
     cell::Cell,
     fmt::{Display, Formatter},
@@ -34,6 +42,9 @@ use crate::{
     },
 };
 
+/// Selects which categories of task data to load or operate on.
+///
+/// `Meta` and `Data` correspond to the two persisted storage categories. `All` covers both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskDataCategory {
     Meta,
@@ -119,6 +130,7 @@ impl TaskDataCategory {
     }
 }
 
+/// A single persisted task data category (either `Meta` or `Data`, but not `All`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecificTaskDataCategory {
     Meta,
@@ -314,6 +326,10 @@ fn snapshot_item_stats(inner: &TaskStorage) -> crate::backing_storage::SnapshotI
     }
 }
 
+/// Concurrent in-memory store for task data with copy-on-write snapshot support.
+///
+/// Uses a sharded `FxDashMap` for the tasks, and a separate map for the copy-on-write snapshots of
+/// tasks that are modified while a snapshot is being persisted.
 pub struct Storage {
     snapshot_mode: AtomicBool,
     /// Copy-on-write snapshots of tasks that are currently enqueued for persistence (they have
@@ -920,6 +936,9 @@ impl DerefMut for TaskEntryGuard<'_> {
     }
 }
 
+/// A write guard for a single task's storage entry.
+///
+/// Tracks modifications for snapshot persistence. Derefs to [`TaskStorage`].
 pub struct StorageWriteGuard<'a> {
     storage: &'a Storage,
     inner: RefMut<'a, TaskId, Box<TaskStorage>>,
@@ -1064,6 +1083,8 @@ enum ScratchBufferSlot {
     Available(TurboBincodeBuffer),
 }
 
+/// Keeps snapshot mode active while the shards of a snapshot are processed. Snapshot mode ends
+/// when the guard is dropped.
 pub struct SnapshotGuard<'l> {
     storage: &'l Storage,
     /// Per-thread scratch buffers for encoding task data. Buffers are taken
@@ -1133,6 +1154,10 @@ enum ShardWork {
     Drain(hash_table::IntoIter<(TaskId, Box<TaskStorage>)>),
 }
 
+/// The snapshot work for a single shard of the task map.
+///
+/// Iterating it yields a [`SnapshotItem`] for each captured task. Holds a reference to the
+/// [`SnapshotGuard`] to keep snapshot mode active until all shards have been processed.
 pub struct SnapshotShard<'l, P, I> {
     work: ShardWork,
     storage: &'l Storage,

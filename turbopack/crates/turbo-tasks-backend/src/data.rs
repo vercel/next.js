@@ -1,3 +1,10 @@
+//! Core data types for task state representation.
+//!
+//! This module defines the types used in the task storage schema: cell references, collectible
+//! references, output values, execution state, and aggregation metadata. Types are either
+//! persisted (serializable via `Encode`/`Decode`) or transient (memory-only, using the
+//! `transient_traits!` macro for placeholder impls).
+
 use std::{
     fmt::{self, Debug, Display},
     pin::Pin,
@@ -40,6 +47,7 @@ macro_rules! transient_traits {
     };
 }
 
+/// A reference to a specific cell within a task.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CellRef {
     pub task: TaskId,
@@ -53,6 +61,7 @@ impl CellRef {
     }
 }
 
+/// A reference to a collectible: a cell of a task, emitted as a collectible of a trait type.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CollectibleRef {
     pub collectible_type: TraitTypeId,
@@ -66,6 +75,7 @@ impl CollectibleRef {
     }
 }
 
+/// A reference to all collectibles of a specific trait type within a task's subgraph.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CollectiblesRef {
     pub task: TaskId,
@@ -79,6 +89,7 @@ impl CollectiblesRef {
     }
 }
 
+/// The output of a task: a cell reference, the output of another task, or an error.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum OutputValue {
     Cell(CellRef),
@@ -171,6 +182,7 @@ transient_traits!(ActivenessState);
 type TransientTaskOnce =
     Mutex<Option<Pin<Box<dyn Future<Output = Result<RawVc>> + Send + 'static>>>>;
 
+/// The type of a transient task, which is never persisted.
 pub enum TransientTask {
     /// A root task that will track dependencies and re-execute when
     /// dependencies change. Task will eventually settle to the correct
@@ -210,6 +222,11 @@ impl Display for TransientTask {
 
 transient_traits!(TransientTask);
 
+/// Why a task needs re-execution.
+///
+/// `Dirty` means the task is dirty and should be scheduled. `SessionDependent` means the task is
+/// dirty for later sessions: it counts as clean in the current session once its
+/// `current_session_clean` flag is set, but is re-executed in the next session.
 #[derive(Debug, Clone, Encode, Decode, PartialEq, Eq)]
 pub enum Dirtyness {
     Dirty {
@@ -220,6 +237,7 @@ pub enum Dirtyness {
     SessionDependent,
 }
 
+/// The type of root task that makes a task active on its own.
 #[derive(Debug, Clone, Copy)]
 pub enum RootType {
     RootTask,
@@ -235,6 +253,7 @@ impl Display for RootType {
     }
 }
 
+/// Detailed state for a task that is currently executing.
 #[derive(Debug)]
 pub struct InProgressStateInner {
     pub stale: bool,
@@ -251,6 +270,7 @@ pub struct InProgressStateInner {
     pub new_children: FxHashSet<TaskId>,
 }
 
+/// The execution state of a task: scheduled, in progress, or canceled.
 #[derive(Debug)]
 pub enum InProgressState {
     Scheduled {
@@ -266,6 +286,8 @@ pub enum InProgressState {
 
 transient_traits!(InProgressState);
 
+/// State for a cell that is being computed. Holds an event to notify readers when the cell
+/// content becomes available.
 #[derive(Debug)]
 pub struct InProgressCellState {
     pub event: Event,
@@ -283,6 +305,12 @@ impl InProgressCellState {
     }
 }
 
+/// A task's position in the aggregation tree.
+///
+/// `base` can be set explicitly (e.g. root tasks get `u32::MAX`). `distance` grows with the number
+/// of children. An update raises `effective` to `base + distance` (saturating) when that is higher,
+/// and never lowers it. `effective` determines whether the task is a leaf, an aggregating node, or
+/// a root node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
 pub struct AggregationNumber {
     pub base: u32,
