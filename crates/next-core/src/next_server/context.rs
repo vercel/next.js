@@ -255,6 +255,7 @@ pub async fn get_server_resolve_options_context(
         enable_node_modules: Some(root_dir.clone()),
         enable_node_externals: true,
         enable_node_native_modules: true,
+        allow_missing_optional_peer_requires: true,
         module: true,
         custom_conditions,
         import_map: Some(next_server_import_map),

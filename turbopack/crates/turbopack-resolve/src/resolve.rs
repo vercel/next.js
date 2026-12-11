@@ -199,6 +199,7 @@ async fn base_resolve_options(
         after_resolve_plugins: opt.after_resolve_plugins.clone(),
         before_resolve_plugins: opt.before_resolve_plugins.clone(),
         loose_errors: opt.loose_errors,
+        allow_missing_optional_peer_requires: opt.allow_missing_optional_peer_requires,
         collect_affecting_sources: opt.collect_affecting_sources,
         server_relative_root: opt.server_relative_root.clone(),
         ..Default::default()

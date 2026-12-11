@@ -8,6 +8,7 @@ use turbopack_core::{
     resolve::{
         ModuleResolveResult, ResolveErrorMode, ResolveResult,
         error::{handle_resolve_result, handle_resolve_source_error},
+        is_missing_optional_peer_package,
         options::{
             ConditionValue, ResolutionConditions, ResolveInPackage, ResolveIntoPackage,
             ResolveOptions,
@@ -106,7 +107,16 @@ pub async fn esm_resolve(
     let options = *apply_esm_specific_options(origin_ref.resolve_options(), &ty)
         .to_resolved()
         .await?;
-    specific_resolve(origin_ref, request, options, ty, error_mode, issue_source).await
+    specific_resolve(
+        origin_ref,
+        request,
+        options,
+        ty,
+        error_mode,
+        issue_source,
+        false,
+    )
+    .await
 }
 
 #[turbo_tasks::function]
@@ -122,7 +132,40 @@ pub async fn cjs_resolve(
     let options = *apply_cjs_specific_options(origin_ref.resolve_options())
         .to_resolved()
         .await?;
-    specific_resolve(origin_ref, request, options, ty, error_mode, issue_source).await
+    specific_resolve(
+        origin_ref,
+        request,
+        options,
+        ty,
+        error_mode,
+        issue_source,
+        false,
+    )
+    .await
+}
+
+/// Resolve a CommonJS `require` call, rather than another CommonJS reference such as
+/// `require.resolve` or a dependency found by file tracing.
+#[turbo_tasks::function]
+pub async fn cjs_require_resolve(
+    origin: Vc<Box<dyn ResolveOrigin>>,
+    request: Vc<Request>,
+    issue_source: IssueSource,
+    error_mode: ResolveErrorMode,
+) -> Result<Vc<ModuleResolveResult>> {
+    let origin_ref = origin.into_trait_ref().await?;
+    let options = apply_cjs_specific_options(origin_ref.resolve_options());
+    let allow_missing = options.await?.allow_missing_optional_peer_requires;
+    specific_resolve(
+        origin_ref,
+        request,
+        options,
+        ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
+        error_mode,
+        Some(issue_source),
+        allow_missing,
+    )
+    .await
 }
 
 #[turbo_tasks::function]
@@ -160,6 +203,7 @@ async fn specific_resolve(
     reference_type: ReferenceType,
     error_mode: ResolveErrorMode,
     issue_source: Option<IssueSource>,
+    allow_missing_optional_peers: bool,
 ) -> Result<Vc<ModuleResolveResult>> {
     let result = origin
         .asset_context()
@@ -170,6 +214,19 @@ async fn specific_resolve(
             reference_type.clone(),
         )
         .await;
+
+    // Keep the unresolved result so code generation still throws MODULE_NOT_FOUND if called.
+    let error_mode = if allow_missing_optional_peers
+        && error_mode != ResolveErrorMode::Ignore
+        && let Ok(result) = &result
+        && let Ok(resolved) = result.await
+        && resolved.is_unresolvable()
+        && *is_missing_optional_peer_package(origin.origin_path(), request, options).await?
+    {
+        ResolveErrorMode::Ignore
+    } else {
+        error_mode
+    };
 
     handle_resolve_result(
         result,
