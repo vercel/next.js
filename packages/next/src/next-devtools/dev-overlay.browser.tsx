@@ -30,7 +30,8 @@ import {
   ACTION_CACHE_INDICATOR,
   ACTION_INSTANT_NAVS_TOGGLE,
   ACTION_REQUEST_INSIGHTS_SNAPSHOT,
-  ACTION_REQUEST_INSIGHTS_UPDATE,
+  isValidRequestInsightsSnapshot,
+  updateRequestInsights,
   ACTION_VULNERABILITY_INSIGHT,
 } from './dev-overlay/shared'
 
@@ -61,6 +62,7 @@ import type { SegmentTrieData } from '../shared/lib/mcp-page-metadata-types'
 import { EventQueue } from './dev-overlay/event-queue'
 import type {
   RequestInsightDelta,
+  RequestInsightWindowDelta,
   RequestInsightsSnapshot,
 } from './shared/request-insights'
 
@@ -92,8 +94,10 @@ export interface Dispatcher {
     tree: FlightRouterState | null
   ): void
   instantNavsToggle(): void
-  onRequestInsightsSnapshot(snapshot: RequestInsightsSnapshot): void
-  onRequestInsightsUpdate(insight: RequestInsightDelta): void
+  onRequestInsightsSnapshot(snapshot: RequestInsightsSnapshot): boolean
+  onRequestInsightsUpdate(
+    insight: RequestInsightDelta | RequestInsightWindowDelta
+  ): boolean
 }
 
 type Dispatch = ReturnType<typeof useErrorOverlayReducer>[1]
@@ -197,6 +201,24 @@ function createQueuable<Args extends any[]>(
       queueableFunction(dispatch, ...args)
     })
   }
+}
+
+// Fold HMR updates in socket order, not against React's potentially lagging
+// state. Keep only the latest view if the overlay hasn't mounted yet.
+let requestInsights: RequestInsightsSnapshot['requests'] = []
+let requestInsightsPublishQueued = false
+let waitingForRequestInsightsSnapshot = false
+
+function publishRequestInsights() {
+  if (requestInsightsPublishQueued) return
+  requestInsightsPublishQueued = true
+  eventQueue.enqueue((dispatch) => {
+    requestInsightsPublishQueued = false
+    dispatch({
+      type: ACTION_REQUEST_INSIGHTS_SNAPSHOT,
+      snapshot: { requests: requestInsights },
+    })
+  })
 }
 
 // TODO: Extract into separate functions that are imported
@@ -314,16 +336,27 @@ export const dispatcher: Dispatcher = {
   instantNavsToggle: createQueuable((dispatch: Dispatch) => {
     dispatch({ type: ACTION_INSTANT_NAVS_TOGGLE })
   }),
-  onRequestInsightsSnapshot: createQueuable(
-    (dispatch: Dispatch, snapshot: RequestInsightsSnapshot) => {
-      dispatch({ type: ACTION_REQUEST_INSIGHTS_SNAPSHOT, snapshot })
+  onRequestInsightsSnapshot(snapshot) {
+    if (!isValidRequestInsightsSnapshot(snapshot)) {
+      waitingForRequestInsightsSnapshot = true
+      return false
     }
-  ),
-  onRequestInsightsUpdate: createQueuable(
-    (dispatch: Dispatch, insight: RequestInsightDelta) => {
-      dispatch({ type: ACTION_REQUEST_INSIGHTS_UPDATE, insight })
+    waitingForRequestInsightsSnapshot = false
+    requestInsights = snapshot.requests
+    publishRequestInsights()
+    return true
+  },
+  onRequestInsightsUpdate(insight) {
+    if (waitingForRequestInsightsSnapshot) return false
+    const requests = updateRequestInsights(requestInsights, insight)
+    if (!requests) {
+      waitingForRequestInsightsSnapshot = true
+      return false
     }
-  ),
+    requestInsights = requests
+    publishRequestInsights()
+    return true
+  },
 }
 
 function DevOverlayRoot({

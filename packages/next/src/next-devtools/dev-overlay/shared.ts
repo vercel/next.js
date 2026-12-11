@@ -14,8 +14,10 @@ import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
 import {
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  MAX_REQUEST_INSIGHT_SPANS,
   type RequestInsight,
   type RequestInsightDelta,
+  type RequestInsightWindowDelta,
   type RequestInsightsSnapshot,
 } from '../shared/request-insights'
 import { getLatestPageRequestIds } from '../shared/request-insights-summary'
@@ -136,33 +138,135 @@ export const ACTION_INSTANT_NAVS_TOGGLE = 'instant-navs-toggle'
 export const ACTION_INSTANT_NAVS_RESET = 'instant-navs-reset'
 export const ACTION_INSTANT_ERRORS_CLEAR = 'instant-errors-clear'
 export const ACTION_REQUEST_INSIGHTS_SNAPSHOT = 'request-insights-snapshot'
-export const ACTION_REQUEST_INSIGHTS_UPDATE = 'request-insights-update'
 export const ACTION_VULNERABILITY_INSIGHT = 'vulnerability-insight'
 
+type LiveRequestInsight = RequestInsight & { spanWindowStart?: number }
+
+function isValidOffset(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0
+}
+
+export function isValidRequestInsightsSnapshot(snapshot: {
+  requests: LiveRequestInsight[]
+}): boolean {
+  return (
+    snapshot != null &&
+    Array.isArray(snapshot.requests) &&
+    snapshot.requests.every(
+      (request: LiveRequestInsight) =>
+        request != null &&
+        typeof request.requestId === 'string' &&
+        Array.isArray(request.fetches) &&
+        Array.isArray(request.spans) &&
+        (request.spanWindowStart === undefined
+          ? !('spanWindowStart' in request)
+          : isValidOffset(request.spanWindowStart) &&
+            isValidOffset(request.spanWindowStart + request.spans.length) &&
+            request.spans.length <= MAX_REQUEST_INSIGHT_SPANS)
+    )
+  )
+}
+
+// Null means an authoritative SYNC is needed. Never fill a gap with records
+// from some other absolute position.
 export function updateRequestInsights(
-  currentRequests: readonly RequestInsight[],
-  update: RequestInsight | RequestInsightDelta
-): RequestInsight[] {
+  currentRequests: readonly LiveRequestInsight[],
+  update: RequestInsight | RequestInsightDelta | RequestInsightWindowDelta
+): LiveRequestInsight[] | null {
+  if (update == null || typeof update.requestId !== 'string') return null
   const index = currentRequests.findIndex(
     (request) => request.requestId === update.requestId
   )
   const previous = currentRequests[index]
-  let insight: RequestInsight
+  let insight: LiveRequestInsight
   if ('spanOffset' in update) {
     const { spanOffset, fetchOffset, ...metadata } = update
-    const spans = previous?.spans ?? []
-    const fetches = previous?.fetches ?? []
-    // Updates can arrive before the initial snapshot while HMR connects.
-    if (spanOffset > spans.length || fetchOffset > fetches.length) {
+    const window = 'spanWindowStart' in update ? update : undefined
+    const windowStart = window ? window.spanWindowStart : 0
+    if (
+      !Array.isArray(update.spans) ||
+      !Array.isArray(update.fetches) ||
+      !isValidOffset(spanOffset) ||
+      !isValidOffset(fetchOffset) ||
+      !isValidOffset(windowStart) ||
+      spanOffset < windowStart ||
+      !isValidOffset(spanOffset + update.spans.length) ||
+      !isValidOffset(fetchOffset + update.fetches.length) ||
+      (window !== undefined &&
+        (spanOffset + update.spans.length - windowStart >
+          MAX_REQUEST_INSIGHT_SPANS ||
+          ('reset' in window &&
+            (window.reset !== true ||
+              spanOffset !== windowStart ||
+              fetchOffset !== 0))))
+    ) {
+      return null
+    }
+
+    if (
+      !window &&
+      (previous?.spanWindowStart !== undefined ||
+        (update.omittedSpans ?? 0) > 0 ||
+        (previous?.omittedSpans ?? 0) > 0)
+    ) {
+      // A legacy omission count cannot establish the absolute span position.
+      return null
+    }
+    const previousStart = previous?.spanWindowStart ?? 0
+    if (windowStart < previousStart) return [...currentRequests]
+
+    let spans = previous?.spans ?? []
+    let fetches = previous?.fetches ?? []
+    let spanEnd = previousStart + spans.length
+    const mustReset =
+      spanEnd < spanOffset ||
+      fetches.length < fetchOffset ||
+      (window !== undefined &&
+        previous !== undefined &&
+        previous.spanWindowStart === undefined)
+    if (mustReset) {
+      if (
+        !window?.reset &&
+        (previous || spanOffset !== windowStart || fetchOffset !== 0)
+      )
+        return null
+      spans = []
+      fetches = []
+      spanEnd = windowStart
+    }
+
+    // A replay behind a newer snapshot or batch cannot replace its metadata.
+    const updateEnd = spanOffset + update.spans.length
+    const updateFetchEnd = fetchOffset + update.fetches.length
+    if (
+      !mustReset &&
+      windowStart === previousStart &&
+      updateEnd <= spanEnd &&
+      updateFetchEnd <= fetches.length &&
+      (updateEnd < spanEnd || updateFetchEnd < fetches.length)
+    ) {
       return [...currentRequests]
     }
-    const addedSpans = update.spans.slice(spans.length - spanOffset)
+
+    const addedSpans = update.spans.slice(spanEnd - spanOffset)
     const addedFetches = update.fetches.slice(fetches.length - fetchOffset)
+    const keptSpans =
+      windowStart > previousStart && spans.length > 0
+        ? spans.slice(windowStart - previousStart)
+        : spans
+    if (
+      keptSpans.length + addedSpans.length > MAX_REQUEST_INSIGHT_SPANS &&
+      window
+    )
+      return null
+    const { reset: _reset, ...request } = metadata as typeof metadata & {
+      reset?: true
+    }
     insight = {
-      ...metadata,
+      ...request,
       completedAt: previous?.completedAt ?? update.completedAt,
       status: previous?.status === 'error' ? 'error' : update.status,
-      spans: addedSpans.length > 0 ? [...spans, ...addedSpans] : spans,
+      spans: addedSpans.length > 0 ? [...keptSpans, ...addedSpans] : keptSpans,
       fetches:
         addedFetches.length > 0 ? [...fetches, ...addedFetches] : fetches,
     }
@@ -335,11 +439,6 @@ interface RequestInsightsSnapshotAction {
   snapshot: RequestInsightsSnapshot
 }
 
-interface RequestInsightsUpdateAction {
-  type: typeof ACTION_REQUEST_INSIGHTS_UPDATE
-  insight: RequestInsightDelta
-}
-
 interface VulnerabilityInsightAction {
   type: typeof ACTION_VULNERABILITY_INSIGHT
   hasVulnerabilityInsight: boolean
@@ -374,7 +473,6 @@ export type DispatcherEvent =
   | InstantNavResetAction
   | InstantErrorsClearAction
   | RequestInsightsSnapshotAction
-  | RequestInsightsUpdateAction
   | VulnerabilityInsightAction
 
 const REACT_ERROR_STACK_BOTTOM_FRAME_REGEX =
@@ -778,15 +876,6 @@ export function useErrorOverlayReducer(
           return {
             ...state,
             hasVulnerabilityInsight: action.hasVulnerabilityInsight,
-          }
-        }
-        case ACTION_REQUEST_INSIGHTS_UPDATE: {
-          return {
-            ...state,
-            requestInsights: updateRequestInsights(
-              state.requestInsights,
-              action.insight
-            ),
           }
         }
         default: {

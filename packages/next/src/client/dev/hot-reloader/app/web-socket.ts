@@ -35,6 +35,9 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
 
   let webSocket: WebSocket
   let timer: ReturnType<typeof setTimeout>
+  // Repair a live cursor gap once per page via the existing SYNC handshake.
+  // A mismatched server or invalid snapshot must not cause a reconnect loop.
+  let attemptedRequestInsightsResync = false
 
   const sendMessage = (data: string) => {
     if (webSocket && webSocket.readyState === webSocket.OPEN) {
@@ -63,6 +66,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
     const newWebSocket = new window.WebSocket(socketUrl)
 
     newWebSocket.binaryType = 'arraybuffer'
+    let receivedSync = false
 
     function handleOnline() {
       logQueue.onSocketReady(newWebSocket)
@@ -117,11 +121,24 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
           mostRecentCompilationHash = message.hash
         }
 
+        if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SYNC) {
+          receivedSync = true
+        }
         processMessage(
           message,
           sendMessage,
           processTurbopackMessage,
-          staticIndicatorState
+          staticIndicatorState,
+          () => {
+            if (
+              !receivedSync ||
+              attemptedRequestInsightsResync ||
+              webSocket !== newWebSocket
+            )
+              return
+            attemptedRequestInsightsResync = true
+            handleDisconnect()
+          }
         )
       } catch (err: unknown) {
         reportInvalidHmrMessage(event, err)
@@ -129,6 +146,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
     }
 
     function handleDisconnect() {
+      newWebSocket.onmessage = null
       newWebSocket.onerror = null
       newWebSocket.onclose = null
       newWebSocket.close()
