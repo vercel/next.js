@@ -16,6 +16,7 @@ import type {
   NapiTurbopackGcOptions,
   LockfileError,
   LockfileResult,
+  NapiMemorySample,
   projectCompilationEventsSubscribe,
   projectFeatureUsage,
   projectInvalidateFileSystemCache,
@@ -26,6 +27,7 @@ import type {
 
 export type { TraceServerHandle, TraceQueryOptions, TraceQueryResult }
 export type { LockfileError }
+export type { NapiMemorySample as MemorySample }
 
 export type { NapiTurboEngineOptions as TurboEngineOptions }
 
@@ -109,6 +111,11 @@ export interface Binding {
   lockfileTryAcquireSync(path: string, content?: string | null): LockfileResult
   lockfileUnlock(lockfile: Lockfile): Promise<void>
   lockfileUnlockSync(lockfile: Lockfile): void
+  /**
+   * Samples how much memory is left to this process (see
+   * `lib/memory/pressure.ts`). `null` where this isn't supported.
+   */
+  getMemorySample(): NapiMemorySample | null
   codeFrameColumns(
     source: string,
     location: NapiCodeFrameLocation,
