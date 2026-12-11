@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { createServer } from 'http'
 import type { AddressInfo } from 'net'
+import type { Page } from 'playwright'
 import {
   retry,
   toggleDevToolsIndicatorPopover,
@@ -620,6 +621,59 @@ describe('request insights', () => {
       ).toBe('original document')
     }
   )
+
+  it('sends the initial Request Insights snapshot only to the connecting tab', async () => {
+    expect((await next.fetch('/')).status).toBe(200)
+    const livePath = '/products/after-second-tab-connects'
+    const first = { snapshots: 0, sawLiveUpdate: false }
+    const second = { snapshots: 0, sawLiveUpdate: false }
+
+    function observe(page: Page, tab: typeof first) {
+      page.on('websocket', (socket) => {
+        if (new URL(socket.url()).pathname !== '/_next/hmr') return
+        socket.on('framereceived', ({ payload }) => {
+          if (typeof payload !== 'string') return
+          const message = JSON.parse(payload)
+          if (message.type === 'sync' && message.requestInsights) {
+            tab.snapshots++
+          }
+          if (
+            message.type === 'requestInsightsWindowUpdate' &&
+            message.insight.url === livePath
+          ) {
+            tab.sawLiveUpdate = true
+          }
+        })
+      })
+    }
+
+    let firstPage!: Page
+    await next.browser('/', {
+      beforePageLoad(page) {
+        firstPage = page
+        observe(page, first)
+      },
+    })
+    await retry(() => expect(first.snapshots).toBe(1))
+
+    const secondPage = await firstPage.context().newPage()
+    try {
+      observe(secondPage, second)
+      await secondPage.goto(firstPage.url())
+      await retry(() => expect(second.snapshots).toBe(1))
+
+      expect((await next.fetch(livePath)).status).toBe(200)
+      // A later frame on both sockets makes the duplicate check deterministic.
+      await retry(() => {
+        expect(first.sawLiveUpdate).toBe(true)
+        expect(second.sawLiveUpdate).toBe(true)
+      })
+      expect(first.snapshots).toBe(1)
+      expect(second.snapshots).toBe(1)
+    } finally {
+      await secondPage.close()
+    }
+  })
 
   it('resumes live Request Insights from the HMR snapshot on reconnect', async () => {
     // Compile the route before the handshake. Webpack intentionally reloads
@@ -2177,9 +2231,7 @@ describe('request insights', () => {
       )
     ).toBe(false)
     expect(
-      await browser.hasElementByCss(
-        'nextjs-portal .request-insights-panel'
-      )
+      await browser.hasElementByCss('nextjs-portal .request-insights-panel')
     ).toBe(true)
   })
 

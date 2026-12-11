@@ -247,18 +247,25 @@ describe('span recording', () => {
   })
 
   it('exports a completed batch once without requiring Request Insights', () => {
-    const exportSpans = jest.fn()
-    setLocalSpanExporter({ isEnabled: () => true, export: exportSpans })
-    const spans: SpanStoreRecord[] = [
-      { name: 'first', category: 'application', timestamp: 1 },
-      { name: 'second', category: 'application', timestamp: 2 },
-    ]
+    const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
+    process.env.__NEXT_REQUEST_INSIGHTS = 'false'
+    try {
+      expect(isRequestInsightsEnabled()).toBe(false)
+      const exportSpans = jest.fn()
+      setLocalSpanExporter({ isEnabled: () => true, export: exportSpans })
+      const spans: SpanStoreRecord[] = [
+        { name: 'first', category: 'application', timestamp: 1 },
+        { name: 'second', category: 'application', timestamp: 2 },
+      ]
 
-    recordSpans(spans)
+      recordSpans(spans)
 
-    expect(exportSpans).toHaveBeenCalledTimes(1)
-    expect(exportSpans).toHaveBeenCalledWith(spans)
-    expect(getRequestInsightsSnapshot()).toEqual({ requests: [] })
+      expect(exportSpans).toHaveBeenCalledTimes(1)
+      expect(exportSpans).toHaveBeenCalledWith(spans)
+      expect(getRequestInsightsSnapshot()).toEqual({ requests: [] })
+    } finally {
+      restoreEnv('__NEXT_REQUEST_INSIGHTS', originalRequestInsights)
+    }
   })
 
   it('does not let a failing exporter interrupt application work', () => {
