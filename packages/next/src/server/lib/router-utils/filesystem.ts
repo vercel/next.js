@@ -482,7 +482,7 @@ export async function setupFsCheck(opts: {
       const pathname = appNormalizers.pathname.normalize(page)
       setRouteDefinition('appFile', pathname, {
         kind: appPathsManifest[page].endsWith('.native.json')
-          ? RouteKind.APP_ROUTE_GO
+          ? RouteKind.APP_ROUTE_NATIVE
           : RouteKind.APP_ROUTE,
         pathname,
         page,

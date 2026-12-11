@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use either::Either;
-use next_core::{get_next_package, next_server::get_tracing_compile_time_info};
+use next_core::{
+    app_structure::NativeLanguage, get_next_package, next_server::get_tracing_compile_time_info,
+};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{
@@ -372,14 +374,23 @@ fn next_owned_ignores(
 
 #[turbo_tasks::function]
 async fn has_native_routes(project: ResolvedVc<Project>) -> Result<Vc<bool>> {
-    if *project.next_config().go_routes().await? {
-        if let FindContextFileResult::Found(path, _) = &*project.find_middleware().await?
-            && path.file_name() == "proxy.go"
-        {
+    let next_config = project.next_config();
+    let go = *next_config.go_routes().await?;
+    if go
+        && let FindContextFileResult::Found(path, _) = &*project.find_middleware().await?
+        && path.file_name() == "proxy.go"
+    {
+        return Ok(Vc::cell(true));
+    }
+    let rust = *next_config.rust_routes().await?;
+    if (go || rust)
+        && let Some(app) = *project.app_project().await?
+    {
+        if go && *app.has_native_routes(NativeLanguage::Go).await? {
             return Ok(Vc::cell(true));
         }
-        if let Some(app) = *project.app_project().await? {
-            return Ok(app.has_go_routes());
+        if rust {
+            return Ok(app.has_native_routes(NativeLanguage::Rust));
         }
     }
     Ok(Vc::cell(false))

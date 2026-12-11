@@ -196,7 +196,7 @@ describe('App Route written baselines', () => {
         page: '/api',
         pathname: '/api',
         route: {
-          type: type === 'native' ? 'app-route-go' : 'app-route',
+          type: type === 'native' ? 'app-route-native' : 'app-route',
           endpoint,
           hasActionManifest: false,
         },

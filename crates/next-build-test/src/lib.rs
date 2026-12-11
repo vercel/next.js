@@ -232,7 +232,7 @@ pub async fn render_routes(
                                 endpoint_write_to_disk_with_apply(route.html_endpoint).await?;
                             }
                         }
-                        Route::AppGoRoute { endpoint, .. }
+                        Route::AppNativeRoute { endpoint, .. }
                         | Route::AppRoute {
                             original_name: _,
                             endpoint,

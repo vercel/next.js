@@ -63,6 +63,7 @@
     "navigation-types/compat/navigation.d.ts",
     "font",
     "go",
+    "rust",
     "navigation.js",
     "navigation.d.ts",
     "headers.js",

@@ -1,0 +1,14 @@
+[package]
+name = "nextjs"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Rust SDK for experimental Next.js route.rs Route Handlers"
+license = "MIT"
+publish = false
+
+# This crate has no dependencies: it builds offline with the standard library only.
+
+# An empty table makes this crate its own workspace root. Without it, Cargo walks up
+# to the repository's Cargo.toml and rejects a package that is not one of its members.
+[workspace]

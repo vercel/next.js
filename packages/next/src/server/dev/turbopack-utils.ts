@@ -427,7 +427,7 @@ export async function handleRouteType({
       break
     }
     case 'app-route':
-    case 'app-route-go': {
+    case 'app-route-native': {
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
@@ -690,7 +690,7 @@ export async function handleEntrypoints({
         break
       }
       case 'app-route':
-      case 'app-route-go': {
+      case 'app-route-native': {
         currentEntrypoints.app.set(route.originalName, route)
         break
       }
