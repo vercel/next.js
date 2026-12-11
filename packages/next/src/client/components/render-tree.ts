@@ -124,8 +124,8 @@ const enum NavigationTaskStatus {
  */
 const enum NavigationTaskExitStatus {
   /**
-   * The request was superseded by a newer navigation and aborted. No retry is
-   * needed; the newer request owns the tree from here.
+   * The request was superseded by a newer navigation or the document started
+   * unloading. No retry is needed.
    */
   Canceled = -1,
   /**
@@ -1857,6 +1857,14 @@ async function fetchMissingDynamicData(
       isHmrRefresh: freshnessPolicy === FreshnessPolicy.HMRRefresh,
       signal,
     })
+    if (result === null) {
+      // The document is already navigating away, so abandon this router task.
+      return {
+        exitStatus: NavigationTaskExitStatus.Canceled,
+        url,
+        seed: null,
+      }
+    }
     if (typeof result === 'string') {
       // fetchServerResponse will return an href to indicate that the SPA
       // navigation failed. For example, if the server triggered a hard

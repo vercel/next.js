@@ -622,6 +622,11 @@ async function navigateToUnknownRoute(
       })
     }
   }
+  if (result === null) {
+    // A document navigation is already underway, so abandon this SPA
+    // navigation.
+    return state
+  }
   if (typeof result === 'string') {
     // This is an MPA navigation.
     const redirectUrl = new URL(result, location.origin)
