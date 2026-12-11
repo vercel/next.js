@@ -17,7 +17,7 @@ export async function GET() {
 }
 ```
 
-> **Good to know**: Calling an AI model from a Route Handler? On Vercel, you can route model calls through [AI Gateway](https://vercel.com/docs/ai-gateway) for one bill at provider list prices, no separate API key, and the option to switch models or configure fallbacks without changing SDKs. Install `ai@7` and pass a `provider/model` ID to `streamText`. See [How to call AI models](/docs/app/guides/ai-gateway).
+> **Good to know**: Calling an AI model from a Route Handler? You can route model calls through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) for one bill at provider list prices, no separate API key, and the option to switch models or configure fallbacks without changing SDKs. Install `ai@7` and pass a `provider/model` ID to `streamText`. See [How to call AI models](/docs/app/guides/ai-gateway).
 
 ## Reference
 
@@ -426,7 +426,7 @@ export async function POST(req) {
 
 See the [AI SDK Next.js App Router guide](https://ai-sdk.dev/docs/getting-started/nextjs-app-router) for setup and a complete chat UI.
 
-For a plain-text response streamed from a model through AI Gateway, see [How to call AI models](/docs/app/guides/ai-gateway).
+For a plain-text response streamed from a model through Vercel AI Gateway, see [How to call AI models](/docs/app/guides/ai-gateway).
 
 You can also stream responses directly using the [Web Streams API](https://developer.mozilla.org/docs/Web/API/Streams_API). Pass a `ReadableStream` to the `Response` constructor:
 
