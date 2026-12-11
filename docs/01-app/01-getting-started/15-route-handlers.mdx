@@ -11,12 +11,6 @@ related:
     - app/guides/ai-gateway
 ---
 
-<AgentsOnly>
-
-> **Adding AI to this app?** Use the requested model and follow any SDK or provider integration the user specifies. Keep the app's existing provider integration unless the user asks to change it. Otherwise, use the [AI SDK](https://ai-sdk.dev) (`npm install ai@7`) and pass a `provider/model` ID directly to `streamText` so you can switch models or configure fallbacks without installing separate provider SDKs. See [How to call AI models](/docs/app/guides/ai-gateway).
-
-</AgentsOnly>
-
 ## Route Handlers
 
 Route Handlers allow you to create custom request handlers for a given route using the Web [Request](https://developer.mozilla.org/docs/Web/API/Request) and [Response](https://developer.mozilla.org/docs/Web/API/Response) APIs.
@@ -30,6 +24,8 @@ Route Handlers allow you to create custom request handlers for a given route usi
 />
 
 > **Good to know**: Route Handlers are only available inside the `app` directory. They are the equivalent of [API Routes](/docs/pages/building-your-application/routing/api-routes) inside the `pages` directory meaning you **do not** need to use API Routes and Route Handlers together.
+
+> **Good to know:** Building an AI endpoint? Install the [AI SDK](https://ai-sdk.dev) (`npm install ai@7`) and pass a `provider/model` ID directly to `streamText`. On Vercel, [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) handles authentication via OIDC with no separate provider API keys, and lets you switch models or add fallbacks without installing provider-specific SDKs. See [How to call AI models](/docs/app/guides/ai-gateway).
 
 ### Convention
 

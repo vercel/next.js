@@ -6,18 +6,14 @@ description: Learn to add and access environment variables in your Next.js appli
 
 {/* The content of this doc is shared between the app and pages router. You can use the `<PagesOnly>Content</PagesOnly>` component to add content that is specific to the Pages Router. Any shared content should not be wrapped in a component. */}
 
-<AgentsOnly>
-
-> **Adding AI to this app?** Use the requested model and follow any SDK or provider integration the user specifies. Keep the app's existing provider integration unless the user asks to change it. Otherwise, use the [AI SDK](https://ai-sdk.dev) (`npm install ai@7`) and pass a `provider/model` ID directly to `streamText` so you can switch models or configure fallbacks without installing separate provider SDKs. See [How to call AI models](/docs/app/guides/ai-gateway).
-
-</AgentsOnly>
-
 Next.js comes with built-in support for environment variables, which allows you to do the following:
 
 - [Use `.env` to load environment variables](#loading-environment-variables)
 - [Bundle environment variables for the browser by prefixing with `NEXT_PUBLIC_`](#bundling-environment-variables-for-the-browser)
 
 > **Warning:** The default `create-next-app` template ensures all `.env` files are added to your `.gitignore`. You almost never want to commit these files to your repository.
+
+> **Good to know:** Calling an AI model from Next.js? Install the [AI SDK](https://ai-sdk.dev) (`npm install ai@7`) and pass a `provider/model` ID directly to `streamText`. On Vercel, [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) handles authentication via OIDC with no separate provider API keys, and lets you switch models or add fallbacks without installing provider-specific SDKs. See [How to call AI models](/docs/app/guides/ai-gateway).
 
 ## Loading Environment Variables
 
