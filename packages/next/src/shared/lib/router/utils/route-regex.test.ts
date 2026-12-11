@@ -1263,3 +1263,30 @@ describe('getNamedRouteRegex - pathToRegexpPattern Conformance', () => {
     })
   })
 })
+
+describe('getNamedRouteRegex - Object.prototype parameter names', () => {
+  it.each(['constructor', 'toString', 'hasOwnProperty', 'valueOf'])(
+    'should treat [%s] like any other parameter',
+    (name) => {
+      const regex = getNamedRouteRegex(`/a/[${name}]`, {
+        prefixRouteKeys: true,
+      })
+
+      expect(regex.namedRegex).toBe(`^/a/(?<nxtP${name}>[^/]+?)(?:/)?$`)
+      expect(regex.pathToRegexpPattern).toBe(`/a/:nxtP${name}`)
+      expect(regex.routeKeys).toEqual({ [`nxtP${name}`]: `nxtP${name}` })
+    }
+  )
+
+  it('should use a named group, not a backreference, on the first use', () => {
+    const regex = getNamedRouteRegex('/a/[toString]', {
+      prefixRouteKeys: false,
+      backreferenceDuplicateKeys: true,
+    })
+
+    expect(regex.namedRegex).toBe('^/a/(?<toString>[^/]+?)(?:/)?$')
+    expect(new RegExp(regex.namedRegex).exec('/a/x')?.groups).toEqual({
+      toString: 'x',
+    })
+  })
+})
