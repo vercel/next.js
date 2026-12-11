@@ -37,20 +37,74 @@ pub struct ModuleToChunkGroups(FxHashMap<ResolvedVc<Box<dyn Module>>, ChunkGroup
 #[turbo_tasks::value(transparent)]
 pub struct ChunkGroupSets(FxHashMap<ChunkGroupSetId, Box<[ChunkGroupId]>>);
 
-/// The modules that are in the same chunk groups, see
-/// [`ChunkGroupInfo::module_ident_hashes_by_chunk_groups`].
-#[derive(Debug, Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
-pub struct ModulesInChunkGroups {
-    pub chunk_groups: ChunkGroupSetId,
-    /// The wrapping sum of the [`chunk_group_ident_hash`]es of the idents of the modules.
+/// A multiset of modules and async loaders, identified by the wrapping sum of their ident hashes
+/// (see [`module_ident_hash`] and [`async_loader_ident_hash`]) and their count.
+///
+/// Being a sum, it is the same however the multiset is split up: modules that move between
+/// chunk group sets still sum to the same value.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    ValueDebugFormat,
+    NonLocalValue,
+    Encode,
+    Decode,
+)]
+pub struct IdentHashSum {
     #[bincode(fixint)]
-    pub ident_hash_sum: u64,
+    pub sum: u64,
     #[bincode(fixint)]
     pub count: u64,
 }
 
+impl IdentHashSum {
+    pub fn add_hash(&mut self, hash: u64) {
+        self.sum = self.sum.wrapping_add(hash);
+        self.count += 1;
+    }
+
+    pub fn add(&mut self, other: IdentHashSum) {
+        self.sum = self.sum.wrapping_add(other.sum);
+        self.count += other.count;
+    }
+
+    /// A hash of the multiset.
+    pub fn finish(&self) -> u64 {
+        let mut hasher = Xxh3Hash64Hasher::new();
+        hasher.write_value(self.count);
+        hasher.write_value(self.sum);
+        hasher.finish()
+    }
+}
+
+/// The modules and async loaders whose chunk groups are the same set, see
+/// [`ChunkGroupInfo::ident_hashes_by_chunk_groups`].
+#[derive(Debug, Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
+pub struct IdentsInChunkGroups {
+    pub chunk_groups: ChunkGroupSetId,
+    pub idents: IdentHashSum,
+}
+
+/// Sorted by [`IdentsInChunkGroups::chunk_groups`].
 #[turbo_tasks::value(transparent)]
-pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
+pub struct IdentHashesByChunkGroups(Vec<IdentsInChunkGroups>);
+
+/// The modules and async loaders of the chunk group set `chunk_groups`, from the
+/// [`IdentHashesByChunkGroups`] `hashes`.
+fn idents_in_chunk_groups(
+    hashes: &[IdentsInChunkGroups],
+    chunk_groups: ChunkGroupSetId,
+) -> Option<IdentHashSum> {
+    hashes
+        .binary_search_by_key(&chunk_groups, |idents| idents.chunk_groups)
+        .ok()
+        .map(|index| hashes[index].idents)
+}
 
 /// The id of the single-cell task that interns a value. Unlike a bare [`TaskId`], it reports the
 /// task's transience as a task input: a value interned from a transient value (e.g. the key of a
@@ -101,8 +155,9 @@ impl InterningTaskId {
 /// determined by the key, so two chunk groups have the same id exactly when they have the same key.
 /// Unlike a hash, ids can't collide, and interning a key needs no [`ChunkGroupInfo`].
 ///
-/// The ordering of ids (by task id) is only stable within one cache, so nothing observable may
-/// depend on it. Output names use [`ChunkGroupInfo::chunk_group_id_to_name_hash`] instead.
+/// Ids (and their ordering, by task id) are only stable within one cache, so nothing observable
+/// may depend on them. Output names identify availability by the modules it makes available
+/// instead, see [`crate::chunk::available_chunk_groups::AvailableChunkGroups::async_loader_hash`].
 #[turbo_tasks::task_input]
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 pub struct ChunkGroupId(InterningTaskId);
@@ -181,11 +236,6 @@ fn intern_chunk_group_set(ids: Box<[ChunkGroupId]>) -> Vc<InternedChunkGroupSet>
     Vc::cell(ids)
 }
 
-/// Maps a [`ChunkGroupId`] to its [`chunk_group_ident_hash`]. See
-/// [`ChunkGroupInfo::chunk_group_id_to_name_hash`].
-#[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdToNameHash(FxHashMap<ChunkGroupId, u64>);
-
 /// Sorts and deduplicates chunk group identities, so equal sets compare equal. The order (by task
 /// id) is only meaningful within one cache.
 pub fn sort_chunk_group_ids(idents: &mut Vec<ChunkGroupId>) {
@@ -210,9 +260,19 @@ pub fn is_disjoint_sorted(a: &[ChunkGroupId], b: &[ChunkGroupId]) -> bool {
     true
 }
 
-/// The hash of a [`ChunkGroupKey::ident_str`], i.e. of the identity of one chunk group.
-pub fn chunk_group_ident_hash(ident: &str) -> u64 {
+/// The hash of the ident (rendered with `ident().to_string()`) of a module.
+pub fn module_ident_hash(ident: &str) -> u64 {
     let mut hasher = Xxh3Hash64Hasher::new();
+    hasher.write_value(ident);
+    hasher.finish()
+}
+
+/// The hash of the async loader of the module whose ident is `ident`. Distinct from
+/// [`module_ident_hash`] of the same module: the module and its loader can be in different chunk
+/// groups.
+pub fn async_loader_ident_hash(ident: &str) -> u64 {
+    let mut hasher = Xxh3Hash64Hasher::new();
+    hasher.write_value("async loader");
     hasher.write_value(ident);
     hasher.finish()
 }
@@ -279,6 +339,66 @@ impl AsyncLoaderRelevantChunkGroups {
             available,
         ))
     }
+
+    /// Identifies what the available chunk groups `available` (sorted by
+    /// [`sort_chunk_group_ids`]) make available to this chunking: the modules and async loaders
+    /// of the observed sets that `available` hits, see [`sum_available_observed`]. `None` when the
+    /// chunking reaches an activatable chunk group, which tests sets that aren't observed.
+    ///
+    /// `hashes` are the [`ChunkGroupInfo::ident_hashes_by_chunk_groups`] of the same graph.
+    pub async fn available_idents(
+        &self,
+        available: &[ChunkGroupId],
+        hashes: &[IdentsInChunkGroups],
+    ) -> Result<Option<IdentHashSum>> {
+        if self.reaches_activatable {
+            return Ok(None);
+        }
+        let observed = self
+            .observed_chunk_groups
+            .iter()
+            .map(async |&set| {
+                let idents = idents_in_chunk_groups(hashes, set)
+                    .context("an observed chunk group set is not part of the module graph")?;
+                Ok((set.ids().await?, idents))
+            })
+            .try_join()
+            .await?;
+        Ok(Some(sum_available_observed(
+            &observed
+                .iter()
+                .map(|(set, idents)| (&***set, *idents))
+                .collect::<Vec<_>>(),
+            available,
+        )))
+    }
+}
+
+/// See [`AsyncLoaderRelevantChunkGroups::available_idents`]. All sets are sorted, and each
+/// observed set comes with the modules and async loaders whose chunk groups are exactly that set.
+///
+/// Chunking only tests whether the observed sets intersect the available chunk groups, so the
+/// result identifies the chunks: every module and async loader belongs to exactly one set, so
+/// different answers make different modules or loaders available. It's the same for `available`
+/// and for [`canonicalize_available`] of it, which hits the same sets.
+///
+/// Unlike the available chunk groups themselves, it doesn't change when an unrelated chunk group
+/// (e.g. a new route) joins a hit set: the modules of that set move to a superset, which is hit
+/// as well, and the sum doesn't depend on how they are split up.
+fn sum_available_observed<T: Ord>(
+    observed: &[(&[T], IdentHashSum)],
+    available: &[T],
+) -> IdentHashSum {
+    let mut result = IdentHashSum::default();
+    for (set, idents) in observed {
+        if set
+            .iter()
+            .any(|group| available.binary_search(group).is_ok())
+        {
+            result.add(*idents);
+        }
+    }
+    result
 }
 
 /// See [`AsyncLoaderRelevantChunkGroups::canonicalize`]. All sets are sorted.
@@ -394,43 +514,48 @@ impl ChunkGroupInfo {
         *self.chunk_group_sets
     }
 
-    /// The modules grouped by the chunk groups that contain them, with the identity of each group
-    /// of modules. Computed once per graph, so that identifying the modules of an availability
-    /// only needs to visit each distinct set of chunk groups, not each module.
+    /// The modules and async loaders grouped by the chunk groups that contain them, with the
+    /// identity of each group. Computed once per graph, so that identifying what an availability
+    /// makes available only needs to visit each distinct set of chunk groups, not each module.
     #[turbo_tasks::function]
-    pub async fn module_ident_hashes_by_chunk_groups(
-        &self,
-    ) -> Result<Vc<ModuleIdentHashesByChunkGroups>> {
+    pub async fn ident_hashes_by_chunk_groups(&self) -> Result<Vc<IdentHashesByChunkGroups>> {
         let module_chunk_groups = self.module_chunk_groups.await?;
+        let async_loader_chunk_groups = self.async_loader_chunk_groups.await?;
         let hashes = module_chunk_groups
             .iter()
-            .map(async |(module, &chunk_groups)| {
+            .map(|entry| (entry, false))
+            .chain(async_loader_chunk_groups.iter().map(|entry| (entry, true)))
+            .map(async |((module, &chunk_groups), is_loader)| {
+                let ident = module.ident().to_string().await?;
                 Ok((
                     chunk_groups,
-                    chunk_group_ident_hash(&module.ident().to_string().await?),
+                    if is_loader {
+                        async_loader_ident_hash(&ident)
+                    } else {
+                        module_ident_hash(&ident)
+                    },
                 ))
             })
             .try_join()
             .await?;
-        let mut by_chunk_groups = FxIndexMap::<ChunkGroupSetId, (u64, u64)>::default();
+        let mut by_chunk_groups = FxHashMap::<ChunkGroupSetId, IdentHashSum>::default();
         for (chunk_groups, hash) in hashes {
-            let (sum, count) = by_chunk_groups.entry(chunk_groups).or_default();
-            *sum = sum.wrapping_add(hash);
-            *count += 1;
+            by_chunk_groups
+                .entry(chunk_groups)
+                .or_default()
+                .add_hash(hash);
         }
-        let mut modules = by_chunk_groups
+        let mut idents = by_chunk_groups
             .into_iter()
-            .map(
-                |(chunk_groups, (ident_hash_sum, count))| ModulesInChunkGroups {
-                    chunk_groups,
-                    ident_hash_sum,
-                    count,
-                },
-            )
+            .map(|(chunk_groups, idents)| IdentsInChunkGroups {
+                chunk_groups,
+                idents,
+            })
             .collect::<Vec<_>>();
-        // Hash map order. Sort, so that the value only changes when the buckets do.
-        modules.sort_unstable_by_key(|modules| modules.chunk_groups);
-        Ok(Vc::cell(modules))
+        // Hash map order. Sort, so that the value only changes when the buckets do, and for
+        // `idents_in_chunk_groups`.
+        idents.sort_unstable_by_key(|idents| idents.chunk_groups);
+        Ok(Vc::cell(idents))
     }
 
     /// The keyed async module -> chunk groups containing its loader map. Read a single entry
@@ -458,28 +583,6 @@ impl ChunkGroupInfo {
     #[turbo_tasks::function]
     pub fn async_loader_relevant_chunk_groups(&self) -> Vc<AsyncLoaderRelevantChunkGroupsMap> {
         *self.async_loader_relevant_chunk_groups
-    }
-
-    /// The [`chunk_group_ident_hash`] of [`ChunkGroupKey::ident_str`] of each chunk group, in a
-    /// keyed cell.
-    ///
-    /// Unlike a [`ChunkGroupId`], these hashes are derived from content only, so they are the
-    /// same in every cache. Output names use them: each chunk group is rendered once per graph,
-    /// not once for every availability that contains it.
-    #[turbo_tasks::function]
-    pub async fn chunk_group_id_to_name_hash(&self) -> Result<Vc<ChunkGroupIdToNameHash>> {
-        let chunk_groups = self.chunk_groups.await?;
-        let map = chunk_groups
-            .iter()
-            .map(async |(&id, chunk_group)| {
-                let ident = chunk_group.key().ident_str().await?;
-                Ok((id, chunk_group_ident_hash(&ident)))
-            })
-            .try_join()
-            .await?
-            .into_iter()
-            .collect::<FxHashMap<_, _>>();
-        Ok(Vc::cell(map))
     }
 
     /// Returns the exact chunk groups that contain `module`, as derived while traversing the module
@@ -764,15 +867,9 @@ impl ChunkGroupKey {
         }
     }
 
-    /// A stable identity of this chunk group, independent of the module graph it was discovered
-    /// in and of the cache: unlike a [`ChunkGroupId`], it contains only module idents and merge
-    /// tags. The parent of a merged chunk group is rendered recursively.
-    ///
-    /// [`crate::chunk::available_chunk_groups::AvailableChunkGroups::hash`] derives output file
-    /// names from this (through [`ChunkGroupInfo::chunk_group_id_to_name_hash`]), so two chunk
-    /// groups must render equally exactly when they are the same chunk group. Changing the
-    /// rendering renames assets; adding anything graph-local to it is a correctness bug.
-    pub async fn ident_str(&self) -> Result<String> {
+    /// How this chunk group is shown in debug output: its module idents and merge tags, with the
+    /// parent of a merged chunk group rendered recursively (its [`ChunkGroupId`] is cache-local).
+    pub async fn debug_str(&self) -> Result<String> {
         Ok(match self {
             ChunkGroupKey::Entry(entries) => format!(
                 "Entry({:?})",
@@ -794,7 +891,7 @@ impl ChunkGroupKey {
             ChunkGroupKey::IsolatedMerged { parent, merge_tag } => {
                 format!(
                     "IsolatedMerged {{ parent: {}, merge_tag: {:?} }}",
-                    Box::pin(parent.key().await?.ident_str()).await?,
+                    Box::pin(parent.key().await?.debug_str()).await?,
                     merge_tag
                 )
             }
@@ -812,20 +909,11 @@ impl ChunkGroupKey {
             ChunkGroupKey::SharedMerged { parent, merge_tag } => {
                 format!(
                     "SharedMerged {{ parent: {}, merge_tag: {:?} }}",
-                    Box::pin(parent.key().await?.ident_str()).await?,
+                    Box::pin(parent.key().await?.debug_str()).await?,
                     merge_tag
                 )
             }
         })
-    }
-
-    /// How this chunk group is shown in debug output.
-    ///
-    /// Delegates to [`Self::ident_str`], which already renders the chunk group unambiguously.
-    /// Debug output is free to diverge from it, but note that `ident_str` must stay stable because
-    /// asset idents are derived from it -- change this wrapper rather than `ident_str` itself.
-    pub async fn debug_str(&self) -> Result<String> {
-        self.ident_str().await
     }
 }
 
@@ -1767,7 +1855,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
 mod tests {
     use turbo_bitset::Bitset;
 
-    use super::canonicalize_available;
+    use super::{IdentHashSum, canonicalize_available, sum_available_observed};
 
     /// All subsets of `0..n`, as bitsets.
     fn subsets(n: u32) -> Vec<Bitset> {
@@ -1856,5 +1944,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// [`sum_available_observed`] on bitsets, with `idents[i]` belonging to `observed[i]`.
+    fn sum(observed: &[Bitset], idents: &[IdentHashSum], available: &Bitset) -> IdentHashSum {
+        let observed = observed
+            .iter()
+            .map(|set| set.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        sum_available_observed(
+            &observed
+                .iter()
+                .zip(idents)
+                .map(|(set, idents)| (&set[..], *idents))
+                .collect::<Vec<_>>(),
+            &available.iter().collect::<Vec<_>>(),
+        )
+    }
+
+    /// Exhaustive like [`canonicalize_preserves_observed_tests`]: the available idents are the
+    /// same for an availability and its canonical form, and they tell apart availabilities that
+    /// answer an observed test differently.
+    #[test]
+    fn available_idents_identify_observed_tests() {
+        let all = subsets(4);
+        let non_empty = &all[1..];
+        for (i, a) in non_empty.iter().enumerate() {
+            for (j, b) in non_empty.iter().enumerate().skip(i) {
+                for c in non_empty.iter().skip(j) {
+                    let mut observed = vec![a.clone(), b.clone(), c.clone()];
+                    observed.dedup();
+                    let idents = (0..observed.len() as u64)
+                        .map(|i| {
+                            let mut idents = IdentHashSum::default();
+                            idents.add_hash(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(i + 1));
+                            idents
+                        })
+                        .collect::<Vec<_>>();
+                    let mut chunk_groups = Bitset::new();
+                    for set in &observed {
+                        chunk_groups |= set;
+                    }
+                    let mut by_sum = rustc_hash::FxHashMap::default();
+                    for available in &all {
+                        let canonical = canonicalize(&observed, &chunk_groups, false, available);
+                        let idents_of_available = sum(&observed, &idents, available);
+                        assert_eq!(idents_of_available, sum(&observed, &idents, &canonical));
+                        let previous = by_sum
+                            .entry(idents_of_available)
+                            .or_insert_with(|| hits(&observed, available));
+                        assert_eq!(*previous, hits(&observed, available));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A new chunk group (e.g. a route) that shares a module with a hit set changes the
+    /// canonical availability, but not the available idents.
+    #[test]
+    fn available_idents_ignore_unrelated_chunk_groups() {
+        let set = |groups: &[u32]| groups.iter().copied().collect::<Bitset>();
+        let ident = |hash: u64| {
+            let mut idents = IdentHashSum::default();
+            idents.add_hash(hash);
+            idents
+        };
+        let mut both = ident(1);
+        both.add(ident(2));
+        let available = set(&[0]);
+
+        // Modules 1 and 2 are in routes 0 and 1, module 3 in chunk group 2.
+        let before = [set(&[0, 1]), set(&[2])];
+        let before_idents = [both, ident(3)];
+        // Route 3 is added and imports module 1.
+        let after = [set(&[0, 1]), set(&[0, 1, 3]), set(&[2])];
+        let after_idents = [ident(2), ident(1), ident(3)];
+
+        let union = |observed: &[Bitset]| {
+            let mut result = Bitset::new();
+            for set in observed {
+                result |= set;
+            }
+            result
+        };
+        assert_ne!(
+            canonicalize(&before, &union(&before), false, &available),
+            canonicalize(&after, &union(&after), false, &available),
+        );
+        assert_eq!(
+            sum(&before, &before_idents, &available),
+            sum(&after, &after_idents, &available),
+        );
     }
 }

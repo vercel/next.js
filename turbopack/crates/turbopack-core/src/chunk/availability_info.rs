@@ -206,8 +206,7 @@ impl AvailabilityInfo {
         })
     }
 
-    /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
-    /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
+    /// Identifies the available modules, see [`AvailableChunkGroups::modules_hash`].
     pub async fn modules_ident(&self) -> Result<Option<RcStr>> {
         Ok(
             if let Some(available_chunk_groups) = self.available_chunk_groups {
@@ -224,10 +223,21 @@ impl AvailabilityInfo {
         )
     }
 
-    pub async fn ident(&self) -> Result<Option<RcStr>> {
+    /// Identifies this availability for the async loader of `module`, for asset names. See
+    /// [`AvailableChunkGroups::async_loader_hash`].
+    pub async fn async_loader_ident(
+        &self,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Option<RcStr>> {
         Ok(
             if let Some(available_chunk_groups) = self.available_chunk_groups {
-                Some(available_chunk_groups.hash().await?.to_string().into())
+                Some(
+                    available_chunk_groups
+                        .async_loader_hash(*module)
+                        .await?
+                        .to_string()
+                        .into(),
+                )
             } else {
                 None
             },
