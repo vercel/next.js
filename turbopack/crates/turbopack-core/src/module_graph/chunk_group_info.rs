@@ -49,11 +49,11 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 ///
 /// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; a
 /// key doesn't, so task inputs that name chunk groups use ids. [`ChunkGroupId::new`] interns a key
-/// through the [`intern_chunk_group_key`] task, which is determined by the key, so two chunk groups
+/// through the `intern_chunk_group_key` task, which is determined by the key, so two chunk groups
 /// have the same id exactly when they have the same key. Unlike a hash, ids can't collide, and
 /// interning a key needs no [`ChunkGroupInfo`].
 ///
-/// Stored as the task id of that [`intern_chunk_group_key`] task, 4 bytes instead of the 8 of a
+/// Stored as the task id of that `intern_chunk_group_key` task, 4 bytes instead of the 8 of a
 /// [`ResolvedVc`]. This relies on [`InternedChunkGroupKey`] being the only cell of the task, which
 /// [`ChunkGroupId::new`] checks.
 ///
