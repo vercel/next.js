@@ -52,7 +52,7 @@ Tasks form an aggregation tree used for efficient propagation of dirty state and
 - **Aggregating nodes** (`>= LEAF_NUMBER`): Aggregate dirty container counts and collectibles from a part of their subgraph.
 - **Root nodes** (`u32::MAX`): Aggregate their whole subgraph.
 
-An `AggregationNumber` has a `base`, a `distance` and an `effective` value. `effective` determines the task's role. An update raises it to `base + distance` (saturating) when that is higher, and never lowers it. Dirty state propagates upward through `aggregated_dirty_container_count` and related fields instead of touching every task in the subgraph. See the module documentation of `src/backend/operation/aggregation_update.rs` for the details of the update algorithm.
+An `AggregationNumber` has a `base`, a `distance` and an `effective` value. `effective` determines the task's role. An update raises it to `base + distance` (saturating) when that is higher, and never lowers it. The exception is a leaf whose `base + distance` would reach the aggregating range: its `base` is raised to `LEAF_NUMBER`, and the target becomes `LEAF_NUMBER + distance`. Dirty state propagates upward through `aggregated_dirty_container_count` and related fields instead of touching every task in the subgraph. See the module documentation of `src/backend/operation/aggregation_update.rs` for the details of the update algorithm.
 
 ## Persistence
 
