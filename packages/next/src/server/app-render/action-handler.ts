@@ -885,13 +885,7 @@ export async function handleAction({
               if (done) break
               edgeBodySize += value.byteLength
               if (edgeBodySize > bodySizeLimitBytes) {
-                const { ApiError } =
-                  require('../api-utils') as typeof import('../api-utils')
-                throw new ApiError(
-                  413,
-                  `Body exceeded ${bodySizeLimit} limit.\n` +
-                    `To configure the body size limit for Server Actions, see: https://nextjs.org/docs/app/api-reference/next-config-js/serverActions#bodysizelimit`
-                )
+                throw createBodySizeLimitError(bodySizeLimit)
               }
               edgeChunks.push(value)
             }
@@ -1008,13 +1002,7 @@ export async function handleAction({
 
               nonMultipartBodySize += value.byteLength
               if (nonMultipartBodySize > bodySizeLimitBytes) {
-                const { ApiError } =
-                  require('../api-utils') as typeof import('../api-utils')
-                throw new ApiError(
-                  413,
-                  `Body exceeded ${bodySizeLimit} limit.\n` +
-                    `To configure the body size limit for Server Actions, see: https://nextjs.org/docs/app/api-reference/next-config-js/serverActions#bodysizelimit`
-                )
+                throw createBodySizeLimitError(bodySizeLimit)
               }
               chunks.push(value)
             }
@@ -1063,16 +1051,7 @@ export async function handleAction({
             transform(chunk, encoding, callback) {
               size += Buffer.byteLength(chunk, encoding)
               if (size > bodySizeLimitBytes) {
-                const { ApiError } =
-                  require('../api-utils') as typeof import('../api-utils')
-
-                callback(
-                  new ApiError(
-                    413,
-                    `Body exceeded ${bodySizeLimit} limit.\n` +
-                      `To configure the body size limit for Server Actions, see: https://nextjs.org/docs/app/api-reference/next-config-js/serverActions#bodysizelimit`
-                  )
-                )
+                callback(createBodySizeLimitError(bodySizeLimit))
                 return
               }
 
@@ -1414,15 +1393,17 @@ export async function handleAction({
       }
     }
 
-    // An error that didn't come from `redirect()` or `notFound()`, likely thrown from user code
-    // (but it could also be a bug in our code!)
+    // The request body exceeded `serverActions.bodySizeLimit`, so the action
+    // was never executed. This is a client error, not a server error.
+    const isBodySizeLimitExceeded = isBodySizeLimitError(err)
+
+    // Otherwise, it's an error that didn't come from `redirect()` or `notFound()`,
+    // likely thrown from user code (but it could also be a bug in our code!)
 
     if (isFetchAction) {
-      // TODO: consider checking if the error is an `ApiError` and change status code
-      // so that we can respond with a 413 to requests that break the body size limit
-      // (but if we do that, we also need to make sure that whatever handles the non-fetch error path below does the same)
-      res.statusCode = 500
-      metadata.statusCode = 500
+      const statusCode = isBodySizeLimitExceeded ? 413 : 500
+      res.statusCode = statusCode
+      metadata.statusCode = statusCode
       const promise = Promise.reject(err)
       try {
         // we need to await the promise to trigger the rejection early
@@ -1452,9 +1433,43 @@ export async function handleAction({
       }
     }
 
+    if (isBodySizeLimitExceeded) {
+      // For an MPA action (e.g. a form submitted without JS), there's no action
+      // result to render. Like other requests that are rejected before the
+      // action runs, respond with a plain text error message.
+      console.error(err)
+      res.setHeader('content-type', 'text/plain')
+      res.statusCode = 413
+      metadata.statusCode = 413
+      return {
+        type: 'done',
+        result: RenderResult.fromStatic(err.message, 'text/plain'),
+      }
+    }
+
     // For an MPA action, we need to render a HTML response. We'll rethrow the error and let it be handled above.
     throw err
   }
+}
+
+// Tracks the errors created by the Server Actions body size guard, so that only
+// those (and not any other error with a 413 status code, e.g. thrown from an
+// action) are turned into a 413 response.
+const bodySizeLimitErrors = new WeakSet<Error>()
+
+function createBodySizeLimitError(bodySizeLimit: SizeLimit): Error {
+  const { ApiError } = require('../api-utils') as typeof import('../api-utils')
+  const error = new ApiError(
+    413,
+    `Body exceeded ${bodySizeLimit} limit.\n` +
+      `To configure the body size limit for Server Actions, see: https://nextjs.org/docs/app/api-reference/next-config-js/serverActions#bodysizelimit`
+  )
+  bodySizeLimitErrors.add(error)
+  return error
+}
+
+function isBodySizeLimitError(err: unknown): err is Error {
+  return err instanceof Error && bodySizeLimitErrors.has(err)
 }
 
 /**

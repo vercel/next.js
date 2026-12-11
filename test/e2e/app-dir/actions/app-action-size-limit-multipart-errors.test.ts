@@ -19,7 +19,7 @@ describe('app-dir action size limit invalid config', () => {
         () => browser.elementByCss('#size-3mb').click(),
         { request: { method: 'POST', pathname: '/form' } }
       )
-      expect(actionResponse.status()).toBe(500) // TODO: 413?
+      expect(actionResponse.status()).toBe(413)
       expect(
         await actionResponse.request().headerValue('content-type')
       ).toStartWith('multipart/form-data')
@@ -57,7 +57,7 @@ describe('app-dir action size limit invalid config', () => {
         () => browser.elementByCss('#size-3mb').click(),
         { request: { method: 'POST', pathname: '/form-edge' } }
       )
-      expect(actionResponse.status()).toBe(500) // TODO: 413?
+      expect(actionResponse.status()).toBe(413)
       expect(
         await actionResponse.request().headerValue('content-type')
       ).toStartWith('multipart/form-data')
@@ -81,5 +81,49 @@ describe('app-dir action size limit invalid config', () => {
         expect(logs).not.toContainEqual(expect.stringMatching(/^size = /))
       }
     })
+  })
+
+  describe('should respect the size set in serverActions.bodySizeLimit for multipart MPA actions (no JS)', () => {
+    beforeEach(async () => {
+      await next.start()
+    })
+
+    it.each([
+      { runtime: 'Node.js', pathname: '/form' },
+      { runtime: 'Edge', pathname: '/form-edge' },
+    ])(
+      'should respond with a 413 for requests that exceed the size limit in $runtime runtime',
+      async ({ pathname }) => {
+        const browser = await next.browser(pathname, {
+          disableJavaScript: true,
+        })
+        const requestTracker = createRequestTracker(browser)
+
+        const [, actionResponse] = await requestTracker.captureResponse(
+          () => browser.elementByCss('#size-3mb').click(),
+          { request: { method: 'POST', pathname } }
+        )
+        expect(actionResponse.status()).toBe(413)
+        expect(actionResponse.headers()['content-type']).toStartWith(
+          'text/plain'
+        )
+        expect(
+          await actionResponse.request().headerValue('content-type')
+        ).toStartWith('multipart/form-data')
+
+        expect(await browser.elementByCss('body').text()).toContain(
+          'Body exceeded 2mb limit.'
+        )
+
+        if (!isNextDeploy) {
+          await retry(() => {
+            expect(logs).toContainEqual(
+              expect.stringContaining('Body exceeded 2mb limit')
+            )
+          })
+          expect(logs).not.toContainEqual(expect.stringMatching(/^size = /))
+        }
+      }
+    )
   })
 })
