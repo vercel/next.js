@@ -61,12 +61,20 @@ pub enum Liveness {
     Mutable,
 }
 
+/// An exported local binding.
+#[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct LocalBinding {
+    /// The name the binding has inside the module.
+    pub name: RcStr,
+    pub liveness: Liveness,
+    /// Whether calling this export could maybe observe `this` passed by the caller.
+    pub maybe_uses_this: bool,
+}
+
 #[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum EsmExport {
     /// A local binding that is exported (export { a } or export const a = 1)
-    ///
-    /// Fields: (local_name, liveness)
-    LocalBinding(RcStr, Liveness),
+    LocalBinding(LocalBinding),
     /// An imported binding that is exported (export { a as b } from "...")
     ///
     /// Fields: (module_reference, name, is_mutable)
@@ -441,10 +449,12 @@ pub async fn expand_star_exports(
                     esm_exports
                         .entry(key.clone())
                         .or_insert_with(|| match esm_export {
-                            EsmExport::LocalBinding(_, liveness) => EsmExport::ImportedBinding(
+                            // `maybe_uses_this` has no place on an imported binding, so the
+                            // conservative default applies again from here.
+                            EsmExport::LocalBinding(binding) => EsmExport::ImportedBinding(
                                 reference,
                                 key.clone(),
-                                *liveness == Liveness::Mutable,
+                                binding.liveness == Liveness::Mutable,
                             ),
                             _ => esm_export.clone(),
                         });
@@ -1258,7 +1268,7 @@ impl EsmExports {
                 EsmExport::Error => ExportBinding::Getter(quote!(
                     "(() => { throw new Error(\"Failed binding. See build errors!\"); })" as Expr,
                 )),
-                EsmExport::LocalBinding(name, liveness) => {
+                EsmExport::LocalBinding(LocalBinding { name, liveness, .. }) => {
                     // TODO ideally, this information would just be stored in
                     // EsmExport::LocalBinding and we wouldn't have to re-correlated this
                     // information with eval_context.imports.exports to get the syntax context.
