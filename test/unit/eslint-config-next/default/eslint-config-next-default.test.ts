@@ -97,6 +97,12 @@ describe('eslint-config-next', () => {
          "@next/next/no-location-assign-relative-destination": [
            1,
          ],
+         "@next/next/no-navigation-in-event-handlers": [
+           1,
+         ],
+         "@next/next/no-navigation-in-try-catch": [
+           1,
+         ],
          "@next/next/no-page-custom-font": [
            1,
          ],
@@ -119,6 +125,9 @@ describe('eslint-config-next', () => {
            1,
          ],
          "@next/next/no-unwanted-polyfillio": [
+           1,
+         ],
+         "@next/next/no-update-tag-in-route-handlers": [
            1,
          ],
          "import/no-anonymous-default-export": [
