@@ -6411,3 +6411,181 @@ mod overtake_benchmark {
         eprintln!("replace_work {:#?}", queue.stats);
     }
 }
+
+/// Tests of partially strongly consistent reads: an eventually consistent read of the output of an
+/// aggregating task waits until the aggregated subgraph of the task is clean.
+#[cfg(test)]
+mod partially_consistent_read_tests {
+    use std::time::Duration;
+
+    use turbo_tasks::{
+        RawVc, ReadOutcome, ReadOutputOptions, TaskExecutionReason, TaskPriority, TurboTasks,
+        event::{EventDescription, EventListener},
+    };
+
+    use super::{
+        AggregationUpdateQueue, LEAF_NUMBER,
+        follower_debt_tests::{INNER, UPPER, add, id, run, setup_with_data},
+    };
+    use crate::{
+        backend::{
+            TaskDataCategory, TurboTasksBackend,
+            operation::ExecuteContext,
+            storage_schema::{ActivenessAccessors, TaskStorageAccessors},
+        },
+        data::{Dirtyness, InProgressState, OutputValue},
+    };
+
+    /// The aggregating task that is read.
+    const READ: u32 = 1;
+    /// An inner task of `READ`.
+    const CHILD: u32 = 2;
+    /// The task the output of `READ` points to.
+    const OUTPUT: u32 = 50;
+
+    fn set_dirty(tt: &TurboTasks<TurboTasksBackend>, task: u32, dirty: bool) {
+        let mut ctx = ExecuteContext::new(tt);
+        let job = {
+            let mut task = ctx.task(id(task), TaskDataCategory::All);
+            task.update_dirty_state(dirty.then_some(Dirtyness::Dirty {
+                parent_priority: TaskPriority::leaf(),
+                #[cfg(feature = "task_dirty_cause")]
+                cause: turbo_tasks::TaskDirtyCause::InitialDirty,
+            }))
+        };
+        if let Some(job) = job {
+            let mut queue = AggregationUpdateQueue::new_without_optimizations();
+            queue.push(job);
+            queue.execute(&mut ctx);
+        }
+    }
+
+    fn set_output(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_output(OutputValue::Output(id(OUTPUT)));
+    }
+
+    /// Adds an `ActivenessState` to `task`, so a read that waits for it doesn't schedule anything.
+    fn make_active(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task_guard = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task_guard.activeness_state_mut_or_insert(id(task));
+    }
+
+    fn has_activeness_state(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.get_activeness_state().is_some()
+    }
+
+    fn is_active_until_clean(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.is_active_until_clean()
+    }
+
+    /// Marks `task` as already scheduled, so activating its subgraph doesn't schedule it again.
+    /// The tasks of these tests have no task type and can't be executed.
+    fn mark_scheduled(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_in_progress(InProgressState::new_scheduled(
+            TaskExecutionReason::Invalidated,
+            EventDescription::new(|| || "test task".to_string()),
+        ));
+    }
+
+    fn read(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> ReadOutcome<RawVc> {
+        tt.backend()
+            .try_read_task_output(id(task), None, ReadOutputOptions::default(), tt)
+            .unwrap()
+    }
+
+    fn expect_value(outcome: ReadOutcome<RawVc>) {
+        let ReadOutcome::Value(vc) = outcome else {
+            panic!("expected the read to return the output");
+        };
+        assert_eq!(vc, RawVc::task_output(id(OUTPUT)));
+    }
+
+    fn expect_waiting(outcome: ReadOutcome<RawVc>) -> EventListener {
+        match outcome {
+            ReadOutcome::InProgress(listener) => listener,
+            ReadOutcome::Value(_) => {
+                panic!("expected the read to wait, but it returned the output")
+            }
+            ReadOutcome::Scheduled(_) => panic!("expected the read to wait, but it was scheduled"),
+        }
+    }
+
+    /// `READ` (aggregating) with the inner task `CHILD`. Both have no in-progress state.
+    fn setup(read_aggregation_number: u32) -> std::sync::Arc<TurboTasks<TurboTasksBackend>> {
+        let tt = setup_with_data(
+            &[(READ, read_aggregation_number), (CHILD, INNER), (OUTPUT, 0)],
+            false,
+        );
+        run(&tt, [add(READ, CHILD)]);
+        set_output(&tt, READ);
+        tt
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_inner_subgraph() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, CHILD, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the subgraph becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_task_itself() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        set_dirty(&tt, READ, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, READ, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the task becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_aggregating_task_returns_output() {
+        let tt = setup(UPPER);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaf_task_stays_eventually_consistent() {
+        let tt = setup(LEAF_NUMBER - 1);
+        set_dirty(&tt, READ, true);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inactive_dirty_subgraph_is_activated() {
+        let tt = setup(UPPER);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+        assert!(!has_activeness_state(&tt, READ));
+
+        let _listener = expect_waiting(read(&tt, READ));
+
+        // Like a strongly consistent read, the read keeps the subgraph active until it's clean.
+        assert!(is_active_until_clean(&tt, READ));
+    }
+}
