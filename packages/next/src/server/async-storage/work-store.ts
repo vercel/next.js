@@ -128,8 +128,8 @@ function createWorkStoreImpl(
     // In the precompiled route runtimes, `process.env.TURBOPACK` is replaced
     // with the bundler flag that the app's `module.compiled.js` passes in. The
     // app's bundler inlines that flag at build time, so this reflects the
-    // bundler that built the app, even at `next start`, where the bundler is
-    // otherwise unknown.
+    // bundler that built the app, without depending on the server's
+    // environment.
     durableUseCacheEntries:
       !!process.env.TURBOPACK && renderOpts.experimental.durableUseCacheEntries,
     staticPageGenerationTimeout: renderOpts.staticPageGenerationTimeout,
