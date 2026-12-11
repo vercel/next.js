@@ -123,10 +123,14 @@ export class Playwright<TCurrent = undefined> {
     response: new Set(),
   }
   private async initContextTracing(url: string, context: BrowserContext) {
-    // A reused context can already be tracing across webdriver calls.
-    if (!tracePlaywright || activeTrace) {
+    if (!tracePlaywright) {
       return
     }
+
+    // Save the previous page load's trace first, even if another instance
+    // started it on the shared context. The browser keeps a trace in memory
+    // until it is stopped, so a trace spanning a whole suite grows unbounded.
+    await finishTracing()
 
     try {
       await context.tracing.start({
