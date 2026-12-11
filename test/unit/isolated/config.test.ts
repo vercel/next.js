@@ -438,6 +438,54 @@ describe('config', () => {
     })
   })
 
+  describe('experimental.goImports config', () => {
+    async function withTurbopack<T>(
+      value: string | undefined,
+      fn: () => Promise<T>
+    ): Promise<T> {
+      const originalTurbopack = process.env.TURBOPACK
+      if (value === undefined) {
+        delete process.env.TURBOPACK
+      } else {
+        process.env.TURBOPACK = value
+      }
+      try {
+        return await fn()
+      } finally {
+        if (originalTurbopack === undefined) {
+          delete process.env.TURBOPACK
+        } else {
+          process.env.TURBOPACK = originalTurbopack
+        }
+      }
+    }
+
+    it('Should throw when `goImports` is set without Turbopack', async () => {
+      await withTurbopack(undefined, async () => {
+        await expect(async () => {
+          await loadConfig(PHASE_DEVELOPMENT_SERVER, '<rootDir>-gi-webpack', {
+            customConfig: {
+              experimental: { goImports: true },
+            },
+          })
+        }).rejects.toThrow(
+          /`experimental.goImports` is only supported with Turbopack/
+        )
+      })
+    })
+
+    it('Should accept `goImports` with Turbopack', async () => {
+      const config = await withTurbopack('1', () =>
+        loadConfig(PHASE_DEVELOPMENT_SERVER, '<rootDir>-gi-turbo', {
+          customConfig: {
+            experimental: { goImports: true },
+          },
+        })
+      )
+      expect(config.experimental.goImports).toBe(true)
+    })
+  })
+
   describe('experimental.useCache config', () => {
     it('Should throw when `useCache` is disabled while `cacheComponents` is enabled', async () => {
       await expect(async () => {

@@ -137,4 +137,36 @@ describe('find config', () => {
       'next/navigation-types/compat/navigation'
     )
   })
+
+  it('should include go-types reference only when goImportsEnabled is true', async () => {
+    await writeAppTypeDeclarations({
+      baseDir: fixtureDir,
+      distDir: '.next',
+      imageImportsEnabled,
+      goImportsEnabled: false,
+      hasPagesDir: false,
+      hasAppDir: true,
+      strictRouteTypes: false,
+      typedRoutes: true,
+    })
+
+    await expect(fs.readFile(declarationFile, 'utf8')).resolves.not.toContain(
+      'next/go-types/global'
+    )
+
+    await writeAppTypeDeclarations({
+      baseDir: fixtureDir,
+      distDir: '.next',
+      imageImportsEnabled,
+      goImportsEnabled: true,
+      hasPagesDir: false,
+      hasAppDir: true,
+      strictRouteTypes: false,
+      typedRoutes: true,
+    })
+
+    await expect(fs.readFile(declarationFile, 'utf8')).resolves.toContain(
+      'next/go-types/global'
+    )
+  })
 })

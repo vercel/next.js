@@ -195,6 +195,7 @@ export type EventBuildFeatureUsage = {
     | 'experimental/nextScriptWorkers'
     | 'experimental/cacheComponents'
     | 'experimental/goRoutes'
+    | 'experimental/goImports'
     | 'experimental/optimizeCss'
     | 'swcLoader'
     | 'swcRelay'
