@@ -2614,10 +2614,10 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
 pub mod tests {
     use anyhow::Result;
     use rustc_hash::FxHashMap;
-    use turbo_bitset::Bitset;
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{
-        ReadRef, ResolvedVc, State, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
+        OrderedAutoMap, ReadRef, ResolvedVc, State, TryFlatJoinIterExt, TryJoinIterExt,
+        ValueToString, Vc,
     };
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
     use turbo_tasks_fs::{FileSystem, FileSystemPath, VirtualFileSystem};
@@ -2626,9 +2626,8 @@ pub mod tests {
     use crate::{
         asset::{Asset, AssetContent},
         chunk::{
-            ChunkItem,
-            availability_info::AvailabilityInfo,
-            available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
+            ChunkItem, availability_info::AvailabilityInfo,
+            available_chunk_groups::AvailableChunkGroups,
         },
         emit_collect::CollectingModule,
         ident::AssetIdent,
@@ -2636,7 +2635,7 @@ pub mod tests {
         module::{ActivatableModule, Module, ModuleSideEffects, Modules},
         module_graph::chunk_group_info::{
             AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
-            ChunkGroupId, ChunkGroupKey, EntryHeuristics, chunk_group_at,
+            ChunkGroupId, ChunkGroupKey, ChunkGroupSetId, EntryHeuristics, is_disjoint_sorted,
         },
         reference::{ModuleReference, ModuleReferences},
         resolve::ModuleResolveResult,
@@ -4346,16 +4345,16 @@ pub mod tests {
                 .await?
                 .iter()
             {
-                let kind = match &*group.id.key().await? {
+                let kind = match &*group.key().await? {
                     ChunkGroupKey::Entry(_) => "entry",
                     ChunkGroupKey::Async(_) => "async",
                     _ => "other",
                 };
                 let chunk_group = chunk_group_info
                     .chunk_groups()
-                    .get(&(group.index as usize))
+                    .get(group)
                     .await?
-                    .context("chunk group index out of range")?;
+                    .context("chunk group is not part of the graph")?;
                 let entry_names = chunk_group
                     .entries()
                     .map(async |entry| Ok(entry.ident().await?.path.path.clone()))
@@ -4369,9 +4368,7 @@ pub mod tests {
     }
 
     /// Reordering the graph entries renumbers the chunk groups but keeps the same set of them.
-    /// The recomputed `ChunkGroupInfo` must not compare equal to the old one: if it did, the cell
-    /// would keep the old order while `module_chunk_groups` takes the new indices, and modules
-    /// would map to another entry's chunk groups.
+    /// Modules must still map to their own chunk groups afterwards.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_chunk_group_info_reordered_entries() {
         let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -4505,14 +4502,12 @@ pub mod tests {
             let name = |m: &ResolvedVc<Box<dyn Module>>| names[m].to_string();
             let info = setup.chunk_group_info.clone();
             let chunk_groups = info.chunk_groups.await?;
-            let parents = info.chunk_group_id_to_index.await?;
             let chunking_heuristics = info.chunking_heuristics.await?;
 
-            // Describe chunk groups by name, independent of their index.
+            // Describe chunk groups by name, independent of their id.
             fn describe(
-                info: &[ChunkGroup],
-                parents: &FxHashMap<ChunkGroupId, u32>,
-                index: usize,
+                chunk_groups: &OrderedAutoMap<ChunkGroupId, ChunkGroup>,
+                id: ChunkGroupId,
                 names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
             ) -> String {
                 let list = |modules: &[ResolvedVc<Box<dyn Module>>]| {
@@ -4522,32 +4517,30 @@ pub mod tests {
                         .collect::<Vec<_>>()
                         .join(",")
                 };
-                let chunk_group = chunk_group_at(info, index).unwrap();
+                let chunk_group = chunk_groups.get(&id).unwrap();
                 match chunk_group.key() {
                     ChunkGroupKey::Entry(modules) => format!("entry {}", list(modules)),
                     ChunkGroupKey::Async(module) => format!("async {}", names[module]),
                     ChunkGroupKey::IsolatedMerged { parent, merge_tag } => format!(
                         "isolated merged {merge_tag} [{}] of ({})",
                         list(&chunk_group.entries().collect::<Vec<_>>()),
-                        describe(info, parents, parents[parent] as usize, names)
+                        describe(chunk_groups, *parent, names)
                     ),
                     other => panic!("unexpected chunk group {other:?}"),
                 }
             }
 
-            let mut membership = info
-                .module_chunk_groups
-                .await?
-                .iter()
-                .map(|(module, groups)| {
-                    let mut groups = groups
-                        .iter()
-                        .map(|i| describe(&chunk_groups, &parents, i as usize, names))
-                        .collect::<Vec<_>>();
-                    groups.sort();
-                    (name(module), groups)
-                })
-                .collect::<Vec<_>>();
+            let mut membership = Vec::new();
+            for (module, groups) in info.module_chunk_groups.await?.iter() {
+                let mut groups = groups
+                    .ids()
+                    .await?
+                    .iter()
+                    .map(|&id| describe(&chunk_groups, id, names))
+                    .collect::<Vec<_>>();
+                groups.sort();
+                membership.push((name(module), groups));
+            }
             membership.sort();
 
             let page1 = "entry page1.js";
@@ -4575,12 +4568,17 @@ pub mod tests {
 
             // Heuristics: async groups inherit from the groups of the referencing module, merged
             // groups from their parent group.
-            let mut heuristics = (0..chunk_groups.len())
-                .map(|i| {
+            let mut heuristics = chunk_groups
+                .keys()
+                .map(|&id| {
                     (
-                        describe(&chunk_groups, &parents, i, names),
-                        chunking_heuristics.clusters[i].clone(),
-                        chunking_heuristics.priority_routes.contains(i as u32),
+                        describe(&chunk_groups, id, names),
+                        chunking_heuristics
+                            .clusters
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        chunking_heuristics.priority_routes.contains(&id),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -4803,36 +4801,28 @@ pub mod tests {
             .collect::<FxHashMap<_, _>>();
         let info = module_graph.chunk_group_info().await?;
         let chunk_groups = info.chunk_groups.await?;
-        let parents = info.chunk_group_id_to_index.await?;
-        let describe = |groups: &Bitset| {
+        let describe = |groups: &[ChunkGroupId]| {
             let mut groups = groups
                 .iter()
-                .map(|index| describe_chunk_group(&chunk_groups, &parents, index as usize, &names))
+                .map(|&id| describe_chunk_group(&chunk_groups, id, &names))
                 .collect::<Vec<_>>();
             groups.sort();
             groups
         };
 
-        let mut relevant = info
-            .async_loader_relevant_chunk_groups
-            .await?
-            .iter()
-            .map(|(module, relevant)| {
-                // Stored in a stable order, so that an entry only changes when its sets do.
-                assert!(
-                    relevant
-                        .observed_chunk_groups
-                        .windows(2)
-                        .all(|w| w[0].iter().lt(w[1].iter())),
-                    "observed chunk groups must be distinct and sorted"
-                );
-                (
-                    names[module].to_string(),
-                    describe(&relevant.chunk_groups),
-                    relevant.needs_entry_group(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let mut relevant = Vec::new();
+        for (module, entry) in info.async_loader_relevant_chunk_groups.await?.iter() {
+            // Stored in a stable order, so that an entry only changes when its sets do.
+            assert!(
+                entry.observed_chunk_groups.windows(2).all(|w| w[0] < w[1]),
+                "observed chunk groups must be distinct and sorted"
+            );
+            relevant.push((
+                names[module].to_string(),
+                describe(&entry.chunk_groups.ids().await?),
+                entry.needs_entry_group(),
+            ));
+        }
         relevant.sort();
 
         let mut narrowed = Vec::new();
@@ -4860,51 +4850,30 @@ pub mod tests {
                 .get(&by_name[&module])
                 .await?
             {
-                let chunk_groups = async |availability: AvailabilityInfo| -> Result<Bitset> {
-                    Ok(match availability.available_chunk_groups() {
-                        Some(available) => {
-                            (*crate::chunk::available_chunk_groups::available_chunk_group_indices(
-                                available,
-                                module_graph,
-                            )
-                            .await?)
-                                .clone()
-                        }
-                        None => Bitset::new(),
-                    })
-                };
+                let chunk_groups =
+                    async |availability: AvailabilityInfo| -> Result<Vec<ChunkGroupId>> {
+                        Ok(match availability.available_chunk_groups() {
+                            Some(available) => available.await?.members().to_vec(),
+                            None => Vec::new(),
+                        })
+                    };
                 let before = chunk_groups(availability).await?;
                 let after = chunk_groups(result).await?;
                 for observed in &relevant.observed_chunk_groups {
+                    let members = observed.ids().await?;
                     assert_eq!(
-                        observed.is_disjoint(&before),
-                        observed.is_disjoint(&after),
+                        is_disjoint_sorted(&members, &before),
+                        is_disjoint_sorted(&members, &after),
                         "canonical availability changes the test for {observed:?}"
                     );
                 }
             }
             let available = match result.available_chunk_groups() {
-                Some(available) => {
-                    let indices =
-                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
-                            available,
-                            module_graph,
-                        )
-                        .await?;
-                    describe(&indices)
-                }
+                Some(available) => describe(available.await?.members()),
                 None => vec![],
             };
             narrowed_input.push(match availability.available_chunk_groups() {
-                Some(available) => {
-                    let indices =
-                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
-                            available,
-                            module_graph,
-                        )
-                        .await?;
-                    describe(&indices)
-                }
+                Some(available) => describe(available.await?.members()),
                 None => vec![],
             });
             narrowed.push((availability, result, available));
@@ -4919,13 +4888,12 @@ pub mod tests {
     }
 
     fn describe_chunk_group(
-        info: &[ChunkGroup],
-        parents: &FxHashMap<ChunkGroupId, u32>,
-        index: usize,
+        chunk_groups: &OrderedAutoMap<ChunkGroupId, ChunkGroup>,
+        id: ChunkGroupId,
         names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
     ) -> String {
         let name = |module: &ResolvedVc<Box<dyn Module>>| names[module].to_string();
-        match chunk_group_at(info, index).unwrap().key() {
+        match chunk_groups.get(&id).unwrap().key() {
             ChunkGroupKey::Entry(modules) => format!(
                 "entry {}",
                 modules.iter().map(name).collect::<Vec<_>>().join(",")
@@ -4936,7 +4904,7 @@ pub mod tests {
             ChunkGroupKey::Collected(module) => format!("collected {}", name(module)),
             ChunkGroupKey::SharedMerged { parent, merge_tag } => format!(
                 "shared merged {merge_tag} of ({})",
-                describe_chunk_group(info, parents, parents[parent] as usize, names)
+                describe_chunk_group(chunk_groups, *parent, names)
             ),
             other => panic!("unexpected chunk group {other:?}"),
         }
@@ -5478,9 +5446,10 @@ pub mod tests {
         b: ResolvedVc<Box<dyn Module>>,
     ) -> Result<Vc<AsyncLoaderRelevantChunkGroupsMap>> {
         let step = *step.await?.get();
+        let empty = ChunkGroupSetId::new(Vec::new()).await?;
         let entry = |reaches_collecting_module| AsyncLoaderRelevantChunkGroups {
             observed_chunk_groups: Default::default(),
-            chunk_groups: Default::default(),
+            chunk_groups: empty,
             reaches_collecting_module,
             reaches_activatable: false,
         };
@@ -5633,10 +5602,12 @@ pub mod tests {
     struct RenumberingTestResult {
         /// The availability after chunking `p1.js`'s entry group and then `a.js`'s async group.
         available: Option<ResolvedVc<AvailableChunkGroups>>,
-        /// Its members, by current index.
-        indices: Vec<u32>,
-        /// The current index of `a.js`'s async chunk group.
-        index_of_a: u32,
+        /// Its members.
+        members: Vec<ChunkGroupId>,
+        /// The id of `a.js`'s async chunk group.
+        id_of_a: ChunkGroupId,
+        /// The position of `a.js`'s async chunk group in the order of the chunk groups.
+        index_of_a: usize,
     }
 
     #[turbo_tasks::function(operation, root)]
@@ -5651,27 +5622,28 @@ pub mod tests {
             .with_chunk_group(module_graph, ChunkGroupKey::Async(a))
             .await?
             .available_chunk_groups();
-        let indices = match available {
-            Some(available) => available_chunk_group_indices(available, module_graph)
-                .await?
-                .iter()
-                .collect(),
+        let members = match available {
+            Some(available) => available.await?.members().to_vec(),
             None => vec![],
         };
+        let id_of_a = ChunkGroupId::new(ChunkGroupKey::Async(a)).await?;
         let index_of_a = module_graph
             .chunk_group_info()
-            .get_index_of(ChunkGroupKey::Async(a))
-            .await? as u32;
+            .chunk_groups()
+            .await?
+            .get_index_of(&id_of_a)
+            .context("a.js has no async chunk group")?;
         Ok(RenumberingTestResult {
             available,
-            indices,
+            members,
+            id_of_a,
             index_of_a,
         }
         .cell())
     }
 
     /// Inserting a chunk group earlier in the order renumbers the later ones, but an availability
-    /// built from them keeps its task identity and resolves to the new indices.
+    /// built from them keeps its task identity and its members.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_availability_survives_renumbering() {
         run_turbo_test(async {
@@ -5693,8 +5665,8 @@ pub mod tests {
             let result_op = renumbering_availability_operation(graph1.module_graph, p1, a);
             let before = result_op.read_strongly_consistent().await?;
             assert!(before.available.is_some());
-            assert_eq!(before.indices.len(), 2);
-            assert!(before.indices.contains(&before.index_of_a));
+            assert_eq!(before.members.len(), 2);
+            assert!(before.members.contains(&before.id_of_a));
 
             step.set(2);
             let graph2 = graph_op.read_strongly_consistent().await?;
@@ -5707,8 +5679,7 @@ pub mod tests {
                 after.available, before.available,
                 "renumbering must not change the availability's task identity"
             );
-            assert_eq!(after.indices.len(), 2);
-            assert!(after.indices.contains(&after.index_of_a));
+            assert_eq!(after.members, before.members);
             Ok(())
         })
         .await
@@ -5716,12 +5687,10 @@ pub mod tests {
 
     #[turbo_tasks::value]
     struct ChunkGroupReadsTestResult {
-        /// The chunk groups of `a.js`, by index.
-        groups_of_a: Vec<u32>,
-        /// The chunk groups that contain a loader of `a.js`, by index.
-        loader_groups_of_a: Vec<u32>,
-        /// The index of `a.js`'s async chunk group.
-        index_of_a: u32,
+        /// The chunk groups of `a.js`.
+        groups_of_a: Vec<ChunkGroupId>,
+        /// The chunk groups that contain a loader of `a.js`.
+        loader_groups_of_a: Vec<ChunkGroupId>,
     }
 
     #[turbo_tasks::function(operation, root)]
@@ -5733,18 +5702,11 @@ pub mod tests {
         let groups_of_a = chunk_group_info
             .get_chunk_groups_for_module(*a)
             .await?
-            .iter()
-            .map(|g| g.index)
-            .collect();
+            .to_vec();
         let loader_groups_of_a = chunk_group_info
             .get_async_loader_ancestor_chunk_groups(*a)
             .await?
-            .iter()
-            .copied()
-            .collect();
-        let index_of_a = chunk_group_info
-            .get_index_of(ChunkGroupKey::Async(a))
-            .await? as u32;
+            .to_vec();
         let chunk_group = chunk_group_info
             .get_chunk_group(ChunkGroupKey::Async(a))
             .await?;
@@ -5752,7 +5714,6 @@ pub mod tests {
         Ok(ChunkGroupReadsTestResult {
             groups_of_a,
             loader_groups_of_a,
-            index_of_a,
         }
         .cell())
     }
@@ -5808,7 +5769,6 @@ pub mod tests {
             // The premise: nothing about `a.js` changed.
             assert_eq!(read2.groups_of_a, read1.groups_of_a);
             assert_eq!(read2.loader_groups_of_a, read1.loader_groups_of_a);
-            assert_eq!(read2.index_of_a, read1.index_of_a);
             assert_eq!(
                 task_executions("ChunkGroupInfo::get_chunk_groups_for_module"),
                 lookups1,
