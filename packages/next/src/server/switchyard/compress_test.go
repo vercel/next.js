@@ -139,10 +139,12 @@ func TestADirectHeadRequestIsNotCompressed(t *testing.T) {
 	}
 }
 
-// The client gets the gzip header first, the rest only as the compressor
-// emits it, as with Node's middleware, which never flushes zlib between
-// chunks.
-func TestACompressedStreamIsHeldInTheCompressor(t *testing.T) {
+// The client can read a chunk the worker flushed before the worker writes
+// the next one: the compressor is flushed after every write the worker's
+// response arrives in (FlushInterval in direct.go). Node flushes its
+// middleware after the chunks it read from a worker together
+// (native-route-proxy.ts).
+func TestAFlushedChunkOfACompressedStreamReachesTheClient(t *testing.T) {
 	sent := make(chan struct{})
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -164,21 +166,17 @@ func TestACompressedStreamIsHeldInTheCompressor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head := make([]byte, 10)
-	if _, err := io.ReadFull(res.Body, head); err != nil || !bytes.HasPrefix(head, []byte{0x1f, 0x8b, 8}) {
-		t.Fatalf("gzip header %x, %v", head, err)
+	zr, err := gzip.NewReader(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make([]byte, len("first"))
+	if _, err := io.ReadFull(zr, first); err != nil || string(first) != "first" {
+		t.Fatalf("before the second write: body %q, %v", first, err)
 	}
 	release()
-	rest, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zr, err := gzip.NewReader(io.MultiReader(bytes.NewReader(head), bytes.NewReader(rest)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := io.ReadAll(zr); err != nil || string(out) != "firstsecond" {
-		t.Fatalf("body %q, %v", out, err)
+	if rest, err := io.ReadAll(zr); err != nil || string(rest) != "second" {
+		t.Fatalf("after the second write: body %q, %v", rest, err)
 	}
 }
 
