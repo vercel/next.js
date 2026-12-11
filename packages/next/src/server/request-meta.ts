@@ -15,6 +15,7 @@ import type { IncrementalCache } from './lib/incremental-cache'
 import type { RevalidateFn } from './lib/router-utils/router-server-context'
 import type { NextRequest } from './web/exports'
 import type { RequestInsightsIdentity } from './lib/trace/request-insights-identity'
+import type { Span } from './lib/trace/tracer'
 
 // FIXME: (wyattjoh) this is a temporary solution to allow us to pass data between bundled modules
 export const NEXT_REQUEST_META = Symbol.for('NextInternalRequestMeta')
@@ -52,6 +53,8 @@ export type OnCacheEntryHandler = (
 export interface RequestMeta {
   /** Server-owned identity for the development Request Insights timeline. */
   requestInsightsIdentity?: RequestInsightsIdentity
+  /** Request span created by next-server, including its local recorder when present. */
+  nextServerRequestSpan?: Span
   /**
    * The query that was used to make the request.
    */
