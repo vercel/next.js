@@ -84,6 +84,12 @@ describe('browser React timing transport', () => {
     return instance
   }
 
+  function startFinishedRequest() {
+    start()
+    finish()
+    spans.length = 0
+  }
+
   beforeEach(() => {
     process.env.__NEXT_DEV_SERVER = '1'
     process.env.__NEXT_REQUEST_INSIGHTS = 'true'
@@ -150,9 +156,7 @@ describe('browser React timing transport', () => {
 
   it('limits browser records for the whole request, across reconnects and time windows', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const first = receiver()
     for (let batch = 0; batch < 257; batch++) {
       const records = Array.from(
@@ -177,9 +181,7 @@ describe('browser React timing transport', () => {
   })
 
   it('bounds retained UTF-8 bytes as well as the number of records', () => {
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const ingest = receiver()
     for (let i = 0; i < 1000; i++) {
       ingest.receive(
@@ -270,9 +272,7 @@ describe('browser React timing transport', () => {
 
   it('drains a synchronous pass past the queue limit while connected', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const ingest = receiver()
     setReactTimingSender((payload) => {
       ingest.receive(JSON.parse(payload), payload.length)
@@ -289,9 +289,7 @@ describe('browser React timing transport', () => {
   })
 
   it('does not mark a request errored for a rejected await', () => {
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const ingest = receiver()
     for (const payload of [
       message({ id: 'decoded:0', kind: 'await', outcome: 'errored' }),
@@ -307,9 +305,7 @@ describe('browser React timing transport', () => {
 
   it('marks bounded client transport loss as partial observation', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const ingest = receiver()
     setReactTimingSender(undefined)
     const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
@@ -336,9 +332,7 @@ describe('browser React timing transport', () => {
   it('rejects unknown requests, wrong documents and ambiguous reused IDs', () => {
     const ingest = receiver()
     ingest.receive(message(), 1000)
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     receiver('another-document').receive(message(), 1000)
     start('other-server-request')
     ingest.receive(message(), 1000)
@@ -355,17 +349,13 @@ describe('browser React timing transport', () => {
     { kind: 'request' },
     { source: { file: 'app.tsx', methodName: 'Page', line: -1, column: 1 } },
   ])('rejects malformed timing records %p', (record) => {
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     receiver().receive(message(record), 1000)
     expect(spans).toEqual([])
   })
 
   it('rejects oversized messages and batches and disabled recording', () => {
-    start()
-    finish()
-    spans.length = 0
+    startFinishedRequest()
     const payload = message()
     const ingest = receiver()
     ingest.receive(payload, 64 * 1024 + 1)

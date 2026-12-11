@@ -768,6 +768,12 @@ export function createFromNextReadableStream<T>(
   options?: { allowPartialStream?: boolean; observeTiming?: boolean }
 ): Promise<T> {
   const debugChannel = createDebugChannel && createDebugChannel(requestHeaders)
+  const flightOptions = {
+    callServer,
+    findSourceMapURL,
+    debugChannel,
+    unstable_allowPartialStream: options?.allowPartialStream,
+  }
   if (
     process.env.__NEXT_DEV_SERVER &&
     process.env.__NEXT_REQUEST_INSIGHTS &&
@@ -781,19 +787,11 @@ export function createFromNextReadableStream<T>(
       debugChannel.readable = timing.wrapStream(debugChannel.readable)
     }
     return timing.run(() =>
-      createFromReadableStream<T>(timing.wrapStream(flightStream), {
-        callServer,
-        findSourceMapURL,
-        debugChannel,
-        unstable_allowPartialStream: options.allowPartialStream,
-      })
+      createFromReadableStream<T>(
+        timing.wrapStream(flightStream),
+        flightOptions
+      )
     )
-  } else {
-    return createFromReadableStream(flightStream, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-      unstable_allowPartialStream: options?.allowPartialStream,
-    })
   }
+  return createFromReadableStream(flightStream, flightOptions)
 }
