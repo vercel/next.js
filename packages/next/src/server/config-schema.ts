@@ -220,7 +220,6 @@ export const experimentalSchema = {
   appNavFailHandling: z.boolean().optional(),
   parallelRouteMetadata: z.boolean().optional(),
   coldCacheBadge: z.boolean().optional(),
-  collapseAdapterRoutes: z.boolean().optional(),
   preloadEntriesOnStart: z.boolean().optional(),
   allowedRevalidateHeaderKeys: z.array(z.string()).optional(),
   staleTimes: z
@@ -419,7 +418,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   turbopackPluginRuntimeStrategy: z
-    .enum(['workerThreads', 'childProcesses', 'forceWorkerThreads'])
+    .enum(['auto', 'workerThreads', 'childProcesses'])
     .optional(),
   turbopackMinify: z
     .union([

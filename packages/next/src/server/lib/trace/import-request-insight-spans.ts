@@ -25,7 +25,6 @@ export function importRequestInsightSpans(
     ).map((span) => ({
       ...span,
       requestId: identity.requestId,
-      requestInsightKind: identity.kind,
       requestInsightSource: identity.source,
       requestInsightProxyStatus: identity.proxyStatus,
       htmlRequestId: identity.htmlRequestId,

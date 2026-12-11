@@ -129,7 +129,7 @@ import { getSupportedBrowsers } from '../../build/get-supported-browsers'
 import { printBuildErrors } from '../../build/print-build-errors'
 import { getStrictRouteMatchingDefaultWarning } from '../lib/router-utils/strict-route-matching-config'
 import { receiveBrowserLogsTurbopack } from './browser-logs/receive-logs'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import { seedTurbopackCacheIfNeeded } from '../../lib/turbopack-cache-seed'
 import {
   devToolsConfigMiddleware,
@@ -466,6 +466,9 @@ export async function createHotReloaderTurbopack(
     opts.nextConfig.outputFileTracingRoot ||
     projectPath
 
+  // Validate the root before seeding or creating anything for the project.
+  const turbopackProjectPath = getTurbopackProjectPath(rootPath, projectPath)
+
   if (nextConfig.experimental.turbopackSeedCacheFromWorktree) {
     seedTurbopackCacheIfNeeded({
       projectDir: projectPath,
@@ -476,7 +479,7 @@ export async function createHotReloaderTurbopack(
   const projectResult = await bindings.turbo.createProject(
     {
       rootPath,
-      projectPath: normalizePath(relative(rootPath, projectPath) || '.'),
+      projectPath: turbopackProjectPath,
       distDir,
       nextConfig: opts.nextConfig,
       watch: {
@@ -713,6 +716,19 @@ export async function createHotReloaderTurbopack(
     if (goEndpointStates.get(key) === state) return
     goEndpointStates.set(key, state)
     void ensureGoSdkQueued(goSdk)
+  }
+
+  function trackWrittenEndpoint(
+    key: EntryKey,
+    result: TurbopackResult<WrittenEndpoint>
+  ) {
+    currentWrittenEntrypoints.set(key, result.value)
+    syncGoSdkIfChanged(key, result)
+    assetMapper.setPathsForKey(key, result.value.clientPaths)
+    serverAssetMapper.setPathsForKey(
+      key,
+      result.value.serverPaths.map(({ path }) => path)
+    )
   }
 
   // Server HMR supports App Router entries on the Node.js runtime.
@@ -982,7 +998,9 @@ export async function createHotReloaderTurbopack(
   function flushServerComponentChanges() {
     clearTimeout(pendingServerComponentChangesTimeout)
     pendingServerComponentChangesTimeout = undefined
-    if (pendingServerComponentChanges) {
+    // While errors block announcing them, the changes stay pending until a
+    // flush without compilation errors announces them.
+    if (pendingServerComponentChanges && !hasCompilationErrors()) {
       pendingServerComponentChanges = false
       notifyServerComponentChanges()
     }
@@ -1815,8 +1833,22 @@ export async function createHotReloaderTurbopack(
         try {
           if (keys.length > 0 && (await project.activateLazyChunk(chunkPath))) {
             for (const key of keys) {
+              const { type, page } = splitEntryKey(key)
+              if (type === 'pages' && page === '_app') {
+                // _app owns client chunks but has no route for ensurePage to rebuild.
+                await currentEntriesHandling
+                const endpoint = currentEntrypoints.global.app
+                if (endpoint) {
+                  const result = await endpoint.writeToDisk()
+                  trackWrittenEndpoint(key, result)
+                  clearRequireCache(key, result.value)
+                  processIssues(currentEntryIssues, key, result, false, true)
+                }
+                continue
+              }
+
               await hotReloader.ensurePage({
-                page: splitEntryKey(key).page,
+                page,
                 clientOnly: false,
                 definition: undefined,
                 url: req.url,
@@ -1930,9 +1962,6 @@ export async function createHotReloaderTurbopack(
             }
           } else {
             clientsWithoutHtmlRequestId.delete(client)
-          }
-          if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_HMR) {
-            console.log('[hmr-test] socket-closed')
           }
         })
 
@@ -2415,13 +2444,7 @@ export async function createHotReloaderTurbopack(
                 hooks: {
                   subscribeToChanges: subscribeToClientChanges,
                   handleWrittenEndpoint: (id, result, forceDeleteCache) => {
-                    currentWrittenEntrypoints.set(id, result.value)
-                    syncGoSdkIfChanged(id, result)
-                    assetMapper.setPathsForKey(id, result.value.clientPaths)
-                    serverAssetMapper.setPathsForKey(
-                      id,
-                      result.value.serverPaths.map(({ path }) => path)
-                    )
+                    trackWrittenEndpoint(id, result)
                     return clearRequireCache(id, result.value, {
                       force: forceDeleteCache,
                     })
@@ -2501,13 +2524,7 @@ export async function createHotReloaderTurbopack(
                   : undefined,
                 handleServerComponentChanges,
                 handleWrittenEndpoint: (id, result, forceDeleteCache) => {
-                  currentWrittenEntrypoints.set(id, result.value)
-                  syncGoSdkIfChanged(id, result)
-                  assetMapper.setPathsForKey(id, result.value.clientPaths)
-                  serverAssetMapper.setPathsForKey(
-                    id,
-                    result.value.serverPaths.map(({ path }) => path)
-                  )
+                  trackWrittenEndpoint(id, result)
                   shouldPullServerHmr ||= participatesInServerHmr(
                     id,
                     result.value

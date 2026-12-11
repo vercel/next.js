@@ -4357,6 +4357,7 @@ dependencies = [
  "turbopack-static",
  "turbopack-trace-utils",
  "turbopack-wasm",
+ "urlencoding",
 ]
 
 [[package]]
@@ -9775,6 +9776,7 @@ dependencies = [
  "num-bigint",
  "patricia_tree",
  "petgraph 0.8.3",
+ "preset_env_base",
  "ref-cast",
  "regex",
  "rstest",
@@ -9783,7 +9785,6 @@ dependencies = [
  "serde_json",
  "simd-utf16-len",
  "smallvec",
- "swc_core",
  "swc_sourcemap",
  "tempfile",
  "tokio",
@@ -10137,6 +10138,7 @@ dependencies = [
  "futures",
  "futures-retry",
  "indoc",
+ "libc",
  "napi",
  "napi-derive",
  "owo-colors",
@@ -10160,6 +10162,7 @@ dependencies = [
  "turbopack-core",
  "turbopack-ecmascript",
  "turbopack-resolve",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

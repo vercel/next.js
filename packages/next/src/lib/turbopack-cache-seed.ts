@@ -4,6 +4,7 @@ import * as Log from '../build/output/log'
 import { getTurbopackCacheVersion } from '../build/swc'
 import {
   getGitWorktreeInfo,
+  isSameDirectory,
   listLinkedWorktreeRoots,
   type GitWorktreeInfo,
 } from './git-worktree'
@@ -78,12 +79,13 @@ function findSeedSource(
   distDir: string,
   version: string
 ): string | undefined {
+  // `worktreeRoot` is derived from the cwd, like `projectDir` and `distDir`, so
+  // these relative paths are in consistent coordinates.
   const projectRelToWorktree = path.relative(
     worktreeInfo.worktreeRoot,
     projectDir
   )
   const distRelToProject = path.relative(projectDir, distDir)
-  const currentWorktree = path.resolve(worktreeInfo.worktreeRoot)
 
   // We are going to find the best candidate worktree
   // based on the most recently written cache directory.
@@ -94,7 +96,9 @@ function findSeedSource(
     worktreeInfo.mainRepoRoot,
     ...listLinkedWorktreeRoots(worktreeInfo.mainRepoRoot),
   ]) {
-    if (path.resolve(root) === currentWorktree) continue
+    // Roots come from git metadata and may spell the current worktree
+    // differently (e.g. a Windows 8.3 short path), so compare identity.
+    if (isSameDirectory(root, worktreeInfo.worktreeRoot)) continue
     const versionDir = path.join(
       root,
       projectRelToWorktree,

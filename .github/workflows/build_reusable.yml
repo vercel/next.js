@@ -272,7 +272,15 @@ jobs:
           curl -L --fail --retry 3 -o /tmp/fnm.zip \
             "https://github.com/Schniz/fnm/releases/download/$FNM_VERSION/$FNM_ASSET"
           echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum --check --status
-          unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Git for Windows 2.56.1.windows.2+ no longer ships unzip.exe.
+            FNM_ZIP="$(cygpath -w /tmp/fnm.zip)" \
+            FNM_DEST="$(cygpath -w "$FNM_BIN_DIR")" \
+              powershell.exe -NoProfile -NonInteractive -Command \
+                '$ProgressPreference = "SilentlyContinue"; Expand-Archive -Force -ErrorAction Stop -Path $env:FNM_ZIP -DestinationPath $env:FNM_DEST'
+          else
+            unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR"
+          fi
           rm /tmp/fnm.zip
           chmod +x "$FNM_BIN"
 

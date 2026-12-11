@@ -3,7 +3,7 @@ export const dynamic = 'force-dynamic'
 
 export default async function Page() {
   const dataForceCache = await fetch(
-    'https://next-data-api-endpoint.vercel.app/api/random?b2',
+    'https://next-data-api-endpoint.vercel.app/api/random?app-static-force-cache-revalidate',
     {
       cache: 'force-cache',
       next: {
