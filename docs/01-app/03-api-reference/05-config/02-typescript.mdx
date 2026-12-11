@@ -348,13 +348,13 @@ export function Nav() {
 }
 ```
 
-#### Query strings and helper functions
+#### Query strings with `typedRoutes`
 
-Query strings (`?key=value`) and hash fragments (`#section`) are supported on typed routes when TypeScript can still see the route literal at the call site.
+When `typedRoutes` is enabled, query strings (`?key=value`) and hash fragments (`#section`) are supported on typed links and router methods as long as TypeScript can still see the route literal at the call site.
 
-When a URL is built in a variable or returned from a helper function (for example, using `URLSearchParams` for pagination or encoding a `redirect_url`), TypeScript widens the result to `string`, which `Link` and `router.push` reject under `typedRoutes`.
+If a URL is built in a variable or returned from a helper function (for example, using `URLSearchParams` for pagination or encoding a `redirect_url`), TypeScript widens the result to `string`, which `Link` and `router.push` reject under `typedRoutes`.
 
-You can handle runtime-built query strings in a few ways:
+You can handle runtime-built query strings with `typedRoutes` in a few ways:
 
 **Preserve the template-literal type** with an inline template literal, `as const`, or an explicit template-literal return type. This keeps static route validation on the pathname:
 
