@@ -46,6 +46,12 @@ import { createIncrementalCache } from './helpers/create-incremental-cache'
 import { isDynamicUsageError } from './helpers/is-dynamic-usage-error'
 import { isBailoutToCSRError } from '../shared/lib/lazy-dynamic/bailout-to-csr'
 import {
+  getGc,
+  isMemoryPressureNotification,
+  type MemoryPressureLevel,
+  unavailableGc,
+} from '../lib/memory/pressure'
+import {
   turborepoTraceAccess,
   TurborepoAccessTraceResult,
 } from '../build/turborepo-access-trace'
@@ -768,6 +774,15 @@ export async function exportPages(
       const subsetResults = await Promise.all(subset.map(exportOne))
 
       results.push(...subsetResults)
+
+      // Under memory pressure, collect garbage while nothing is rendering.
+      // Skip it after the last batch: the worker is about to report back.
+      if (
+        memoryPressure !== 'none' &&
+        i + maxConcurrency < exportPaths.length
+      ) {
+        collectGarbage()
+      }
     }
   } finally {
     profiledCall?.end(phase, exportPaths.length)
@@ -790,6 +805,45 @@ let adaptiveSession:
       timer: NodeJS.Timeout
     }
   | undefined
+
+let memoryPressure: MemoryPressureLevel = 'none'
+
+/**
+ * Receives notifications from the parent process (see `Worker.notifyAll`).
+ * Under memory pressure the worker collects garbage between batches of pages;
+ * when it's critical it also collects right away, between pending tasks.
+ *
+ * A forced collection costs more than its own pause: it throws away optimized
+ * code that depends on objects that were only alive during the last renders,
+ * so the next renders run slower until V8 optimizes that code again. That's
+ * why this only happens under pressure instead of after every batch.
+ */
+export function onNotify(payload: unknown): void {
+  if (!isMemoryPressureNotification(payload)) return
+  memoryPressure = payload.level
+  if (memoryPressure === 'critical') {
+    setImmediate(collectGarbage)
+  }
+}
+
+let gcCount = 0
+let gcTimeMs = 0
+
+function collectGarbage(): void {
+  const gc = getGc()
+  // Not available right now (see `getGc`); don't count it as a collection.
+  if (gc === unavailableGc) return
+  const start = performance.now()
+  gc()
+  gcTimeMs += performance.now() - start
+  if (gcCount++ === 0 && process.env.NEXT_PRIVATE_DEBUG_MEMORY_PRESSURE) {
+    process.on('exit', () => {
+      console.error(
+        `memory pressure: ${gcCount} collections, ${Math.round(gcTimeMs)}ms (pid ${process.pid})`
+      )
+    })
+  }
+}
 
 /** Measure an existing pool worker without initializing a render session. */
 export function getStaticWorkerMemoryUsage(): AdaptiveWorkerMemory {
