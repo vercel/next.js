@@ -24,4 +24,19 @@ describe('parseRelativeURL', () => {
       getRelativeURL('http://user@example.com/a', 'http://example.com/')
     ).toBe('http://user@example.com/a')
   })
+
+  it('keeps credentials in port, protocol-relative and empty-user URLs', () => {
+    expect(
+      parseRelativeURL(
+        'http://user:pw@example.com:8080/a',
+        'http://example.com:8080/'
+      )
+    ).toEqual({ url: 'http://user:pw@example.com:8080/a', isRelative: false })
+    expect(
+      parseRelativeURL('//user:pw@example.com/x', 'http://example.com/')
+    ).toEqual({ url: 'http://user:pw@example.com/x', isRelative: false })
+    expect(
+      parseRelativeURL('http://:pw@example.com/a', 'http://example.com/')
+    ).toEqual({ url: 'http://:pw@example.com/a', isRelative: false })
+  })
 })
