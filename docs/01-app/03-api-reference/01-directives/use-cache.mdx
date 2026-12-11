@@ -20,7 +20,7 @@ The `use cache` directive allows you to mark a route, React component, or a func
 >
 > - To use cookies or headers, read them outside cached scopes and pass values as arguments. This is the preferred pattern.
 > - If the in-memory cache isn't sufficient for runtime data, [`'use cache: remote'`](/docs/app/api-reference/directives/use-cache-remote) allows platforms to provide a dedicated cache handler, though it requires a network roundtrip to check the cache and typically incurs platform fees.
-> - When a function reads runtime data like `cookies()` or `headers()` and should stay per-client (excluded from shared server caches and static shell prerendering) while still caching for client-side navigations, see [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
+> - For compliance requirements or when you can't refactor to pass runtime data as arguments to a `use cache` scope, see [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
 
 ## Usage
 
@@ -273,7 +273,7 @@ If the default in-memory cache isn't enough, or your provider does not store run
 > [!NOTE]
 > With the default in-memory handler, serverless instances are ephemeral, so entries may not be reused between requests, unlike with `use cache: remote`. In-memory entries are also lost on a new deploy, while entries in a durable cache handler can be reused. See [Persistence across deploys](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys).
 
-For request-specific data that should only be cached per client (never in a shared server cache), compliance requirements, or cases where you can't refactor to pass runtime data as arguments to a `use cache` scope, use [`use cache: private`](/docs/app/api-reference/directives/use-cache-private).
+Very rarely, for compliance requirements or when you can't refactor your code to pass runtime data as arguments to a `use cache` scope, you might need [`use cache: private`](/docs/app/api-reference/directives/use-cache-private).
 
 ### Draft Mode
 
