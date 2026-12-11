@@ -47,10 +47,10 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 /// The identity of a chunk group, independent of its index in the [`ChunkGroupInfo`].
 ///
 /// The interned [`ChunkGroupIdentity`] of the chunk group's kind and entry modules, and for a
-/// merged chunk group its merge tag and the identity of its parent (see [`chunk_group_ident`]).
+/// merged chunk group its merge tag and the identity of its parent (see `chunk_group_ident`).
 /// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; an
 /// identity doesn't, so task inputs that name chunk groups use identities. A
-/// [`ChunkGroupIdentity`] is interned by its inputs through [`chunk_group_identity`], so two chunk
+/// [`ChunkGroupIdentity`] is interned by its inputs through `chunk_group_identity`, so two chunk
 /// groups have the same identity exactly when they are the same chunk group: unlike a hash,
 /// identities can't collide.
 ///
@@ -59,9 +59,9 @@ pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 /// an app route entry when the modules it inlines change), and an identity built from idents would
 /// then change for every chunk group of the module, and for everything keyed by those identities.
 ///
-/// Stored as the task id of that [`chunk_group_identity`] task, 4 bytes instead of the 8 of a
+/// Stored as the task id of that `chunk_group_identity` task, 4 bytes instead of the 8 of a
 /// [`ResolvedVc`]. This relies on [`ChunkGroupIdentity`] being the only cell of a
-/// [`chunk_group_identity`] task, which [`ChunkGroupIdent::from_identity`] checks.
+/// `chunk_group_identity` task, which `ChunkGroupIdent::from_identity` checks.
 ///
 /// The ordering of identities (by task id) is only stable within one cache, so nothing observable
 /// may depend on it. Output names use [`ChunkGroupInfo::chunk_group_ident_to_name_hash`] instead.
@@ -123,7 +123,7 @@ impl ChunkGroupIdent {
     }
 }
 
-/// See [`ChunkGroupIdent`]. Only created by [`chunk_group_identity`].
+/// See [`ChunkGroupIdent`]. Only created by `chunk_group_identity`.
 #[turbo_tasks::value(shared)]
 #[derive(Debug)]
 pub struct ChunkGroupIdentity {
