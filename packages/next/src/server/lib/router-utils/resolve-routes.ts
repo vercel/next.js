@@ -29,9 +29,16 @@ import { parseUrl } from '../../../shared/lib/router/utils/parse-url'
 import { detectDomainLocale } from '../../../shared/lib/i18n/detect-domain-locale'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
+import { removeTrailingSlash } from '../../../shared/lib/router/utils/remove-trailing-slash'
 import { NextDataPathnameNormalizer } from '../../normalizers/request/next-data'
 import { BasePathPathnameNormalizer } from '../../normalizers/request/base-path'
 import { RouteKind } from '../../route-kind'
+import {
+  getMarkdownPathname,
+  getPathnameCandidatesFromMarkdownPathname,
+  MARKDOWN_SUFFIX,
+} from '../accept-markdown'
+import { decodePathParams } from './decode-path-params'
 
 import { addRequestMeta, getRequestMeta } from '../../request-meta'
 import { isRSCRequestHeader } from '../is-rsc-request'
@@ -284,7 +291,128 @@ export function getResolveRoutes(
       }
     }
 
+    /**
+     * `experimental.acceptMarkdown`: maps a page's `.md` URL (requested
+     * directly, or the destination of a generated `Accept: text/markdown`
+     * rewrite) to the page itself, marking the request so the page serves its
+     * alternate. Production maps only URLs whose ownership the build
+     * recorded. Dev maps a `.md` URL nothing else serves as-is to its single
+     * candidate page. Like public files, these URLs take precedence over
+     * dynamic routes.
+     *
+     * For other requests it records whether the path's alternate is usable,
+     * so pages whose `.md` URL belongs to something else serve HTML only.
+     */
+    async function normalizeMarkdownPathname() {
+      if (
+        !config.experimental.acceptMarkdown ||
+        config.cacheComponents ||
+        getRequestMeta(req, 'isMarkdownRequest')
+      ) {
+        return
+      }
+      const pathname = parsedUrl.pathname || '/'
+      const hasBasePath = Boolean(
+        config.basePath && pathHasPrefix(pathname, config.basePath)
+      )
+      if (config.basePath && !hasBasePath) return
+      const withoutBasePath = hasBasePath
+        ? removePathPrefix(pathname, config.basePath) || '/'
+        : pathname
+      // App Router pages have no locale segment: drop the default-locale
+      // prefix the Pages Router i18n handling inferred above, and restore it
+      // when rewriting so the rest of routing sees the shape it expects.
+      const localePrefix =
+        localePathWasInferred && defaultLocale ? `/${defaultLocale}` : ''
+      const withoutLocale =
+        localePrefix && pathHasPrefix(withoutBasePath, localePrefix)
+          ? withoutBasePath.slice(localePrefix.length) || '/'
+          : withoutBasePath
+      // The build records pathnames without a trailing slash.
+      const unprefixed = removeTrailingSlash(withoutLocale)
+      const withBasePath = (p: string) => {
+        const localized = localePrefix
+          ? p === '/'
+            ? localePrefix
+            : `${localePrefix}${p}`
+          : p
+        return localized === '/' && hasBasePath
+          ? config.basePath
+          : addPathPrefix(localized, hasBasePath ? config.basePath : '')
+      }
+      // Request pathnames are percent-encoded; the build records prerender
+      // pathnames, which keep path delimiters escaped (see `decodePathParams`).
+      let decoded: string
+      try {
+        decoded = decodePathParams(unprefixed)
+      } catch {
+        return
+      }
+
+      if (!unprefixed.endsWith(MARKDOWN_SUFFIX)) {
+        let isAvailable: boolean
+        if (fsChecker.markdownAlternates) {
+          isAvailable = fsChecker.markdownAlternates.has(decoded)
+        } else {
+          // Dev: like the build, skip when the `.md` URL belongs to a file or
+          // route, or when `/` and `/index` both claim `/index.md`.
+          const rootSibling =
+            unprefixed === '/' ? '/index' : unprefixed === '/index' ? '/' : ''
+          isAvailable =
+            !(await fsChecker.getItem(
+              withBasePath(getMarkdownPathname(unprefixed))
+            )) &&
+            !(
+              rootSibling &&
+              (await fsChecker.getItem(withBasePath(rootSibling)))
+            )
+        }
+        addRequestMeta(req, 'isMarkdownAlternateAvailable', isAvailable)
+        return
+      }
+
+      const candidates = getPathnameCandidatesFromMarkdownPathname(decoded)
+      // The page's own request pathname: the `.md` URL without its suffix.
+      const encodedBase = unprefixed.slice(0, -MARKDOWN_SUFFIX.length)
+      const toRequestPathname = (candidate: string) =>
+        candidate === '/' ? '/' : encodedBase
+      let pagePathname: string | undefined
+      if (fsChecker.markdownAlternates) {
+        pagePathname = candidates.find((candidate) =>
+          fsChecker.markdownAlternates!.has(candidate)
+        )
+      } else if (!(await fsChecker.getItem(pathname))) {
+        // Dev knows which routes exist, not which pages export `markdown`.
+        // Only alias to a page served by a static route; `/index.md` is
+        // ambiguous when both `/` and `/index` exist.
+        const existing: string[] = []
+        for (const candidate of candidates) {
+          if (
+            await fsChecker.getItem(withBasePath(toRequestPathname(candidate)))
+          ) {
+            existing.push(candidate)
+          }
+        }
+        if (existing.length === 1) {
+          pagePathname = existing[0]
+        } else if (existing.length === 0 && candidates.length === 1) {
+          // Only a dynamic route can serve the page, and it may not have an
+          // alternate (e.g. `app/[slug]/page.tsx` serving `slug: 'a.md'`).
+          // Route the `.md` URL as-is and let the page that matches it serve
+          // its alternate if it has one. The candidate is kept if an
+          // `afterFiles` rewrite then changes the pathname: production
+          // resolves known `.md` URLs before `afterFiles` rewrites run.
+          addRequestMeta(req, 'markdownCandidatePathname', encodedBase)
+        }
+      }
+      if (!pagePathname) return
+
+      parsedUrl.pathname = withBasePath(toRequestPathname(pagePathname))
+      addRequestMeta(req, 'isMarkdownRequest', true)
+    }
+
     async function checkTrue() {
+      await normalizeMarkdownPathname()
       const pathname = parsedUrl.pathname || '/'
 
       if (checkLocaleApi(pathname)) {
@@ -510,6 +638,7 @@ export function getResolveRoutes(
         }
 
         if (route.name === 'check_fs') {
+          await normalizeMarkdownPathname()
           const pathname = parsedUrl.pathname || '/'
 
           if (invokedOutputs?.has(pathname) || checkLocaleApi(pathname)) {

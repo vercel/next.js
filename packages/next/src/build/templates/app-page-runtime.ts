@@ -60,6 +60,7 @@ import {
   NEXT_IS_PRERENDER_HEADER,
   NEXT_DID_POSTPONE_HEADER,
   RSC_CONTENT_TYPE_HEADER,
+  NEXT_RSC_UNION_QUERY,
 } from '../../client/components/app-router-headers' with { 'turbopack-transition': 'next-server-utility' }
 import { getBotType } from '../../shared/lib/router/utils/is-bot' with { 'turbopack-transition': 'next-server-utility' }
 import {
@@ -84,6 +85,7 @@ import {
   NEXT_NAV_DEPLOYMENT_ID_HEADER,
   NEXT_RESUME_HEADER,
   NEXT_RESUME_STATE_LENGTH_HEADER,
+  TEXT_PLAIN_CONTENT_TYPE_HEADER,
 } from '../../lib/constants' with { 'turbopack-transition': 'next-server-utility' }
 import type { CacheControl } from '../../server/lib/cache-control'
 import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with { 'turbopack-transition': 'next-server-utility' }
@@ -106,6 +108,15 @@ import { scheduleOnNextTick } from '../../lib/scheduler' with { 'turbopack-trans
 import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param' with { 'turbopack-transition': 'next-server-utility' }
 import { createTurbopackBootstrapStreamForPage } from '../../server/app-render/turbopack-bootstrap-script' with { 'turbopack-transition': 'next-server-utility' }
 import { getScriptNonceFromHeaders } from '../../server/app-render/get-script-nonce-from-header' with { 'turbopack-transition': 'next-server-utility' }
+import {
+  getPageMarkdownExport,
+  isGeneratedParams,
+  MARKDOWN_CONTENT_TYPE,
+  matchPageParams,
+  prefersMarkdown,
+  readPrerenderedMarkdown,
+  resolveMarkdown,
+} from '../../server/lib/accept-markdown' with { 'turbopack-transition': 'next-server-utility' }
 
 type AppPageRenderOperation = 'render' | 'prerender'
 
@@ -372,6 +383,17 @@ export function createAppPageEntrypoint({
     const isRSCRequest =
       getRequestMeta(req, 'isRSCRequest') ??
       isRSCRequestHeader(req.headers[RSC_HEADER])
+
+    // Captured before Flight headers are stripped below: router requests of
+    // any kind never receive an `experimental.acceptMarkdown` alternate.
+    const isRouterRequest =
+      isRSCRequest ||
+      isStaticPrefetchRequest ||
+      req.headers[NEXT_ROUTER_PREFETCH_HEADER] !== undefined ||
+      req.headers[NEXT_ROUTER_SEGMENT_PREFETCH_HEADER] !== undefined ||
+      // `_rsc` is removed from `query` before it reaches the route module.
+      getRequestMeta(req, 'cacheBustingSearchParam') !== undefined ||
+      Boolean(parseUrl(req.url || '')?.searchParams.has(NEXT_RSC_UNION_QUERY))
 
     const serverActionRequestMetadata = getServerActionRequestMetadata(req)
     const { isPossibleServerAction } = serverActionRequestMetadata
@@ -819,6 +841,134 @@ export function createAppPageEntrypoint({
         interceptionRoutePatterns
       )
       res.setHeader('Vary', varyHeader)
+
+      // `experimental.acceptMarkdown`: pages that export `markdown` vary on
+      // `Accept` and serve their alternate to `.md` requests. The router
+      // marks those (`isMarkdownRequest`), including `Accept: text/markdown`
+      // requests that a generated `beforeFiles` rewrite sent to the `.md` URL.
+      // Dev has no generated rewrites, so it also negotiates `Accept` here.
+      // Production serves the alternate prerendered at build; dev computes
+      // it on request. Layouts and the page component don't render.
+      if (
+        nextConfig.experimental.acceptMarkdown &&
+        !nextConfig.cacheComponents &&
+        process.env.NEXT_RUNTIME !== 'edge'
+      ) {
+        const isGetOrHead = method === 'GET' || method === 'HEAD'
+        const isMarkdownRequest =
+          getRequestMeta(req, 'isMarkdownRequest') === true &&
+          // Rewrites can't match on the method, so other requests reach the
+          // `.md` URL too: a progressive-enhancement form submission has no
+          // `next-action` header. Those are handled like any request to the
+          // page, so actions still run.
+          isGetOrHead &&
+          !isPossibleServerAction
+        // The router reports when this path's `.md` URL belongs to something
+        // else; the page then serves HTML only.
+        const markdownExport =
+          getRequestMeta(req, 'isMarkdownAlternateAvailable') === false
+            ? undefined
+            : await getPageMarkdownExport(tree, normalizedSrcPage)
+        if (markdownExport !== undefined) {
+          res.setHeader('Vary', `${varyHeader}, Accept`)
+        }
+
+        const isNegotiatedInDev =
+          routeModule.isDev &&
+          markdownExport !== undefined &&
+          isGetOrHead &&
+          !isRouterRequest &&
+          !isPossibleServerAction &&
+          !isDraftMode &&
+          prefersMarkdown(req.headers.accept)
+
+        // Dev: a `.md` URL that only a dynamic route could alias was routed
+        // as-is (see `markdownCandidatePathname`). It's this page's alternate
+        // only if the page has one and its route also matches the aliased
+        // pathname; otherwise the page renders the `.md` URL normally.
+        const markdownCandidate =
+          routeModule.isDev &&
+          markdownExport !== undefined &&
+          isGetOrHead &&
+          !isRouterRequest &&
+          !isPossibleServerAction &&
+          !isDraftMode
+            ? getRequestMeta(req, 'markdownCandidatePathname')
+            : undefined
+        const candidateParams =
+          markdownCandidate !== undefined
+            ? matchPageParams(normalizedSrcPage, markdownCandidate)
+            : undefined
+        const markdownParams = candidateParams ?? params ?? {}
+
+        if (
+          isMarkdownRequest ||
+          isNegotiatedInDev ||
+          candidateParams !== undefined
+        ) {
+          let markdown: string | undefined
+          if (markdownExport === undefined) {
+            // No alternate: `.md` URLs 404 below.
+          } else if (routeModule.isDev) {
+            // Match production: only `generateStaticParams` paths have an
+            // alternate.
+            if (
+              !pageIsDynamic ||
+              (await isGeneratedParams(tree, markdownParams))
+            ) {
+              markdown = await resolveMarkdown(
+                markdownExport,
+                normalizedSrcPage,
+                markdownParams as Record<string, string | string[]>
+              )
+            }
+          } else if (isPrerendered) {
+            // Only this route's own prerendered artifact can be served.
+            markdown = await readPrerenderedMarkdown(
+              getRequestMeta(req, 'relativeProjectDir') ||
+                routeModule.relativeProjectDir,
+              routeModule.distDir,
+              resolvedPathname
+            )
+          }
+
+          if (markdown !== undefined) {
+            res.statusCode = 200
+            if (routeModule.isDev) {
+              res.setHeader('Cache-Control', 'no-store')
+            }
+            await sendRenderResult({
+              req,
+              res,
+              result: RenderResult.fromStatic(markdown, MARKDOWN_CONTENT_TYPE),
+              generateEtags: false,
+              poweredByHeader: nextConfig.poweredByHeader,
+              cacheControl: routeModule.isDev
+                ? undefined
+                : { revalidate: false, expire: nextConfig.expireTime },
+            })
+            ctx.waitUntil?.(Promise.resolve())
+            return null
+          }
+
+          if (isMarkdownRequest) {
+            res.statusCode = 404
+            await sendRenderResult({
+              req,
+              res,
+              result: RenderResult.fromStatic(
+                'Not Found',
+                TEXT_PLAIN_CONTENT_TYPE_HEADER
+              ),
+              generateEtags: false,
+              poweredByHeader: nextConfig.poweredByHeader,
+              cacheControl: undefined,
+            })
+            ctx.waitUntil?.(Promise.resolve())
+            return null
+          }
+        }
+      }
       const invokeRouteModule = async (
         span: Span | undefined,
         context: AppPageRouteHandlerContext,
