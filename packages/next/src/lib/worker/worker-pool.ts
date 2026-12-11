@@ -5,6 +5,7 @@ import { PassThrough } from 'stream'
 import type { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import path from 'path'
+import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
@@ -108,6 +109,7 @@ interface PendingRequest {
 interface QueuedTask {
   method: string
   args: unknown[]
+  slot: number | undefined
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
 }
@@ -122,12 +124,16 @@ const enum WorkerState {
 }
 
 interface PoolWorker {
+  /** Stable slot for callers that keep state on a worker between calls. */
+  slot: number
   /** The underlying child process or worker thread */
   process: ChildProcess | NodeWorker
   /** Uniform handle for message passing and lifecycle management */
   handle: WorkerHandle
   /** Map of in-flight request IDs to their resolve/reject callbacks */
   activeRequests: Map<number, PendingRequest>
+  /** Probes waiting for a booting or busy worker to have capacity. */
+  availabilityWaiters?: Set<() => void>
   /** Current lifecycle state of this worker */
   state: WorkerState
   /** Timestamp of last activity on this worker (used for timeout detection) */
@@ -331,16 +337,23 @@ export class WorkerPool {
    * `maxWorkers`. When every worker is at its `concurrencyPerWorker` limit
    * the task is placed in a FIFO queue and drained as workers complete calls.
    */
-  dispatch(method: string, args: unknown[]): Promise<unknown> {
+  dispatch(method: string, args: unknown[], slot?: number): Promise<unknown> {
     if (this._ending) {
       return Promise.resolve().then(() => {
         throw new Error('Worker pool is ending, no more calls can be made')
       })
     }
 
+    if (
+      slot !== undefined &&
+      (!Number.isInteger(slot) || slot < 0 || slot >= this._options.maxWorkers)
+    ) {
+      return Promise.reject(new Error(`Invalid worker slot: ${slot}`))
+    }
+
     return new Promise<unknown>((resolve, reject) => {
       // Try to find a ready worker with available concurrency slots
-      const worker = this._findAvailableWorker()
+      const worker = this._findAvailableWorker(slot)
       if (worker) {
         this._sendCall(worker, method, args, resolve, reject)
         return
@@ -349,13 +362,13 @@ export class WorkerPool {
       // If we can spawn more workers and haven't hit the booting limit,
       // start one but enqueue the task — the worker may take a while to
       // spawn and another worker could become ready first.
-      if (this._canSpawnWorker()) {
+      if (this._canSpawnWorker() && !this._hasWorkerInSlot(slot)) {
         try {
-          this._spawnWorker()
+          this._spawnWorker(slot)
         } catch (err) {
           // The worker can't be created (e.g. a worker thread rejected its
           // flags). Queue the task only if an existing worker can run it.
-          if (this._allWorkers.size === 0) {
+          if (slot !== undefined || this._allWorkers.size === 0) {
             reject(err)
             return
           }
@@ -364,8 +377,70 @@ export class WorkerPool {
 
       // Queue the task; it will be dispatched when a worker becomes ready
       // or finishes a previous call.
-      this._taskQueue.push({ method, args, resolve, reject })
+      this._taskQueue.push({ method, args, slot, resolve, reject })
     })
+  }
+
+  /**
+   * Probe the workers that already exist, waiting briefly for capacity.
+   * Workers that exit are omitted. Live workers whose probe fails or misses
+   * the deadline are included with an undefined result.
+   */
+  async probeExistingWorkers(
+    method: string,
+    args: unknown[],
+    timeoutMs: number
+  ): Promise<Map<number, unknown>> {
+    const results = new Map<number, unknown>()
+    if (this._ending) return results
+    const workers = [...this._allWorkers]
+    const samples = await Promise.all(
+      workers.map((worker) =>
+        this._probeWorker(worker, method, args, timeoutMs)
+      )
+    )
+    if (!this._ending) {
+      for (const [i, worker] of workers.entries()) {
+        if (this._allWorkers.has(worker)) {
+          results.set(worker.slot, samples[i])
+        }
+      }
+    }
+    return results
+  }
+
+  private async _probeWorker(
+    worker: PoolWorker,
+    method: string,
+    args: unknown[],
+    timeoutMs: number
+  ): Promise<unknown> {
+    const { promise, resolve, reject } = createPromiseWithResolvers<unknown>()
+    let requestId: number | undefined
+    const onAvailable = () => {
+      if (this._ending || !this._availableWorkers.has(worker)) return
+      worker.availabilityWaiters?.delete(onAvailable)
+      requestId = this._sendCall(worker, method, args, resolve, reject)
+    }
+    const waiters = (worker.availabilityWaiters ??= new Set())
+    const timer = setTimeout(() => resolve(undefined), timeoutMs)
+    waiters.add(onAvailable)
+
+    try {
+      onAvailable()
+      return await promise
+    } catch {
+      // The caller can account for a missing sample while other probes finish.
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      waiters.delete(onAvailable)
+      // Ignore a late sample and release capacity for rendering.
+      if (requestId !== undefined && worker.activeRequests.delete(requestId)) {
+        this._markAvailableIfRunning(worker)
+        this._drainQueue(worker)
+      }
+    }
   }
 
   /** Returns the merged stdout stream from all worker processes */
@@ -518,9 +593,23 @@ export class WorkerPool {
   // ---------------------------------------------------------------------------
 
   /** Pick a RUNNING worker with available concurrency slots (O(1) from set) */
-  private _findAvailableWorker(): PoolWorker | null {
+  private _findAvailableWorker(slot?: number): PoolWorker | null {
+    if (slot !== undefined) {
+      for (const worker of this._availableWorkers) {
+        if (worker.slot === slot) return worker
+      }
+      return null
+    }
     const first = this._availableWorkers.values().next()
     return first.done ? null : first.value
+  }
+
+  private _hasWorkerInSlot(slot: number | undefined): boolean {
+    if (slot === undefined) return false
+    for (const worker of this._allWorkers) {
+      if (worker.slot === slot) return true
+    }
+    return false
   }
 
   /**
@@ -628,9 +717,16 @@ export class WorkerPool {
   }
 
   /** Spawn a new worker process/thread and register it with the pool. */
-  private _spawnWorker(): PoolWorker {
+  private _spawnWorker(slot?: number): PoolWorker {
     const { workerPath, enableWorkerThreads, forkOptions, setupArgs } =
       this._options
+    if (slot === undefined) {
+      const occupied = new Set(
+        [...this._allWorkers].map((worker) => worker.slot)
+      )
+      slot = 0
+      while (occupied.has(slot)) slot++
+    }
 
     let proc: ChildProcess | NodeWorker
 
@@ -658,6 +754,7 @@ export class WorkerPool {
     const handle = new WorkerHandle(proc)
 
     const worker: PoolWorker = {
+      slot,
       process: proc,
       handle,
       activeRequests: new Map(),
@@ -729,7 +826,7 @@ export class WorkerPool {
     args: unknown[],
     resolve: (value: unknown) => void,
     reject: (error: unknown) => void
-  ): void {
+  ): number {
     const requestId = this._nextRequestId++
     worker.activeRequests.set(requestId, { resolve, reject })
     this._reportActivity(worker)
@@ -763,6 +860,7 @@ export class WorkerPool {
       }
       reject(error)
     }
+    return requestId
   }
 
   // ---------------------------------------------------------------------------
@@ -918,7 +1016,7 @@ export class WorkerPool {
     this._availableWorkers.delete(worker)
 
     if (wasBooting) {
-      this._handleBootFailure(error)
+      this._handleBootFailure(worker.slot, error)
     } else if (!this._ending) {
       // Tasks are only queued while no worker is available, so queued tasks
       // need a new worker.
@@ -930,11 +1028,11 @@ export class WorkerPool {
    * A worker exited or timed out before PARENT_MESSAGE_READY. A booting
    * worker has no requests yet, so the calls waiting for it are still queued.
    * Replace it, up to MAX_CONSECUTIVE_BOOT_FAILURES times in a row. After
-   * that, stop respawning: queued tasks wait for a worker that is still alive
-   * (e.g. a healthy running one), or are rejected with `error` when none is
-   * left, so the caller (e.g. Worker's `maxRetries`) can decide what to do.
+   * that, reject calls pinned to the failed slot. When another worker is
+   * still alive, other pinned slots can boot and unpinned calls wait for an
+   * existing worker. When none is left, reject the rest of the queue.
    */
-  private _handleBootFailure(error: Error): void {
+  private _handleBootFailure(slot: number, error: Error): void {
     this._consecutiveBootFailures++
     if (this._ending) {
       return
@@ -943,10 +1041,13 @@ export class WorkerPool {
       this._spawnForQueuedTasks()
       return
     }
+    this._rejectQueuedSlot(slot, error)
     if (this._allWorkers.size === 0) {
       // Give a later dispatch (e.g. a retry) a fresh budget.
       this._consecutiveBootFailures = 0
       this._rejectQueueIfNoWorkers(error)
+    } else {
+      this._spawnForQueuedTasks('pinned')
     }
   }
 
@@ -955,8 +1056,8 @@ export class WorkerPool {
    * setup() failure the worker can't serve any CALL, so reject its in-flight
    * requests with the load error, then remove and kill the worker. Queued
    * tasks are rejected too if no other worker is left to run them. Its exit
-   * is expected: it isn't reported via onWorkerExit or respawned. A later
-   * dispatch() spawns a fresh worker.
+   * is expected: it isn't reported via onWorkerExit. Calls pinned to the
+   * failed slot are rejected, while queued calls for other slots can boot.
    */
   private _handleLoadError(
     worker: PoolWorker,
@@ -978,9 +1079,11 @@ export class WorkerPool {
     this._availableWorkers.delete(worker)
 
     this._rejectActiveRequests(worker, error)
+    this._rejectQueuedSlot(worker.slot, error)
     this._rejectQueueIfNoWorkers(error)
 
     worker.handle.forceKill()
+    this._spawnForQueuedTasks('pinned')
   }
 
   /**
@@ -989,8 +1092,8 @@ export class WorkerPool {
    * Rejects in-flight requests, then removes and kills the worker. Its exit
    * is expected: it isn't reported via onWorkerExit or respawned, since the
    * error likely indicates a system-level problem that would affect new
-   * workers too. Queued tasks are rejected if no other worker is left to run
-   * them.
+   * workers too. Fail queued calls for this slot and allow other pinned slots
+   * to boot if the pool still has a worker.
    */
   private _handleSpawnError(worker: PoolWorker, error: Error): void {
     if (worker.state === WorkerState.SHUTTING_DOWN) {
@@ -1009,9 +1112,20 @@ export class WorkerPool {
     this._allWorkers.delete(worker)
     this._availableWorkers.delete(worker)
 
+    this._rejectQueuedSlot(worker.slot, error)
     this._rejectQueueIfNoWorkers(error)
 
     worker.handle.forceKill()
+    this._spawnForQueuedTasks('pinned')
+  }
+
+  /** Calls pinned to a failed slot cannot be served by its siblings. */
+  private _rejectQueuedSlot(slot: number, error: unknown): void {
+    this._taskQueue = this._taskQueue.filter((task) => {
+      if (task.slot !== slot) return true
+      task.reject(error)
+      return false
+    })
   }
 
   /** Reject all queued tasks with `error` when no worker is left to run them */
@@ -1029,15 +1143,22 @@ export class WorkerPool {
   // Internal: task queue
   // ---------------------------------------------------------------------------
 
-  /** Drain as many queued tasks as a single worker can accept */
+  /** Drain queued tasks first, then use any remaining capacity for probes. */
   private _drainQueue(worker: PoolWorker): void {
     while (
       this._taskQueue.length > 0 &&
       worker.state === WorkerState.RUNNING &&
       worker.activeRequests.size < this._options.concurrencyPerWorker
     ) {
-      const task = this._taskQueue.shift()!
+      const index = this._taskQueue.findIndex(
+        (task) => task.slot === undefined || task.slot === worker.slot
+      )
+      if (index === -1) break
+      const [task] = this._taskQueue.splice(index, 1)
       this._sendCall(worker, task.method, task.args, task.resolve, task.reject)
+    }
+    if (this._availableWorkers.has(worker)) {
+      worker.availabilityWaiters?.forEach((onAvailable) => onAvailable())
     }
   }
 
@@ -1069,20 +1190,29 @@ export class WorkerPool {
    * maxBootingWorkers limits. Workers start in booting state; queued tasks
    * will be dispatched to them once they send PARENT_MESSAGE_READY.
    */
-  private _spawnForQueuedTasks(): void {
+  private _spawnForQueuedTasks(mode: 'all' | 'pinned' = 'all'): void {
     while (
       this._taskQueue.length > 0 &&
       !this._ending &&
       this._canSpawnWorker()
     ) {
+      const task = this._taskQueue.find(
+        ({ slot }) =>
+          (mode === 'all' || slot !== undefined) && !this._hasWorkerInSlot(slot)
+      )
+      if (!task) return
       try {
-        this._spawnWorker()
+        this._spawnWorker(task.slot)
       } catch (err) {
         // The worker can't be created (e.g. a worker thread rejected its
         // flags), and retrying would fail the same way.
+        if (task.slot !== undefined) {
+          this._rejectQueuedSlot(task.slot, err)
+          continue
+        }
         if (this._allWorkers.size === 0) {
-          for (const task of this._taskQueue.splice(0)) {
-            task.reject(err)
+          for (const queuedTask of this._taskQueue.splice(0)) {
+            queuedTask.reject(err)
           }
         }
         return
@@ -1149,7 +1279,7 @@ export class WorkerPool {
 
     if (wasBooting) {
       // A worker that hangs while booting (e.g. in setup()) likely hangs again.
-      this._handleBootFailure(new WorkerExitError(null, 'SIGKILL'))
+      this._handleBootFailure(worker.slot, new WorkerExitError(null, 'SIGKILL'))
     } else {
       // Spawn replacement workers for any queued tasks
       this._spawnForQueuedTasks()

@@ -222,11 +222,13 @@ const mocks = {
   runner.exports.writeExperiments(selectedEvals, variants, timeout, 1)
   assert.match(experiments.get('baseline.ts'), /createBrowserJsHooks/)
   assert.match(
-    experiments.get('skills-next-bundle-optimizer.ts'),
+    experiments.get('skills-next-bundle-optimizer-next-dev-loop.ts'),
     /agent-059-bundle-optimizer-next-dynamic/
   )
   assert.doesNotMatch(
-    experiments.get('skills-next-partial-prefetching-adoption.ts'),
+    experiments.get(
+      'skills-next-dev-loop-next-partial-prefetching-adoption.ts'
+    ),
     /createBrowserJsHooks|agent-059-bundle-optimizer-next-dynamic/
   )
 

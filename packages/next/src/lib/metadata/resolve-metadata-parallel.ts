@@ -285,8 +285,13 @@ function cloneStaticMetadata(metadata: StaticMetadata): StaticMetadata {
     ...metadata,
     icon: metadata.icon ? [...metadata.icon] : undefined,
     apple: metadata.apple ? [...metadata.apple] : undefined,
-    openGraph: metadata.openGraph ? [...metadata.openGraph] : undefined,
+    openGraphImage: metadata.openGraphImage
+      ? [...metadata.openGraphImage]
+      : undefined,
     twitter: metadata.twitter ? [...metadata.twitter] : undefined,
+    openGraphVideo: metadata.openGraphVideo
+      ? [...metadata.openGraphVideo]
+      : undefined,
   }
 }
 
@@ -623,8 +628,9 @@ function hasStaticMetadataFiles(tree: LoaderTree): boolean {
     metadata &&
       ((metadata.icon?.length ?? 0) > 0 ||
         (metadata.apple?.length ?? 0) > 0 ||
-        (metadata.openGraph?.length ?? 0) > 0 ||
+        (metadata.openGraphImage?.length ?? 0) > 0 ||
         (metadata.twitter?.length ?? 0) > 0 ||
+        (metadata.openGraphVideo?.length ?? 0) > 0 ||
         metadata.manifest !== undefined)
   )
 }

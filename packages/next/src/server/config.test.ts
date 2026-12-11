@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import {
   PHASE_INFO,
   PHASE_PRODUCTION_BUILD,
@@ -11,6 +12,8 @@ import {
   STRICT_ROUTE_MATCHING_DEFAULT_WARNING,
 } from './lib/router-utils/strict-route-matching-config'
 import { configSchema } from './config-schema'
+import { normalizeConfig } from './config-shared'
+import type { NextConfig, NextConfigComplete } from './config-shared'
 
 describe('loadConfig', () => {
   let loadConfig: typeof import('./config').default
@@ -21,9 +24,93 @@ describe('loadConfig', () => {
     jest.resetModules()
 
     // Dynamically import the module after reset to get a fresh instance
-    const configModule = await import('./config')
-    loadConfig = configModule.default
+    loadConfig = (await import('./config')).default
   })
+
+  it.each([
+    { configured: undefined, maximum: 8 },
+    { configured: 4, maximum: 4 },
+    { configured: 15, maximum: 15 },
+  ])(
+    'loads the adaptive concurrency setting $configured as $maximum',
+    async ({ configured, maximum }) => {
+      const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: {
+            staticGenerationAdaptive: true,
+            staticGenerationMaxConcurrency: configured,
+          },
+        },
+      })
+      expect(config.experimental.staticGenerationMaxConcurrency).toBe(maximum)
+    }
+  )
+
+  it('passes the static generation default to config callbacks', async () => {
+    const config: NextConfig = await normalizeConfig(
+      PHASE_PRODUCTION_BUILD,
+      (_phase: string, { defaultConfig }: { defaultConfig: NextConfig }) => ({
+        experimental: {
+          staticGenerationMaxConcurrency: Math.min(
+            4,
+            Number(defaultConfig.experimental?.staticGenerationMaxConcurrency)
+          ),
+        },
+      })
+    )
+    expect(config.experimental?.staticGenerationMaxConcurrency).toBe(4)
+  })
+
+  it.each([
+    { adaptive: false, limit: 4, maximum: 4 },
+    { adaptive: true, limit: 4, maximum: 4 },
+    { adaptive: true, limit: undefined, maximum: 8 },
+  ])(
+    'passes the default cap to adapters selecting adaptive=$adaptive and limit=$limit',
+    async ({ adaptive, limit, maximum }) => {
+      // Jest resolves the adapter's dynamic import as a file URL.
+      const adapterPath = __filename
+      const adapterUrl = pathToFileURL(adapterPath).href
+      const modifyConfig = jest.fn((config: NextConfigComplete) => ({
+        ...config,
+        experimental: {
+          ...config.experimental,
+          staticGenerationAdaptive: adaptive,
+          ...(limit === undefined
+            ? {}
+            : {
+                staticGenerationMaxConcurrency: Math.min(
+                  Number(config.experimental.staticGenerationMaxConcurrency),
+                  limit
+                ),
+              }),
+        },
+      }))
+      jest.doMock(
+        adapterUrl,
+        () => ({ name: 'adaptive-cap-test', modifyConfig }),
+        { virtual: true }
+      )
+      try {
+        const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: {
+            adapterPath,
+            experimental: { staticGenerationAdaptive: false },
+          },
+        })
+        expect(modifyConfig).toHaveBeenCalledTimes(1)
+        expect(
+          modifyConfig.mock.calls[0][0].experimental
+            .staticGenerationMaxConcurrency
+        ).toBe(8)
+        expect(config.experimental.staticGenerationAdaptive).toBe(adaptive)
+        expect(config.experimental.staticGenerationMaxConcurrency).toBe(maximum)
+      } finally {
+        jest.dontMock(adapterUrl)
+      }
+    }
+  )
+
   it.each([true, false])(
     'links removed experimental.dynamicIO=%s to the migration guide',
     async (dynamicIO) => {
@@ -52,6 +139,113 @@ describe('loadConfig', () => {
       }
     }
   )
+
+  describe('experimental.turbopackPluginRuntimeStrategy', () => {
+    const originalVersions = Object.getOwnPropertyDescriptor(
+      process,
+      'versions'
+    )!
+
+    beforeEach(() => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      Object.defineProperty(process, 'versions', originalVersions)
+      jest.restoreAllMocks()
+    })
+
+    function loadWithStrategy(
+      node: string,
+      strategy: 'auto' | 'workerThreads' | 'childProcesses' = 'auto'
+    ) {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node },
+      })
+      return loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: { turbopackPluginRuntimeStrategy: strategy },
+        },
+      })
+    }
+
+    it('falls back silently for auto on affected Node.js versions', async () => {
+      const result = await loadWithStrategy('24.13.1', 'auto')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('turbopackPluginRuntimeStrategy')
+      )
+    })
+
+    it('defaults to worker threads on unaffected Node.js versions', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '22.24.0' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+    })
+
+    it('defaults to child processes silently on affected Node.js versions', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('turbopackPluginRuntimeStrategy')
+      )
+    })
+
+    it('forces worker threads on affected Node.js versions with a warning', async () => {
+      const result = await loadWithStrategy('24.13.1', 'workerThreads')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
+
+    it('forces child processes on unaffected Node.js versions', async () => {
+      const result = await loadWithStrategy('22.24.0', 'childProcesses')
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'childProcesses'
+      )
+    })
+
+    it('maps deprecated forceWorkerThreads to workerThreads with a warning', async () => {
+      Object.defineProperty(process, 'versions', {
+        value: { ...process.versions, node: '24.13.1' },
+      })
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {
+          experimental: {
+            turbopackPluginRuntimeStrategy:
+              'forceWorkerThreads' as unknown as 'workerThreads',
+          },
+        },
+      })
+      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+        'workerThreads'
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("'forceWorkerThreads'` is deprecated")
+      )
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('bypassing protection')
+      )
+    })
+  })
 
   describe('nextConfig.images defaults', () => {
     it('should assign a `images.remotePatterns` when using assetPrefix', async () => {

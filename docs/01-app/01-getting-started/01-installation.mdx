@@ -422,9 +422,9 @@ See the [ESLint Plugin](/docs/app/api-reference/config/eslint) page for more inf
 
 ## Set up Absolute Imports and Module Path Aliases
 
-Next.js has in-built support for the `"paths"` and `"baseUrl"` options of `tsconfig.json` and `jsconfig.json` files.
+Next.js has in-built support for the `"paths"` option of `tsconfig.json` and `jsconfig.json` files.
 
-These options allow you to alias project directories to absolute paths, making it easier and cleaner to import modules. For example:
+This option allows you to alias project directories to absolute paths, making it easier and cleaner to import modules. For example:
 
 ```jsx
 // Before
@@ -434,33 +434,57 @@ import { Button } from '../../../components/button'
 import { Button } from '@/components/button'
 ```
 
-To configure absolute imports, add the `baseUrl` configuration option to your `tsconfig.json` or `jsconfig.json` file. For example:
+To configure an alias, add the `"paths"` option to your `tsconfig.json` or `jsconfig.json` file. For example, the following configuration maps `@/*` to `./src/*`, so `@/components/button` resolves to `./src/components/button`:
 
 ```json filename="tsconfig.json or jsconfig.json"
 {
   "compilerOptions": {
-    "baseUrl": "src/"
-  }
-}
-```
-
-In addition to configuring the `baseUrl` path, you can use the `"paths"` option to `"alias"` module paths.
-
-For example, the following configuration maps `@/components/*` to `components/*`:
-
-```json filename="tsconfig.json or jsconfig.json"
-{
-  "compilerOptions": {
-    "baseUrl": "src/",
     "paths": {
-      "@/styles/*": ["styles/*"],
-      "@/components/*": ["components/*"]
+      "@/*": ["./src/*"]
     }
   }
 }
 ```
 
-Each of the `"paths"` are relative to the `baseUrl` location.
+You can also alias individual directories:
+
+```json filename="tsconfig.json or jsconfig.json"
+{
+  "compilerOptions": {
+    "paths": {
+      "@/styles/*": ["./src/styles/*"],
+      "@/components/*": ["./src/components/*"]
+    }
+  }
+}
+```
+
+Each `"paths"` entry is resolved relative to the location of the `tsconfig.json` or `jsconfig.json` file that defines it.
+
+### Absolute imports without a prefix
+
+You can also import modules by their path from a source directory, with no prefix:
+
+```jsx
+import { Button } from 'components/button'
+```
+
+To set this up, add a `"*"` entry to `"paths"`. It matches every import that isn't a relative path, looking in `./src` first and then falling back to `node_modules`:
+
+```json filename="tsconfig.json or jsconfig.json"
+{
+  "compilerOptions": {
+    "paths": {
+      "*": ["./src/*"]
+    }
+  }
+}
+```
+
+> **Good to know**: The `"*"` entry replaces the `baseUrl` option, which [TypeScript 6 deprecates](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html#deprecated---baseurl) and TypeScript 7 removes. If you are removing `baseUrl`:
+>
+> - When `baseUrl` only served as a prefix for other `paths` entries, skip the `"*"` entry and add the prefix to each one.
+> - With webpack, `baseUrl` looked in `node_modules` first. A top-level file or folder in `./src` that shares a name with an installed package, such as `./src/utils` and a `utils` package, now takes precedence. Rename the local module to avoid the conflict.
 
 ## Upgrade your Next.js app
 

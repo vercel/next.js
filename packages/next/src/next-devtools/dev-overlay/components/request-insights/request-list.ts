@@ -1,7 +1,4 @@
 import {
-  getRequestInsightKey,
-  getRequestInsightKind,
-  getRequestInsightSource,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
   type RequestInsightSpan,
@@ -18,27 +15,19 @@ export {
   hasRequestInsightProxyActivity,
 }
 
-export function getActiveRequestKey(
+export function getActiveRequestId(
   requests: readonly RequestInsight[],
-  selectedRequestKey: string | null
+  selectedRequestId: string | null
 ): string | null {
   if (
-    selectedRequestKey !== null &&
-    requests.some(
-      (request) => getRequestInsightKey(request) === selectedRequestKey
-    )
+    selectedRequestId !== null &&
+    requests.some((request) => request.requestId === selectedRequestId)
   ) {
-    return selectedRequestKey
+    return selectedRequestId
   }
 
   const request = requests[0]
-  return request ? getRequestInsightKey(request) : null
-}
-
-export function isInternalRequestInsight(
-  request: Pick<RequestInsight, 'kind'>
-): boolean {
-  return getRequestInsightKind(request) !== 'request'
+  return request ? request.requestId : null
 }
 
 export type RequestListEntry = {
@@ -52,19 +41,19 @@ export function getRequestListEntries(
 ): RequestListEntry[] {
   if (!showInternal) {
     return requests
-      .filter((request) => !isInternalRequestInsight(request))
+      .filter((request) => request.kind !== 'instant-insights')
       .map((request) => ({ request, nested: false }))
   }
 
   const internalByRequestId = new Map<string, RequestInsight[]>()
   const parentRequestIds = new Set<string>()
   for (const request of requests) {
-    if (isInternalRequestInsight(request)) {
-      const internal = internalByRequestId.get(request.requestId)
+    if (request.kind === 'instant-insights') {
+      const internal = internalByRequestId.get(request.parentRequestId)
       if (internal) {
         internal.push(request)
       } else {
-        internalByRequestId.set(request.requestId, [request])
+        internalByRequestId.set(request.parentRequestId, [request])
       }
     } else {
       parentRequestIds.add(request.requestId)
@@ -73,8 +62,8 @@ export function getRequestListEntries(
 
   const entries: RequestListEntry[] = []
   for (const request of requests) {
-    if (isInternalRequestInsight(request)) {
-      if (!parentRequestIds.has(request.requestId)) {
+    if (request.kind === 'instant-insights') {
+      if (!parentRequestIds.has(request.parentRequestId)) {
         entries.push({ request, nested: false })
       }
       continue
@@ -150,7 +139,10 @@ export function getRequestInsightRowType(
   request: RequestInsight,
   pageLoad = false
 ): RequestInsightRowTypePresentation {
-  switch (getRequestInsightSource(request)) {
+  if (request.kind === 'instant-insights') {
+    return REQUEST_INSIGHT_ROW_TYPES['instant-insights']
+  }
+  switch (request.source) {
     case 'page': {
       if (getRequestInsightIsRsc(request) === true) {
         return REQUEST_INSIGHT_ROW_TYPES.rsc
@@ -166,8 +158,6 @@ export function getRequestInsightRowType(
       return REQUEST_INSIGHT_ROW_TYPES.asset
     case 'proxy':
       return REQUEST_INSIGHT_ROW_TYPES.proxy
-    case 'instant-insights':
-      return REQUEST_INSIGHT_ROW_TYPES['instant-insights']
     case 'unknown':
       return REQUEST_INSIGHT_ROW_TYPES.unknown
   }
@@ -210,7 +200,10 @@ export type RequestInsightRepresentation =
 export function getRequestInsightRepresentation(
   request: RequestInsight
 ): RequestInsightRepresentation {
-  switch (getRequestInsightSource(request)) {
+  if (request.kind === 'instant-insights') {
+    return 'not-applicable'
+  }
+  switch (request.source) {
     case 'page': {
       const isRsc = getRequestInsightIsRsc(request)
       return isRsc === true ? 'rsc' : isRsc === false ? 'html' : 'unknown'
@@ -222,7 +215,6 @@ export function getRequestInsightRepresentation(
     case 'image':
     case 'asset':
     case 'proxy':
-    case 'instant-insights':
       return 'not-applicable'
   }
 }
@@ -251,8 +243,7 @@ export function isPageLoadRequest(
   initialRequestId: string | undefined
 ): boolean {
   return (
-    getRequestInsightKind(request) === 'request' &&
-    getRequestInsightSource(request) === 'page' &&
+    request.source === 'page' &&
     getRequestInsightIsRsc(request) === false &&
     request.htmlRequestId === initialRequestId
   )

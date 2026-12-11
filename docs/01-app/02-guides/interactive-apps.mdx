@@ -477,7 +477,7 @@ A card dragged from "Todo" to "In Progress" now lands in the target column the m
 
 ### Step 6: Manage form lifecycle
 
-The board has a "New Task" button that opens a create dialog. The form action creates the task on the server, then refreshes the board.
+The board has a "New Task" button that opens a create dialog. The form action creates the task on the server, then refreshes the board. The examples use a `Dialog` component that accepts `open` and `onOpenChange` and unmounts its content on close, as the [Taskboard dialog](https://github.com/nextjs/async-react-demo/blob/main/src/components/ui/dialog.tsx) does.
 
 The dialog coordinates three pieces of client state while the action is pending: the submit button, the field values, and whether the dialog is open. [`useActionState`](https://react.dev/reference/react/useActionState) handles all three.
 
@@ -518,7 +518,7 @@ export function CreateTaskModal() {
 }
 ```
 
-With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition. The form fields also keep their values across submissions unless you reset them yourself.
+With this version, the submit handler runs, but two separate `useState` calls manage the pending state. The dialog closes before the board shows the new task, because `setIsOpen(false)` fires outside of a transition.
 
 `useActionState` handles all three concerns: `isPending` for the button, the returned state for the fields, and a wrap around the dialog close.
 
@@ -616,7 +616,7 @@ function CreateTaskForm({ successAction }) {
 
 React resets the form's uncontrolled fields after the action completes, even when it returns an error. To keep what the user typed, each input reads the returned values through `defaultValue`. See [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) in the React docs. The title uses `aria-required` instead of `required`, so an empty or whitespace-only title reaches the server and shows the validation error instead of being blocked by the browser.
 
-The automatic reset applies only to uncontrolled fields, not to React state. Because the action state lives in `CreateTaskForm`, it is discarded when the dialog unmounts its content on close, so reopening the dialog after a successful save, or after dismissing it, starts a fresh form.
+When the dialog unmounts `CreateTaskForm`, React discards the form's action state. Reopening the dialog after a save or dismissal starts a fresh form.
 
 `useActionState` runs the action as a transition, so the dialog stays open and `isPending` stays `true` while `createTask` runs. State updates after the `await` aren't automatically part of that transition, so `CreateTaskForm` calls `successAction` inside `startTransition`. As with `changeAction` in [Step 3](#handle-pending-feedback-internally), the `Action` suffix signals that the prop runs inside a transition.
 
@@ -626,9 +626,9 @@ With that wrap in place, React batches the dialog close with the board update th
 
 The success action is also where side effects like toasts belong. `taskCreatedAction` runs only after `createTask` succeeds, so the toast never fires for a failed validation.
 
-The button text now changes to "Creating..." and dims on submit. When the server responds, the fields clear, the dialog closes, the new task appears on the board, and a toast confirms the action.
+The button text now changes to "Creating..." and dims on submit. After a successful save, the dialog closes, the new task appears on the board, and a toast confirms the action.
 
-> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. Hidden inputs submit each picker's React state. The form reset doesn't touch that state, so picker choices survive a failed validation and reset when closing the dialog unmounts the form.
+> **Good to know:** The companion app adds status, priority, assignee, and label pickers to the modal. Hidden inputs submit each picker's React state. The picker choices survive a validation error and reset when `CreateTaskForm` unmounts.
 
 ### Step 7: Signal pending deletion to a parent
 

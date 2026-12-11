@@ -370,7 +370,7 @@ function assignDefaultsAndValidate(
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
   phase: PHASE_TYPE,
-  skipBundlerValidation = false
+  { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1836,43 +1836,48 @@ function assignDefaultsAndValidate(
     result.experimental.useCache = result.cacheComponents
   }
 
-  const pluginRuntimeStrategy =
-    result.experimental.turbopackPluginRuntimeStrategy
+  let pluginRuntimeStrategy = result.experimental
+    .turbopackPluginRuntimeStrategy as
+    | 'auto'
+    | 'workerThreads'
+    | 'childProcesses'
+    | 'forceWorkerThreads'
+    | undefined
+  if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+    Log.warn(
+      `\`experimental.turbopackPluginRuntimeStrategy = 'forceWorkerThreads'\` is deprecated and has been replaced by \`'workerThreads'\`. Please update your ${configFileName}.`
+    )
+    pluginRuntimeStrategy = 'workerThreads'
+  }
   if (
-    pluginRuntimeStrategy === 'workerThreads' ||
-    pluginRuntimeStrategy === 'forceWorkerThreads'
+    pluginRuntimeStrategy === 'auto' ||
+    pluginRuntimeStrategy === 'workerThreads'
   ) {
     result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
 
     if (!process.versions.bun && !process.versions.deno) {
       const nodeVersion = process.versions.node
-      const affectedNodeRange = '>=24.13.1'
+      // Node.js #55877 landed in 25.4.0 and was backported to 24.13.1.
+      // Node.js #65967 fixed the teardown crash in 26.14.0 and 27.0.0-alpha.0.1.0.
+      const affectedNodeRange =
+        '>=24.13.1 <25 || >=25.4.0 <26.14.0 || >=27.0.0-0 <27.0.0-alpha.0.1.0'
       if (
         semver.satisfies(nodeVersion, affectedNodeRange, {
           includePrerelease: true,
         })
       ) {
-        if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+        if (pluginRuntimeStrategy === 'workerThreads') {
           Log.warn(
             `\`experimental.turbopackPluginRuntimeStrategy = ` +
-              `'forceWorkerThreads'\` is enabled, bypassing protection ` +
-              `against a known potential crash in Node.js ${affectedNodeRange}.\n` +
+              `'workerThreads'\` is enabled, bypassing protection ` +
+              `against a known potential crash in Node.js ${nodeVersion}.\n` +
               `A Node.js worker-thread teardown bug can abort the process ` +
               `when a native addon, such as fsevents, has a live Node-API ` +
               `threadsafe function as a worker exits.\n` +
               `See https://github.com/nodejs/node/issues/65100.`
           )
         } else {
-          Log.warn(
-            `\`experimental.turbopackPluginRuntimeStrategy = ` +
-              `'workerThreads'\` is disabled on Node.js ${nodeVersion}.\n` +
-              `A Node.js worker-thread teardown bug can abort the process ` +
-              `when a native addon, such as fsevents, has a live Node-API ` +
-              `threadsafe function as a worker exits.\n` +
-              `See https://github.com/nodejs/node/issues/65100.\n` +
-              `Falling back to 'childProcesses'. To override at your own ` +
-              `risk, use 'forceWorkerThreads'.`
-          )
+          // Silently fall back to child processes on affected Node.js versions.
           result.experimental.turbopackPluginRuntimeStrategy = 'childProcesses'
         }
       }
@@ -1923,6 +1928,17 @@ function finalizeConfig(
     process.env.__NEXT_SUPPORTS_IMMUTABLE_ASSETS
   ) {
     config.supportsImmutableAssets = true
+  }
+
+  // Lets CI run existing test suites with the adaptive static generation
+  // scheduler without editing every fixture.
+  if (
+    process.env.__NEXT_TEST_MODE &&
+    process.env.__NEXT_EXPERIMENTAL_STATIC_GENERATION_ADAPTIVE === 'true' &&
+    config.experimental &&
+    config.experimental.staticGenerationAdaptive === undefined
+  ) {
+    config.experimental.staticGenerationAdaptive = true
   }
 
   // Normalize again for Adapters that only set config.experimental.supportsImmutableAssets for now.
@@ -2224,7 +2240,7 @@ async function loadConfigImpl(
           },
           silent,
           phase,
-          skipBundlerValidation
+          { skipBundlerValidation }
         ),
         phase,
         silent,
@@ -2459,7 +2475,7 @@ async function loadConfigImpl(
       },
       silent,
       phase,
-      skipBundlerValidation
+      { skipBundlerValidation }
     )
 
     const finalConfig = finalizeConfig(
@@ -2533,7 +2549,7 @@ async function loadConfigImpl(
     { ...clonedDefaultConfig, configFileName },
     silent,
     phase,
-    skipBundlerValidation
+    { skipBundlerValidation }
   )
 
   setHttpClientAndAgentOptions(completeConfig)

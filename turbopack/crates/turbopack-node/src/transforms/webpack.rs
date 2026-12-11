@@ -385,6 +385,7 @@ async fn loaders_changed(
                     options,
                     ReferenceType::Loader,
                 )
+                .await?
                 .await?;
             result
                 .primary_modules_raw_iter()
@@ -830,10 +831,6 @@ impl EvaluateContext for WebpackLoaderContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
-    }
-
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>> {
-        self.context_source_for_issue
     }
 
     fn keep_alive(&self) -> bool {

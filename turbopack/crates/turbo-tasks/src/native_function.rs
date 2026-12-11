@@ -42,6 +42,10 @@ pub type FilteredArgsCallback<'a> =
 type FilterOwnedArgsFunctor =
     for<'a> fn(&'a mut dyn DynTaskInputsStorage, FilteredArgsCallback<'a>) -> RawVc;
 type FilterAndResolveFunctor = ResolveFunctor;
+/// Filters out the arguments a `#[turbo_tasks::plain_function]` trait method implementation doesn't
+/// use, resolves the remaining ones, and runs the implementation with them in the current task.
+type FilterResolveAndExecuteFunctor =
+    for<'a> fn(&'static NativeFunction, Option<RawVc>, &'a dyn DynTaskInputs) -> ResolveFuture<'a>;
 
 /// Decodes an argument and moves it into a new task type for the given function and `this`, so
 /// the decoded argument is never boxed on its own.
@@ -76,6 +80,10 @@ pub struct ArgMeta {
     // we do is resolution, which also accepts a `&dyn DynTaskInputs` and produces new, owned
     // arguments. This functor combines the two operations to avoid extra cloning.
     filter_and_resolve: Option<FilterAndResolveFunctor>,
+    /// Used instead of the two filters above for a `#[turbo_tasks::plain_function]` trait method
+    /// implementation that doesn't use all of its arguments. Its calls don't create tasks, so it
+    /// filters, resolves and executes in one step. `None` when all arguments are used.
+    pub(crate) filter_resolve_and_execute: Option<FilterResolveAndExecuteFunctor>,
     /// How a [`CachedTaskType`](crate::cached_task_type::CachedTaskType) accesses an argument of
     /// this function's argument type, which it doesn't store per allocation.
     pub(crate) vtables: TaskTypeVtables,
@@ -102,6 +110,30 @@ impl ArgMeta {
         T: TaskFnInputs,
     {
         Self::with_filter_trait_call::<T::INPUTS>(filter_owned, filter_and_resolve)
+    }
+
+    /// Equivalent to `with_plain_function_filter`, but with type inference from a function.
+    #[doc(hidden)]
+    pub const fn with_plain_function_filter_from<T>(
+        _t: &T,
+        filter_resolve_and_execute: FilterResolveAndExecuteFunctor,
+    ) -> Self
+    where
+        T: TaskFnInputs,
+    {
+        Self::with_plain_function_filter::<T::INPUTS>(filter_resolve_and_execute)
+    }
+
+    pub const fn with_plain_function_filter<T>(
+        filter_resolve_and_execute: FilterResolveAndExecuteFunctor,
+    ) -> Self
+    where
+        T: TaskInput + Encode + Decode<()> + 'static,
+    {
+        Self {
+            filter_resolve_and_execute: Some(filter_resolve_and_execute),
+            ..Self::new::<T>()
+        }
     }
 
     pub const fn new<T>() -> Self
@@ -141,6 +173,7 @@ impl ArgMeta {
             },
             filter_owned,
             filter_and_resolve,
+            filter_resolve_and_execute: None,
             vtables: TaskTypeVtables::new::<T>(),
         }
     }
@@ -158,6 +191,7 @@ impl ArgMeta {
             resolve: |_, _| unimplemented!("not resolvable"),
             filter_owned: None,
             filter_and_resolve: None,
+            filter_resolve_and_execute: None,
             vtables: TaskTypeVtables::new::<T>(),
         }
     }

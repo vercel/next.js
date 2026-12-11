@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.6.0-canary.10",
+  "version": "16.6.0-canary.13",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",
@@ -72,6 +72,8 @@
     "web-vitals.d.ts",
     "experimental/image-optimizer-transform.js",
     "experimental/image-optimizer-transform.d.ts",
+    "experimental/request-insights.js",
+    "experimental/request-insights.d.ts",
     "experimental/testing/server.js",
     "experimental/testing/server.d.ts",
     "experimental/testmode/playwright.js",

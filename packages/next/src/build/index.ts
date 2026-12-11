@@ -1029,6 +1029,9 @@ async function writeStandaloneDirectory(
         )
       }
 
+      const excludeNftFilter = (filePath: string) =>
+        !filePath.endsWith('.nft.json')
+
       const originalPagesDir = path.join(distDir, SERVER_DIRECTORY, 'pages')
 
       if (existsSync(originalPagesDir)) {
@@ -1041,7 +1044,7 @@ async function writeStandaloneDirectory(
             SERVER_DIRECTORY,
             'pages'
           ),
-          { overwrite: true }
+          { overwrite: true, filter: excludeNftFilter }
         )
       }
 
@@ -1076,7 +1079,7 @@ async function writeStandaloneDirectory(
               SERVER_DIRECTORY,
               'app'
             ),
-            { overwrite: true }
+            { overwrite: true, filter: excludeNftFilter }
           )
         }
       }
@@ -1120,6 +1123,7 @@ const staticWorkerExposedMethods = [
   'isPageStatic',
   'getDefinedNamedExports',
   'exportPages',
+  'exportPagesAdaptive',
 ] as const
 export type StaticWorker = typeof import('./worker') & Worker
 export function createStaticWorker(
@@ -1149,6 +1153,16 @@ export function createStaticWorker(
     isolatedMemory: true,
     enableWorkerThreads: config.experimental.workerThreads,
     exposedMethods: staticWorkerExposedMethods,
+    ...(config.experimental.staticGenerationAdaptive
+      ? {
+          // Pin each adaptive scheduler slot to one worker, so a slot's
+          // follow-up steps reach the worker holding its in-flight pages.
+          getWorkerSlot: (method: string, args: readonly unknown[]) =>
+            method === 'exportPagesAdaptive'
+              ? (args[0] as { slot: number }).slot
+              : undefined,
+        }
+      : undefined),
     forkOptions: {
       env: {
         ...(process.env.NEXT_CPU_PROF
