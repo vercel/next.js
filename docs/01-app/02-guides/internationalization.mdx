@@ -28,10 +28,10 @@ import Negotiator from 'negotiator'
 
 let headers = { 'accept-language': 'en-US,en;q=0.5' }
 let languages = new Negotiator({ headers }).languages()
-let locales = ['en-US', 'nl-NL', 'nl']
-let defaultLocale = 'en-US'
+let locales = ['en', 'nl']
+let defaultLocale = 'en'
 
-match(languages, locales, defaultLocale) // -> 'en-US'
+match(languages, locales, defaultLocale) // -> 'en'
 ```
 
 Routing can be internationalized by either the sub-path (`/fr/products`) or domain (`my-site.fr/products`). With this information, you can now redirect the user based on the locale inside [Proxy](/docs/app/api-reference/file-conventions/proxy).
@@ -39,7 +39,7 @@ Routing can be internationalized by either the sub-path (`/fr/products`) or doma
 ```js filename="proxy.js"
 import { NextResponse } from "next/server";
 
-let locales = ['en-US', 'nl-NL', 'nl']
+let locales = ['en', 'nl']
 
 // Get the preferred locale, similar to the above or using a library
 function getLocale(request) { ... }
@@ -57,7 +57,7 @@ export function proxy(request) {
   const locale = getLocale(request)
   request.nextUrl.pathname = `/${locale}${pathname}`
   // e.g. incoming request is /products
-  // The new URL is now /en-US/products
+  // The new URL is now /en/products
   return NextResponse.redirect(request.nextUrl)
 }
 
@@ -75,7 +75,7 @@ Finally, ensure all special files inside `app/` are nested under `app/[lang]`. T
 
 ```tsx filename="app/[lang]/page.tsx" switcher
 // You now have access to the current locale
-// e.g. /en-US/products -> `lang` is "en-US"
+// e.g. /en/products -> `lang` is "en"
 export default async function Page({ params }: PageProps<'/[lang]'>) {
   const { lang } = await params
   return ...
@@ -84,7 +84,7 @@ export default async function Page({ params }: PageProps<'/[lang]'>) {
 
 ```jsx filename="app/[lang]/page.js" switcher
 // You now have access to the current locale
-// e.g. /en-US/products -> `lang` is "en-US"
+// e.g. /en/products -> `lang` is "en"
 export default async function Page({ params }) {
   const { lang } = await params
   return ...
@@ -257,7 +257,7 @@ To generate static routes for a given set of locales, we can use `generateStatic
 
 ```tsx filename="app/[lang]/layout.tsx" switcher
 export async function generateStaticParams() {
-  return [{ lang: 'en-US' }, { lang: 'de' }]
+  return [{ lang: 'en' }, { lang: 'nl' }]
 }
 
 export default async function RootLayout({
@@ -274,7 +274,7 @@ export default async function RootLayout({
 
 ```jsx filename="app/[lang]/layout.js" switcher
 export async function generateStaticParams() {
-  return [{ lang: 'en-US' }, { lang: 'de' }]
+  return [{ lang: 'en' }, { lang: 'nl' }]
 }
 
 export default async function RootLayout({ children, params }) {
