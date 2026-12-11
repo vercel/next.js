@@ -1,5 +1,3 @@
-export type RequestInsightKind = 'request' | 'instant-insights'
-
 export const REQUEST_INSIGHT_REQUEST_SPAN_TYPE = 'BaseServer.handleRequest'
 export const REQUEST_INSIGHT_PROXY_SPAN_TYPE = 'Middleware.execute'
 
@@ -10,19 +8,11 @@ export const REQUEST_INSIGHT_SOURCES = [
   'image',
   'asset',
   'proxy',
-  'instant-insights',
   'unknown',
 ] as const
 
 export type RequestInsightSource = (typeof REQUEST_INSIGHT_SOURCES)[number]
 export type RequestInsightProxyStatus = 'matched' | 'bypassed'
-
-export type RequestInsightIdentity = Readonly<{
-  requestId: string
-  kind?: RequestInsightKind
-  source?: RequestInsightSource
-  proxyStatus?: RequestInsightProxyStatus
-}>
 
 type RequestInsightAttributeValue =
   | string
@@ -32,8 +22,14 @@ type RequestInsightAttributeValue =
   | Array<null | undefined | number>
   | Array<null | undefined | boolean>
 
+export type RequestInsightSpanCategory =
+  | 'nextjs'
+  | 'application'
+  | 'opentelemetry'
+
 export type RequestInsightSpan = {
   name: string
+  category: RequestInsightSpanCategory
   startTime: number
   durationMs?: number
   status?: 'ok' | 'error'
@@ -68,10 +64,22 @@ export type RequestInsightFetch = {
   index?: number
 }
 
-export type RequestInsight = {
+// Instant Insights validates another request, so it must name that request.
+// It has no source of its own: it is a render, not an incoming request.
+export type RequestInsightRelation =
+  | {
+      kind: 'request'
+      parentRequestId?: undefined
+      source: RequestInsightSource
+    }
+  | {
+      kind: 'instant-insights'
+      parentRequestId: string
+      source?: undefined
+    }
+
+export type RequestInsight = RequestInsightRelation & {
   requestId: string
-  kind?: RequestInsightKind
-  source: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId: string
   route?: string
@@ -116,7 +124,7 @@ export function createRequestInsightDelta(
   }
 }
 
-export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 100
+export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 
 export function isSameRequestInsightFetch(
   first: RequestInsightFetch,
@@ -130,21 +138,20 @@ export function isSameRequestInsightFetch(
   )
 }
 
-export function getRequestInsightKind(
-  insight: Pick<RequestInsightIdentity, 'kind'>
-): RequestInsightKind {
-  return insight.kind ?? 'request'
+export type RequestInsightWithValidations = {
+  // Undefined once evicted; its validation renders can outlive it.
+  request: RequestInsight | undefined
+  instantInsights: RequestInsight[]
 }
 
-export function getRequestInsightSource(
-  insight: Pick<RequestInsightIdentity, 'kind' | 'source'>
-): RequestInsightSource {
-  if (getRequestInsightKind(insight) === 'instant-insights') {
-    return 'instant-insights'
+export function findRequestInsight(
+  requests: readonly RequestInsight[],
+  requestId: string
+): RequestInsightWithValidations {
+  return {
+    request: requests.find((request) => request.requestId === requestId),
+    instantInsights: requests.filter(
+      (request) => request.parentRequestId === requestId
+    ),
   }
-  return insight.source ?? 'unknown'
-}
-
-export function getRequestInsightKey(insight: RequestInsightIdentity): string {
-  return `${getRequestInsightKind(insight)}:${insight.requestId}`
 }

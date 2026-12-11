@@ -7,17 +7,22 @@ use async_trait::async_trait;
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
 use indoc::formatdoc;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{Vc, turbobail, turbofmt};
+use turbo_tasks::{ResolvedVc, Vc, turbobail, turbofmt};
 use turbo_tasks_fs::{self, File, FileContent, FileSystemPath};
 use turbopack::ModuleAssetContext;
 use turbopack_core::{
     asset::AssetContent,
+    context::AssetContext,
     file_source::FileSource,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     source::Source,
     virtual_source::VirtualSource,
 };
-use turbopack_ecmascript::utils::StringifyJs;
+use turbopack_ecmascript::{
+    chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
+    utils::StringifyJs,
+};
 
 use super::get_content_type;
 use crate::{
@@ -29,11 +34,13 @@ use crate::{
     next_config::NextConfig,
     parse_segment_config_from_source,
     segment_config::ParseSegmentMode,
+    util::NextRuntime,
 };
 
 /// Computes the route source for a Next.js metadata file.
 #[turbo_tasks::function]
 pub async fn get_app_metadata_route_source(
+    asset_context: Vc<ModuleAssetContext>,
     mode: NextMode,
     metadata: MetadataItem,
     is_multi_dynamic: bool,
@@ -49,6 +56,7 @@ pub async fn get_app_metadata_route_source(
             } else if stem == "sitemap" {
                 dynamic_site_map_route_source(path, is_multi_dynamic)
             } else {
+                check_image_default_export(asset_context, path.clone()).await?;
                 dynamic_image_route_source(path, is_multi_dynamic)
             }
         }
@@ -72,13 +80,12 @@ pub async fn get_app_metadata_route_entry(
     let source = Vc::upcast(FileSource::new(original_path));
     let segment_config = parse_segment_config_from_source(source, ParseSegmentMode::App);
     let is_dynamic_metadata = matches!(metadata, MetadataItem::Dynamic { .. });
-    let is_multi_dynamic: bool = if Some(segment_config).is_some() {
-        // is_multi_dynamic is true when config.generateSitemaps or
-        // config.generateImageMetadata is defined in dynamic routes
-        let config = segment_config.await.unwrap();
-        config.generate_sitemaps || config.generate_image_metadata
+    let config = segment_config.await?;
+    let is_multi_dynamic = config.generate_sitemaps || config.generate_image_metadata;
+    let asset_context = if matches!(config.runtime, Some(NextRuntime::Edge)) {
+        edge_context
     } else {
-        false
+        nodejs_context
     };
 
     // Map dynamic sitemap and image routes based on the exports.
@@ -104,7 +111,7 @@ pub async fn get_app_metadata_route_entry(
     Ok(get_app_route_entry(
         nodejs_context,
         edge_context,
-        get_app_metadata_route_source(mode, metadata, is_multi_dynamic),
+        get_app_metadata_route_source(asset_context, mode, metadata, is_multi_dynamic),
         page,
         project_root,
         Some(segment_config),
@@ -144,6 +151,48 @@ async fn static_route_source(mode: NextMode, path: FileSystemPath) -> Result<Vc<
     let is_open_graph = stem == "opengraph-image";
 
     let content_type = get_content_type(path.clone()).await?;
+    // Use full filename (stem + extension) to avoid conflicts when multiple icon
+    // formats exist (e.g., icon.png and icon.svg)
+    let filename = path.file_name();
+
+    // Videos can be large, so instead of inlining the file content into the bundle,
+    // reference it as an emitted asset and read it from disk when the route is
+    // prerendered.
+    if stem == "opengraph-video" {
+        let code = formatdoc! {
+            r#"
+                import {{ NextResponse }} from 'next/server'
+                import {{ readFileSync }} from 'fs'
+                import {{ fileURLToPath }} from 'url'
+
+                const contentType = {content_type}
+                const cacheControl = {cache_control}
+                const fileUrl = new URL({file_request}, import.meta.url)
+
+                // Read the file synchronously, async I/O would opt the route out of static
+                // prerendering with Cache Components.
+                export function GET() {{
+                    const buffer = readFileSync(fileURLToPath(fileUrl))
+                    return new NextResponse(buffer, {{
+                        headers: {{
+                            'Content-Type': contentType,
+                            'Cache-Control': cacheControl,
+                        }},
+                    }})
+                }}
+
+                export const dynamic = 'force-static'
+            "#,
+            content_type = StringifyJs(&content_type),
+            cache_control = StringifyJs(cache_control),
+            file_request = StringifyJs(&format!("./{filename}")),
+        };
+        let source = VirtualSource::new(
+            path.parent().join(&format!("{filename}--route-entry.js"))?,
+            AssetContent::file(FileContent::Content(File::from(code)).cell()),
+        );
+        return Ok(Vc::upcast(source));
+    }
     let original_file_content_b64;
 
     // Twitter image file size limit is 5MB.
@@ -198,10 +247,6 @@ async fn static_route_source(mode: NextMode, path: FileSystemPath) -> Result<Vc<
         cache_control = StringifyJs(cache_control),
         original_file_content_b64 = StringifyJs(&original_file_content_b64),
     };
-
-    // Use full filename (stem + extension) to avoid conflicts when multiple icon
-    // formats exist (e.g., icon.png and icon.svg)
-    let filename = path.file_name();
 
     let file = File::from(code);
     let source = VirtualSource::new(
@@ -425,11 +470,11 @@ async fn dynamic_image_route_with_metadata_source(
     let code = formatdoc! {
         r#"
             import {{ NextResponse }} from 'next/server'
-            import {{ default as handler, generateImageMetadata }} from {resource_path}
+            import {{ generateImageMetadata }} from {resource_path}
+            import * as imageModule from {resource_path}
+            import {{ getMetadataImageHandler }} from 'next/dist/lib/metadata/get-metadata-image-handler'
 
-            if (typeof handler !== 'function') {{
-                throw new Error('Default export is missing in {resource_path}')
-            }}
+            const handler = getMetadataImageHandler(imageModule, {file_path})
 
             export async function GET(_, ctx) {{
                 const paramsPromise = ctx.params
@@ -476,6 +521,7 @@ async fn dynamic_image_route_with_metadata_source(
             }}
         "#,
         resource_path = StringifyJs(&format!("./{}", path.file_name())),
+        file_path = StringifyJs(&path.path),
     };
 
     let file = File::from(code);
@@ -495,12 +541,10 @@ async fn dynamic_image_route_without_metadata_source(
 
     let code = formatdoc! {
         r#"
-            import {{ NextResponse }} from 'next/server'
-            import {{ default as handler }} from {resource_path}
+            import * as imageModule from {resource_path}
+            import {{ getMetadataImageHandler }} from 'next/dist/lib/metadata/get-metadata-image-handler'
 
-            if (typeof handler !== 'function') {{
-                throw new Error('Default export is missing in {resource_path}')
-            }}
+            const handler = getMetadataImageHandler(imageModule, {file_path})
 
             export async function GET(_, ctx) {{
                 return handler({{ params: ctx.params }})
@@ -509,6 +553,7 @@ async fn dynamic_image_route_without_metadata_source(
             export * from {resource_path}
         "#,
         resource_path = StringifyJs(&format!("./{}", path.file_name())),
+        file_path = StringifyJs(&path.path),
     };
 
     let file = File::from(code);
@@ -529,6 +574,73 @@ async fn dynamic_image_route_source(
         dynamic_image_route_with_metadata_source(path).await
     } else {
         dynamic_image_route_without_metadata_source(path).await
+    }
+}
+
+#[turbo_tasks::function]
+async fn check_image_default_export(
+    asset_context: Vc<ModuleAssetContext>,
+    path: FileSystemPath,
+) -> Result<()> {
+    let module = asset_context
+        .process(
+            Vc::upcast(FileSource::new(path.clone())),
+            ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Undefined),
+        )
+        .module()
+        .to_resolved()
+        .await?;
+    if let Some(module) = ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(module)
+        && let EcmascriptExports::EsmExports(exports) = *module.get_exports().await?
+        && !exports.await?.exports.contains_key("default")
+    {
+        // A star re-export does not forward the default. Other explicit default
+        // re-exports are present in the module's export map.
+        MetadataImageMissingDefaultExportIssue { path }
+            .resolved_cell()
+            .emit();
+    }
+    Ok(())
+}
+
+#[turbo_tasks::value(shared)]
+struct MetadataImageMissingDefaultExportIssue {
+    path: FileSystemPath,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for MetadataImageMissingDefaultExportIssue {
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::ProcessModule
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "Missing default export in metadata image route"
+        )))
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(rcstr!(
+            "This file is a metadata image route because of its filename. Export a default \
+             function that returns an image. If this is a component, rename the file or move it \
+             into a private folder such as \"app/_components\"."
+        ))))
+    }
+
+    fn documentation_link(&self) -> RcStr {
+        rcstr!(
+            "https://nextjs.org/docs/app/api-reference/file-conventions/metadata/app-icons#using-icontsx-for-a-shared-component"
+        )
     }
 }
 

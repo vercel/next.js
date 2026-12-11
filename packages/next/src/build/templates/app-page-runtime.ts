@@ -52,6 +52,7 @@ import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app' wit
 import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta' with { 'turbopack-transition': 'next-server-utility' }
 import {
   RSC_HEADER,
+  NEXT_PRELUDE_METADATA_HEADER,
   NEXT_ROUTER_PREFETCH_HEADER,
   NEXT_ROUTER_PREFETCH_STATIC,
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
@@ -394,19 +395,15 @@ export function createAppPageEntrypoint({
       return null
     }
 
-    /**
-     * If the route being rendered is an app page, and the ppr feature has been
-     * enabled, then the given route _could_ support PPR.
-     */
-    const couldSupportPPR: boolean = Boolean(nextConfig.cacheComponents)
+    const isPPREnabled: boolean = Boolean(nextConfig.cacheComponents)
 
     // Stash postponed state for server actions when in minimal mode.
     // We extract it here so the RDC is available for the re-render after the action completes.
     const resumeStateLengthHeader = req.headers[NEXT_RESUME_STATE_LENGTH_HEADER]
     if (
-      !getRequestMeta(req, 'postponed') &&
       isMinimalMode &&
-      couldSupportPPR &&
+      !getRequestMeta(req, 'postponed') &&
+      isPPREnabled &&
       isPossibleServerAction &&
       resumeStateLengthHeader &&
       typeof resumeStateLengthHeader === 'string'
@@ -470,7 +467,7 @@ export function createAppPageEntrypoint({
 
     if (
       typeof getRequestMeta(req, 'postponed') !== 'string' &&
-      couldSupportPPR &&
+      isPPREnabled &&
       req.headers[NEXT_RESUME_HEADER] === '1' &&
       req.method === 'POST'
     ) {
@@ -497,7 +494,7 @@ export function createAppPageEntrypoint({
     const hasDebugStaticShellQuery =
       process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING === '1' &&
       typeof query.__nextppronly !== 'undefined' &&
-      couldSupportPPR
+      isPPREnabled
 
     // When enabled, this will allow the use of the `?__nextppronly` query
     // to enable debugging of the fallback shell.
@@ -529,66 +526,44 @@ export function createAppPageEntrypoint({
         req.headers[NEXT_ROUTER_PREFETCH_HEADER] ===
           NEXT_ROUTER_PREFETCH_STATIC)
 
-    // This page supports PPR if it is marked as being `PARTIALLY_STATIC` in the
-    // prerender manifest and this is an app page.
-    const isRoutePPREnabled: boolean =
-      couldSupportPPR &&
-      ((
-        prerenderManifest.routes[normalizedSrcPage] ??
-        prerenderManifest.dynamicRoutes[normalizedSrcPage]
-      )?.renderingMode === 'PARTIALLY_STATIC' ||
-        // Ideally we'd want to check the appConfig to see if this page has PPR
-        // enabled or not, but that would require plumbing the appConfig through
-        // to the server during development. We assume that the page supports it
-        // but only during development or when the testing API is exposed.
-        ((hasDebugStaticShellQuery || isInstantNavigationTest) &&
-          (exposeTestingApi ||
-            routerServerContext?.experimentalTestProxy === true)))
-
     const isDebugStaticShell: boolean =
-      (hasDebugStaticShellQuery || isInstantNavigationTest) && isRoutePPREnabled
+      (hasDebugStaticShellQuery || isInstantNavigationTest) && isPPREnabled
 
     // We should enable debugging dynamic accesses when the static shell
     // debugging has been enabled and we're also in development mode.
     const isDebugDynamicAccesses =
       isDebugStaticShell && routeModule.isDev === true
 
-    const isDebugFallbackShell = hasDebugFallbackShellQuery && isRoutePPREnabled
+    const isDebugFallbackShell = hasDebugFallbackShellQuery && isPPREnabled
     const isDebugPrerender =
       isDebugStaticShell || isDebugDynamicAccesses || isDebugFallbackShell
 
     // If we're in minimal mode, then try to get the postponed information from
     // the request metadata. If available, use it for resuming the postponed
     // render.
-    const minimalPostponed = isRoutePPREnabled
+    const minimalPostponed = isPPREnabled
       ? getRequestMeta(req, 'postponed')
       : undefined
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = prerenderedRoute?.prefetchDataRoute
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
       prerenderManifestEntry?._isEnsureStaticPage === true
-    const rscPrerenderCompleteness = getRscPrerenderCompleteness(
-      prerenderManifestEntry
-    )
-    const shouldBlockOnPrerender =
-      rscPrerenderCompleteness === 'complete' ||
-      isEnsureStaticPage ||
-      prerenderManifestEntry?.compute === 'blocking'
 
     const isDynamicRSCRequest =
-      isRoutePPREnabled &&
+      isPPREnabled &&
       isRSCRequest &&
       !isStaticPrefetchRequest &&
       // In minimal mode, supplied postponed state takes precedence over
-      // `staticPrefetchDataRoute`. The build sets that value when it emits a
+      // `prerenderedRoute?.prefetchDataRoute`. The build sets that value when it emits a
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
-      (isMinimalMode ? hasPostponedState : !staticPrefetchDataRoute) &&
+      (isMinimalMode
+        ? hasPostponedState
+        : !Boolean(prerenderedRoute?.prefetchDataRoute)) &&
       // Do not serve `ensureStatic = "navigation"` with a dynamic response,
       // (we want to do a blocking prerender instead)
       // TODO(ensure-static): express this in a cleaner way
@@ -622,8 +597,7 @@ export function createAppPageEntrypoint({
     // Blocking metadata resolved during the resume would therefore be emitted
     // after the head, where HTML-limited bots cannot observe it. Bypass the
     // shell so blocking metadata is included in the initial document head.
-    const shouldForceDynamicPPRRender =
-      isRoutePPREnabled && !serveStreamingMetadata
+    const shouldForceDynamicPPRRender = isPPREnabled && !serveStreamingMetadata
 
     const isSSG = Boolean(
       (prerenderInfo ||
@@ -648,7 +622,7 @@ export function createAppPageEntrypoint({
       // If this handler supports onCacheEntryV2, then we can only support
       // dynamic responses if it's a dynamic RSC request and not in minimal mode. If it
       // doesn't support it we must fallback to the default behavior.
-      (isRoutePPREnabled && getRequestMeta(req, 'onCacheEntryV2')
+      (isPPREnabled && getRequestMeta(req, 'onCacheEntryV2')
         ? // In minimal mode, we'll always want to generate a static response
           // which will generate the RDC for the route. When resuming a Dynamic
           // RSC request, we'll pass the minimal postponed data to the render
@@ -659,11 +633,11 @@ export function createAppPageEntrypoint({
 
     const canRenderDynamicRSCForPPRRoute =
       // Prerendered PPR routes served by next start.
-      isRoutePPREnabled &&
+      !isMinimalMode &&
+      isPPREnabled &&
       isSSG &&
       !routeModule.isDev &&
       !isDraftMode &&
-      !isMinimalMode &&
       // Navigations and runtime prefetches.
       req.method === 'GET' &&
       isRSCRequest &&
@@ -975,7 +949,7 @@ export function createAppPageEntrypoint({
         const parsedRequestHeaders: ParsedRequestHeaders = parseRequestHeaders(
           renderHeaders,
           {
-            isRoutePPREnabled,
+            isRoutePPREnabled: isPPREnabled,
             previewModeId: previewProps?.previewModeId,
           }
         )
@@ -1101,7 +1075,7 @@ export function createAppPageEntrypoint({
             validationLevel:
               nextConfig.experimental.instantInsights.validationLevel,
             experimental: {
-              isRoutePPREnabled,
+              isRoutePPREnabled: isPPREnabled,
               expireTime: nextConfig.expireTime,
               staleTimes: nextConfig.experimental.staleTimes,
               dynamicOnHover: Boolean(nextConfig.experimental.dynamicOnHover),
@@ -1125,8 +1099,6 @@ export function createAppPageEntrypoint({
               durableUseCacheEntries: Boolean(
                 nextConfig.experimental.durableUseCacheEntries
               ),
-              cachedNavigations:
-                nextConfig.experimental.cachedNavigations ?? false,
               clientTraceMetadata:
                 nextConfig.experimental.clientTraceMetadata || [],
               clientParamParsingOrigins:
@@ -1217,7 +1189,7 @@ export function createAppPageEntrypoint({
           isSSG &&
           cacheControl?.revalidate === 0 &&
           !routeModule.isDev &&
-          !isRoutePPREnabled
+          !isPPREnabled
         ) {
           const staticBailoutInfo = metadata.staticBailoutInfo
 
@@ -1285,10 +1257,10 @@ export function createAppPageEntrypoint({
           // skip on-demand revalidate if cache is not present and
           // revalidate-if-generated is set
           if (
+            !isMinimalMode &&
             isOnDemandRevalidate &&
             revalidateOnlyGenerated &&
-            !previousIncrementalCacheEntry &&
-            !isMinimalMode
+            !previousIncrementalCacheEntry
           ) {
             if (routerServerContext?.render404) {
               await routerServerContext.render404(req, res)
@@ -1337,7 +1309,7 @@ export function createAppPageEntrypoint({
           // PPR, preserve the existing behavior for built-in bots.
           if (
             fallbackMode === FallbackMode.PRERENDER &&
-            (isRoutePPREnabled ? !serveStreamingMetadata : Boolean(botType))
+            (isPPREnabled ? !serveStreamingMetadata : Boolean(botType))
           ) {
             fallbackMode = FallbackMode.BLOCKING_STATIC_RENDER
           }
@@ -1353,11 +1325,11 @@ export function createAppPageEntrypoint({
           }
 
           if (
+            !isMinimalMode &&
             // Ordinary dev requests always use the request-specific render
             // below. Only production, forced background work, and explicit
             // shell debugging may enter fallback prerender handling.
             (isProduction || forceStaticRender || isDebugPrerender) &&
-            !isMinimalMode &&
             fallbackMode !== FallbackMode.BLOCKING_STATIC_RENDER &&
             staticPathKey &&
             !didRespond &&
@@ -1368,10 +1340,7 @@ export function createAppPageEntrypoint({
             // Documents and static prefetches can use the generic shell.
             // Navigations and runtime prefetches need a response that resolves
             // the data required at their request stage.
-            if (
-              isRoutePPREnabled &&
-              (!isRSCRequest || isStaticPrefetchRequest)
-            ) {
+            if (isPPREnabled && (!isRSCRequest || isStaticPrefetchRequest)) {
               const cacheKey =
                 isProduction && typeof prerenderInfo?.fallback === 'string'
                   ? prerenderInfo.fallback
@@ -1424,7 +1393,7 @@ export function createAppPageEntrypoint({
                 isFallback: true,
                 previewProps,
                 prerenderManifest,
-                isRoutePPREnabled,
+                isRoutePPREnabled: isPPREnabled,
                 responseGenerator: async () =>
                   doRender({
                     span,
@@ -1454,8 +1423,7 @@ export function createAppPageEntrypoint({
               // Otherwise, if we did get a fallback response, we should return it.
               if (fallbackResponse) {
                 if (
-                  !isMinimalMode &&
-                  isRoutePPREnabled &&
+                  isPPREnabled &&
                   // Upgrading a fallback shell into a more specific ISR entry is
                   // only done when Partial Prefetching is enabled, mirroring the
                   // `partialFallback` flag the adapter emits for deployments.
@@ -1487,7 +1455,7 @@ export function createAppPageEntrypoint({
                       const result = await responseCache.revalidate(
                         ssgCacheKey,
                         incrementalCache,
-                        isRoutePPREnabled,
+                        isPPREnabled,
                         false,
                         (c) => {
                           return doRender({
@@ -1506,7 +1474,7 @@ export function createAppPageEntrypoint({
                         // We don't have a prior entry for this param-specific shell.
                         null,
                         hasResolved,
-                        ctx.waitUntil
+                        { waitUntil: ctx.waitUntil }
                       )
                       if (result !== null && 'error' in result) {
                         throw result.error
@@ -1542,14 +1510,14 @@ export function createAppPageEntrypoint({
           let hasFullyStaticCacheEntry = false
 
           if (
+            !isMinimalMode &&
             // Dynamic RSC and Server Action requests reuse the RDC from cached
             // postponed state to keep cached values consistent with the
             // prerender. Draft mode requests render fresh values without this
             // published RDC.
-            isRoutePPREnabled &&
+            isPPREnabled &&
             !isDraftMode &&
             process.env.NEXT_RUNTIME !== 'edge' &&
-            !isMinimalMode &&
             incrementalCache &&
             // Include both dynamic RSC requests (navigations) and server actions
             (isDynamicRSCRequest || isPossibleServerAction) &&
@@ -1571,6 +1539,14 @@ export function createAppPageEntrypoint({
               }
             )
 
+            const rscPrerenderCompleteness = getRscPrerenderCompleteness(
+              prerenderManifestEntry
+            )
+            const shouldBlockOnPrerender =
+              rscPrerenderCompleteness === 'complete' ||
+              isEnsureStaticPage ||
+              prerenderManifestEntry?.compute === 'blocking'
+
             // The blocking policy applies when cached output is missing or
             // expired. The response cache coalesces concurrent prerenders for
             // this key.
@@ -1585,12 +1561,12 @@ export function createAppPageEntrypoint({
                 .revalidate(
                   incrementalCacheKey,
                   incrementalCache,
-                  isRoutePPREnabled,
+                  isPPREnabled,
                   false,
                   (c) => responseGenerator({ ...c, forceStaticRender: true }),
                   null,
                   hasResolved,
-                  ctx.waitUntil
+                  { waitUntil: ctx.waitUntil }
                 )
               if (result !== null && 'error' in result) {
                 return result
@@ -1661,7 +1637,7 @@ export function createAppPageEntrypoint({
                   const result = await responseCache.revalidate(
                     incrementalCacheKey,
                     incrementalCache,
-                    isRoutePPREnabled,
+                    isPPREnabled,
                     false,
                     (c) =>
                       responseGenerator({
@@ -1675,7 +1651,7 @@ export function createAppPageEntrypoint({
                     // change this request's revalidation mode.
                     null,
                     hasResolved,
-                    ctx.waitUntil
+                    { waitUntil: ctx.waitUntil }
                   )
                   if (result !== null && 'error' in result) {
                     throw result.error
@@ -1867,7 +1843,7 @@ export function createAppPageEntrypoint({
       const invokeOnCacheEntry = (cacheEntry: ResponseCacheEntry) => {
         // Prefer onCacheEntryV2 for PPR entries so the callback can receive
         // postponed state for both document and RSC requests.
-        const onCacheEntry = isRoutePPREnabled
+        const onCacheEntry = isPPREnabled
           ? (getRequestMeta(req, 'onCacheEntryV2') ??
             getRequestMeta(req, 'onCacheEntry'))
           : getRequestMeta(req, 'onCacheEntry')
@@ -1879,6 +1855,20 @@ export function createAppPageEntrypoint({
         const cacheEntryUrl = rawCacheEntryUrl
           ? (parseUrl(rawCacheEntryUrl)?.pathname ?? rawCacheEntryUrl)
           : undefined
+
+        const value = cacheEntry.value
+        if (
+          isRSCRequest &&
+          value?.kind === CachedRouteKind.APP_PAGE &&
+          value.headers?.[NEXT_PRELUDE_METADATA_HEADER] !== undefined
+        ) {
+          // Exclude the HTML metadata marker from RSC cache capture. Matching
+          // bots would otherwise bypass cached RSC responses. Clone the entry
+          // so the shared HTML cache entry retains its marker.
+          const headers = { ...value.headers }
+          delete headers[NEXT_PRELUDE_METADATA_HEADER]
+          cacheEntry = { ...cacheEntry, value: { ...value, headers } }
+        }
 
         return onCacheEntry(cacheEntry, { url: cacheEntryUrl })
       }
@@ -1975,7 +1965,7 @@ export function createAppPageEntrypoint({
             }),
           routeKind: RouteKind.APP_PAGE,
           isOnDemandRevalidate,
-          isRoutePPREnabled,
+          isRoutePPREnabled: isPPREnabled,
           req,
           nextConfig,
           previewProps,
@@ -2180,14 +2170,24 @@ export function createAppPageEntrypoint({
           if (bootstrapScript) result.push(bootstrapScript)
         }
 
-        // Set the build ID header for RSC navigation requests when deploymentId is configured. This
-        // corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which omits the build ID
-        // from the RSC payload when deploymentId is set (relying on this header instead). Server
-        // actions are excluded here because action redirect responses get the deployment ID header
-        // from the pre-fetched redirect target (via createRedirectRenderResult in action-handler.ts
-        // which copies headers from the internal RSC fetch).
+        // Set the build ID header for RSC navigation and Server Action responses when deploymentId
+        // is configured. This corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which
+        // omits the build ID from the RSC payload when deploymentId is set (relying on this header
+        // instead), so without it the client can't detect that the response came from a different
+        // deployment.
+        // Don't set it on Server Action redirect responses. Their RSC payload is the pre-fetched
+        // redirect target, which may be served by a different deployment (e.g. another zone), and
+        // createRedirectRenderResult in action-handler.ts already copied the target's own header.
+        // A target without deploymentId sends no header and carries its build ID in the payload
+        // instead, which the client falls back to, so stamping this deployment's ID would hide the
+        // mismatch.
         // For static prerenders served from CDN, routes-manifest.json adds a header.
-        if (isRSCRequest && !isPossibleServerAction && deploymentId) {
+        if (
+          deploymentId &&
+          (isPossibleServerAction
+            ? !res.getHeader('x-action-redirect')
+            : isRSCRequest)
+        ) {
           res.setHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER, deploymentId)
         }
 
@@ -2329,7 +2329,7 @@ export function createAppPageEntrypoint({
 
         // Apply the selected entry's status before a platform callback can
         // deliver it. PPR Flight responses keep their request status.
-        if (cachedData.status && (!isRSCRequest || !isRoutePPREnabled)) {
+        if (cachedData.status && (!isRSCRequest || !isPPREnabled)) {
           res.statusCode = cachedData.status
         }
 
@@ -2363,6 +2363,10 @@ export function createAppPageEntrypoint({
 
         if (cachedData.headers) {
           const headers = { ...cachedData.headers }
+          if (isRSCRequest) {
+            // This HTML-only marker would make bot policies bypass cached RSC.
+            delete headers[NEXT_PRELUDE_METADATA_HEADER]
+          }
 
           if (!isMinimalMode || !isSSG) {
             delete headers[NEXT_CACHE_TAGS_HEADER]
@@ -2476,17 +2480,18 @@ export function createAppPageEntrypoint({
             // Server Error" page.
             if (routeModule.isDev === true) {
               throw new Error(
-                `The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.\n\n` +
-                  `To identify why this route is blocking, refer to the Instant Navigation docs: https://preview.nextjs.org/docs/app/guides/instant-navigation`
+                `This route has no static shell to display while navigations are paused. Next.js has released the pause.\n\n` +
+                  `Reload the page without pausing navigations in the Navigation Inspector. In a Playwright test, open the route outside \`instant()\` from @next/playwright. Check the terminal or browser for details about what blocked the route.\n\n` +
+                  `Learn more: https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks`
               )
             }
 
             const recoveryHtml =
               `<!DOCTYPE html><html><head><meta charSet="utf-8"/></head><body>` +
               `<script>document.cookie="${NEXT_INSTANT_TEST_COOKIE}=; Path=/; Max-Age=0"</script>` +
-              `<p>The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.</p>` +
-              `<p>To identify why this route is blocking, refer to the ` +
-              `<a href="https://preview.nextjs.org/docs/app/guides/instant-navigation">Instant Navigation docs</a>.</p>` +
+              `<p>This route has no static shell to display while navigations are paused. Next.js has released the pause. Reload the page to continue.</p>` +
+              `<p>For help finding what blocks the route, see ` +
+              `<a href="https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks">Fixing a navigation that blocks</a>.</p>` +
               `</body></html>`
 
             return sendRenderResult({
@@ -2531,14 +2536,14 @@ export function createAppPageEntrypoint({
         // If there's no postponed state, we should just serve the HTML. This
         // should also be the case for a resume request because it's completed
         // as a server render (rather than a static render).
-        if (!didPostpone || isMinimalMode || isRSCRequest) {
+        if (isMinimalMode || !didPostpone || isRSCRequest) {
           // If we're in test mode, we should add a sentinel chunk to the response
           // that's between the static and dynamic parts so we can compare the
           // chunks and add assertions.
           if (
-            process.env.__NEXT_TEST_MODE &&
             isMinimalMode &&
-            isRoutePPREnabled &&
+            process.env.__NEXT_TEST_MODE &&
+            isPPREnabled &&
             body.contentType === HTML_CONTENT_TYPE_HEADER
           ) {
             // As we're in minimal mode, the static part would have already been

@@ -245,6 +245,8 @@ impl<T> TaskInput for OperationVc<T>
 where
     T: ?Sized + Send + Sync,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         self.task.is_transient()
     }

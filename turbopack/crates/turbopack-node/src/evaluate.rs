@@ -2,27 +2,28 @@ use std::{iter, process::ExitStatus, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
+use base64::Engine;
 use bincode::{Decode, Encode};
 use bytes::Bytes;
 use futures_retry::{FutureRetry, RetryPolicy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value as JsonValue;
+use serde_json::{Map as JsonMap, Value as JsonValue};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, FxIndexMap, OperationVc, PrettyPrintError, ReadRef, ResolvedVc, TryJoinIterExt, Vc,
+    Completion, FxIndexMap, OperationVc, PrettyPrintError, ResolvedVc, TryJoinIterExt, Vc,
     duration_span, parallel::available_parallelism,
     resolve_strongly_consistent_and_take_and_apply_effects,
 };
 use turbo_tasks_env::{EnvMap, ProcessEnv};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath, to_sys_path};
 use turbopack_core::{
-    asset::AssetContent,
+    asset::{Asset, AssetContent},
     changed::content_changed,
     chunk::{ChunkingContext, ChunkingContextExt, EvaluatableAsset, EvaluatableAssets},
     context::AssetContext,
     file_source::FileSource,
     ident::AssetIdent,
-    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph,
@@ -31,6 +32,7 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets},
     reference_type::{InnerAssets, ReferenceType},
     source::Source,
+    source_map::{GenerateSourceMap, SourceMapType},
     virtual_source::VirtualSource,
 };
 
@@ -44,7 +46,22 @@ use crate::{
     source_map::StructuredError,
 };
 
+/// How the content of a source is passed to the evaluated JavaScript, see
+/// [`EvaluateArg::SourceContent`].
+#[turbo_tasks::task_input]
+#[derive(Clone, Copy, Hash, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum SourceContentEncoding {
+    /// A string. Content that isn't valid UTF-8 is an error.
+    Text,
+    /// A string, or `{ binary: <base64> }` for content that isn't valid UTF-8 (e.g. images), so
+    /// that the JavaScript can pass a `Buffer` on instead.
+    TextOrBinary,
+}
+
 /// An argument passed to the evaluated JavaScript.
+///
+/// All arguments of an evaluation are converted to JSON together and read strongly consistent
+/// right before the evaluation runs.
 #[turbo_tasks::task_input]
 #[derive(Clone, Hash, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum EvaluateArg {
@@ -52,15 +69,58 @@ pub enum EvaluateArg {
     /// Passed as a string: A path relative to the evaluation working directory when both are on the
     /// same filesystem, otherwise an absolute system path (e.g. for an additional root).
     ///
-    /// This is converted when the evaluation runs, so that machine-specific system paths aren't
-    /// stored in task inputs or cells.
+    /// This is converted when the evaluation runs, and the converted arguments aren't persisted, so
+    /// that machine-specific system paths aren't stored in the persistent cache.
     Path(FileSystemPath),
+    /// The content of `source`, passed as described by `encoding`. When the source doesn't exist,
+    /// the evaluation doesn't run and returns `None`.
+    SourceContent {
+        source: ResolvedVc<Box<dyn Source>>,
+        encoding: SourceContentEncoding,
+    },
+    /// The full source map of `source`, parsed as JSON, or `null` when it has none. Read together
+    /// with [`EvaluateArg::SourceContent`] so that the map matches the content.
+    SourceMap(ResolvedVc<Box<dyn Source>>),
 }
 
 impl EvaluateArg {
-    async fn to_json(&self, cwd: &FileSystemPath) -> Result<EvaluatedArg> {
-        Ok(match self {
-            Self::Vc(value) => EvaluatedArg::ReadRef(value.await?),
+    /// Returns `None` for the content of a source that doesn't exist.
+    async fn to_json(&self, cwd: &FileSystemPath) -> Result<Option<JsonValue>> {
+        Ok(Some(match self {
+            Self::Vc(value) => value.owned().await?,
+            Self::SourceContent { source, encoding } => {
+                let AssetContent::File(file) = *source.content().await? else {
+                    bail!("Only the content of file sources can be passed to an evaluation");
+                };
+                let FileContent::Content(file_content) = &*file.await? else {
+                    return Ok(None);
+                };
+                let content = file_content.content();
+                match (content.to_str(), encoding) {
+                    (Ok(text), _) => text.into_owned().into(),
+                    (Err(err), SourceContentEncoding::Text) => return Err(err),
+                    (Err(_), SourceContentEncoding::TextOrBinary) => {
+                        JsonValue::Object(JsonMap::from_iter(iter::once((
+                            "binary".to_string(),
+                            JsonValue::from(
+                                base64::engine::general_purpose::STANDARD
+                                    .encode(content.to_bytes()),
+                            ),
+                        ))))
+                    }
+                }
+            }
+            Self::SourceMap(source) => {
+                let Some(generator) =
+                    ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(*source)
+                else {
+                    return Ok(Some(JsonValue::Null));
+                };
+                match &*generator.generate_source_map(SourceMapType::Full).await? {
+                    FileContent::Content(file) => serde_json::from_str(&file.content().to_str()?)?,
+                    FileContent::NotFound => JsonValue::Null,
+                }
+            }
             Self::Path(path) => {
                 let path = if let Some(relative) = cwd.get_relative_path_to(path) {
                     // prefer to give the loader a relative path if we can, to reduce the risk of
@@ -78,24 +138,50 @@ impl EvaluateArg {
                         .into_string()
                         .map_err(|path| anyhow!("{path:?} is not valid UTF-8"))?
                 };
-                EvaluatedArg::Owned(JsonValue::String(path))
+                JsonValue::String(path)
             }
-        })
+        }))
     }
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum EvaluatedArg {
-    ReadRef(ReadRef<JsonValue>),
-    Owned(JsonValue),
+/// The arguments of an evaluation, converted to JSON.
+///
+/// Not persisted: [`EvaluateArg::Path`] can convert to a machine-specific system path.
+#[turbo_tasks::value(shared, serialization = "skip")]
+enum EvaluatedArgs {
+    Args(#[turbo_tasks(unsafe_ignore)] Vec<JsonValue>),
+    /// An [`EvaluateArg::SourceContent`] refers to a source that doesn't exist.
+    SourceNotFound,
+}
+
+/// Converts the arguments of an evaluation to JSON.
+///
+/// [`custom_evaluate`] reads this strongly consistent right before running the JavaScript, so that
+/// the conversion has settled on the current state of everything the arguments are computed from.
+/// The evaluation also depends on the files the JavaScript reads, which can include files that
+/// arguments are computed from (e.g. a webpack loader resource, see
+/// [`EvaluateArg::SourceContent`]). A change to such a file can therefore re-run the evaluation
+/// directly, while an eventually consistent read of the arguments could still return the previous
+/// values. For example, loaders that cache by the resource's mtime would then cache their output
+/// for the previous content.
+#[turbo_tasks::function(operation, root)]
+async fn evaluated_args_operation(
+    args: Vec<EvaluateArg>,
+    cwd: FileSystemPath,
+) -> Result<Vc<EvaluatedArgs>> {
+    let args = args.iter().map(|arg| arg.to_json(&cwd)).try_join().await?;
+    Ok(match args.into_iter().collect::<Option<Vec<_>>>() {
+        Some(args) => EvaluatedArgs::Args(args),
+        None => EvaluatedArgs::SourceNotFound,
+    }
+    .cell())
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum EvalJavaScriptOutgoingMessage<'a> {
     #[serde(rename_all = "camelCase")]
-    Evaluate { args: &'a [EvaluatedArg] },
+    Evaluate { args: &'a [JsonValue] },
     Result {
         id: u64,
         data: Option<JsonValue>,
@@ -106,10 +192,23 @@ enum EvalJavaScriptOutgoingMessage<'a> {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum EvalJavaScriptIncomingMessage {
-    Info { data: JsonValue },
-    Request { id: u64, data: JsonValue },
-    End { data: Option<String> },
+    Info {
+        data: JsonValue,
+    },
+    Request {
+        id: u64,
+        data: JsonValue,
+    },
+    End {
+        data: Option<String>,
+    },
     Error(StructuredError),
+    /// Sent by a worker thread that is about to exit (e.g. a loader called
+    /// `process.exit()`). Child processes report this by closing the IPC
+    /// connection instead.
+    Crash {
+        message: String,
+    },
 }
 
 #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
@@ -314,6 +413,8 @@ pub(crate) async fn get_evaluate_pool(
                 env.read(name.into()).await?;
             }
 
+            // INVALIDATION: In this mode, only the Node.js environment variables tracked above
+            // should invalidate the pool, not changes to unrelated environment variables.
             env.read_all().untracked().await?
         }
     };
@@ -352,37 +453,6 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
-/// A Node.js process could not connect back to us over the loopback interface.
-///
-/// Backends return this when acquiring a worker operation so that it can be
-/// reported as an actionable issue. This is not a bug in the evaluated code and
-/// retrying will not help, it usually means a sandbox blocks local networking.
-#[derive(Debug)]
-pub(crate) struct NodeJsConnectError {
-    /// The error output of the child process, which contains the reason the
-    /// connection failed.
-    pub(crate) stderr: String,
-}
-
-impl std::fmt::Display for NodeJsConnectError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "The Node.js child process could not connect to the parent process\n{}",
-            self.stderr
-        )
-    }
-}
-
-impl std::error::Error for NodeJsConnectError {}
-
-impl NodeJsConnectError {
-    /// Finds a [`NodeJsConnectError`] anywhere in the cause chain of `err`.
-    fn find(err: &anyhow::Error) -> Option<&Self> {
-        err.chain().find_map(|cause| cause.downcast_ref::<Self>())
-    }
-}
-
 struct PoolErrorHandler;
 
 /// Number of attempts before we start slowing down the retry.
@@ -394,8 +464,7 @@ impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        // A process that cannot connect to us will not be able to on a retry either.
-        if attempt >= MAX_ATTEMPTS || NodeJsConnectError::find(&err).is_some() {
+        if attempt >= MAX_ATTEMPTS {
             RetryPolicy::ForwardError(err)
         } else if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
@@ -417,8 +486,6 @@ pub(crate) trait EvaluateContext {
     }
     fn args(&self) -> &[EvaluateArg];
     fn cwd(&self) -> Vc<FileSystemPath>;
-    /// The source that issues about this evaluation are attributed to.
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>>;
     fn emit_error(
         &self,
         error: StructuredError,
@@ -455,20 +522,20 @@ pub(crate) trait EvaluateContext {
 pub(crate) async fn custom_evaluate(
     evaluate_context: impl EvaluateContext,
 ) -> Result<Vc<Option<RcStr>>> {
+    let cwd = evaluate_context.cwd().owned().await?;
+    let args_op = evaluated_args_operation(evaluate_context.args().to_vec(), cwd);
+    // Read this strongly consistent, see `evaluated_args_operation`.
+    let args = args_op.read_strongly_consistent().await?;
+    let EvaluatedArgs::Args(args) = &*args else {
+        return Ok(Vc::cell(None));
+    };
+
     let pool_op = evaluate_context.pool();
     let mut state = Default::default();
 
     // Read this strongly consistent, since we don't want to run inconsistent
     // node.js code.
     let pool = pool_op.read_strongly_consistent().await?;
-
-    let cwd = evaluate_context.cwd().owned().await?;
-    let args = evaluate_context
-        .args()
-        .iter()
-        .map(|arg| arg.to_json(&cwd))
-        .try_join()
-        .await?;
     // Assume this is a one-off operation, so we can kill the process
     // TODO use a better way to decide that.
     let kill = !evaluate_context.keep_alive();
@@ -478,39 +545,20 @@ pub(crate) async fn custom_evaluate(
     // worker. So we retry picking workers from the pools until we succeed
     // sending the job.
 
-    let operation = FutureRetry::new(
+    let (mut operation, _) = FutureRetry::new(
         async || {
             let mut operation = pool.operation().await?;
             operation
                 .send(Bytes::from(serde_json::to_vec(
-                    &EvalJavaScriptOutgoingMessage::Evaluate { args: &args },
+                    &EvalJavaScriptOutgoingMessage::Evaluate { args },
                 )?))
                 .await?;
             Ok(operation)
         },
         PoolErrorHandler,
     )
-    .await;
-    let mut operation = match operation {
-        Ok((operation, _)) => operation,
-        Err((err, _)) => {
-            if let Some(connect_error) = NodeJsConnectError::find(&err) {
-                NodeJsConnectIssue {
-                    source: IssueSource::from_source_only(
-                        evaluate_context.context_source_for_issue(),
-                    ),
-                    crash_context: evaluate_context.crash_context_prefix(),
-                    // Connection errors happen first thing on startup, so we shouldn't be too
-                    // worried about this being overly long.
-                    stderr: connect_error.stderr.as_str().trim().into(),
-                }
-                .resolved_cell()
-                .emit();
-                return Ok(Vc::cell(None));
-            }
-            return Err(err);
-        }
-    };
+    .await
+    .map_err(|(e, _)| e)?;
 
     // The evaluation sent an initial intermediate value without completing. We'll
     // need to spawn a new thread to continually pull data out of the process,
@@ -666,6 +714,21 @@ pub async fn evaluate(
     .await
 }
 
+/// Emits an issue for a Node.js process or worker thread that stopped before
+/// sending a response, with whatever diagnostic context is available.
+async fn emit_crash<T: EvaluateContext>(
+    evaluate_context: &T,
+    pool: &EvaluatePool,
+    reason: &str,
+) -> Result<()> {
+    let message = match evaluate_context.crash_context_prefix() {
+        Some(prefix) => format!("Node.js subprocess crashed while evaluating {prefix}: {reason}"),
+        None => format!("Node.js subprocess crashed while evaluating: {reason}"),
+    };
+    let synthetic = StructuredError::from_message("Error".to_string(), message);
+    evaluate_context.emit_error(synthetic, pool).await
+}
+
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
 async fn pull_operation<T: EvaluateContext>(
@@ -687,19 +750,7 @@ async fn pull_operation<T: EvaluateContext>(
                 // context the pool managed to capture, so the user sees a
                 // real error message instead of an internal turbo-tasks
                 // execution-failed cascade.
-                let message = match evaluate_context.crash_context_prefix() {
-                    Some(prefix) => format!(
-                        "Node.js subprocess crashed while evaluating {}: {}",
-                        prefix,
-                        PrettyPrintError(&err)
-                    ),
-                    None => format!(
-                        "Node.js subprocess crashed while evaluating: {}",
-                        PrettyPrintError(&err)
-                    ),
-                };
-                let synthetic = StructuredError::from_message("Error".to_string(), message);
-                evaluate_context.emit_error(synthetic, pool).await?;
+                emit_crash(evaluate_context, pool, &PrettyPrintError(&err).to_string()).await?;
                 operation.disallow_reuse();
                 return Ok(None);
             }
@@ -712,6 +763,11 @@ async fn pull_operation<T: EvaluateContext>(
                 // Do not reuse the process in case of error
                 operation.disallow_reuse();
                 // Issue emitted, we want to break but don't want to return an error
+                return Ok(None);
+            }
+            EvalJavaScriptIncomingMessage::Crash { message } => {
+                emit_crash(evaluate_context, pool, &message).await?;
+                operation.disallow_reuse();
                 return Ok(None);
             }
             EvalJavaScriptIncomingMessage::End { data } => return Ok(data),
@@ -792,10 +848,6 @@ impl EvaluateContext for BasicEvaluateContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
-    }
-
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>> {
-        self.context_source_for_issue
     }
 
     fn keep_alive(&self) -> bool {
@@ -888,78 +940,5 @@ impl Issue for EvaluationIssue {
 
     fn source(&self) -> Option<IssueSource> {
         Some(self.source)
-    }
-}
-
-/// Node.js child processes could not connect back to the parent process, which
-/// makes it impossible to run any Node.js code (webpack loaders, PostCSS, ...).
-#[turbo_tasks::value(shared)]
-struct NodeJsConnectIssue {
-    /// The source being transformed when the connection failed. The failure is
-    /// unrelated to its contents, but this tells the user which transform hit it.
-    source: IssueSource,
-    /// What was being evaluated, e.g. the loader chain.
-    crash_context: Option<RcStr>,
-    /// Error output of the child process, describing why the connection failed.
-    stderr: RcStr,
-}
-
-#[async_trait]
-#[turbo_tasks::value_impl]
-impl Issue for NodeJsConnectIssue {
-    fn severity(&self) -> IssueSeverity {
-        IssueSeverity::Error
-    }
-
-    async fn title(&self) -> Result<StyledString> {
-        Ok(StyledString::Text(rcstr!(
-            "Node.js worker processes could not connect to Turbopack"
-        )))
-    }
-
-    fn stage(&self) -> IssueStage {
-        IssueStage::Transform
-    }
-
-    async fn file_path(&self) -> Result<FileSystemPath> {
-        self.source.file_path().await
-    }
-
-    fn source(&self) -> Option<IssueSource> {
-        Some(self.source)
-    }
-
-    async fn description(&self) -> Result<Option<StyledString>> {
-        let mut first_line = vec![StyledString::Text(rcstr!(
-            "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
-             processes that communicate with it over a loopback TCP connection, but the child \
-             process was unable to connect"
-        ))];
-
-        if let Some(crash_context) = &self.crash_context {
-            first_line.push(StyledString::Text(rcstr!(" while evaluating ")));
-            first_line.push(StyledString::Code(crash_context.clone()));
-        };
-        first_line.push(StyledString::Text(rcstr!(":")));
-        Ok(Some(StyledString::Stack(vec![
-            StyledString::Line(first_line),
-            StyledString::Code(self.stderr.clone()),
-            StyledString::Line(vec![
-                StyledString::Text(rcstr!(
-                    "This is likely caused by a sandbox or firewall that blocks connections. \
-                     Allow local connections, or run this code using worker threads by setting "
-                )),
-                StyledString::Code(rcstr!(
-                    "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
-                )),
-                StyledString::Text(rcstr!(" in your Next.js config.")),
-            ]),
-        ])))
-    }
-
-    fn documentation_link(&self) -> RcStr {
-        rcstr!(
-            "https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackPluginRuntimeStrategy"
-        )
     }
 }

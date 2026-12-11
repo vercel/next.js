@@ -15,9 +15,9 @@ use turbo_unix_path::{
 };
 
 use crate::{
-    DirectoryContent, DirectoryEntry, FileContent, FileJsonContent, FileMeta, FileSystem,
-    FileSystemEntryType, LinkContent, RawDirectoryContent, RawDirectoryEntry, ReadGlobResult,
-    WriteLinkContent,
+    ComposedFile, DirectoryContent, DirectoryEntry, FileContent, FileJsonContent, FileMeta,
+    FileSystem, FileSystemEntryType, LinkContent, RawDirectoryContent, RawDirectoryEntry,
+    ReadGlobResult, WriteLinkContent,
     glob::Glob,
     read_glob::{read_glob, track_glob},
 };
@@ -433,11 +433,17 @@ impl FileSystemPath {
     /// DETERMINISM: Result is in random order. Either sort result or do not
     /// depend on the order.
     pub fn raw_read_dir(&self) -> Vc<RawDirectoryContent> {
+        // DETERMINISM: Forward the unordered result; callers must sort or ignore entry order.
         self.fs().raw_read_dir(self.clone())
     }
 
     pub fn write(&self, content: Vc<FileContent>) -> Vc<()> {
         self.fs().write(self.clone(), content)
+    }
+
+    /// Writes a file composed from other tasks' cells.
+    pub fn write_composed(&self, content: Vc<ComposedFile>) -> Vc<()> {
+        self.fs().write_composed(self.clone(), content)
     }
 
     /// Creates a symbolic link on *nix platforms. On Windows, directory links are created as
@@ -484,6 +490,7 @@ impl FileSystemPath {
     /// DETERMINISM: Result is in random order. Either sort result or do not
     /// depend on the order.
     pub fn read_dir(&self) -> Vc<DirectoryContent> {
+        // DETERMINISM: Forward the unordered result; callers must sort or ignore entry order.
         read_dir(self.clone())
     }
 
@@ -586,6 +593,7 @@ impl Error for RealPathError {}
 #[turbo_tasks::function]
 async fn read_dir(path: FileSystemPath) -> Result<Vc<DirectoryContent>> {
     let fs = path.fs().to_resolved().await?;
+    // DETERMINISM: Each entry is normalized independently into an unordered AutoMap.
     match &*fs.raw_read_dir(path.clone()).await? {
         RawDirectoryContent::NotFound => Ok(DirectoryContent::not_found()),
         RawDirectoryContent::Entries(entries) => {
@@ -621,6 +629,7 @@ async fn get_type(path: FileSystemPath) -> Result<Vc<FileSystemEntryType>> {
         return Ok(FileSystemEntryType::Directory.cell());
     }
     let parent = path.parent();
+    // DETERMINISM: Only the entry with the exact filename is looked up.
     let dir_content = parent.raw_read_dir().await?;
     match &*dir_content {
         RawDirectoryContent::NotFound => Ok(FileSystemEntryType::NotFound.cell()),

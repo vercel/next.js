@@ -206,7 +206,7 @@ export async function createUser(initialState: any, formData: FormData) {
 }
 ```
 
-```jsx filename="app/actions.ts" highlight={7} switcher
+```jsx filename="app/actions.js" highlight={7} switcher
 'use server'
 
 import { z } from 'zod'
@@ -272,6 +272,8 @@ export function Signup() {
   )
 }
 ```
+
+React resets uncontrolled fields after the action completes. To keep the submitted values, return them in `state` and pass them to each field's `defaultValue`, as shown in the React docs for [`useActionState`](https://react.dev/reference/react/useActionState#displaying-validation-errors-and-preserving-form-values) and [`<form>`](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action). For a larger example, see [Manage form lifecycle](/docs/app/guides/interactive-apps#step-6-manage-form-lifecycle) in the Building interactive apps guide.
 
 ## Pending states
 

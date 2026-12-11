@@ -405,6 +405,10 @@ export const initializeDebugLogForwarding = (router: 'app' | 'pages'): void => {
   try {
     methods.forEach((method) =>
       patchConsoleMethod(method, (_, ...args) => {
+        // A passing assertion produces no browser console entry.
+        if (method === 'assert' && args[0]) {
+          return
+        }
         if (isHMR(args)) {
           return
         }

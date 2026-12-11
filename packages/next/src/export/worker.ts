@@ -3,6 +3,7 @@ import type { RouteCacheMetadata } from './routes/types'
 import type {
   ExportPagesInput,
   ExportPageInput,
+  ExportPageTrace,
   ExportPageResult,
   ExportRouteResult,
   WorkerRenderOpts,
@@ -23,11 +24,12 @@ process.env.NEXT_IS_EXPORT_WORKER = 'true'
 
 import { extname, join, dirname, sep } from 'path'
 import fs from 'fs/promises'
+import v8 from 'v8'
+import { isMainThread } from 'worker_threads'
 import { loadComponents } from '../server/load-components'
 import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { normalizeLocalePath } from '../shared/lib/i18n/normalize-locale-path'
-import { trace } from '../trace'
 import { setHttpClientAndAgentOptions } from '../server/setup-http-agent-env'
 import { addRequestMeta } from '../server/request-meta'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
@@ -59,12 +61,74 @@ import type { PagesRenderContext, PagesSharedContext } from '../server/render'
 import type { AppSharedContext } from '../server/app-render/app-render'
 import { MultiFileWriter } from '../lib/multi-file-writer'
 import { createRenderResumeDataCache } from '../server/resume-data-cache/resume-data-cache'
-import { getExportPathPageKey } from './utils'
+import { formatLoggedExportPath, getExportPathPageKey } from './utils'
 import { installGlobalBehaviors } from '../server/node-environment-extensions/global-behaviors'
+import {
+  getStaticGenerationProfiler,
+  getStaticWorkerId,
+} from './static-generation-profile'
+import type { StaticGenerationPhase } from './static-generation-profile'
+import type { WorkerRenderOptsPartial } from './types'
+import { AdaptiveWorkerSession } from './adaptive/worker-session'
+import { createAdmissionConfig } from './adaptive/admission-controller'
+import { MemoryMonitor } from './adaptive/memory-monitor'
+import type {
+  AdaptiveSessionInput,
+  AdaptiveStepInput,
+  AdaptiveStepResult,
+  AdaptiveWorkerMemory,
+} from './adaptive/types'
 // TODO(as-any): pre-existing cast, not yet reviewed
 // eslint-disable-next-line @next/internal/no-as-any
 ;(globalThis as any).__NEXT_DATA__ = {
   nextExport: true,
+}
+
+type IncrementalCacheOptions = Parameters<typeof createIncrementalCache>[0]
+
+/**
+ * With `staticGenerationAdaptive`, pages arrive in many small steps. Keep one
+ * incremental cache per worker for the whole session and phase, so the
+ * in-memory fetch cache is shared by every page this worker renders in that
+ * phase, as it was when each worker got one big batch.
+ *
+ * The cache is rebuilt when the session, the phase, or any cache option
+ * changes, so nothing leaks between `exportApp` runs or between the initial
+ * and final (fallback shell) phases.
+ */
+let sharedIncrementalCache:
+  | {
+      key: string
+      cache: ReturnType<typeof createIncrementalCache>
+    }
+  | undefined
+
+function getSharedIncrementalCache(
+  scope: { sessionId: string | undefined; phase: string },
+  options: IncrementalCacheOptions
+): ReturnType<typeof createIncrementalCache> {
+  const key = JSON.stringify([
+    scope.sessionId,
+    scope.phase,
+    options.cacheHandler,
+    options.cacheMaxMemorySize,
+    options.fetchCacheKeyPrefix,
+    options.distDir,
+    options.dir,
+    options.flushToDisk,
+    options.cacheHandlers,
+  ])
+  if (sharedIncrementalCache?.key !== key) {
+    const cache = createIncrementalCache(options)
+    sharedIncrementalCache = { key, cache }
+    // Don't keep a failed creation around; the next call retries.
+    cache.catch(() => {
+      if (sharedIncrementalCache?.cache === cache) {
+        sharedIncrementalCache = undefined
+      }
+    })
+  }
+  return sharedIncrementalCache.cache
 }
 
 class TimeoutError extends Error {
@@ -73,6 +137,26 @@ class TimeoutError extends Error {
 
 class ExportPageError extends Error {
   code = 'NEXT_EXPORT_PAGE_ERROR'
+}
+
+/**
+ * Set to true when prerenderEarlyExit fires. Suppresses logging from other
+ * pages that are concurrently in-flight so the user only sees the first error.
+ */
+let isEarlyExiting = false
+
+/**
+ * Saved reference to the real console.error. When isEarlyExiting is set we
+ * replace console.error with a no-op so that render-time logging from
+ * concurrent pages (e.g. logDisallowedDynamicError) is silenced.
+ */
+let realConsoleError: typeof console.error = console.error
+
+function setEarlyExiting(): void {
+  isEarlyExiting = true
+  // Silence all further console.error output so concurrent pages don't
+  // produce noise after the first failure has been reported.
+  console.error = () => {}
 }
 
 async function exportPageImpl(
@@ -397,28 +481,40 @@ async function exportPageImpl(
   }
 }
 
-export async function exportPages(
-  input: ExportPagesInput
-): Promise<ExportPagesResult> {
+type ExportPageContext = {
+  input: Pick<
+    ExportPagesInput,
+    | 'buildId'
+    | 'deploymentId'
+    | 'clientAssetToken'
+    | 'distDir'
+    | 'outDir'
+    | 'pagesDataDir'
+    | 'nextConfig'
+    | 'options'
+  >
+  renderOpts: WorkerRenderOptsPartial
+  phase: StaticGenerationPhase
+  profiler: ReturnType<typeof getStaticGenerationProfiler>
+}
+
+/**
+ * Per-process setup shared by `exportPages` and `exportPagesAdaptive`.
+ */
+async function prepareExportWorker(
+  nextConfig: ExportPagesInput['nextConfig']
+): Promise<void> {
   // Load native bindings in the worker process so that code frame rendering
   // (which uses the native codeFrameColumns function) works during prerendering.
   await installBindings()
   installCodeFrameSupport()
 
-  const {
-    exportPaths,
-    dir,
-    distDir,
-    outDir,
-    cacheHandler,
-    cacheMaxMemorySize,
-    fetchCacheKeyPrefix,
-    pagesDataDir,
-    renderOpts,
-    nextConfig,
-    options,
-    renderResumeDataCachesByPage = {},
-  } = input
+  // Reset per-call so the flag doesn't leak across sequential batches.
+  // Restore console.error first (realConsoleError is still the original captured
+  // at module load; reassigning it here would overwrite it with the no-op set by
+  // setEarlyExiting() if a previous batch triggered an early exit).
+  console.error = realConsoleError
+  isEarlyExiting = false
 
   installGlobalBehaviors(nextConfig)
 
@@ -430,87 +526,107 @@ export async function exportPages(
       Error.stackTraceLimit = 50
     } catch {}
   }
+}
 
-  // If the fetch cache was enabled, we need to create an incremental
-  // cache instance for this page.
-  const incrementalCache = await createIncrementalCache({
-    cacheHandler,
-    cacheMaxMemorySize,
-    fetchCacheKeyPrefix,
-    distDir,
-    dir,
+function getIncrementalCacheOptions(
+  input: Pick<
+    ExportPagesInput,
+    | 'cacheHandler'
+    | 'cacheMaxMemorySize'
+    | 'fetchCacheKeyPrefix'
+    | 'distDir'
+    | 'dir'
+    | 'nextConfig'
+  >
+): IncrementalCacheOptions {
+  return {
+    cacheHandler: input.cacheHandler,
+    cacheMaxMemorySize: input.cacheMaxMemorySize,
+    fetchCacheKeyPrefix: input.fetchCacheKeyPrefix,
+    distDir: input.distDir,
+    dir: input.dir,
     // skip writing to disk in minimal mode for now, pending some
     // changes to better support it
     flushToDisk: !hasNextSupport,
-    cacheHandlers: nextConfig.cacheHandlers,
-  })
+    cacheHandlers: input.nextConfig.cacheHandlers,
+  }
+}
 
-  renderOpts.incrementalCache = incrementalCache
+async function exportPageWithRetry(
+  context: ExportPageContext,
+  exportPath: ExportPathEntry,
+  maxAttempts: number,
+  serializedRenderResumeDataCache: string | undefined,
+  placement?: string
+): Promise<ExportPagesResult[number]> {
+  const { input, renderOpts, phase, profiler } = context
+  const { distDir, outDir, pagesDataDir, nextConfig, options } = input
+  const { page, path } = exportPath
+  const pageKey = getExportPathPageKey(exportPath)
+  const loggedPageKey = formatLoggedExportPath(pageKey)
+  let attempt = 0
+  let result
+  const pageTraces: ExportPageTrace[] = []
 
-  const maxConcurrency =
-    nextConfig.experimental.staticGenerationMaxConcurrency ?? 8
-  const results: ExportPagesResult = []
+  const hasDebuggerAttached =
+    // Also tests for `inspect-brk`
+    process.env.NODE_OPTIONS?.includes('--inspect')
 
-  const exportPageWithRetry = async (
-    exportPath: ExportPathEntry,
-    maxAttempts: number
-  ) => {
-    const { page, path } = exportPath
-    const pageKey = getExportPathPageKey(exportPath)
-    let attempt = 0
-    let result
+  const profiledPage = profiler?.beginPage()
 
-    const hasDebuggerAttached =
-      // Also tests for `inspect-brk`
-      process.env.NODE_OPTIONS?.includes('--inspect')
-
-    const renderResumeDataCache = renderResumeDataCachesByPage[pageKey]
+  try {
+    const renderResumeDataCache = serializedRenderResumeDataCache
       ? createRenderResumeDataCache(
-          renderResumeDataCachesByPage[pageKey],
+          serializedRenderResumeDataCache,
           renderOpts.experimental.maxPostponedStateSizeBytes,
           renderOpts.experimental.disableResumeDataCacheCompression
         )
       : undefined
 
     while (attempt < maxAttempts) {
+      // Cleared once the race settles (resolved or rejected), so a finished
+      // export doesn't leave a ref'd timer behind that keeps the worker alive.
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined
       try {
         result = await Promise.race<ExportPageResult | undefined>([
-          exportPage({
-            exportPath,
-            distDir,
-            outDir,
-            pagesDataDir,
-            renderOpts,
-            trailingSlash: nextConfig.trailingSlash,
-            subFolders: nextConfig.trailingSlash && !options.buildExport,
-            buildExport: options.buildExport,
-            optimizeCss: nextConfig.experimental.optimizeCss,
-            disableOptimizedLoading:
-              nextConfig.experimental.disableOptimizedLoading,
-            parentSpanId: input.parentSpanId,
-            httpAgentOptions: nextConfig.httpAgentOptions,
-            debugOutput: options.debugOutput,
-            enableExperimentalReact: needsExperimentalReact(nextConfig),
-            sriEnabled: Boolean(nextConfig.experimental.sri?.algorithm),
-            buildId: input.buildId,
-            deploymentId: input.deploymentId,
-            clientAssetToken: input.clientAssetToken,
-            renderResumeDataCache,
-            useScopedBuildArtifacts:
-              Boolean(nextConfig.adapterPath) &&
-              nextConfig.output !== 'export' &&
-              options.buildExport,
-          }),
+          exportPage(
+            {
+              exportPath,
+              distDir,
+              outDir,
+              pagesDataDir,
+              renderOpts,
+              trailingSlash: nextConfig.trailingSlash,
+              subFolders: nextConfig.trailingSlash && !options.buildExport,
+              buildExport: options.buildExport,
+              optimizeCss: nextConfig.experimental.optimizeCss,
+              disableOptimizedLoading:
+                nextConfig.experimental.disableOptimizedLoading,
+              httpAgentOptions: nextConfig.httpAgentOptions,
+              debugOutput: options.debugOutput,
+              enableExperimentalReact: needsExperimentalReact(nextConfig),
+              sriEnabled: Boolean(nextConfig.experimental.sri?.algorithm),
+              buildId: input.buildId,
+              deploymentId: input.deploymentId,
+              clientAssetToken: input.clientAssetToken,
+              renderResumeDataCache,
+              useScopedBuildArtifacts:
+                Boolean(nextConfig.adapterPath) &&
+                nextConfig.output !== 'export' &&
+                options.buildExport,
+            },
+            pageTraces
+          ),
           hasDebuggerAttached
             ? // With a debugger attached, exporting can take infinitely if we paused script execution.
               new Promise(() => {})
             : // If exporting the page takes longer than the timeout, reject the promise.
               new Promise((_, reject) => {
-                setTimeout(() => {
+                timeoutTimer = setTimeout(() => {
                   reject(new TimeoutError())
                 }, nextConfig.staticPageGenerationTimeout * 1000)
               }),
-        ])
+        ]).finally(() => clearTimeout(timeoutTimer))
 
         // If there was an error in the export, throw it immediately. In the catch block, we might retry the export,
         // or immediately fail the build, depending on user configuration. We might also continue on and attempt other pages.
@@ -538,15 +654,31 @@ export async function exportPages(
           // We only care to do this if maxAttempts was configured.
           if (maxAttempts > 1) {
             console.info(
-              `Failed to build ${pageKey} after ${maxAttempts} attempts.`
+              `Failed to build ${loggedPageKey} after ${maxAttempts} attempts.`
             )
           }
           // If prerenderEarlyExit is enabled, we'll exit the build immediately.
           if (nextConfig.experimental.prerenderEarlyExit) {
-            console.error(
-              `Export encountered an error on ${pageKey}, exiting the build.`
+            // If another page already triggered an early exit, this page's
+            // promise was abandoned by the outer Promise.all. Throwing here
+            // would produce an unhandled rejection, so return silently instead.
+            if (isEarlyExiting) {
+              return { result: undefined, path, page, pageKey }
+            }
+            // Suppress output from any concurrently-running pages so the user
+            // only sees the error from the first failing page.
+            setEarlyExiting()
+            const exportError: Error & {
+              code?: string
+              isPrerenderEarlyExit?: boolean
+            } = new Error(
+              `Export encountered an error on ${loggedPageKey}, exiting the build.`
             )
-            process.exit(1)
+            exportError.code = 'NEXT_EXPORT_ERROR'
+            // Lets the build tell an early exit apart from the end-of-build
+            // export failure summary (which uses the same code).
+            exportError.isPrerenderEarlyExit = true
+            throw exportError
           } else {
             // Otherwise, this is a no-op. The build will continue, and a summary of failed pages will be displayed at the end.
           }
@@ -554,11 +686,11 @@ export async function exportPages(
           // Otherwise, we have more attempts to make. Wait before retrying
           if (err instanceof TimeoutError) {
             console.info(
-              `Failed to build ${pageKey} (attempt ${attempt + 1} of ${maxAttempts}) because it took more than ${nextConfig.staticPageGenerationTimeout} seconds. Retrying again shortly.`
+              `Failed to build ${loggedPageKey} (attempt ${attempt + 1} of ${maxAttempts}) because it took more than ${nextConfig.staticPageGenerationTimeout} seconds. Retrying again shortly.`
             )
           } else {
             console.info(
-              `Failed to build ${pageKey} (attempt ${attempt + 1} of ${maxAttempts}). Retrying again shortly.`
+              `Failed to build ${loggedPageKey} (attempt ${attempt + 1} of ${maxAttempts}). Retrying again shortly.`
             )
           }
 
@@ -573,36 +705,247 @@ export async function exportPages(
 
       attempt++
     }
-
-    return { result, path, page, pageKey }
+  } finally {
+    // Also record pages that threw, so the profile's in-flight count stays
+    // balanced.
+    if (profiler && profiledPage) {
+      profiler.endPage(profiledPage, { phase, page, result, placement })
+    }
   }
 
-  for (let i = 0; i < exportPaths.length; i += maxConcurrency) {
-    const subset = exportPaths.slice(i, i + maxConcurrency)
+  return { result, path, page, pageKey, pageTraces }
+}
 
-    const subsetResults = await Promise.all(
-      subset.map((exportPath) =>
-        exportPageWithRetry(
-          exportPath,
-          nextConfig.experimental.staticGenerationRetryCount ?? 1
-        )
-      )
+export async function exportPages(
+  input: ExportPagesInput
+): Promise<ExportPagesResult> {
+  const {
+    exportPaths,
+    distDir,
+    renderOpts,
+    nextConfig,
+    renderResumeDataCachesByPage = {},
+    phase = 'initial',
+    placement,
+  } = input
+
+  const profiler = input.profileStaticGeneration
+    ? getStaticGenerationProfiler(true)
+    : undefined
+  const profiledCall = profiler?.beginCall(distDir)
+  const results: ExportPagesResult = []
+
+  try {
+    await prepareExportWorker(nextConfig)
+
+    // If the fetch cache was enabled, we need to create an incremental
+    // cache instance for this page.
+    const incrementalCache = await createIncrementalCache(
+      getIncrementalCacheOptions(input)
     )
 
-    results.push(...subsetResults)
+    renderOpts.incrementalCache = incrementalCache
+    profiler?.instrumentIncrementalCache(incrementalCache)
+
+    const maxConcurrency =
+      nextConfig.experimental.staticGenerationMaxConcurrency ?? 8
+    const context: ExportPageContext = { input, renderOpts, phase, profiler }
+    const retryCount = nextConfig.experimental.staticGenerationRetryCount ?? 1
+    const exportOne = (exportPath: ExportPathEntry) =>
+      exportPageWithRetry(
+        context,
+        exportPath,
+        retryCount,
+        renderResumeDataCachesByPage[getExportPathPageKey(exportPath)],
+        placement
+      )
+
+    // With `staticGenerationAdaptive`, pages go through `exportPagesAdaptive`
+    // instead, which renders them in a rolling window of adaptive size.
+    for (let i = 0; i < exportPaths.length; i += maxConcurrency) {
+      const subset = exportPaths.slice(i, i + maxConcurrency)
+
+      const subsetResults = await Promise.all(subset.map(exportOne))
+
+      results.push(...subsetResults)
+    }
+  } finally {
+    profiledCall?.end(phase, exportPaths.length)
   }
 
   return results
 }
 
-async function exportPage(
-  input: ExportPageInput
-): Promise<ExportPageResult | undefined> {
-  trace('export-page', input.parentSpanId).setAttribute(
-    'path',
-    input.exportPath.path
-  )
+/**
+ * The worker's state for one adaptive static generation session (one
+ * `exportApp` run). See `export/adaptive/orchestrator.ts` for the parent side.
+ */
+let adaptiveSession:
+  | {
+      id: string
+      distDir: string
+      session: AdaptiveWorkerSession
+      monitor: MemoryMonitor
+      profiler: ReturnType<typeof getStaticGenerationProfiler>
+      timer: NodeJS.Timeout
+    }
+  | undefined
 
+/** Measure an existing pool worker without initializing a render session. */
+export function getStaticWorkerMemoryUsage(): AdaptiveWorkerMemory {
+  const heap = v8.getHeapStatistics()
+  return {
+    workerId: getStaticWorkerId(),
+    allocated: heap.used_heap_size + (heap.external_memory ?? 0),
+    // Worker threads share the parent process's RSS, which is counted there.
+    rss: isMainThread ? process.memoryUsage.rss() : 0,
+  }
+}
+
+function disposeAdaptiveSession() {
+  if (!adaptiveSession) return
+  clearInterval(adaptiveSession.timer)
+  adaptiveSession.monitor.dispose()
+  adaptiveSession = undefined
+}
+
+async function createAdaptiveSession(
+  sessionId: string,
+  input: AdaptiveSessionInput,
+  maxConcurrency: number | undefined,
+  workerId: string
+) {
+  await prepareExportWorker(input.nextConfig)
+
+  // The parent disables profiling when the profile could not be cleaned up.
+  const profiler = input.profileStaticGeneration
+    ? getStaticGenerationProfiler(true)
+    : undefined
+  const incrementalCacheOptions = getIncrementalCacheOptions(input)
+  const retryCount =
+    input.nextConfig.experimental.staticGenerationRetryCount ?? 1
+
+  // One render options object per phase, each with that phase's cache.
+  let current:
+    | {
+        phase: StaticGenerationPhase
+        renderOpts: Promise<WorkerRenderOptsPartial>
+      }
+    | undefined
+  const getRenderOpts = (phase: StaticGenerationPhase) => {
+    if (current?.phase !== phase) {
+      const entry: NonNullable<typeof current> = {
+        phase,
+        renderOpts: getSharedIncrementalCache(
+          { sessionId, phase },
+          incrementalCacheOptions
+        ).then((incrementalCache) => {
+          profiler?.instrumentIncrementalCache(incrementalCache)
+          return { ...input.renderOpts, incrementalCache }
+        }),
+      }
+      current = entry
+      // Like `getSharedIncrementalCache`, don't keep a failed creation
+      // around, so the next page retries it.
+      entry.renderOpts.catch(() => {
+        if (current === entry) current = undefined
+      })
+    }
+    return current.renderOpts
+  }
+
+  const monitor = new MemoryMonitor()
+  const session = new AdaptiveWorkerSession({
+    workerId,
+    config: createAdmissionConfig({ maxConcurrency }),
+    now: () => Date.now(),
+    readMemory: () => monitor.read(),
+    exportPage: async (task) => {
+      const phase = task.phase ?? 'initial'
+      const renderOpts = await getRenderOpts(phase)
+      return exportPageWithRetry(
+        { input, renderOpts, phase, profiler },
+        task.exportPath,
+        retryCount,
+        task.renderResumeDataCache,
+        task.placement
+      )
+    },
+  })
+  const timer = setInterval(() => session.tick(), 100)
+  timer.unref()
+  return {
+    id: sessionId,
+    distDir: input.distDir,
+    session,
+    monitor,
+    profiler,
+    timer,
+  }
+}
+
+/**
+ * One scheduling step of adaptive static generation: accept (or refuse) the
+ * submitted pages, then resolve once this worker could take more pages or has
+ * drained, with the results that finished in the meantime.
+ */
+export async function exportPagesAdaptive(
+  step: AdaptiveStepInput
+): Promise<AdaptiveStepResult> {
+  const workerId = getStaticWorkerId()
+
+  if (adaptiveSession?.id !== step.sessionId) {
+    // A cancelled build has nothing to stop on a worker without the session.
+    if (!step.session || step.cancel) {
+      return {
+        workerId,
+        needsSession: true,
+        results: [],
+        refused: step.submit.map((task) => task.id),
+        status: {
+          workerId,
+          running: 0,
+          queued: 0,
+          capacity: 0,
+          concurrency: 0,
+          saturated: false,
+          eventLoopUtilization: 0,
+          rss: 0,
+          rawRss: process.memoryUsage.rss(),
+          heapUsed: 0,
+          heapLimit: 0,
+          memoryUsage: 0,
+          memoryPerPage: undefined,
+          postGcFloor: undefined,
+        },
+      }
+    }
+    disposeAdaptiveSession()
+    adaptiveSession = await createAdaptiveSession(
+      step.sessionId,
+      step.session,
+      step.limits.maxConcurrency,
+      workerId
+    )
+  }
+
+  const profiledCall = adaptiveSession.profiler?.beginCall(
+    adaptiveSession.distDir
+  )
+  try {
+    return await adaptiveSession.session.step({
+      ...step,
+      submit: step.submit.map((task) => ({ ...task, phase: step.phase })),
+    })
+  } finally {
+    profiledCall?.end(step.phase, step.submit.length)
+  }
+}
+
+async function exportPage(
+  input: ExportPageInput,
+  pageTraces: ExportPageTrace[]
+): Promise<ExportPageResult | undefined> {
   // Configure the http agent.
   setHttpClientAndAgentOptions({
     httpAgentOptions: input.httpAgentOptions,
@@ -613,8 +956,6 @@ async function exportPage(
     mkdir: (dir) => fs.mkdir(dir, { recursive: true }),
   })
 
-  const exportPageSpan = trace('export-page-worker', input.parentSpanId)
-
   const start = Date.now()
 
   const turborepoAccessTraceResult = new TurborepoAccessTraceResult()
@@ -622,12 +963,22 @@ async function exportPage(
   // Export the page.
   let result: ExportRouteResult | undefined
   try {
-    result = await exportPageSpan.traceAsyncFn(() =>
-      turborepoTraceAccess(
+    const renderStart = process.hrtime.bigint()
+    let failed = true
+    try {
+      result = await turborepoTraceAccess(
         () => exportPageImpl(input, fileWriter),
         turborepoAccessTraceResult
       )
-    )
+      failed = Boolean(result && 'error' in result)
+    } finally {
+      pageTraces.push({
+        startTime: start,
+        duration: Number(process.hrtime.bigint() - renderStart),
+        workerId: getStaticWorkerId(),
+        failed,
+      })
+    }
 
     // Wait for all the files to flush to disk.
     await fileWriter.wait()
@@ -640,31 +991,39 @@ async function exportPage(
       return { error: result.error, duration: Date.now() - start }
     }
   } catch (err) {
-    console.error(
-      `Error occurred prerendering page "${input.exportPath.path}". Read more: https://nextjs.org/docs/messages/prerender-error`
-    )
+    if (!isEarlyExiting) {
+      console.error(
+        `Error occurred prerendering page "${formatLoggedExportPath(input.exportPath.path)}". Read more: https://nextjs.org/docs/messages/prerender-error`
+      )
 
-    // bailoutToCSRError errors should not leak to the user as they are not actionable; they're
-    // a framework signal
-    if (!isBailoutToCSRError(err)) {
-      // A static generation bailout error is a framework signal to fail static generation but
-      // and will encode a reason in the error message. If there is a message, we'll print it.
-      // Otherwise there's nothing to show as we don't want to leak an error internal error stack to the user.
-      // TODO: Always log the full error. ignore-listing will take care of hiding internal stacks.
-      if (isStaticGenBailoutError(err)) {
-        if (err.message) {
-          console.error(`Error: ${err.message}`)
+      // bailoutToCSRError errors should not leak to the user as they are not actionable; they're
+      // a framework signal
+      if (!isBailoutToCSRError(err)) {
+        // A static generation bailout error is a framework signal to fail static generation but
+        // and will encode a reason in the error message. If there is a message, we'll print it.
+        // Otherwise there's nothing to show as we don't want to leak an error internal error stack to the user.
+        // TODO: Always log the full error. ignore-listing will take care of hiding internal stacks.
+        if (isStaticGenBailoutError(err)) {
+          if (err.message) {
+            console.error(`Error: ${err.message}`)
+          }
+        } else {
+          console.error(err)
         }
-      } else {
-        console.error(err)
       }
     }
 
     return { error: true, duration: Date.now() - start }
   }
 
-  // Notify the parent process that we processed a page (used by the progress activity indicator)
-  process.send?.([3, { type: 'activity' }])
+  // Notify the parent process that we processed a page (used by the progress activity indicator).
+  // Wrap in try/catch: if the IPC channel closed because the pool already propagated a
+  // NEXT_EXPORT_ERROR, the send throws ERR_IPC_CHANNEL_CLOSED — treat it as a no-op.
+  try {
+    process.send?.([3, { type: 'activity' }])
+  } catch {
+    // Channel already closed; nothing to do.
+  }
 
   // Otherwise we can return the result.
   return {
@@ -680,7 +1039,12 @@ process.on('unhandledRejection', (err: unknown) => {
     return
   }
 
-  console.error(err)
+  // Suppress errors from concurrent pages when an early exit is in progress.
+  if (isEarlyExiting) {
+    return
+  }
+
+  realConsoleError(err)
 })
 
 process.on('rejectionHandled', () => {
@@ -693,12 +1057,15 @@ const FATAL_UNHANDLED_NEXT_API_EXIT_CODE = 78
 
 process.on('uncaughtException', (err) => {
   if (isDynamicUsageError(err)) {
-    console.error(
+    realConsoleError(
       'A Next.js API that uses exceptions to signal framework behavior was uncaught. This suggests improper usage of a Next.js API. The original error is printed below and the build will now exit.'
     )
-    console.error(err)
+    realConsoleError(err)
     process.exit(FATAL_UNHANDLED_NEXT_API_EXIT_CODE)
+  } else if (isEarlyExiting) {
+    // Suppress uncaught exceptions (e.g. ERR_IPC_CHANNEL_CLOSED) from
+    // concurrent pages when an early exit is already in progress.
   } else {
-    console.error(err)
+    realConsoleError(err)
   }
 })

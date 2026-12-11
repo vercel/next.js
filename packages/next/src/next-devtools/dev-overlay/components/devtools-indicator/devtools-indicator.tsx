@@ -44,6 +44,7 @@ export function DevToolsIndicator() {
       <Draggable
         // avoids a lot of weird edge cases that would cause jank if the logo and panel were de-synced
         disableDrag={panel !== null}
+        dragHandleSelector="[data-next-badge]"
         padding={INDICATOR_PADDING}
         position={state.devToolsPosition}
         setPosition={(p) => {

@@ -10,6 +10,7 @@ if (!process.env.NEXT_PRIVATE_START_TIME) {
 import '../server/lib/cpu-profile'
 import { saveCpuProfile } from '../server/lib/cpu-profile'
 import { startServer } from '../server/lib/start-server'
+import { isSwitchyardEnabled, startSwitchyard } from '../server/lib/switchyard'
 import {
   getParsedDebugAddress,
   formatDebugAddress,
@@ -32,6 +33,7 @@ export type NextStartOptions = {
   keepAliveTimeout?: number
   experimentalNextConfigStripTypes?: boolean
   experimentalCpuProf?: boolean
+  experimentalNewServer?: boolean
 }
 
 /**
@@ -83,7 +85,11 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     process.on('SIGINT', () => saveCpuProfile())
   }
 
-  await startServer({
+  const start =
+    options.experimentalNewServer || isSwitchyardEnabled()
+      ? startSwitchyard
+      : startServer
+  await start({
     dir,
     isDev: false,
     hostname,

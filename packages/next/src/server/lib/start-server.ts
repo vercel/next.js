@@ -51,6 +51,10 @@ import { AsyncCallbackSet } from './async-callback-set'
 import type { NextServer } from '../next'
 import { durationToString } from '../../build/duration-to-string'
 import { isCI } from '../ci-info'
+import {
+  restoreSwitchyardConnection,
+  SWITCHYARD_HEADER_OVERHEAD,
+} from './switchyard-connection'
 
 const debug = setupDebug('next:start-server')
 let startServerSpan: Span | undefined
@@ -142,6 +146,73 @@ export interface StartServerOptions {
   // this is dev-server only
   selfSignedCertificate?: SelfSignedCertificate
   serverFastRefresh?: boolean
+  /**
+   * Set when another process owns the public port and forwards to this
+   * server (see `switchyard.ts`). Runs once this server listens, before the
+   * URLs print, and returns the public address.
+   */
+  beforeStartLog?: (privateServer: PrivateServer) => Promise<PublicServer>
+  /**
+   * Bind again if the OS picks this port for a `port: 0` listener, so a
+   * Switchyard can take it.
+   */
+  avoidPort?: number
+  /** Authenticates client connection metadata from Switchyard. */
+  switchyardToken?: string
+}
+
+/** This server's port and HTTP limits, passed to the public listener. */
+export type PrivateServer = {
+  port: number
+  keepAliveTimeout: number
+  headersTimeout: number
+  requestTimeout: number
+  maxHeaderSize: number
+}
+
+/** The address clients use, when it isn't the one this server listens on. */
+export type PublicServer = {
+  hostname: string | undefined
+  port: number
+  /** Stops accepting connections and resolves once in-flight requests end. */
+  close: () => Promise<void>
+  /**
+   * Gives Switchyard the route table, once the router has loaded the
+   * app. Until then Switchyard sends every request to this Node server.
+   */
+  setRouteTable?: (
+    table: import('./switchyard-route-table').SwitchyardRouteTable
+  ) => void
+}
+
+/**
+ * Whether a dev server lock in this project names a process that is still
+ * alive. This runs before the user config is loaded, so it only knows the
+ * default build directories, and it never touches the lock: the real check is
+ * acquiring it once the config is known. A wrong answer only moves the startup
+ * banner. With a custom `distDir` the banner is printed before the lock is
+ * checked, as it always was.
+ */
+function anotherDevServerMayBeRunning(dir: string): boolean {
+  for (const distDir of [path.join('.next', 'dev'), '.next']) {
+    try {
+      const { pid } = JSON.parse(
+        fs.readFileSync(path.join(dir, distDir, 'lock'), 'utf8')
+      )
+      if (typeof pid !== 'number' || pid === process.pid) continue
+      try {
+        // Signal 0 only checks that the process exists.
+        process.kill(pid, 0)
+        return true
+      } catch (err) {
+        // The process exists but belongs to another user.
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') return true
+      }
+    } catch {
+      // No lock file, or not one a dev server wrote.
+    }
+  }
+  return false
 }
 
 export async function getRequestHandlers({
@@ -149,6 +220,7 @@ export async function getRequestHandlers({
   port,
   isDev,
   onDevServerCleanup,
+  onDevServerLockAcquired,
   server,
   hostname,
   minimalMode,
@@ -161,6 +233,7 @@ export async function getRequestHandlers({
   port: number
   isDev: boolean
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   server?: import('http').Server
   hostname?: string
   minimalMode?: boolean
@@ -174,6 +247,7 @@ export async function getRequestHandlers({
     port,
     hostname,
     onDevServerCleanup,
+    onDevServerLockAcquired,
     dev: isDev,
     minimalMode,
     server,
@@ -203,6 +277,9 @@ export async function startServer(
     serverFastRefresh,
   } = serverOptions
   let { port } = serverOptions
+  const switchyardToken = serverOptions.switchyardToken
+    ? Buffer.from(serverOptions.switchyardToken)
+    : undefined
 
   process.title = `next-server (v${process.env.__NEXT_VERSION})`
   let handlersReady = () => {}
@@ -248,6 +325,14 @@ export async function startServer(
 
   async function requestListener(req: IncomingMessage, res: ServerResponse) {
     try {
+      if (
+        switchyardToken &&
+        !restoreSwitchyardConnection(req, switchyardToken)
+      ) {
+        res.writeHead(400, { Connection: 'close' })
+        res.end()
+        return
+      }
       if (handlersPromise) {
         await handlersPromise
         handlersPromise = undefined
@@ -286,13 +371,27 @@ export async function startServer(
         },
         requestListener
       )
-    : http.createServer(requestListener)
+    : http.createServer(
+        {
+          maxHeaderSize: switchyardToken
+            ? http.maxHeaderSize + SWITCHYARD_HEADER_OVERHEAD
+            : undefined,
+        },
+        requestListener
+      )
 
   if (keepAliveTimeout) {
     server.keepAliveTimeout = keepAliveTimeout
   }
   server.on('upgrade', async (req, socket, head) => {
     try {
+      if (
+        switchyardToken &&
+        !restoreSwitchyardConnection(req, switchyardToken)
+      ) {
+        socket.destroy()
+        return
+      }
       await upgradeHandler(req, socket, head)
     } catch (err) {
       socket.destroy()
@@ -315,6 +414,27 @@ export async function startServer(
       port += 1
       portRetryCount += 1
       server.listen(port, hostname)
+    } else if (err.code === 'EADDRINUSE' && port) {
+      // The port was chosen explicitly, or this is `next start`, so there is no
+      // other port to fall back to. Name the process that holds it.
+      const busyPort = port
+      getProcessIdUsingPort(busyPort).then((pid) => {
+        const otherPort = 'start this server on another port with --port'
+        if (pid) {
+          const killCommand =
+            process.platform === 'win32'
+              ? `taskkill /PID ${pid} /F`
+              : `kill ${pid}`
+          Log.error(`Port ${busyPort} is already in use by process ${pid}.`)
+          console.error()
+          console.error(`Run ${killCommand} to stop it, or ${otherPort}.`)
+        } else {
+          Log.error(`Port ${busyPort} is already in use by another process.`)
+          console.error()
+          console.error(`Stop that process, or ${otherPort}.`)
+        }
+        process.exit(1)
+      })
     } else {
       Log.error(`Failed to start server`)
       console.error(err)
@@ -332,30 +452,64 @@ export async function startServer(
           ? addr?.address || hostname || 'localhost'
           : addr
       )
-      const formattedHostname =
-        !hostname || actualHostname === '0.0.0.0'
-          ? 'localhost'
-          : actualHostname === '[::]'
-            ? '[::1]'
-            : formatHostname(hostname)
-
       port = typeof addr === 'object' ? addr?.port || port : port
 
-      if (portRetryCount) {
-        const pid = await getProcessIdUsingPort(originalPort)
-        if (pid) {
-          Log.warn(
-            `Port ${originalPort} is in use by process ${pid}, using available port ${port} instead.`
-          )
-        } else {
-          Log.warn(
-            `Port ${originalPort} is in use by an unknown process, using available port ${port} instead.`
-          )
-        }
+      if (serverOptions.avoidPort && port === serverOptions.avoidPort) {
+        debug(
+          'the OS gave the Node server port %d, which Switchyard needs as its public port; binding the Node server to another port',
+          port
+        )
+        server.close(() => server.listen(0, hostname))
+        return
       }
 
+      // With Switchyard (`beforeStartLog` set), start it now and switch to
+      // its public address: the URLs printed below, `PORT`, and the hostname
+      // and port the router builds `request.url` from all use the public port,
+      // so the app sees the same values as without Switchyard. Only
+      // `__NEXT_PRIVATE_ORIGIN` keeps the Node server's own address
+      // (`privateAppUrl`), because Node uses it to send requests to itself
+      // (server actions), and those don't need to pass through Switchyard.
+      const privateAppUrl = `http://${actualHostname}:${port}`
+      let publicServer: PublicServer | undefined
+      if (serverOptions.beforeStartLog) {
+        try {
+          publicServer = await serverOptions.beforeStartLog({
+            port,
+            keepAliveTimeout: server.keepAliveTimeout,
+            headersTimeout: server.headersTimeout,
+            requestTimeout: server.requestTimeout,
+            maxHeaderSize: http.maxHeaderSize,
+          })
+        } catch (err) {
+          Log.error(`Failed to start server`)
+          console.error(err)
+          process.exit(1)
+        }
+      }
+      const publicHostname = publicServer ? publicServer.hostname : hostname
+      if (publicServer) {
+        port = publicServer.port
+      }
+      const publicActualHostname = publicServer
+        ? publicHostname
+          ? formatHostname(publicHostname)
+          : '[::]'
+        : actualHostname
+      const formattedHostname =
+        !publicHostname || publicActualHostname === '0.0.0.0'
+          ? 'localhost'
+          : publicActualHostname === '[::]'
+            ? '[::1]'
+            : formatHostname(publicHostname)
+
+      const pid = portRetryCount
+        ? await getProcessIdUsingPort(originalPort)
+        : null
+
       const networkHostname =
-        hostname ?? getNetworkHost(isIPv6(actualHostname) ? 'IPv6' : 'IPv4')
+        publicHostname ??
+        getNetworkHost(isIPv6(publicActualHostname) ? 'IPv6' : 'IPv4')
 
       const protocol = selfSignedCertificate ? 'https' : 'http'
 
@@ -370,7 +524,7 @@ export async function startServer(
       // - re-use it for automatic dev server restarts with a randomly selected port
       process.env.PORT = port + ''
 
-      process.env.__NEXT_PRIVATE_ORIGIN = appUrl
+      process.env.__NEXT_PRIVATE_ORIGIN = publicServer ? privateAppUrl : appUrl
 
       // Set experimental HTTPS flag for metadata resolution
       if (selfSignedCertificate) {
@@ -380,16 +534,8 @@ export async function startServer(
       // Get env info first (fast, doesn't require config)
       const envInfo = isDev ? getEnvInfo(dir) : undefined
 
-      // Log basic startup info immediately (before loading config)
-      logStartInfo({
-        networkUrl,
-        appUrl,
-        envInfo,
-        logBundler: isDev,
-      })
-
-      // Calculate and log "Ready in X" before loading config
-      // so it reflects actual framework startup time.
+      // Measure framework startup before loading the user config, so it
+      // reflects actual framework startup time wherever it is announced.
       // NEXT_PRIVATE_START_TIME is set by bin/next.ts or cli/next-start.ts.
       const startTime = parseInt(process.env.NEXT_PRIVATE_START_TIME || '0', 10)
       const endTime = Date.now()
@@ -399,7 +545,40 @@ export async function startServer(
         startServerProcessDurationMs / 1000
       )
 
-      Log.event(`Ready in ${formattedStartDuration}`)
+      let loggedStartup = false
+      const logStartup = () => {
+        if (loggedStartup) return
+        loggedStartup = true
+
+        if (portRetryCount) {
+          if (pid) {
+            Log.warn(
+              `Port ${originalPort} is in use by process ${pid}, using available port ${port} instead.`
+            )
+          } else {
+            Log.warn(
+              `Port ${originalPort} is in use by an unknown process, using available port ${port} instead.`
+            )
+          }
+        }
+
+        logStartInfo({
+          networkUrl,
+          appUrl,
+          envInfo,
+          logBundler: isDev,
+        })
+
+        Log.event(`Ready in ${formattedStartDuration}`)
+      }
+
+      // Announce right away, before loading the user config, unless another
+      // dev server looks to be running in this project. Then wait until the
+      // build directory lock is acquired: if it isn't, this server exits
+      // without having announced a URL it never served.
+      if (!isDev || !anotherDevServerMayBeRunning(dir)) {
+        logStartup()
+      }
 
       try {
         let cleanupStarted = false
@@ -418,6 +597,12 @@ export async function startServer(
 
             // first, stop accepting new connections and finish pending requests,
             // because they might affect `nextServer.close()` (e.g. by scheduling an `after`)
+            //
+            // With Switchyard on, it stops first: it stops accepting and
+            // finishes the requests it already has, which still need Node.
+            // Closing Node's server at the same time would refuse Switchyard's
+            // new connections to Node and turn those requests into 502s.
+            await publicServer?.close()
             await new Promise<void>((res) => {
               server.close((err) => {
                 if (err) console.error(err)
@@ -496,11 +681,12 @@ export async function startServer(
           dir,
           port,
           isDev,
+          onDevServerLockAcquired: isDev ? logStartup : undefined,
           onDevServerCleanup: cleanupListeners
             ? cleanupListeners.add.bind(cleanupListeners)
             : undefined,
           server,
-          hostname,
+          hostname: publicHostname,
           minimalMode,
           keepAliveTimeout,
           experimentalHttpsServer: !!selfSignedCertificate,
@@ -511,9 +697,16 @@ export async function startServer(
         upgradeHandler = initResult.upgradeHandler
         nextServer = initResult.server
         closeUpgraded = initResult.closeUpgraded
+        if (publicServer?.setRouteTable && initResult.getSwitchyardRouteTable) {
+          publicServer.setRouteTable(initResult.getSwitchyardRouteTable())
+        }
 
-        // Log experimental features after config is loaded
+        // Log config-dependent startup information.
         if (isDev) {
+          if (initResult.mcpServer) {
+            Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+          }
+
           logExperimentalInfo({
             experimentalFeatures: initResult.experimentalFeatures,
             cacheComponents: initResult.cacheComponents,
@@ -539,13 +732,18 @@ export async function startServer(
               `Removed upgrade instructions from ${files} because \`experimental.agentUpgrade\` is disabled.`
           )
 
-          if (!isCI) {
+          const agentFeedbackConfigured = initResult.agentFeedback === true
+          // A temporary runtime opt-out preserves instructions only while the
+          // project still enables feedback. Explicit disablement must clean up.
+          if (
+            !isCI &&
+            (!agentFeedbackConfigured || !process.env.NEXT_TELEMETRY_DISABLED)
+          ) {
             const { traceGlobals } =
               require('../../trace/shared') as typeof import('../../trace/shared')
             const telemetry = traceGlobals.get('telemetry') as
               | InstanceType<typeof import('../../telemetry/storage').Telemetry>
               | undefined
-            const agentFeedbackConfigured = initResult.agentFeedback === true
             const telemetryEnabled = telemetry?.isEnabled === true
 
             logAgentFileSync(

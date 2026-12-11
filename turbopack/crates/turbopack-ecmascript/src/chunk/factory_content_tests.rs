@@ -4,24 +4,25 @@
 //! (sizing counts it as empty, code generation reports it and emits a throwing factory).
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use turbo_tasks::{OperationVc, ReadRef, ResolvedVc, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{FileSystem, VirtualFileSystem};
 use turbopack_core::{
-    chunk::{
-        AsyncModuleInfo, ChunkItem, ChunkType, ChunkingContext, MinifyType, round_chunk_item_size,
-    },
+    chunk::{AsyncModuleInfo, ChunkItem, ChunkType, ChunkingContext, round_chunk_item_size},
     ident::AssetIdent,
     issue::{CollectibleIssuesExt, IssueFilter},
     module::Module,
     output::OutputAssetsReference,
 };
 
-use crate::chunk::{
-    EcmascriptChunkItem, EcmascriptChunkItemContent, EcmascriptChunkItemExt, EcmascriptChunkType,
-    chunk_type::{estimated_chunk_item_size, rounded_chunk_item_size},
-    item::{ChunkItemFactoryContent, chunk_item_factory_content},
+use crate::{
+    chunk::{
+        EcmascriptChunkItem, EcmascriptChunkItemContent, EcmascriptChunkItemExt,
+        EcmascriptChunkType,
+        chunk_type::{estimated_chunk_item_size, rounded_chunk_item_size},
+        item::{ChunkItemFactoryContent, chunk_item_factory_content},
+    },
+    emit_options::{ChunkItemMinifyOptions, EcmascriptEmitOptions},
 };
 
 const CODE: &str = "(() => {\n  const value = 1 + 2;\n  console.log(value);\n})";
@@ -65,6 +66,7 @@ impl ChunkItem for TestItem {
         *self.ident
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -74,14 +76,15 @@ impl ChunkItem for TestItem {
         bail!("not needed by the tests")
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         unreachable!("not needed by the tests")
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for TestItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         _async_module_info: Option<Vc<AsyncModuleInfo>>,
@@ -94,7 +97,15 @@ impl EcmascriptChunkItem for TestItem {
     }
 }
 
-const MINIFY: MinifyType = MinifyType::Minify { mangle: None };
+/// Per-item minification options: minify without mangling.
+#[turbo_tasks::function]
+fn minify() -> Vc<ChunkItemMinifyOptions> {
+    EcmascriptEmitOptions::builder()
+        .preset_minify_no_mangle()
+        .build()
+        .cell()
+        .chunk_item_minify()
+}
 
 #[turbo_tasks::value(shared, serialization = "skip")]
 struct Sizes {
@@ -112,7 +123,7 @@ async fn sizes_operation() -> Result<Vc<Sizes>> {
     let item = test_item(false).to_resolved().await?;
     let factory = async |estimated| -> Result<_> {
         let ChunkItemFactoryContent::Minified { factory, .. } =
-            chunk_item_factory_content(item, None, estimated, MINIFY, false).await?
+            chunk_item_factory_content(item, None, estimated, Some(minify()), false).await?
         else {
             bail!("per-item minification minifies the item");
         };
@@ -122,10 +133,10 @@ async fn sizes_operation() -> Result<Vc<Sizes>> {
     let final_factory = factory(false).await?;
     Ok(Sizes {
         shared_minification: estimated == final_factory,
-        minified_size: estimated_chunk_item_size(item, None, MINIFY, false).await?,
+        minified_size: estimated_chunk_item_size(item, None, Some(minify()), false).await?,
         minified_code: final_factory.await?.source_code().to_str()?.into_owned(),
-        raw_size: estimated_chunk_item_size(item, None, MinifyType::NoMinify, false).await?,
-        rounded_raw_size: rounded_chunk_item_size(item, None, MinifyType::NoMinify, false).await,
+        raw_size: estimated_chunk_item_size(item, None, None, false).await?,
+        rounded_raw_size: rounded_chunk_item_size(item, None, None, false).await,
     }
     .cell())
 }
@@ -161,7 +172,7 @@ async fn with_issues_operation(op: OperationVc<Failure>) -> Result<Vc<WithIssues
 async fn size_failed_operation() -> Result<Vc<Failure>> {
     let item = test_item(true).to_resolved().await?;
     Ok(Failure {
-        size: rounded_chunk_item_size(item, None, MINIFY, false).await,
+        size: rounded_chunk_item_size(item, None, Some(minify()), false).await,
         factory: String::new(),
     }
     .cell())

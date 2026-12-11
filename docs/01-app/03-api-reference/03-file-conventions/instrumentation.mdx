@@ -113,7 +113,6 @@ export function onRequestError(
       | 'react-server-components-payload'
       | 'server-rendering'
     revalidateReason: 'on-demand' | 'stale' | undefined // undefined is a normal request without revalidation
-    renderType: 'dynamic' | 'dynamic-resume' // 'dynamic-resume' for PPR
   }
 ): void | Promise<void>
 ```
@@ -143,6 +142,10 @@ export function onRequestError() {
   }
 }
 ```
+
+## See also
+
+Deployment adapters and `next.config.js` plugins can add their own server instrumentation modules with the [`instrumentationInject`](/docs/app/api-reference/config/next-config-js/instrumentationInject) option. The `register` exports of injected modules run before this file's, in array order. Application code should continue to use this file convention directly.
 
 ## Version History
 

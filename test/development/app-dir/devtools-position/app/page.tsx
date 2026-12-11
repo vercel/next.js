@@ -1,3 +1,7 @@
 export default function Page() {
-  return <p>hello world</p>
+  return (
+    <label style={{ position: 'fixed', top: '20%', right: '20%' }}>
+      <input type="checkbox" /> App control
+    </label>
+  )
 }

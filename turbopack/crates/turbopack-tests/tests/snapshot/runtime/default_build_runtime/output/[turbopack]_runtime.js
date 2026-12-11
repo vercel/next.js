@@ -479,7 +479,7 @@ contextPrototype.A = asyncLoader;
 // Add a simple runtime require so that environments without one can still pass
 // `typeof require` CommonJS checks so that exports are correctly registered.
 const runtimeRequire = // @ts-ignore
-typeof require === 'function' ? require : function require1() {
+typeof require === 'function' ? require : function require() {
     throw new Error('Unexpected use of runtime require');
 };
 contextPrototype.t = runtimeRequire;

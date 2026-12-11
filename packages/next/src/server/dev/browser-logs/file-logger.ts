@@ -64,11 +64,8 @@ export class FileLogger {
   }
 
   private scheduleFlush(): void {
-    // Debounce the flush
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
+    // A steady stream of messages must not postpone the first queued warning.
+    if (this.flushTimer) return
 
     // Delay the log flush to ensure more logs can be batched together asynchronously
     this.flushTimer = setTimeout(() => {
@@ -116,12 +113,6 @@ export class FileLogger {
 
   private enqueueLog(formattedEntry: string): void {
     this.logQueue.push(formattedEntry)
-
-    // Cancel existing timer and start a new one to ensure all logs are flushed together
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
 
     this.scheduleFlush()
   }

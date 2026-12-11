@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
 use serde_json::json;
+use smallvec::{SmallVec, smallvec};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Effects, OperationVc, ResolvedVc, TurboTasks, Vc, read_strongly_consistent_and_apply_effects,
@@ -31,8 +32,8 @@ use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::Asset,
     chunk::{
-        ChunkingConfig, ChunkingContext, ChunkingContextExt, EvaluatableAsset, EvaluatableAssetExt,
-        MinifyType, SourceMapSourceType, availability_info::AvailabilityInfo,
+        ChunkingConfig, ChunkingContext, ChunkingContextExt, EmitOption, EvaluatableAsset,
+        EvaluatableAssetExt, SourceMapSourceType, availability_info::AvailabilityInfo,
     },
     compile_time_defines,
     compile_time_info::{
@@ -54,9 +55,11 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType, ReferenceTypeCondition},
 };
+use turbopack_css::emit_options::CssEmitOptions;
 use turbopack_ecmascript::{
     AnalyzeMode, CustomTransformer, EcmascriptInputTransform, TransformPlugin,
     chunk::EcmascriptChunkType,
+    emit_options::EcmascriptEmitOptions,
     transform::{ReactCompilerCompilationMode, ReactCompilerTransformOptions},
 };
 use turbopack_ecmascript_plugins::transform::{
@@ -78,11 +81,8 @@ struct SnapshotOptions {
     browserslist: String,
     #[serde(default = "default_entry")]
     entry: String,
-    #[serde(default = "default_minify_type")]
-    minify_type: MinifyType,
-    /// EXPERIMENTAL: minify each chunk item before assembling the chunk.
     #[serde(default)]
-    minify_before_chunking: bool,
+    minify_mode: MinifyMode,
     #[serde(default)]
     runtime: Runtime,
     #[serde(default = "default_runtime_type")]
@@ -130,6 +130,50 @@ enum Runtime {
     NodeJs,
 }
 
+/// Minification mode for snapshot tests.
+#[derive(Debug, Deserialize, Default)]
+enum MinifyMode {
+    /// No minification (default).
+    #[default]
+    #[serde(rename = "NoMinify")]
+    None,
+    /// Minify with optimal-size mangling (char-freq enabled).
+    OptimalSize,
+    /// Minify with deterministic mangling.
+    Deterministic,
+    /// Minify without mangling (compress only).
+    NoMangle,
+}
+
+impl MinifyMode {
+    /// Returns JS and CSS minification emit options for this mode.
+    /// Returns an empty vec for `MinifyMode::None`.
+    fn emit_options(&self) -> SmallVec<[ResolvedVc<Box<dyn EmitOption>>; 2]> {
+        match self {
+            MinifyMode::None => SmallVec::new(),
+            mode => {
+                let ecma_opts = match mode {
+                    MinifyMode::OptimalSize => EcmascriptEmitOptions::builder()
+                        .preset_minify_optimal_size()
+                        .build(),
+                    MinifyMode::Deterministic => EcmascriptEmitOptions::builder()
+                        .preset_minify_deterministic()
+                        .build(),
+                    MinifyMode::NoMangle => EcmascriptEmitOptions::builder()
+                        .preset_minify_no_mangle()
+                        .build(),
+                    MinifyMode::None => unreachable!(),
+                };
+                let css_opts = CssEmitOptions::builder().preset_minify().build();
+                smallvec![
+                    ResolvedVc::upcast(ecma_opts.resolved_cell()),
+                    ResolvedVc::upcast(css_opts.resolved_cell()),
+                ]
+            }
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 enum SnapshotEnvironment {
     #[default]
@@ -142,8 +186,7 @@ impl Default for SnapshotOptions {
         SnapshotOptions {
             browserslist: default_browserslist(),
             entry: default_entry(),
-            minify_type: default_minify_type(),
-            minify_before_chunking: false,
+            minify_mode: MinifyMode::default(),
             runtime: Default::default(),
             runtime_type: default_runtime_type(),
             environment: Default::default(),
@@ -183,10 +226,6 @@ fn default_runtime_type() -> RuntimeType {
     // the runtime. Instead, we only include the runtime in snapshots that
     // specifically request it via "runtime": "Default".
     RuntimeType::Dummy
-}
-
-fn default_minify_type() -> MinifyType {
-    MinifyType::NoMinify
 }
 
 fn default_chunk_loading_global() -> String {
@@ -406,14 +445,19 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
     let module_rules = ModuleRule::new(
         conditions,
         vec![ModuleRuleEffect::ExtendEcmascriptTransforms {
-            preprocess: ResolvedVc::cell(vec![]),
-            main: ResolvedVc::cell(vec![
-                EcmascriptInputTransform::Plugin(emotion_transform_plugin().to_resolved().await?),
-                EcmascriptInputTransform::Plugin(
-                    styled_components_transform_plugin().to_resolved().await?,
-                ),
-            ]),
-            postprocess: ResolvedVc::cell(vec![]),
+            preprocess: ResolvedVc::cell(Box::default()),
+            main: ResolvedVc::cell(
+                vec![
+                    EcmascriptInputTransform::Plugin(
+                        emotion_transform_plugin().to_resolved().await?,
+                    ),
+                    EcmascriptInputTransform::Plugin(
+                        styled_components_transform_plugin().to_resolved().await?,
+                    ),
+                ]
+                .into_boxed_slice(),
+            ),
+            postprocess: ResolvedVc::cell(Box::default()),
         }],
     );
     let asset_context: Vc<Box<dyn AssetContext>> = Vc::upcast(ModuleAssetContext::new(
@@ -555,8 +599,6 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 env,
                 options.runtime_type,
             )
-            .minify_type(options.minify_type)
-            .minify_before_chunking(options.minify_before_chunking)
             .module_merging(options.scope_hoisting)
             .shared_runtime(options.shared_runtime)
             .export_usage(if options.remove_unused_exports {
@@ -566,7 +608,8 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
             })
             .debug_ids(options.enable_debug_ids)
             .source_map_source_type(options.source_map_source_type)
-            .chunk_loading_global(options.chunk_loading_global.into());
+            .chunk_loading_global(options.chunk_loading_global.into())
+            .emit_options(options.minify_mode.emit_options());
 
             if options.single_chunk {
                 builder = builder.single_chunk().await?;
@@ -609,8 +652,6 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 env,
                 options.runtime_type,
             )
-            .minify_type(options.minify_type)
-            .minify_before_chunking(options.minify_before_chunking)
             .module_merging(options.scope_hoisting)
             .export_usage(if options.remove_unused_exports {
                 Some(binding_usage.unwrap().connect().to_resolved().await?)
@@ -618,7 +659,8 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 None
             })
             .debug_ids(options.enable_debug_ids)
-            .source_map_source_type(options.source_map_source_type);
+            .source_map_source_type(options.source_map_source_type)
+            .emit_options(options.minify_mode.emit_options());
 
             if options.remove_unused_imports {
                 builder = builder.unused_references(
@@ -883,6 +925,148 @@ async fn runtime_source_map_generation_operation() -> Result<Vc<()>> {
                 matches!(maps, SourceMaps::Shared(_)),
                 generation.shallow_sources_content,
             );
+        }
+    }
+    Ok(Vc::cell(()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inline_generated_module_context_options() -> Result<()> {
+    let tt = TurboTasks::new(TurboTasksBackend::new(
+        BackendOptions::default(),
+        noop_backing_storage(),
+    ));
+    tt.run_once(async {
+        inline_generated_module_context_options_operation()
+            .read_strongly_consistent()
+            .await?;
+        anyhow::Ok(())
+    })
+    .await
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
+    use turbo_tasks_fs::{FileContent, VirtualFileSystem};
+    use turbopack_core::{
+        asset::AssetContent,
+        reference_type::EcmaScriptModulesReferenceSubType,
+        source_map::{SourceMapGenerationOptions, SourceMapType},
+        virtual_source::VirtualSource,
+    };
+    use turbopack_ecmascript::{EcmascriptAnalyzable, EcmascriptModuleAsset, SpecifiedModuleType};
+
+    let root = Vc::upcast::<Box<dyn FileSystem>>(VirtualFileSystem::new())
+        .root()
+        .owned()
+        .await?;
+    let environment = Environment::new(ExecutionEnvironment::Browser(
+        BrowserEnvironment {
+            dom: true,
+            web_worker: false,
+            service_worker: false,
+            browserslist_query: rcstr!("last 1 Chrome version"),
+        }
+        .resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+    let compile_time_info = CompileTimeInfo::new(*environment);
+    for (mode, map_type) in [
+        (AnalyzeMode::tracing(), None),
+        (AnalyzeMode::code_generation_and_tracing(), None),
+        (
+            AnalyzeMode::code_generation_and_tracing(),
+            Some(SourceMapType::Shallow),
+        ),
+        (
+            AnalyzeMode::code_generation_and_tracing(),
+            Some(SourceMapType::Full),
+        ),
+    ] {
+        let generation = SourceMapGenerationOptions::from_emitted(map_type);
+        let asset_context = ModuleAssetContext::new(
+            Default::default(),
+            compile_time_info,
+            ModuleOptionsContext {
+                rules: vec![(
+                    ContextCondition::InDirectory("data".into()),
+                    ModuleOptionsContext {
+                        analyze_mode: mode,
+                        // Normal ECMAScript rules in this directory get a preset-env transform.
+                        environment: Some(environment),
+                        ecmascript: EcmascriptOptionsContext {
+                            source_map_generation_options: generation,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                    .resolved_cell(),
+                )],
+                ..Default::default()
+            }
+            .cell(),
+            ResolveOptionsContext::default().cell(),
+            Layer::new(rcstr!("test")),
+        );
+
+        for (kind, input, expected_type) in [
+            ("json", "{}", SpecifiedModuleType::CommonJs),
+            ("bytes", "bytes", SpecifiedModuleType::EcmaScript),
+            ("text", "text", SpecifiedModuleType::EcmaScript),
+            ("raw", "raw", SpecifiedModuleType::EcmaScript),
+            (
+                "ecmascript",
+                "export default 42",
+                SpecifiedModuleType::Automatic,
+            ),
+            (
+                "typescript",
+                "export default 42 as number",
+                SpecifiedModuleType::Automatic,
+            ),
+        ] {
+            // A rename can move the source into the directory with the non-default options.
+            let (path, rename_as) = if kind == "raw" {
+                ("input.dat", Some(rcstr!("data/*")))
+            } else {
+                ("data/input.dat", None)
+            };
+            let source = VirtualSource::new(
+                root.join(path)?,
+                AssetContent::file(FileContent::Content(input.into()).cell()),
+            );
+            let module = asset_context
+                .process(
+                    Vc::upcast(source),
+                    ReferenceType::EcmaScriptModules(
+                        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
+                            loader: None,
+                            rename_as,
+                            module_type: Some(kind.into()),
+                        },
+                    ),
+                )
+                .module()
+                .to_resolved()
+                .await?;
+            let module = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module)
+                .context("expected an ECMAScript module")?;
+            let options = module.options().await?;
+            assert_eq!(options.specified_module_type, expected_type, "{kind}");
+            assert_eq!(options.analyze_mode, mode, "{kind}");
+            assert!(
+                module.await?.transforms.await?.is_empty(),
+                "{kind}: inline overrides should skip ECMAScript input transforms"
+            );
+            let content = module.module_content_without_analysis().await?;
+            for ty in [SourceMapType::Full, SourceMapType::Shallow] {
+                assert_eq!(
+                    content.source_maps.get(ty).is_some(),
+                    map_type == Some(ty),
+                    "{kind}: {ty:?}"
+                );
+            }
         }
     }
     Ok(Vc::cell(()))

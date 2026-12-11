@@ -75,6 +75,8 @@ For an individual subtree, [`await navigation()`](/docs/app/api-reference/functi
 
 Requires the complete server-rendered route to be produced during prerendering, so initial loads and client navigations use static output. This value works with Cache Components alone and does not require Partial Prefetching.
 
+A [`<Link prefetch="navigation">`](/docs/app/api-reference/components/link#prefetch) to the route also loads only static output, even for a parameter that was not prerendered. With `ensureStatic = 'shell'` or `'prefetch'`, the same link loads the static output first, then renders content that reads request data, such as `cookies()`, on the server for that user.
+
 To require static server output for the entire app, set `'navigation'` on the root layout. See [Combining levels across layouts and pages](#combining-levels-across-layouts-and-pages) for how levels apply across a route.
 
 #### Validation
