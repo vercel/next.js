@@ -1,9 +1,9 @@
 /**
  * MCP tool for getting compilation issues from all routes via Turbopack.
  *
- * Unlike get_errors (which requires a browser session and reflects the runtime
- * error overlay), this tool builds the module graph for every endpoint and
- * collects Turbopack issues directly — no browser needed. Covers
+ * Unlike get_errors (which only reports build errors of routes that have
+ * already been compiled), this tool builds the module graph for every endpoint
+ * and collects Turbopack issues directly — no browser needed. Covers
  * module-not-found, syntax errors, and other transform failures across all
  * routes.
  */

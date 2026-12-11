@@ -1,7 +1,8 @@
 /**
  * Global error state for Next.js instance-level errors that are not associated
  * with a specific browser session or route. This state is exposed through the MCP server's `get_errors`
- * tool as well. This covers the errors that are global to the Next.js instance, such as errors in next.config.js.
+ * tool as well. This covers the errors that are global to the Next.js instance, such as errors in next.config.js
+ * and errors thrown while handling requests on the server.
  *
  *
  * ## Usage
@@ -14,9 +15,63 @@
  * // Capture an error for a specific error type
  * NextInstanceErrorState.[errorType].push(err)
  *
+ * Server runtime errors are recorded with `recordServerRuntimeError()`, which
+ * keeps only the most recent `MAX_SERVER_RUNTIME_ERRORS` entries since the
+ * last code change or dev server restart.
  */
+export interface ServerRuntimeErrorEntry {
+  error: unknown
+  timestamp: number
+  /**
+   * The App Router route that was rendering when the error was recorded, such
+   * as `/blog/[slug]`. Unknown for errors outside of a render.
+   */
+  route: string | null
+  /**
+   * The stack as already formatted by `util.inspect` (source-mapped, with the
+   * code frame), e.g. by the dev validation worker. Inspecting the error again
+   * would rebuild the stack from its frames and drop the code frame.
+   */
+  formattedStack: string | null
+}
+
+export const MAX_SERVER_RUNTIME_ERRORS = 20
+
 export const NextInstanceErrorState: {
   nextConfig: unknown[]
 } = {
   nextConfig: [],
+}
+
+// The server runtime errors are shared via globalThis, so that every copy of
+// this module in the process (e.g. one bundled into a pre-compiled server
+// runtime) records into the same list.
+const SERVER_RUNTIME_ERRORS_KEY = Symbol.for('next.mcp.serverRuntimeErrors')
+const _global = globalThis as typeof globalThis & {
+  [SERVER_RUNTIME_ERRORS_KEY]?: ServerRuntimeErrorEntry[]
+}
+
+export function getServerRuntimeErrors(): ServerRuntimeErrorEntry[] {
+  return (_global[SERVER_RUNTIME_ERRORS_KEY] ??= [])
+}
+
+export function clearServerRuntimeErrors(): void {
+  getServerRuntimeErrors().length = 0
+}
+
+export function recordServerRuntimeError(
+  error: unknown,
+  route: string | null = null,
+  formattedStack: string | null = null
+): void {
+  const entries = getServerRuntimeErrors()
+  while (entries.length >= MAX_SERVER_RUNTIME_ERRORS) {
+    entries.shift()
+  }
+  entries.push({
+    error,
+    timestamp: Date.now(),
+    route,
+    formattedStack,
+  })
 }

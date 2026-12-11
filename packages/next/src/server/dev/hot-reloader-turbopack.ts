@@ -156,6 +156,7 @@ import {
 } from '../lib/trace/request-insights'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
 import { handleErrorStateResponse } from '../mcp/tools/get-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { handlePageMetadataResponse } from '../mcp/tools/get-page-metadata'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
 import { createRuntimeErrorStateHandler } from './runtime-error-state'
@@ -583,6 +584,25 @@ export async function createHotReloaderTurbopack(
 
   const currentTopLevelIssues: TopLevelIssuesMap = new Map()
   const currentEntryIssues: EntryIssuesMap = new Map()
+
+  function getAllCompilationErrors(logWarnings: boolean): Error[] {
+    const errors: Error[] = []
+    for (const issue of currentTopLevelIssues.values()) {
+      if (issue.severity !== 'warning') {
+        errors.push(new Error(formatIssue(issue)))
+      }
+    }
+    for (const entryIssues of currentEntryIssues.values()) {
+      for (const issue of entryIssues.values()) {
+        if (issue.severity !== 'warning') {
+          errors.push(new Error(formatIssue(issue)))
+        } else if (logWarnings) {
+          printNonFatalIssue(issue)
+        }
+      }
+    }
+    return errors
+  }
 
   const manifestLoader = new TurbopackManifestLoader({
     buildId,
@@ -1189,6 +1209,7 @@ export async function createHotReloaderTurbopack(
       endpoint,
       server: side === 'server',
       onChange: async (change) => {
+        clearServerRuntimeErrors()
         // TODO: Get an actual content hash from Turbopack.
         const message = await createMessage(
           change,
@@ -1607,6 +1628,7 @@ export async function createHotReloaderTurbopack(
             sendHmrMessage: (message) => hotReloader.send(message),
             getActiveConnectionCount: () =>
               clientsWithoutHtmlRequestId.size + clientsByHtmlRequestId.size,
+            getCompilationErrors: async () => getAllCompilationErrors(false),
             getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
             getTurbopackProject: () => project,
             compileRoute: async ({ routeSpecifier, path }) => {
@@ -2312,23 +2334,7 @@ export async function createHotReloaderTurbopack(
       }
 
       // Otherwise, return all errors across pages
-      const errors = []
-      for (const issue of topLevelIssues) {
-        if (issue.severity !== 'warning') {
-          errors.push(new Error(formatIssue(issue)))
-        }
-      }
-      for (const entryIssues of currentEntryIssues.values()) {
-        for (const issue of entryIssues.values()) {
-          if (issue.severity !== 'warning') {
-            const message = formatIssue(issue)
-            errors.push(new Error(message))
-          } else {
-            printNonFatalIssue(issue)
-          }
-        }
-      }
-      return errors
+      return getAllCompilationErrors(true)
     },
     async invalidate({ reloadAfterInvalidation }) {
       if (reloadAfterInvalidation) {
