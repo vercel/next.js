@@ -20,7 +20,6 @@ import { createLocalSpanId } from './local-span-recorder'
 import { recordSpans, type SpanStoreRecord } from './span-store'
 
 const MAX_REQUEST_RECORDS = 8192
-const MAX_REQUEST_BYTES = 8 * 1024 * 1024
 const MAX_REQUEST_DECODERS = 128
 
 type Decoder = {
@@ -32,6 +31,7 @@ export type BrowserReactTimingState = {
   decoders: Map<string, Decoder>
   recordCount: number
   byteLength: number
+  reserve(bytes: number): boolean
   exhausted: boolean
   partialReported: boolean
 }
@@ -125,11 +125,10 @@ export function createBrowserReactTimingReceiver(
           decoder.renderId
         )) {
           const bytes = Buffer.byteLength(JSON.stringify(span), 'utf8')
-          if (state.byteLength + bytes > MAX_REQUEST_BYTES) {
+          if (!state.reserve(bytes)) {
             state.exhausted = true
             break
           }
-          state.byteLength += bytes
           state.recordCount++
           spans.push(span)
         }
