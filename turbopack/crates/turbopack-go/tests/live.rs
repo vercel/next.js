@@ -2073,7 +2073,8 @@ async fn selected_package_bundle_recovers_syntax_errors() -> Result<()> {
                 &format!("package api\nfunc {handler}() {{ var value = }}\n"),
             )
             .await?;
-        // Use the package clause recovered from the invalid source and leave syntax errors to Go.
+        // Go reports the source's own syntax error: the generated package clause matches the
+        // fixture above, so a package mismatch must not mask it.
         let result = build().await?;
         let GoBuildOutcome::Failed(message) = &result.outcome else {
             anyhow::bail!("unexpected result: {:?}", result.outcome);
