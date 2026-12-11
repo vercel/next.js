@@ -52,8 +52,10 @@ function setErrorType(error: Error, type: unknown): void {
 /**
  * Restore the `name` of an error thrown in a worker, when it isn't the name of
  * the recreated error's class (e.g. a custom error class that sets `name` on
- * its prototype). It's non-enumerable, like a `name` inherited from the
- * prototype, so it doesn't show up as a property when the error is printed.
+ * its prototype). Called after copying the error's own properties, which
+ * include a `name` that was an own property (e.g. a class field). It's
+ * non-enumerable, like a `name` inherited from the prototype, so it doesn't
+ * show up as a property when the error is printed.
  */
 function setErrorName(error: Error, name: string): void {
   if (error.name !== name) {
@@ -72,9 +74,9 @@ function deserializeCause(cause: SerializedErrorCause): unknown {
     return cause.value
   }
   const error = createError(cause.name, cause.message)
-  setErrorName(error, cause.name)
   error.stack = cause.stack
   Object.assign(error, cause.properties)
+  setErrorName(error, cause.name)
   // JSON (child processes) sends a missing cause as `null`.
   if (cause.cause != null) {
     setErrorCause(error, cause.cause)
@@ -942,14 +944,14 @@ export class WorkerPool {
 
     const error = createError(errorName, errorMessage)
     setErrorType(error, errorName)
-    // JSON (child processes) sends a missing name as `null`.
-    if (typeof errorNameProperty === 'string') {
-      setErrorName(error, errorNameProperty)
-    }
     error.stack = errorStack
 
     // Copy extra properties (e.g. `code`, `digest`) onto the error
     Object.assign(error, errorProperties)
+    // JSON (child processes) sends a missing name as `null`.
+    if (typeof errorNameProperty === 'string') {
+      setErrorName(error, errorNameProperty)
+    }
     // JSON (child processes) sends a missing cause as `null`; a `null` cause
     // itself is sent as `{ value: null }`.
     if (cause != null) {
