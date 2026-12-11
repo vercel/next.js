@@ -1308,10 +1308,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       compiler.outputFileSystem = outputFileSystem
       // This is set for the initial compile. After that Watching class in webpack adds it.
       compiler.fsStartTime = Date.now()
-      compiler.hooks.invalid.tap('NextjsHotReloader', (filename) => {
-        // On-demand builds invalidate the compiler without a changed file.
-        if (filename) clearServerRuntimeErrors()
-      })
       // Ensure NodeEnvironmentPlugin doesn't purge the inputFileSystem. Purging is handled in `done` below.
       compiler.hooks.beforeRun.intercept({
         register(tapInfo: any) {
@@ -1484,6 +1480,21 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         changedServerComponentPages
       )
     )
+
+    // Clear the recorded server errors once a rebuild for changed files is
+    // done, not when the change is detected: until then the old code serves
+    // requests and records the errors again. `modifiedFiles` is empty when an
+    // on-demand build only added an entry.
+    this.multiCompiler.hooks.done.tap('NextjsHotReloaderForMcp', (stats) => {
+      if (
+        stats.stats.some(
+          ({ compilation }) =>
+            (compilation.compiler.modifiedFiles?.size ?? 0) > 0
+        )
+      ) {
+        clearServerRuntimeErrors()
+      }
+    })
 
     // This plugin watches for changes to _document.js and notifies the client side that it should reload the page
     this.multiCompiler.compilers[1].hooks.failed.tap(
