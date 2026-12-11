@@ -19,7 +19,8 @@ export function createReactTimingSpanRecords(
     let status: SpanStoreRecord['status']
     switch (timing.outcome) {
       case 'errored':
-        status = 'error'
+        // React marks any rejected await, including ones the component caught.
+        if (timing.kind === 'component') status = 'error'
         break
       case 'completed':
         status = 'ok'

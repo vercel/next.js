@@ -132,6 +132,11 @@ export function createBrowserReactTiming(
   const scope: ReactDecoderScope = {
     record(timing) {
       const record = { ...timing, id: `decoded:${nextRecordId++}` }
+      // React reports a whole tree in one synchronous pass, so the timer can't
+      // drain the queue mid-pass.
+      if (records.length >= MAX_BROWSER_REACT_TIMING_QUEUE && sendMessage) {
+        flush()
+      }
       if (
         records.length < MAX_BROWSER_REACT_TIMING_QUEUE &&
         isBrowserReactTimingRecord(record)
