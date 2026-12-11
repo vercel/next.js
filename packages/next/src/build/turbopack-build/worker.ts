@@ -30,8 +30,20 @@ import {
 // the native code. See `./index.ts` for the main process side.
 
 // If the main process goes away (e.g. it was killed), stop compiling instead
-// of continuing as an orphan.
-process.once('disconnect', () => process.exit(1))
+// of continuing as an orphan. On END, the worker pool runs `teardown()` and
+// then disconnects this process itself, which emits 'disconnect' too; it then
+// exits once its output has been flushed.
+let ending = false
+process.once('disconnect', () => {
+  if (!ending) {
+    process.exit(1)
+  }
+})
+
+/** Called by the worker pool on END, before it ends this process. */
+export function teardown(): void {
+  ending = true
+}
 
 let project: Project | undefined
 let telemetry: Telemetry | undefined

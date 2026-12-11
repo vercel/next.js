@@ -120,7 +120,18 @@ export function createMessageHandler(
     const e = normalizeError(error)
     let properties: unknown = error
     let cause: SerializedErrorCause | undefined
+    let name: string | undefined
     if (typeof error === 'object') {
+      try {
+        // Usually inherited from the prototype, so it isn't among the
+        // properties.
+        const errorName = (error as Error).name
+        if (typeof errorName === 'string') {
+          name = errorName
+        }
+      } catch {
+        // A throwing getter: the parent uses the name of the constructor.
+      }
       try {
         // Extra properties of the original error (e.g. `code`, `digest`).
         const extra: Record<string, unknown> = { ...error }
@@ -154,6 +165,7 @@ export function createMessageHandler(
         // itself.
         extraProperties,
         errorCause,
+        name,
       ])
     if (properties !== undefined || typeof error !== 'object') {
       try {
@@ -180,6 +192,8 @@ export function createMessageHandler(
       String(e.message),
       e.stack === undefined ? undefined : String(e.stack),
       {},
+      undefined,
+      name,
     ])
   }
 

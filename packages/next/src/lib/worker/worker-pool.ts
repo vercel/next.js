@@ -49,15 +49,30 @@ function setErrorType(error: Error, type: unknown): void {
   })
 }
 
+/**
+ * Restore the `name` of an error thrown in a worker, when it isn't the name of
+ * the recreated error's class (e.g. a custom error class that sets `name` on
+ * its prototype). It's non-enumerable, like a `name` inherited from the
+ * prototype, so it doesn't show up as a property when the error is printed.
+ */
+function setErrorName(error: Error, name: string): void {
+  if (error.name !== name) {
+    Object.defineProperty(error, 'name', {
+      value: name,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    })
+  }
+}
+
 /** Recreate the `cause` of an error thrown in a worker. */
 function deserializeCause(cause: SerializedErrorCause): unknown {
   if ('value' in cause) {
     return cause.value
   }
   const error = createError(cause.name, cause.message)
-  if (error.name !== cause.name) {
-    error.name = cause.name
-  }
+  setErrorName(error, cause.name)
   error.stack = cause.stack
   Object.assign(error, cause.properties)
   // JSON (child processes) sends a missing cause as `null`.
@@ -909,8 +924,16 @@ export class WorkerPool {
       [typeof PARENT_MESSAGE_CLIENT_ERROR, ...any]
     >
   ): unknown {
-    const [, , errorName, errorMessage, errorStack, errorProperties, cause] =
-      message
+    const [
+      ,
+      ,
+      errorName,
+      errorMessage,
+      errorStack,
+      errorProperties,
+      cause,
+      errorNameProperty,
+    ] = message
 
     if (errorProperties === null || typeof errorProperties !== 'object') {
       // e.g. `throw 'message'`: the child sends the value itself.
@@ -919,6 +942,10 @@ export class WorkerPool {
 
     const error = createError(errorName, errorMessage)
     setErrorType(error, errorName)
+    // JSON (child processes) sends a missing name as `null`.
+    if (typeof errorNameProperty === 'string') {
+      setErrorName(error, errorNameProperty)
+    }
     error.stack = errorStack
 
     // Copy extra properties (e.g. `code`, `digest`) onto the error

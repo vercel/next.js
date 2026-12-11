@@ -26,6 +26,8 @@ type TurbopackBuildResult = Awaited<ReturnType<typeof turbopackBuildImpl>>
 // can't collide with the ones the main process allocates in the meantime.
 const WORKER_SPAN_ID_OFFSET = 2 ** 31
 
+const WORKER_NAME = 'Next.js Turbopack build worker'
+
 /**
  * Hosts the native Turbopack project of `next build` in a child process
  * (`experimental.turbopackBuildWorker`). Only the native calls run in the
@@ -46,9 +48,10 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
   private shutdown: Promise<void> | undefined
   private ending: Promise<void> | undefined
   private runTurbopackSpan: Span | undefined
-  // Set when a call failed because the worker exited (e.g. it crashed). The
+  // Set when the worker exited unexpectedly (e.g. it crashed or the OS killed
+  // it), also while no call was running. The project is gone with it, and the
   // pool would start a new worker for further calls, which has no project.
-  private exited = false
+  private exitError: WorkerExitError | undefined
 
   constructor({ useWasmBinary }: { useWasmBinary: boolean }) {
     this.worker = new Worker(path.join(__dirname, 'worker.js'), {
@@ -61,7 +64,7 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
         'writeAnalyzeData',
         'shutdownProject',
       ],
-      workerName: 'Next.js Turbopack build worker',
+      workerName: WORKER_NAME,
       // Must stay a child process, never a worker thread: the point of the
       // worker is that all of Turbopack's (native) memory is returned to the
       // OS when it exits, and that this process stays small so forking the
@@ -70,6 +73,9 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
       enableWorkerThreads: false,
       maxWorkers: 1,
       maxRetries: 0,
+      onWorkerExit: (code, signal) => {
+        this.exitError ??= new WorkerExitError(code, signal, WORKER_NAME)
+      },
       forkOptions: {
         env: {
           NEXT_PRIVATE_BUILD_WORKER: '1',
@@ -84,7 +90,7 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
         },
       },
     }) as Worker & typeof import('./worker')
-    this.prepared = this.track(this.worker.prepare(useWasmBinary))
+    this.prepared = this.call(() => this.worker.prepare(useWasmBinary))
     // Awaited (and rethrown) in `createProject()`. Don't report it as
     // unhandled if the build fails before it gets there.
     this.prepared.catch(() => {})
@@ -105,7 +111,7 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
       await getBindingsSync().turbo.serializeProjectOptions(options)
     await this.prepared
     const traceState = exportTraceState()
-    const result = await this.track(
+    const result = await this.call(() =>
       this.worker.createProject({
         options: serializedOptions,
         turboEngineOptions,
@@ -124,7 +130,7 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
 
     const project: TurbopackBuildProject = {
       writeAllEntrypointsToDisk: async (appDirOnly) => {
-        let written = await this.track(
+        let written = await this.call(() =>
           this.worker.writeAllEntrypointsToDisk(appDirOnly)
         )
         if (written.type === 'before-deferred-entries') {
@@ -135,34 +141,35 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
         }
         return entrypointsFromTransferable(written.entrypoints)
       },
-      featureUsage: () => this.track(this.worker.featureUsage()),
+      featureUsage: () => this.call(() => this.worker.featureUsage()),
       writeAnalyzeData: (appDirOnly) =>
-        this.track(this.worker.writeAnalyzeData(appDirOnly)),
+        this.call(() => this.worker.writeAnalyzeData(appDirOnly)),
       shutdown: () => this.shutdownProject(),
     }
     return { ...result, value: project }
   }
 
-  private track<T>(call: Promise<T>): Promise<T> {
-    return call.catch((err) => {
-      if (err instanceof WorkerExitError) {
-        this.exited = true
-      }
-      throw err
-    })
+  /**
+   * Calls the worker, unless it exited: then the call fails with the error of
+   * that exit, instead of going to a new worker that has no project.
+   */
+  private call<T>(dispatch: () => Promise<T>): Promise<T> {
+    if (this.exitError) {
+      return Promise.reject(this.exitError)
+    }
+    return dispatch()
   }
 
   /**
    * Shuts Turbopack in the worker down (persisting its cache) and records the
    * worker's trace events here. Safe to call more than once, and when the
-   * project wasn't created. Does nothing if the worker exited.
+   * project wasn't created. Fails if the worker exited, since the cache
+   * couldn't be persisted then.
    */
   private shutdownProject(): Promise<void> {
-    this.shutdown ??= this.exited
-      ? Promise.resolve()
-      : this.track(this.worker.shutdownProject()).then(({ traceEvents }) =>
-          recordTraceEvents(traceEvents)
-        )
+    this.shutdown ??= this.call(() => this.worker.shutdownProject()).then(
+      ({ traceEvents }) => recordTraceEvents(traceEvents)
+    )
     return this.shutdown
   }
 
@@ -183,7 +190,7 @@ export class TurbopackBuildWorker implements TurbopackBuildProjectHost {
     // callback failed, Turbopack receives the error and stops compiling.
     let written: WriteAllEntrypointsToDiskResult
     try {
-      written = await this.track(
+      written = await this.call(() =>
         this.worker.continueAfterDeferredEntries(
           callbackFailure &&
             (callbackFailure.error instanceof Error
@@ -241,7 +248,9 @@ export async function turbopackBuild(
         shutdownPromise.catch(() => {})
         return { ...result, shutdownPromise }
       } catch (err) {
-        // `turbopackBuild()` already shut the project down.
+        // `end()` lets the worker shut the project down first, if it was
+        // created, and send its telemetry, e.g. of a failure creating the
+        // project.
         await worker.end()
         throw err
       }

@@ -73,6 +73,13 @@ exports.errorWithDeepCause = () => {
   }
   throw error
 }
+class PrototypeNameError extends Error {}
+PrototypeNameError.prototype.name = 'CustomName'
+exports.errorWithPrototypeName = () => {
+  throw new PrototypeNameError('outer boom', {
+    cause: new PrototypeNameError('cause boom'),
+  })
+}
 exports.strayThrow = () =>
   new Promise(() => {
     setTimeout(() => { throw new Error('stray async error') }, 20)
@@ -106,6 +113,7 @@ exports.strayThrow = () =>
         'errorWithCause',
         'errorWithUnsendableCause',
         'errorWithDeepCause',
+        'errorWithPrototypeName',
         'errorWithNullishCause',
         'errorWithThrowingGetter',
         'errorWithThrowingCauseGetter',
@@ -151,6 +159,19 @@ exports.strayThrow = () =>
     expect(Object.keys(cause)).toEqual(['code'])
     // A cause that isn't an error is passed through.
     expect(cause.cause).toBe('root')
+  })
+
+  it('restores a name set on the prototype, on the error and its cause', async () => {
+    const worker = createWorker()
+    const error: any = await worker.errorWithPrototypeName().catch((err) => err)
+    expect(error).toBeInstanceOf(Error)
+    expect(error.name).toBe('CustomName')
+    // The jest-worker compatible `type` stays the constructor's name.
+    expect(error.type).toBe('PrototypeNameError')
+    expect(error.cause.name).toBe('CustomName')
+    // Inherited in the worker, so not printed as a property here either.
+    expect(Object.keys(error)).toEqual([])
+    expect(Object.keys(error.cause)).toEqual([])
   })
 
   it('keeps the properties of an error whose cause cannot be sent', async () => {

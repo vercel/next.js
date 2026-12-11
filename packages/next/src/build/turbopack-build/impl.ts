@@ -337,7 +337,9 @@ export async function turbopackBuild(
       warnings,
     }
   } catch (err) {
-    await runShutdown()
+    // Report the error that failed the build, even if shutting down fails
+    // too (e.g. because the build worker that failed it is gone).
+    await runShutdown().catch(() => {})
     throw err
   }
 }

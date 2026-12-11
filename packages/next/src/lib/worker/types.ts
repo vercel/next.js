@@ -85,6 +85,10 @@ export type ParentMessageClientError = [
   errorProperties: Record<string, unknown> | unknown,
   // `null` (child processes, JSON) or `undefined` when there's no cause.
   errorCause?: SerializedErrorCause | null,
+  // The error's `name`, which is usually inherited from its prototype, so it
+  // isn't among `errorProperties`. `errorName` is the name of its constructor.
+  // `null` or `undefined` when it can't be read.
+  errorNameProperty?: string | null,
 ]
 
 export type ParentMessageSetupError = [
