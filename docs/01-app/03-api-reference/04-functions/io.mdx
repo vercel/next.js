@@ -85,11 +85,53 @@ export function CurrentTime() {
 
 If an operation already suspends prerendering, such as an uncached `fetch` or async database query inside `<Suspense>`, you don't need an additional `io()` call before it.
 
-### Synchronous IO after request data
+## Synchronous IO after request data
 
-During build-time prerendering, awaiting [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. Because a synchronous read of time or randomness cannot suspend on its own, an uncached read after these APIs forces Next.js to abort the prefetch render before unfinished sibling components can complete, discarding them from the prefetch even inside `<Suspense>`.
+During build-time prerendering, [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), they can resolve during runtime prerendering.
 
-Call `await io()` before the synchronous read, or before calling a helper that performs it, to suspend only that `<Suspense>` boundary and keep the rest of the tree in the prefetch. To keep the helper eligible for runtime prefetching instead, [read the required request values outside a `use cache` scope and pass them as arguments](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions). Include the synchronous read in the cached scope.
+In this example, omitting `await io()` lets `Date.now()` run as soon as the cookie resolves. Next.js aborts the render to keep the timestamp out of the prefetched result, and unfinished sibling components are left out. Calling `await io()` before reading the clock suspends the `<Suspense>` boundary so the rest of the prefetch can finish.
+
+```tsx filename="app/page.tsx" highlight={15} switcher
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+import { cookies } from 'next/headers'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading the time…</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  const theme = (await cookies()).get('theme')?.value ?? 'system'
+  await io()
+  return <p data-theme={theme}>{Date.now()}</p>
+}
+```
+
+```jsx filename="app/page.js" highlight={15} switcher
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+import { cookies } from 'next/headers'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading the time…</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  const theme = (await cookies()).get('theme')?.value ?? 'system'
+  await io()
+  return <p data-theme={theme}>{Date.now()}</p>
+}
+```
+
+To include the value in the prefetch, [pass the request data to a cached function](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions) and read the value inside the cache scope.
 
 ## How `io()` differs from `connection()`
 
