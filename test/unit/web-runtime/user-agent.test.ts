@@ -58,3 +58,14 @@ it('parse user agent from a NextRequest instance', () => {
     isBot: false,
   })
 })
+
+it('detects Meta crawlers as bots', () => {
+  for (const ua of [
+    'meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+    'meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+    'meta-externalads/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+    'meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+  ]) {
+    expect(userAgentFromString(ua).isBot).toBe(true)
+  }
+})
