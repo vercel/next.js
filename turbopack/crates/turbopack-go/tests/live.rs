@@ -1861,6 +1861,14 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
         ),
         ("other_plan9.go", "package other\nfunc POST() {}\n"),
         ("cgo.go", "package route\nimport \"C\"\nfunc PUT() {}\n"),
+        // Go test files are never parsed: not reported in `packages`, not compiled into the
+        // package. Valid Go keeps this independent of the parser's error recovery, so a
+        // regression in the `_test.go` filter shows up in the `packages` list and the two
+        // assertions below rather than only as a syntax error.
+        (
+            "ignored_test.go",
+            "package testonly\nfunc NotAHandler() {}\nconst NotAValue = 1\n",
+        ),
     ] {
         session
             .write(&format!("{directory}/{name}"), source)
@@ -1899,6 +1907,14 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
     );
     assert_eq!(declarations.selected_packages, vec![rcstr!("route")]);
     assert_eq!(declarations.selected_functions, vec![rcstr!("GET")]);
+    assert!(
+        !declarations.values.contains_key("NotAValue"),
+        "_test.go files must not be parsed"
+    );
+    assert!(
+        !declarations.functions.contains(&rcstr!("NotAHandler")),
+        "_test.go files must not be parsed"
+    );
     assert!(matches!(
         declarations.values["MaxDuration"].value,
         GoValue::Int { value: 30, .. }
@@ -2137,9 +2153,11 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
     session
         .write(&format!("{directory}/handler.go"), handler_v1)
         .await?;
-    // Excluded by its build constraint rather than by the `_test.go` suffix: the aliased package
+    // Excluded by its build constraint and by the `_windows.go` suffix: the aliased package
     // build mirrors the whole source directory, so Go parses this file even though the selection
     // and the declarations exclude it. It must therefore be syntactically valid to be skippable.
+    // The `_test.go` suffix exclusion is pinned separately by the declaration-only test, which
+    // performs no bundle builds.
     session
         .write(
             &format!("{directory}/ignored_windows.go"),
