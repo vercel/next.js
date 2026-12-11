@@ -424,11 +424,12 @@ async function readNormalizedNFT(next, name) {
         )
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
-                [
-                  "page/react-loadable-manifest.json",
-                  "page_client-reference-manifest.js",
-                ]
-              `)
+         [
+           "../../manifests/app/dynamic-read/page_prerender-manifest.json",
+           "page/react-loadable-manifest.json",
+           "page_client-reference-manifest.js",
+         ]
+        `)
       })
 
       it('should not trace too many files in next-minimal-server.js.nft.json', async () => {
@@ -560,6 +561,7 @@ async function readNormalizedNFT(next, name) {
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
          [
+           "../../manifests/app/dynamic-read/page_prerender-manifest.json",
            "page/react-loadable-manifest.json",
            "page_client-reference-manifest.js",
          ]
@@ -600,7 +602,6 @@ async function readNormalizedNFT(next, name) {
            "./.next/BUILD_ID",
            "./.next/app-path-routes-manifest.json",
            "./.next/build-manifest.json",
-           "./.next/prerender-manifest.json",
            "./.next/required-server-files.json",
            "./.next/routes-manifest.json",
            "./.next/server/app-paths-manifest.json",
@@ -613,6 +614,10 @@ async function readNormalizedNFT(next, name) {
            "./.next/server/app/page/react-loadable-manifest.json",
            "./.next/server/app/page_client-reference-manifest.js",
            "./.next/server/functions-config-manifest.json",
+           "./.next/server/manifests/app/_global-error/page_prerender-manifest.json",
+           "./.next/server/manifests/app/_not-found/page_prerender-manifest.json",
+           "./.next/server/manifests/app/dynamic-read/page_prerender-manifest.json",
+           "./.next/server/manifests/app/page_prerender-manifest.json",
            "./.next/server/middleware-build-manifest.js",
            "./.next/server/middleware-manifest.json",
            "./.next/server/next-font-manifest.js",

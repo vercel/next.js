@@ -27,7 +27,8 @@ impl AssetLocation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AssetReference {
     location: AssetLocation,
-    hash: RcStr,
+    /// `None` for files that don't exist yet when the NFT file is written.
+    hash: Option<RcStr>,
     /// Present for symlinks.
     symlink_target: Option<AssetLocation>,
 }
@@ -67,7 +68,7 @@ impl Serialize for NftSymlink {
 #[serde(rename_all = "camelCase")]
 struct NftFileList {
     files: Vec<RcStr>,
-    file_hashes: Vec<RcStr>,
+    file_hashes: Vec<Option<RcStr>>,
     symlinks: Vec<NftSymlink>,
 }
 
@@ -199,8 +200,21 @@ impl NftJsonBuilder {
             .transpose()?;
         self.asset_refs.push(AssetReference {
             location,
-            hash,
+            hash: Some(hash),
             symlink_target,
+        });
+        Ok(())
+    }
+
+    /// Adds a file that is written after the NFT file (e.g. by the Next.js build after Turbopack
+    /// has finished), so its content can't be hashed yet. It gets a `null` hash, which the reader
+    /// has to compute itself.
+    pub fn add_unhashed(&mut self, path: FileSystemPath) -> Result<()> {
+        let location = self.location_for_path(&path)?;
+        self.asset_refs.push(AssetReference {
+            location,
+            hash: None,
+            symlink_target: None,
         });
         Ok(())
     }

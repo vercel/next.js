@@ -101,6 +101,7 @@ import type { __ApiPreviewProps } from '../server/api-utils'
 import loadConfig from '../server/config'
 import type { BuildManifest } from '../server/get-page-files'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
+import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 import { getPagePath } from '../server/require'
 import * as ciEnvironment from '../server/ci-info'
 import {
@@ -659,6 +660,54 @@ export type PrerenderManifestRuntime = {
   notFoundRoutes: string[]
 }
 
+// Every key of the runtime route types, so that the per-route manifests can't
+// silently drop a field when one is added to them.
+const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
+  renderingMode: true,
+  initialRevalidateSeconds: true,
+  initialExpireSeconds: true,
+  prefetchDataRoute: true,
+  srcRoute: true,
+  dataRoute: true,
+  response: true,
+  compute: true,
+  _isEnsureStaticPage: true,
+} satisfies Record<keyof PrerenderManifestRouteRuntime, true>) as Array<
+  keyof PrerenderManifestRouteRuntime
+>
+
+const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
+  renderingMode: true,
+  fallback: true,
+  fallbackRevalidate: true,
+  fallbackExpire: true,
+  fallbackSourceRoute: true,
+  fallbackRouteParams: true,
+  fallbackRootParams: true,
+  remainingPrerenderableParams: true,
+  throwOnEmptyStaticShell: true,
+  dataRoute: true,
+  response: true,
+  compute: true,
+  isExplicitlyBlocking: true,
+  notFoundParams: true,
+  prefetchDataRoute: true,
+  _isEnsureStaticPage: true,
+} satisfies Record<keyof DynamicPrerenderManifestRouteRuntime, true>) as Array<
+  keyof DynamicPrerenderManifestRouteRuntime
+>
+
+function pickKeys<T extends object, K extends keyof T>(
+  value: T,
+  keys: readonly K[]
+): Pick<T, K> {
+  const result = {} as Pick<T, K>
+  for (const key of keys) {
+    result[key] = value[key]
+  }
+  return result
+}
+
 type ManifestBuiltRoute = {
   /**
    * The route pattern used to match requests for this route.
@@ -811,14 +860,16 @@ async function readManifest<T extends object>(filePath: string): Promise<T> {
   return JSON.parse(await readFileUtf8(filePath))
 }
 
-async function writePrerenderManifest(
-  distDir: string,
-  manifest: PrerenderManifest
-): Promise<void> {
+async function writePrerenderManifest<
+  T extends Pick<
+    PrerenderManifest | PrerenderManifestRuntime,
+    'routes' | 'dynamicRoutes'
+  >,
+>(manifestPath: string, manifest: T): Promise<void> {
   // Sort for deterministic outputs
   manifest.routes = sortPagesObject(manifest.routes)
   manifest.dynamicRoutes = sortPagesObject(manifest.dynamicRoutes)
-  await writeManifest(path.join(distDir, PRERENDER_MANIFEST), manifest)
+  await writeManifest(manifestPath, manifest)
 }
 async function writeClientSsgManifest(
   prerenderManifest: DeepReadonly<PrerenderManifest>,
@@ -2475,6 +2526,10 @@ export default async function build(
       const appDefaultConfigs = new Map<string, AppSegmentConfig>()
       const pageInfos: PageInfos = new Map<string, PageInfo>()
       let pagesManifest = await readManifest<PagesManifest>(pagesManifestPath)
+      // The pages that were compiled, i.e. that have a route module. With
+      // i18n, exporting automatically static pages later replaces their entries
+      // in `pagesManifest` with per-locale ones.
+      const compiledPages = Object.keys(pagesManifest)
       const buildManifest = await readManifest<BuildManifest>(buildManifestPath)
 
       const appPathRoutes: Record<string, string> = {}
@@ -3395,18 +3450,34 @@ export default async function build(
         path.join(distDir, SERVER_DIRECTORY, MIDDLEWARE_MANIFEST)
       )
 
-      const prerenderManifest: PrerenderManifest = {
-        version: 4,
-        // Record evaluated exports, including empty fragments, rather than
-        // inferring API usage from the resulting fallback modes.
-        __private_unstable_hasParamMatching:
-          [...paramMatchingByRoute.values()].some(
-            (paramMatching) => paramMatching !== undefined
-          ) || undefined,
-        routes: {},
-        dynamicRoutes: {},
-        notFoundRoutes: [],
-        preview: previewProps,
+      let notFoundRoutes: string[] = []
+      let prerenderRoutes = new Map<
+        string,
+        {
+          routes: { [route: string]: PrerenderManifestRoute }
+          dynamicRoutes: { [route: string]: DynamicPrerenderManifestRoute }
+        }
+      >()
+      // Keyed by the path (relative to `.next/server`) of the manifest that the
+      // route loads at runtime, see `getPrerenderManifestRoutePath`.
+      //
+      // For app routes, `page` is the app page: several of them can serve the
+      // same route (a page and its parallel slots), and they share a single
+      // manifest, so that the data doesn't get split across variants that each
+      // only see part of it. For pages routes, `page` must already be the
+      // route's output path, i.e. have been through `normalizePagePath`, which
+      // is not idempotent (`/` -> `/index` -> `/index/index`).
+      function getPrerenderRoutesEntry(
+        pageType: 'app' | 'pages',
+        page: string
+      ) {
+        const manifestPath = getPrerenderManifestRoutePath(pageType, page)
+        let entry = prerenderRoutes.get(manifestPath)
+        if (!entry) {
+          entry = { routes: {}, dynamicRoutes: {} }
+          prerenderRoutes.set(manifestPath, entry)
+        }
+        return entry
       }
 
       // Accumulate per-route segment inlining decisions for
@@ -3732,9 +3803,7 @@ export default async function build(
             ],
           })
 
-          prerenderManifest.notFoundRoutes = Array.from(
-            exportResult.ssgNotFoundPaths
-          )
+          notFoundRoutes = Array.from(exportResult.ssgNotFoundPaths)
 
           // remove server bundles that were exported
           for (const page of staticPages) {
@@ -3968,8 +4037,7 @@ export default async function build(
                   route.pathname === UNDERSCORE_NOT_FOUND_ROUTE
                     ? 404
                     : meta.status
-                const isNotFoundTrue =
-                  prerenderManifest.notFoundRoutes.includes(route.pathname)
+                const isNotFoundTrue = notFoundRoutes.includes(route.pathname)
                 let classification: PrerenderManifestClassification = {}
                 if (!isNotFoundTrue) {
                   if (isAppRouteHandler) {
@@ -3994,7 +4062,9 @@ export default async function build(
                   }
                 }
 
-                prerenderManifest.routes[route.pathname] = {
+                getPrerenderRoutesEntry('app', originalAppPath).routes[
+                  route.pathname
+                ] = {
                   initialStatus: status,
                   initialHeaders: meta.headers,
                   renderingMode: isAppPPREnabled
@@ -4322,7 +4392,9 @@ export default async function build(
                   }
                 }
 
-                prerenderManifest.dynamicRoutes[prerenderOutputPathname] = {
+                getPrerenderRoutesEntry('app', originalAppPath).dynamicRoutes[
+                  prerenderOutputPathname
+                ] = {
                   notFoundParams,
                   experimentalPPR: isRoutePPREnabled,
                   remainingPrerenderableParams:
@@ -4408,7 +4480,7 @@ export default async function build(
               delete pagesManifest[page]
               for (const locale of i18n.locales) {
                 const curPath = `/${locale}${page === '/' ? '' : page}`
-                if (prerenderManifest.notFoundRoutes.includes(curPath)) continue
+                if (notFoundRoutes.includes(curPath)) continue
                 const relativeDest =
                   page === '/'
                     ? `pages/${locale}.html`
@@ -4610,8 +4682,7 @@ export default async function build(
                   // TODO: do we want to show all locale variants in build output
                   for (const locale of i18n.locales) {
                     const localePage = `/${locale}${page === '/' ? '' : page}`
-                    const isNotFoundTrue =
-                      prerenderManifest.notFoundRoutes.includes(localePage)
+                    const isNotFoundTrue = notFoundRoutes.includes(localePage)
 
                     if (isNotFoundTrue) {
                       await deleteNotFoundPagesRouterFiles(localePage, page)
@@ -4619,36 +4690,36 @@ export default async function build(
 
                     const cacheControl = getCacheControl(localePage)
 
-                    prerenderManifest.routes[localePage] = {
-                      ...(!isNotFoundTrue && {
-                        routeType: 'page' as const,
-                        response: 'complete' as const,
-                        compute: 'static' as const,
-                      }),
-                      initialRevalidateSeconds: cacheControl.revalidate,
-                      initialExpireSeconds: cacheControl.expire,
-                      experimentalPPR: undefined,
-                      renderingMode: undefined,
-                      srcRoute: null,
-                      dataRoute: path.posix.join(
-                        '/_next/data',
-                        buildId,
-                        `${localePage}.json`
-                      ),
-                      prefetchDataRoute: undefined,
-                      allowHeader: ALLOWED_HEADERS,
-                    }
+                    getPrerenderRoutesEntry('pages', file).routes[localePage] =
+                      {
+                        ...(!isNotFoundTrue && {
+                          routeType: 'page' as const,
+                          response: 'complete' as const,
+                          compute: 'static' as const,
+                        }),
+                        initialRevalidateSeconds: cacheControl.revalidate,
+                        initialExpireSeconds: cacheControl.expire,
+                        experimentalPPR: undefined,
+                        renderingMode: undefined,
+                        srcRoute: null,
+                        dataRoute: path.posix.join(
+                          '/_next/data',
+                          buildId,
+                          `${localePage}.json`
+                        ),
+                        prefetchDataRoute: undefined,
+                        allowHeader: ALLOWED_HEADERS,
+                      }
                   }
                 } else {
-                  const isNotFoundTrue =
-                    prerenderManifest.notFoundRoutes.includes(page)
+                  const isNotFoundTrue = notFoundRoutes.includes(page)
                   if (isNotFoundTrue) {
                     await deleteNotFoundPagesRouterFiles(page, page)
                   }
 
                   const cacheControl = getCacheControl(page)
 
-                  prerenderManifest.routes[page] = {
+                  getPrerenderRoutesEntry('pages', file).routes[page] = {
                     ...(!isNotFoundTrue && {
                       routeType: 'page' as const,
                       response: 'complete' as const,
@@ -4677,15 +4748,16 @@ export default async function build(
                 // the HTML/JSON files directly to their final location.
                 // We only need to update the prerender manifest.
                 for (const route of additionalPaths.get(page) ?? []) {
-                  const isNotFoundTrue =
-                    prerenderManifest.notFoundRoutes.includes(route.pathname)
+                  const isNotFoundTrue = notFoundRoutes.includes(route.pathname)
                   if (isNotFoundTrue) {
                     await deleteNotFoundPagesRouterFiles(route.pathname, page)
                   }
 
                   const cacheControl = getCacheControl(route.pathname)
 
-                  prerenderManifest.routes[route.pathname] = {
+                  getPrerenderRoutesEntry('pages', file).routes[
+                    route.pathname
+                  ] = {
                     ...(!isNotFoundTrue && {
                       routeType: 'page' as const,
                       response: 'complete' as const,
@@ -4821,7 +4893,9 @@ export default async function build(
             fallback = `${normalizedRoute}.html`
           }
 
-          prerenderManifest.dynamicRoutes[tbdRoute] = {
+          getPrerenderRoutesEntry('pages', normalizedRoute).dynamicRoutes[
+            tbdRoute
+          ] = {
             routeRegex: normalizeRouteRegex(
               getNamedRouteRegex(tbdRoute, {
                 prefixRouteKeys: false,
@@ -4850,28 +4924,58 @@ export default async function build(
             allowHeader: ALLOWED_HEADERS,
           }
         })
+      }
 
+      // Defensive sweep: static metadata files should never end up in
+      // `dynamicRoutes` because they are rewritten to the `-`-placeholder
+      // pathname and added to `routes` above. If anything upstream
+      // (e.g. a code path that calls `addDynamicRoute` directly) still
+      // registers a bracketed entry like `/[id]/apple-icon.png` here, the
+      // adapter would later look for a parent app output that doesn't
+      // exist and throw an invariant error. Strip those entries before the
+      // manifests are written.
+      for (const entry of prerenderRoutes.values()) {
+        for (const route of Object.keys(entry.dynamicRoutes)) {
+          if (isStaticMetadataFile(route)) {
+            delete entry.dynamicRoutes[route]
+          }
+        }
+      }
+
+      // The "legacy" prerender manifest for builder/adapter
+      const prerenderManifest: PrerenderManifest = {
+        version: 4,
+        // Record evaluated exports, including empty fragments, rather than
+        // inferring API usage from the resulting fallback modes.
+        __private_unstable_hasParamMatching:
+          [...paramMatchingByRoute.values()].some(
+            (paramMatching) => paramMatching !== undefined
+          ) || undefined,
+        routes: Object.fromEntries(
+          [...prerenderRoutes.values()].flatMap((route) =>
+            Object.entries(route.routes)
+          )
+        ),
+        dynamicRoutes: Object.fromEntries(
+          [...prerenderRoutes.values()].flatMap((route) =>
+            Object.entries(route.dynamicRoutes)
+          )
+        ),
+        notFoundRoutes,
+        preview: previewProps,
+      }
+
+      if (ssgPages.size > 0 || appDir) {
         NextBuildContext.previewModeId = previewProps.previewModeId
         NextBuildContext.fetchCacheKeyPrefix =
           config.experimental.fetchCacheKeyPrefix
         NextBuildContext.allowedRevalidateHeaderKeys =
           config.experimental.allowedRevalidateHeaderKeys
 
-        // Defensive sweep: static metadata files should never end up in
-        // `dynamicRoutes` because they are rewritten to the `-`-placeholder
-        // pathname and added to `routes` above. If anything upstream
-        // (e.g. a code path that calls `addDynamicRoute` directly) still
-        // registers a bracketed entry like `/[id]/apple-icon.png` here, the
-        // adapter would later look for a parent app output that doesn't
-        // exist and throw an invariant error. Strip those entries before the
-        // manifest is written.
-        for (const route of Object.keys(prerenderManifest.dynamicRoutes)) {
-          if (isStaticMetadataFile(route)) {
-            delete prerenderManifest.dynamicRoutes[route]
-          }
-        }
-
-        await writePrerenderManifest(distDir, prerenderManifest)
+        await writePrerenderManifest(
+          path.join(distDir, PRERENDER_MANIFEST),
+          prerenderManifest
+        )
         await writeManifest(
           path.join(distDir, SERVER_DIRECTORY, PREFETCH_HINTS),
           prefetchHints
@@ -4882,13 +4986,48 @@ export default async function build(
           locales: config.i18n?.locales,
         })
       } else {
-        await writePrerenderManifest(distDir, {
+        await writePrerenderManifest(path.join(distDir, PRERENDER_MANIFEST), {
           version: 4,
           routes: {},
           dynamicRoutes: {},
           notFoundRoutes: [],
           preview: previewProps,
         })
+      }
+
+      // Every route loads its own prerender manifest at runtime, so make sure one
+      // exists for each of them. Routes that didn't record any prerender data get
+      // an empty manifest rather than no file at all.
+      for (const page of compiledPages) {
+        // `/_app` and `/_document` are not route modules and never load one.
+        if (page === '/_app' || page === '/_document') continue
+        getPrerenderRoutesEntry('pages', normalizePagePath(page))
+      }
+      for (const originalAppPath of Object.keys(appPathRoutes)) {
+        getPrerenderRoutesEntry('app', originalAppPath)
+      }
+
+      // Write the per-route prerender manifests which are used by the Next.js runtime.
+      for (const [manifestPath, manifest] of prerenderRoutes) {
+        const file = path.join(distDir, SERVER_DIRECTORY, manifestPath)
+        await mkdir(path.dirname(file), { recursive: true })
+        await writePrerenderManifest(file, {
+          version: 4,
+          routes: Object.fromEntries(
+            Object.entries(manifest.routes).map(([route, value]) => [
+              route,
+              pickKeys(value, PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+            ])
+          ),
+          dynamicRoutes: Object.fromEntries(
+            Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
+              route,
+              pickKeys(value, DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+            ])
+          ),
+          // Populate with the global list of not-found routes.
+          notFoundRoutes,
+        } satisfies PrerenderManifestRuntime)
       }
 
       await writeManifest(
