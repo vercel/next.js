@@ -1,17 +1,19 @@
 use std::{
+    cmp::Ordering,
     fmt::{self, Debug, Display},
     pin::Pin,
     sync::Arc,
 };
 
 use anyhow::Result;
+use auto_hash_map::EdgeOrder;
 use bincode::{Decode, Encode};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::TaskDirtyCause;
 use turbo_tasks::{
-    CellId, RawVc, TaskExecutionReason, TaskId, TaskPriority, TraitTypeId,
+    CellId, CellKey, RawVc, TaskExecutionReason, TaskId, TaskPriority, TraitTypeId,
     backend::TransientTaskRoot,
     event::{Event, EventDescription, EventListener},
 };
@@ -50,6 +52,41 @@ impl CellRef {
     /// Returns true if this cell reference points to a transient task.
     pub fn is_transient(&self) -> bool {
         self.task.is_transient()
+    }
+}
+
+/// The order of a task's ordered keyed cell dependents (`cell_dependents_keyed`, see
+/// [`EdgeSet::make_ordered`](auto_hash_map::EdgeSet::make_ordered)): by the task's cell, then the
+/// key, then the dependent task (`CellRef.task`). So the dependents of one key of one cell form a
+/// range, see [`KeyedDependentOrder::dependents_of`].
+pub enum KeyedDependentOrder {}
+
+impl EdgeOrder<(CellRef, CellKey)> for KeyedDependentOrder {
+    fn cmp(a: &(CellRef, CellKey), b: &(CellRef, CellKey)) -> Ordering {
+        (a.0.cell, a.1, a.0.task).cmp(&(b.0.cell, b.1, b.0.task))
+    }
+}
+
+impl KeyedDependentOrder {
+    /// The range of the dependents of `key` of `cell` in this order, for
+    /// [`EdgeSet::ordered_range`](auto_hash_map::EdgeSet::ordered_range).
+    pub fn dependents_of(cell: CellId, key: CellKey) -> ((CellRef, CellKey), (CellRef, CellKey)) {
+        (
+            (
+                CellRef {
+                    task: TaskId::MIN,
+                    cell,
+                },
+                key,
+            ),
+            (
+                CellRef {
+                    task: TaskId::MAX,
+                    cell,
+                },
+                key,
+            ),
+        )
     }
 }
 
