@@ -260,11 +260,22 @@ export interface SetIncrementalFetchCacheContext {
   fetchIdx?: number
   tags?: string[]
   isImplicitBuildTimeCache?: boolean
+  /**
+   * When the work that produced the value started, on the
+   * `performance.timeOrigin + performance.now()` clock.
+   */
+  startedAt?: number
 }
 
 export interface SetIncrementalResponseCacheHandlerContext {
   fetchCache?: false
   cacheControl?: CacheControl
+
+  /**
+   * When the render that produced the value started, on the
+   * `performance.timeOrigin + performance.now()` clock.
+   */
+  startedAt?: number
 
   /**
    * True if the route is enabled for PPR.
