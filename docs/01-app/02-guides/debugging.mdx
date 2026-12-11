@@ -70,9 +70,23 @@ In the "Next.js: debug full stack" configuration, `serverReadyAction.action` spe
 
 If you're [changing the port number](/docs/pages/api-reference/cli/next#next-dev-options) your application starts on, replace the `3000` in `http://localhost:3000` with the port you're using instead.
 
-If you're running Next.js from a directory other than root (for example, if you're using Turborepo) then you need to add `cwd` to the server-side and full stack debugging tasks. For example, `"cwd": "${workspaceFolder}/apps/web"`.
+If you're running Next.js from a subdirectory (for example, if you're using Turborepo), set `cwd` in the server-side and full stack configurations to your app directory, such as `"${workspaceFolder}/apps/web"`. In the full stack configuration, set `serverReadyAction.webRoot` to the app directory and update `program` if the Next.js executable is installed at a different path.
 
 Now go to the Debug panel (`Ctrl+Shift+D` on Windows/Linux, `⇧+⌘+D` on macOS), select a launch configuration, then press `F5` or select **Debug: Start Debugging** from the Command Palette to start your debugging session.
+
+<AppOnly>
+
+Server breakpoints can appear unbound until Next.js compiles and loads the route. Request the page that renders the Server Component or call the Route Handler's URL to load it.
+
+</AppOnly>
+
+<PagesOnly>
+
+Server breakpoints can appear unbound until Next.js compiles and loads the route. Request the page or API route that runs the server-side code to load it.
+
+</PagesOnly>
+
+If you use a Node.js attach configuration to connect to a running development server, set `port` to the **Debugger port** shown in the Next.js startup output. When you run `next dev --inspect`, the server listens on port `9229` by default. When you start the CLI itself with Node.js inspection enabled (for example, with `NODE_OPTIONS=--inspect` or `node --inspect node_modules/next/dist/bin/next dev`), the CLI listens on `9229` and the server listens on `9230` by default. Your application's server-side code executes in the server process.
 
 ## Using the Debugger in Jetbrains WebStorm
 
