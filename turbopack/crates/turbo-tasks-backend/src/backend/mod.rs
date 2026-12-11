@@ -48,9 +48,8 @@ use turbo_tasks::{
     message_queue::{DiagnosticEvent, Severity, TimingEvent, TraceEvent},
     parallel,
     registry::get_value_type,
-    scope_bounded::scope_bounded,
     task_statistics::TaskStatisticsApi,
-    util::{IdFactoryWithReuse, good_chunk_size, into_chunks},
+    util::IdFactoryWithReuse,
 };
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::{FunctionId, TaskDirtyCause};
@@ -70,10 +69,11 @@ use crate::{
         activity::{ActivityMonitor, BackendActivity, IdleDeadlineStrategy},
         operation::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
-            OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
-            compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, invalidate_without_scheduling, is_aggregating_node,
-            make_task_dirty_internal, prepare_new_children, update_cell,
+            OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, TasksToSchedule, capture_all_edges,
+            cleanup_old_edges, compute_leaf_distance_update, connect_child, connect_children,
+            get_aggregation_number, get_uppers, invalidate, invalidate_without_scheduling,
+            is_aggregating_node, make_task_dirty_without_scheduling, prepare_new_children,
+            update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -2986,6 +2986,7 @@ impl TurboTasksBackend {
             #[cfg(feature = "task_dirty_cause")] cause: &TaskDirtyCause,
             dependent_task_id: TaskId,
             queue: &mut AggregationUpdateQueue,
+            to_schedule: &mut TasksToSchedule,
         ) {
             #[cfg(feature = "trace_task_output_dependencies")]
             let span = tracing::trace_span!(
@@ -3019,45 +3020,58 @@ impl TurboTasksBackend {
                 span.record("result", "no backward dependency");
                 return;
             }
-            make_task_dirty_internal(
+            // The dependent is handed to the scheduler only after its dirty state has been
+            // propagated to the aggregating uppers (see `invalidate_without_scheduling`).
+            if let Some(parent_priority) = make_task_dirty_without_scheduling(
                 &mut dependent,
                 make_stale,
                 #[cfg(feature = "task_dirty_cause")]
                 cause.clone(),
                 queue,
                 ctx,
-            );
+            ) {
+                to_schedule.push((
+                    dependent_task_id,
+                    ctx.schedule_task_priority(&dependent, parent_priority),
+                ));
+            }
             #[cfg(feature = "trace_task_output_dependencies")]
             span.record("result", "marked dirty");
         }
 
+        // Like `invalidate_tasks`: the dependents of all chunks are handed to the scheduler
+        // together after every chunk has propagated its dirty state. This does not suppress
+        // pre-existing work, or a read that executes an already scheduled task itself.
         if output_dependent_tasks.len() > DEPENDENT_TASKS_DIRTY_PARALLELIZATION_THRESHOLD {
-            let chunk_size = good_chunk_size(output_dependent_tasks.len());
-            let chunks = into_chunks(output_dependent_tasks.to_vec(), chunk_size);
-            let _ = scope_bounded(chunks.len(), |scope| {
-                for chunk in chunks {
-                    let child_ctx = ctx.child_context();
-                    #[cfg(feature = "task_dirty_cause")]
-                    let cause = &cause;
-                    scope.spawn(move || {
-                        let mut ctx = child_ctx.create();
-                        let mut queue = AggregationUpdateQueue::new();
-                        for dependent_task_id in chunk {
-                            process_output_dependents(
-                                &mut ctx,
-                                task_id,
-                                #[cfg(feature = "task_dirty_cause")]
-                                cause,
-                                dependent_task_id,
-                                &mut queue,
-                            )
-                        }
-                        queue.execute(&mut ctx);
-                    });
-                }
-            });
+            let child_ctx = ctx.child_context();
+            #[cfg(feature = "task_dirty_cause")]
+            let cause = &cause;
+            let chunks: Vec<TasksToSchedule> =
+                parallel::map_collect_chunked(&output_dependent_tasks, |chunk| {
+                    let mut ctx = child_ctx.create();
+                    let mut queue = AggregationUpdateQueue::new();
+                    let mut to_schedule = TasksToSchedule::with_capacity(chunk.len());
+                    for &dependent_task_id in chunk {
+                        process_output_dependents(
+                            &mut ctx,
+                            task_id,
+                            #[cfg(feature = "task_dirty_cause")]
+                            cause,
+                            dependent_task_id,
+                            &mut queue,
+                            &mut to_schedule,
+                        )
+                    }
+                    to_schedule.extend(queue.execute_without_scheduling(&mut ctx));
+                    to_schedule
+                });
+            let to_schedule: Vec<(TaskId, TaskPriority)> = chunks.into_iter().flatten().collect();
+            if !to_schedule.is_empty() {
+                ctx.schedule_tasks(&to_schedule);
+            }
         } else {
             let mut queue = AggregationUpdateQueue::new();
+            let mut to_schedule = TasksToSchedule::with_capacity(output_dependent_tasks.len());
             for dependent_task_id in output_dependent_tasks {
                 process_output_dependents(
                     ctx,
@@ -3066,9 +3080,13 @@ impl TurboTasksBackend {
                     &cause,
                     dependent_task_id,
                     &mut queue,
+                    &mut to_schedule,
                 );
             }
-            queue.execute(ctx);
+            to_schedule.extend(queue.execute_without_scheduling(ctx));
+            if !to_schedule.is_empty() {
+                ctx.schedule_tasks(&to_schedule);
+            }
         }
     }
 
