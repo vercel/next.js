@@ -34,7 +34,13 @@ export function getSpecialModuleType(
   if (!analyzeData || sourceIndex == null) return null
 
   const path = analyzeData.source(sourceIndex)?.path || ''
-  if (path.endsWith('polyfill-module.js')) {
+  if (
+    path.endsWith('polyfill-module.js') ||
+    // Turbopack replaces polyfill-module.js with a module that only imports the
+    // polyfills from `polyfills/module/` that the browserslist targets need.
+    path.endsWith('polyfill-module.selected.js') ||
+    /\/build\/polyfills\/module\/[^/]+\.js$/.test(path)
+  ) {
     return SpecialModule.POLYFILL_MODULE
   } else if (path.endsWith('polyfill-nomodule.js')) {
     return SpecialModule.POLYFILL_NOMODULE

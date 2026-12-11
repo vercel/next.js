@@ -519,8 +519,13 @@ export class AnalyzeData {
 
   isPolyfillModule(index: SourceIndex): boolean {
     const fullSourcePath = this.getFullSourcePath(index)
-    return fullSourcePath.endsWith(
-      'node_modules/next/dist/build/polyfills/polyfill-module.js'
+    const polyfillsDir = 'node_modules/next/dist/build/polyfills/'
+    return (
+      fullSourcePath.endsWith(polyfillsDir + 'polyfill-module.js') ||
+      // Turbopack replaces polyfill-module.js with a module that only imports
+      // the polyfills from `polyfills/module/` that the targets need.
+      fullSourcePath.endsWith(polyfillsDir + 'polyfill-module.selected.js') ||
+      new RegExp(`${polyfillsDir}module/[^/]+\\.js$`).test(fullSourcePath)
     )
   }
 

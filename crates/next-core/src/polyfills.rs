@@ -36,6 +36,10 @@ struct PolyfillDefinition {
     samsung: Option<Version>,
     /// Android WebView, versioned like Chrome since Android 5.
     android: Option<Version>,
+    /// Opera Mobile (browserslist `op_mob`).
+    opera_mobile: Option<Version>,
+    /// Electron, versioned by its own release numbers rather than the Chromium it embeds.
+    electron: Option<Version>,
 }
 
 impl PolyfillDefinition {
@@ -63,6 +67,8 @@ impl PolyfillDefinition {
             || polyfill_needed_for_browser(self.ios, target.ios)
             || polyfill_needed_for_browser(self.samsung, target.samsung)
             || polyfill_needed_for_browser(self.android, target.android)
+            || polyfill_needed_for_browser(self.opera_mobile, target.opera_mobile)
+            || polyfill_needed_for_browser(self.electron, target.electron)
     }
 }
 
@@ -75,7 +81,8 @@ const fn v(major: u32, minor: u32) -> Version {
 }
 
 /// A blanket polyfill for browsers without ES module support.
-/// <https://caniuse.com/es6-module>
+/// <https://caniuse.com/es6-module>. The `opera_mobile` and `electron` versions come from
+/// `es6.module` in `@babel/compat-data`'s `native-modules.json`.
 static NOMODULE_POLYFILL: PolyfillDefinition = PolyfillDefinition {
     filename: "polyfill-nomodule.js",
     chrome: Some(v(61, 0)),
@@ -86,10 +93,14 @@ static NOMODULE_POLYFILL: PolyfillDefinition = PolyfillDefinition {
     ios: Some(v(10, 3)),
     samsung: Some(v(8, 2)),
     android: Some(v(61, 0)),
+    opera_mobile: Some(v(45, 0)),
+    electron: Some(v(2, 0)),
 };
 
-/// Polyfills for browsers that support ES modules. The order matches
-/// `packages/next-polyfill-module/src/index.js`.
+/// Polyfills for browsers that support ES modules. The order and file names must match the imports
+/// in `packages/next-polyfill-module/src/index.js` (checked by
+/// `test_module_polyfills_match_polyfill_module_index`). The `opera_mobile` and `electron`
+/// versions come from the matching `core-js-compat` entries.
 static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
     // String.prototype.trimStart/trimEnd
     // https://caniuse.com/mdn-javascript_builtins_string_trimstart
@@ -103,6 +114,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(12, 0)),
         samsung: Some(v(9, 0)),
         android: Some(v(66, 0)),
+        opera_mobile: Some(v(47, 0)),
+        electron: Some(v(3, 0)),
     },
     // Symbol.prototype.description
     // https://caniuse.com/mdn-javascript_builtins_symbol_description
@@ -116,6 +129,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(12, 2)),
         samsung: Some(v(10, 0)),
         android: Some(v(70, 0)),
+        opera_mobile: Some(v(49, 0)),
+        electron: Some(v(5, 0)),
     },
     // Array.prototype.flat/flatMap
     // https://caniuse.com/array-flat
@@ -129,6 +144,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(12, 0)),
         samsung: Some(v(10, 0)),
         android: Some(v(69, 0)),
+        opera_mobile: Some(v(48, 0)),
+        electron: Some(v(4, 0)),
     },
     // Promise.prototype.finally
     // https://caniuse.com/promise-finally
@@ -142,6 +159,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(11, 3)),
         samsung: Some(v(8, 0)),
         android: Some(v(63, 0)),
+        opera_mobile: Some(v(48, 0)),
+        electron: Some(v(4, 0)),
     },
     // Object.fromEntries
     // https://caniuse.com/mdn-javascript_builtins_object_fromentries
@@ -155,6 +174,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(12, 2)),
         samsung: Some(v(11, 0)),
         android: Some(v(73, 0)),
+        opera_mobile: Some(v(52, 0)),
+        electron: Some(v(5, 0)),
     },
     // Array.prototype.at
     // https://caniuse.com/mdn-javascript_builtins_array_at
@@ -168,6 +189,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(15, 4)),
         samsung: Some(v(16, 0)),
         android: Some(v(92, 0)),
+        opera_mobile: Some(v(65, 0)),
+        electron: Some(v(14, 0)),
     },
     // Object.hasOwn
     // https://caniuse.com/mdn-javascript_builtins_object_hasown
@@ -181,6 +204,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(15, 4)),
         samsung: Some(v(17, 0)),
         android: Some(v(93, 0)),
+        opera_mobile: Some(v(66, 0)),
+        electron: Some(v(14, 0)),
     },
     // URL.canParse
     // https://caniuse.com/mdn-api_url_canparse_static
@@ -194,6 +219,8 @@ static MODULE_POLYFILLS: &[PolyfillDefinition] = &[
         ios: Some(v(17, 0)),
         samsung: Some(v(25, 0)),
         android: Some(v(120, 0)),
+        opera_mobile: Some(v(80, 0)),
+        electron: Some(v(28, 0)),
     },
 ];
 
@@ -359,6 +386,65 @@ mod tests {
             ..Default::default()
         };
         assert!(nomodule_polyfill_needed(&android));
+    }
+
+    #[test]
+    fn test_electron_and_opera_mobile() {
+        // Electron 20 embeds Chromium 104, which lacks URL.canParse.
+        let electron = Versions {
+            electron: Some(v(20, 0)),
+            ..Default::default()
+        };
+        assert!(!nomodule_polyfill_needed(&electron));
+        assert_eq!(
+            required_module_polyfills(&electron),
+            vec!["url-canparse.js"]
+        );
+
+        let electron = Versions {
+            electron: Some(v(28, 0)),
+            ..Default::default()
+        };
+        assert_eq!(required_module_polyfills(&electron), Vec::<&str>::new());
+
+        let electron = Versions {
+            electron: Some(v(1, 8)),
+            ..Default::default()
+        };
+        assert!(nomodule_polyfill_needed(&electron));
+        assert_eq!(required_module_polyfills(&electron), ALL_MODULE_POLYFILLS);
+
+        let opera_mobile = Versions {
+            opera_mobile: Some(v(64, 0)),
+            ..Default::default()
+        };
+        assert!(!nomodule_polyfill_needed(&opera_mobile));
+        assert_eq!(
+            required_module_polyfills(&opera_mobile),
+            vec!["array-at.js", "object-hasown.js", "url-canparse.js"]
+        );
+
+        let opera_mobile = Versions {
+            opera_mobile: Some(v(80, 0)),
+            ..Default::default()
+        };
+        assert_eq!(required_module_polyfills(&opera_mobile), Vec::<&str>::new());
+    }
+
+    /// Webpack ships `polyfill-module.js` (every import in `index.js`), while Turbopack only
+    /// imports the files listed in `MODULE_POLYFILLS`, so a polyfill missing from the table would
+    /// silently not be shipped with Turbopack.
+    #[test]
+    fn test_module_polyfills_match_polyfill_module_index() {
+        let index = include_str!("../../../packages/next-polyfill-module/src/index.js");
+        let imported: Vec<&str> = index
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("import './polyfills/"))
+            .map(|rest| rest.trim_end_matches(['\'', ';']))
+            .collect();
+        let table: Vec<&str> = MODULE_POLYFILLS.iter().map(|d| d.filename).collect();
+        assert_eq!(imported, table);
+        assert_eq!(table, ALL_MODULE_POLYFILLS);
     }
 
     #[test]
