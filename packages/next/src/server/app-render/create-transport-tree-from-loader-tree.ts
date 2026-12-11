@@ -190,13 +190,13 @@ async function createTransportTreeFromLoaderTreeImpl(
   }
 
   let children: Map<string, PartialTransportNode> | undefined
-  for (const parallelRouteKey in parallelRoutes) {
+  for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
     // Look up the child hint node by parallel route key, traversing the
     // hint tree in parallel with the loader tree.
     const childHintNode = hintTree?.slots?.[parallelRouteKey] ?? null
 
     const child = await createTransportTreeFromLoaderTreeImpl(
-      parallelRoutes[parallelRouteKey],
+      parallelRoute,
       emitSkippedData,
       childHintNode,
       prefetchInliningEnabled,

@@ -3,20 +3,25 @@ import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app'
 import type { FallbackRouteParam } from './types'
 import { resolveRouteParamsFromTree } from './utils'
 
+type TestParallelRoutes = Array<[key: string, tree: TestLoaderTree]>
+
 // Helper to create LoaderTree structures for testing
 type TestLoaderTree = [
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree },
+  parallelRoutes: TestParallelRoutes,
   modules: Record<string, unknown>,
   staticSiblings: readonly string[] | null,
 ]
 
 function createLoaderTree(
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree } = {},
+  parallelRoutes: TestParallelRoutes = [],
   children?: TestLoaderTree
 ): TestLoaderTree {
-  const routes = children ? { ...parallelRoutes, children } : parallelRoutes
+  // `children` must always be at index 0 of the parallel routes array.
+  const routes: TestParallelRoutes = children
+    ? [['children', children], ...parallelRoutes]
+    : parallelRoutes
   return [segment, routes, {}, null]
 }
 
@@ -24,9 +29,9 @@ describe('resolveRouteParamsFromTree', () => {
   describe('direct match case', () => {
     it('should skip processing when param already exists in params object', () => {
       // Tree: / -> @sidebar/[existingParam]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[existingParam]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[existingParam]')],
+      ])
       const params: Params = { existingParam: 'value' }
       const route = parseNormalizedAppRoute('/some/path')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -39,10 +44,10 @@ describe('resolveRouteParamsFromTree', () => {
 
     it('should skip processing for multiple existing params', () => {
       // Tree: / -> @sidebar/[param1] + @modal/[...param2]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[param1]'),
-        modal: createLoaderTree('[...param2]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[param1]')],
+        ['modal', createLoaderTree('[...param2]')],
+      ])
       const params: Params = { param1: 'value1', param2: ['a', 'b'] }
       const route = parseNormalizedAppRoute('/some/path')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -59,9 +64,9 @@ describe('resolveRouteParamsFromTree', () => {
     it('should extract dynamic param from pathname when not already in params', () => {
       // Tree: / -> @sidebar/[dynamicParam]
       // At depth 0, should extract 'some' from pathname '/some/path'
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[dynamicParam]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[dynamicParam]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/some/path')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -75,10 +80,10 @@ describe('resolveRouteParamsFromTree', () => {
     it('should handle multiple dynamic params in parallel routes at same depth', () => {
       // Tree: / -> @modal/[id] + @sidebar/[category]
       // Both at depth 0, so both extract 'photo' from pathname '/photo/123'
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[id]'),
-        sidebar: createLoaderTree('[category]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[id]')],
+        ['sidebar', createLoaderTree('[category]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/photo/123')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -93,9 +98,9 @@ describe('resolveRouteParamsFromTree', () => {
 
     it('should extract dynamic param from pathname at depth 0', () => {
       // Tree: / -> @sidebar/[category]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[category]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[category]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/tech')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -110,10 +115,8 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /blog -> @sidebar/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          sidebar: createLoaderTree('[category]'),
-        })
+        [],
+        createLoaderTree('blog', [['sidebar', createLoaderTree('[category]')]])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog/tech')
@@ -129,9 +132,9 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: / -> @sidebar/[category]
       // Even though there's an unknown 'slug' param somewhere else, if the segment
       // at this depth is known, we can extract it
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[category]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[category]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/tech')
       const fallbackRouteParams: FallbackRouteParam[] = [
@@ -149,13 +152,13 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /blog/posts -> @sidebar/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'blog',
-          {},
-          createLoaderTree('posts', {
-            sidebar: createLoaderTree('[category]'),
-          })
+          [],
+          createLoaderTree('posts', [
+            ['sidebar', createLoaderTree('[category]')],
+          ])
         )
       )
       const params: Params = {}
@@ -176,10 +179,10 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /[lang] -> @sidebar/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          sidebar: createLoaderTree('[category]'),
-        })
+        [],
+        createLoaderTree('[lang]', [
+          ['sidebar', createLoaderTree('[category]')],
+        ])
       )
       const params: Params = { lang: 'en' }
       const route = parseNormalizedAppRoute('/en/tech')
@@ -198,13 +201,11 @@ describe('resolveRouteParamsFromTree', () => {
       // [category] at depth 2 is unknown, but shouldn't affect depth 1 resolution
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[lang]',
-          {
-            sidebar: createLoaderTree('[filter]'),
-          },
-          createLoaderTree('products', {}, createLoaderTree('[category]'))
+          [['sidebar', createLoaderTree('[filter]')]],
+          createLoaderTree('products', [], createLoaderTree('[category]'))
         )
       )
       const params: Params = { lang: 'en' }
@@ -226,16 +227,16 @@ describe('resolveRouteParamsFromTree', () => {
       // [category] at depth 2 is also unknown - same depth!
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[lang]',
-          {},
+          [],
           createLoaderTree(
             'products',
-            {},
-            createLoaderTree('[category]', {
-              sidebar: createLoaderTree('[filter]'),
-            })
+            [],
+            createLoaderTree('[category]', [
+              ['sidebar', createLoaderTree('[filter]')],
+            ])
           )
         )
       )
@@ -263,10 +264,10 @@ describe('resolveRouteParamsFromTree', () => {
       // At depth 1 (after /blog), should get remaining segments
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          sidebar: createLoaderTree('[...catchallParam]'),
-        })
+        [],
+        createLoaderTree('blog', [
+          ['sidebar', createLoaderTree('[...catchallParam]')],
+        ])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog/2023/posts/my-article')
@@ -281,9 +282,9 @@ describe('resolveRouteParamsFromTree', () => {
 
     it('should handle catchall at depth 0 (root level)', () => {
       // Tree: / -> @sidebar/[...catchallParam]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...catchallParam]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...catchallParam]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog/2023/posts')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -299,13 +300,13 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /products/[category] -> @filters/[...filterPath]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'products',
-          {},
-          createLoaderTree('[category]', {
-            filters: createLoaderTree('[...filterPath]'),
-          })
+          [],
+          createLoaderTree('[category]', [
+            ['filters', createLoaderTree('[...filterPath]')],
+          ])
         )
       )
       const params: Params = { category: 'electronics' }
@@ -323,9 +324,9 @@ describe('resolveRouteParamsFromTree', () => {
 
     it('should handle single path segment', () => {
       // Tree: / -> @sidebar/[...catchallParam]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...catchallParam]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...catchallParam]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/single')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -343,10 +344,10 @@ describe('resolveRouteParamsFromTree', () => {
       // Route groups don't contribute to pathname depth
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(marketing)', {
-          sidebar: createLoaderTree('[...catchallParam]'),
-        })
+        [],
+        createLoaderTree('(marketing)', [
+          ['sidebar', createLoaderTree('[...catchallParam]')],
+        ])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog/post')
@@ -363,16 +364,16 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /(group1)/(group2)/blog -> @sidebar/[...path]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(group1)',
-          {},
+          [],
           createLoaderTree(
             '(group2)',
-            {},
-            createLoaderTree('blog', {
-              sidebar: createLoaderTree('[...path]'),
-            })
+            [],
+            createLoaderTree('blog', [
+              ['sidebar', createLoaderTree('[...path]')],
+            ])
           )
         )
       )
@@ -391,9 +392,9 @@ describe('resolveRouteParamsFromTree', () => {
   describe('optional-catchall with empty pathname', () => {
     it('should set params to empty array when pathname has no segments', () => {
       // Tree: / -> @sidebar/[[...optionalCatchall]]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[[...optionalCatchall]]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[[...optionalCatchall]]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -408,10 +409,10 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /blog -> @sidebar/[[...optionalPath]]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          sidebar: createLoaderTree('[[...optionalPath]]'),
-        })
+        [],
+        createLoaderTree('blog', [
+          ['sidebar', createLoaderTree('[[...optionalPath]]')],
+        ])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog')
@@ -427,9 +428,9 @@ describe('resolveRouteParamsFromTree', () => {
   describe('optional-catchall with non-empty pathname', () => {
     it('should populate params with path segments', () => {
       // Tree: / -> @sidebar/[[...optionalCatchall]]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[[...optionalCatchall]]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[[...optionalCatchall]]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/api/v1/users')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -445,9 +446,9 @@ describe('resolveRouteParamsFromTree', () => {
     it('should handle catchall-intercepted params in parallel routes', () => {
       // Tree: / -> @modal/[...path]  where [...path] uses catchall-intercepted type
       // Note: catchall-intercepted is a param type, not related to interception routes
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[...path]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[...path]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/photos/album/2023')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -463,9 +464,9 @@ describe('resolveRouteParamsFromTree', () => {
   describe('error cases', () => {
     it('should throw error for catchall with empty pathname', () => {
       // Tree: / -> @sidebar/[...catchallParam]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...catchallParam]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...catchallParam]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -485,13 +486,13 @@ describe('resolveRouteParamsFromTree', () => {
       // But pathname is just /blog
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'blog',
-          {},
-          createLoaderTree('posts', {
-            sidebar: createLoaderTree('[...catchallParam]'),
-          })
+          [],
+          createLoaderTree('posts', [
+            ['sidebar', createLoaderTree('[...catchallParam]')],
+          ])
         )
       )
       const params: Params = {}
@@ -512,10 +513,10 @@ describe('resolveRouteParamsFromTree', () => {
   describe('complex scenarios', () => {
     it('should handle multiple parallel routes at same level', () => {
       // Tree: / -> @sidebar/[...sidebarPath] + @modal/[[...modalPath]]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...sidebarPath]'),
-        modal: createLoaderTree('[[...modalPath]]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...sidebarPath]')],
+        ['modal', createLoaderTree('[[...modalPath]]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/products/electronics')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -531,10 +532,8 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /[lang] -> @sidebar/[...path]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          sidebar: createLoaderTree('[...path]'),
-        })
+        [],
+        createLoaderTree('[lang]', [['sidebar', createLoaderTree('[...path]')]])
       )
       const params: Params = { lang: 'en' }
       const route = parseNormalizedAppRoute('/en/blog/post')
@@ -551,9 +550,7 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: / -> children: /blog, sidebar: /[...path]
       const loaderTree = createLoaderTree(
         '',
-        {
-          sidebar: createLoaderTree('[...path]'),
-        },
+        [['sidebar', createLoaderTree('[...path]')]],
         createLoaderTree('blog')
       )
       const params: Params = {}
@@ -574,10 +571,10 @@ describe('resolveRouteParamsFromTree', () => {
       // Interception routes should increment depth unlike route groups
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {
-          modal: createLoaderTree('[...segments]'),
-        })
+        [],
+        createLoaderTree('(.)photo', [
+          ['modal', createLoaderTree('[...segments]')],
+        ])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/photo/123/details')
@@ -594,13 +591,11 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /gallery/(..)photo -> @modal/[id]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'gallery',
-          {},
-          createLoaderTree('(..)photo', {
-            modal: createLoaderTree('[id]'),
-          })
+          [],
+          createLoaderTree('(..)photo', [['modal', createLoaderTree('[id]')]])
         )
       )
       const params: Params = {}
@@ -618,16 +613,16 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /app/gallery/(...)photo -> @modal/[...path]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'app',
-          {},
+          [],
           createLoaderTree(
             'gallery',
-            {},
-            createLoaderTree('(...)photo', {
-              modal: createLoaderTree('[...path]'),
-            })
+            [],
+            createLoaderTree('(...)photo', [
+              ['modal', createLoaderTree('[...path]')],
+            ])
           )
         )
       )
@@ -646,16 +641,16 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /a/b/(..)(..)photo -> @modal/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'a',
-          {},
+          [],
           createLoaderTree(
             'b',
-            {},
-            createLoaderTree('(..)(..)photo', {
-              modal: createLoaderTree('[category]'),
-            })
+            [],
+            createLoaderTree('(..)(..)photo', [
+              ['modal', createLoaderTree('[category]')],
+            ])
           )
         )
       )
@@ -675,18 +670,16 @@ describe('resolveRouteParamsFromTree', () => {
       //   vs: /(.)photo -> @modal/[...path] (interception route)
       const routeGroupTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(marketing)', {
-          sidebar: createLoaderTree('[...path]'),
-        })
+        [],
+        createLoaderTree('(marketing)', [
+          ['sidebar', createLoaderTree('[...path]')],
+        ])
       )
 
       const interceptionTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {
-          modal: createLoaderTree('[...path]'),
-        })
+        [],
+        createLoaderTree('(.)photo', [['modal', createLoaderTree('[...path]')]])
       )
 
       const route = parseNormalizedAppRoute('/photo/123')
@@ -720,9 +713,9 @@ describe('resolveRouteParamsFromTree', () => {
   describe('empty pathname edge cases', () => {
     it('should mark dynamic param as fallback when pathname is empty', () => {
       // Tree: / -> @modal/[id]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[id]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[id]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -739,10 +732,10 @@ describe('resolveRouteParamsFromTree', () => {
 
     it('should mark multiple dynamic params as fallback when pathname is empty', () => {
       // Tree: / -> @modal/[category] + @sidebar/[filter]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[category]'),
-        sidebar: createLoaderTree('[filter]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[category]')],
+        ['sidebar', createLoaderTree('[filter]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/')
       const fallbackRouteParams: FallbackRouteParam[] = []
@@ -766,10 +759,8 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /blog -> @modal/[id]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('[id]'),
-        })
+        [],
+        createLoaderTree('blog', [['modal', createLoaderTree('[id]')]])
       )
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog')
@@ -791,9 +782,9 @@ describe('resolveRouteParamsFromTree', () => {
     it('should handle catch-all with embedded param placeholders in pathname', () => {
       // Tree: / -> @sidebar/[...path]
       // Pathname contains a placeholder like [category] which is unknown
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...path]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...path]')],
+      ])
       const params: Params = {}
       const route = parseNormalizedAppRoute('/blog/[category]/tech')
       const fallbackRouteParams: FallbackRouteParam[] = [
@@ -816,10 +807,8 @@ describe('resolveRouteParamsFromTree', () => {
       // Pathname has [lang] which is known, but [category] which is not
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          sidebar: createLoaderTree('[...path]'),
-        })
+        [],
+        createLoaderTree('[lang]', [['sidebar', createLoaderTree('[...path]')]])
       )
       const params: Params = { lang: 'en' }
       const route = parseNormalizedAppRoute('/en/blog/[category]')
@@ -840,13 +829,13 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /products/[category] -> @filters/[...filterPath]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'products',
-          {},
-          createLoaderTree('[category]', {
-            filters: createLoaderTree('[...filterPath]'),
-          })
+          [],
+          createLoaderTree('[category]', [
+            ['filters', createLoaderTree('[...filterPath]')],
+          ])
         )
       )
       const params: Params = { category: 'electronics' }
@@ -868,14 +857,14 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /gallery/(.)photo -> @modal/[id] + @sidebar/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'gallery',
-          {},
-          createLoaderTree('(.)photo', {
-            modal: createLoaderTree('[id]'),
-            sidebar: createLoaderTree('[category]'),
-          })
+          [],
+          createLoaderTree('(.)photo', [
+            ['modal', createLoaderTree('[id]')],
+            ['sidebar', createLoaderTree('[category]')],
+          ])
         )
       )
       const params: Params = {}
@@ -894,16 +883,16 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /(marketing)/gallery/(.)photo -> @modal/[...path]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(marketing)',
-          {},
+          [],
           createLoaderTree(
             'gallery',
-            {},
-            createLoaderTree('(.)photo', {
-              modal: createLoaderTree('[...path]'),
-            })
+            [],
+            createLoaderTree('(.)photo', [
+              ['modal', createLoaderTree('[...path]')],
+            ])
           )
         )
       )
@@ -923,12 +912,12 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /[lang] -> @modal/[category] + @sidebar/[...tags] + @info/[[...extra]]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          modal: createLoaderTree('[category]'),
-          sidebar: createLoaderTree('[...tags]'),
-          info: createLoaderTree('[[...extra]]'),
-        })
+        [],
+        createLoaderTree('[lang]', [
+          ['modal', createLoaderTree('[category]')],
+          ['sidebar', createLoaderTree('[...tags]')],
+          ['info', createLoaderTree('[[...extra]]')],
+        ])
       )
       const params: Params = { lang: 'en' }
       const route = parseNormalizedAppRoute('/en/tech/react/nextjs')
@@ -947,16 +936,14 @@ describe('resolveRouteParamsFromTree', () => {
       // Tree: /app/(.)modal/(.)photo -> @dialog/[id]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'app',
-          {},
+          [],
           createLoaderTree(
             '(.)modal',
-            {},
-            createLoaderTree('(.)photo', {
-              dialog: createLoaderTree('[id]'),
-            })
+            [],
+            createLoaderTree('(.)photo', [['dialog', createLoaderTree('[id]')]])
           )
         )
       )

@@ -395,7 +395,7 @@ impl AppPageLoaderTreeBuilder {
 
         writeln!(
             self.loader_tree_code,
-            "[{segment}, {{",
+            "[{segment}, [",
             segment = StringifyJs(segment)
         )?;
 
@@ -457,26 +457,24 @@ impl AppPageLoaderTreeBuilder {
 
         let modules_code = replace(&mut self.loader_tree_code, temp_loader_tree_code);
 
-        // Keep the serialized order stable for compatibility with existing
-        // clients, but don't make the loader tree representation itself depend
-        // on insertion order. Consumers that need the primary route should
-        // select `children` by key.
-        let ordered_parallel_routes = parallel_routes.get_key_value("children").into_iter().chain(
-            parallel_routes
-                .iter()
-                .filter(|(key, _)| key.as_str() != "children"),
-        );
-        for (key, parallel_route) in ordered_parallel_routes {
-            write!(self.loader_tree_code, "{key}: ", key = StringifyJs(key))?;
-            let next_depth = if key.as_str() == "children" {
-                depth + 1
-            } else {
-                depth
-            };
-            Box::pin(self.walk_tree(parallel_route, false, next_depth)).await?;
-            writeln!(self.loader_tree_code, ",")?;
+        // Parallel routes are emitted as an array of `[key, subtree]` tuples.
+        // The JS runtime requires `children` (if present) to be at index 0
+        // (see `ParallelRoutes` in `packages/next/src/server/lib/app-dir-module.ts`);
+        // the remaining slots follow in map order.
+        if let Some(children) = parallel_routes.get("children") {
+            write!(self.loader_tree_code, "[\"children\", ")?;
+            Box::pin(self.walk_tree(children, false, depth + 1)).await?;
+            writeln!(self.loader_tree_code, "],")?;
         }
-        writeln!(self.loader_tree_code, "}}, {{")?;
+        for (key, parallel_route) in parallel_routes
+            .iter()
+            .filter(|(key, _)| key.as_str() != "children")
+        {
+            write!(self.loader_tree_code, "[{key}, ", key = StringifyJs(key))?;
+            Box::pin(self.walk_tree(parallel_route, false, depth)).await?;
+            writeln!(self.loader_tree_code, "],")?;
+        }
+        writeln!(self.loader_tree_code, "], {{")?;
 
         self.loader_tree_code += &modules_code;
 

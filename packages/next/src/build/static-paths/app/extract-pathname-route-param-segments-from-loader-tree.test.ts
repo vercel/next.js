@@ -1,20 +1,25 @@
 import { parseNormalizedAppRoute } from '../../../shared/lib/router/routes/app'
 import { extractPathnameRouteParamSegmentsFromLoaderTree } from './extract-pathname-route-param-segments-from-loader-tree'
 
+type TestParallelRoutes = Array<[key: string, tree: TestLoaderTree]>
+
 // Helper to create LoaderTree structures for testing
 type TestLoaderTree = [
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree },
+  parallelRoutes: TestParallelRoutes,
   modules: Record<string, unknown>,
   staticSiblings: readonly string[] | null,
 ]
 
 function createLoaderTree(
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree } = {},
+  parallelRoutes: TestParallelRoutes = [],
   children?: TestLoaderTree
 ): TestLoaderTree {
-  const routes = children ? { ...parallelRoutes, children } : parallelRoutes
+  // `children` must always be at index 0 of the parallel routes array.
+  const routes: TestParallelRoutes = children
+    ? [['children', children], ...parallelRoutes]
+    : parallelRoutes
   return [segment, routes, {}, null]
 }
 
@@ -22,7 +27,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
   describe('Regular Routes (children segments)', () => {
     it('should extract single dynamic segment from children route', () => {
       // Tree: /[slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[slug]'))
       const route = parseNormalizedAppRoute('/[slug]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -36,8 +41,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[category]/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[category]', {}, createLoaderTree('[slug]'))
+        [],
+        createLoaderTree('[category]', [], createLoaderTree('[slug]'))
       )
       const route = parseNormalizedAppRoute('/[category]/[slug]')
       const { pathnameRouteParamSegments: result } =
@@ -51,7 +56,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
 
     it('should extract catchall segment', () => {
       // Tree: /[...slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[...slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[...slug]'))
       const route = parseNormalizedAppRoute('/[...slug]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -65,7 +70,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[[...slug]]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree('[[...slug]]')
       )
       const route = parseNormalizedAppRoute('/[[...slug]]')
@@ -85,14 +90,14 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /blog/[category]/posts/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'blog',
-          {},
+          [],
           createLoaderTree(
             '[category]',
-            {},
-            createLoaderTree('posts', {}, createLoaderTree('[slug]'))
+            [],
+            createLoaderTree('posts', [], createLoaderTree('[slug]'))
           )
         )
       )
@@ -110,8 +115,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /blog/posts
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('posts'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('posts'))
       )
       const route = parseNormalizedAppRoute('/blog/posts')
       const { pathnameRouteParamSegments: result } =
@@ -124,8 +129,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /blog/[category] but target pathname is /[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('[category]'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('[category]'))
       )
       const route = parseNormalizedAppRoute('/[category]')
       const { pathnameRouteParamSegments: result } =
@@ -141,11 +146,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(marketing)/blog/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(marketing)',
-          {},
-          createLoaderTree('blog', {}, createLoaderTree('[slug]'))
+          [],
+          createLoaderTree('blog', [], createLoaderTree('[slug]'))
         )
       )
       const route = parseNormalizedAppRoute('/blog/[slug]')
@@ -161,11 +166,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(group1)/(group2)/[id]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(group1)',
-          {},
-          createLoaderTree('(group2)', {}, createLoaderTree('[id]'))
+          [],
+          createLoaderTree('(group2)', [], createLoaderTree('[id]'))
         )
       )
       const route = parseNormalizedAppRoute('/[id]')
@@ -181,14 +186,14 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(app)/dashboard/(users)/[userId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(app)',
-          {},
+          [],
           createLoaderTree(
             'dashboard',
-            {},
-            createLoaderTree('(users)', {}, createLoaderTree('[userId]'))
+            [],
+            createLoaderTree('(users)', [], createLoaderTree('[userId]'))
           )
         )
       )
@@ -205,9 +210,9 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
   describe('Parallel Routes', () => {
     it('should extract segment from parallel route matching pathname', () => {
       // Tree: / -> @modal/[id]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[id]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[id]')],
+      ])
       const route = parseNormalizedAppRoute('/[id]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -219,10 +224,10 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
 
     it('should extract segments from multiple parallel routes at same depth', () => {
       // Tree: / -> @modal/[id] + @sidebar/[category]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[id]'),
-        sidebar: createLoaderTree('[category]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[id]')],
+        ['sidebar', createLoaderTree('[category]')],
+      ])
       const route = parseNormalizedAppRoute('/[id]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -237,10 +242,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[lang] -> children + @modal/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          modal: createLoaderTree('[photoId]'),
-        })
+        [],
+        createLoaderTree('[lang]', [['modal', createLoaderTree('[photoId]')]])
       )
       const route = parseNormalizedAppRoute('/[lang]/[photoId]')
       const { pathnameRouteParamSegments: result } =
@@ -254,9 +257,9 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
 
     it('should extract catchall from parallel route', () => {
       // Tree: / -> @sidebar/[...path]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[...path]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[...path]')],
+      ])
       const route = parseNormalizedAppRoute('/[...path]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -270,11 +273,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[id] -> @modal/[photoId] + @sidebar/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal: createLoaderTree('[photoId]'),
-          sidebar: createLoaderTree('[category]'),
-        })
+        [],
+        createLoaderTree('[id]', [
+          ['modal', createLoaderTree('[photoId]')],
+          ['sidebar', createLoaderTree('[category]')],
+        ])
       )
       const route = parseNormalizedAppRoute('/[id]')
       const { pathnameRouteParamSegments: result } =
@@ -292,8 +295,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {}, createLoaderTree('[photoId]'))
+        [],
+        createLoaderTree('(.)photo', [], createLoaderTree('[photoId]'))
       )
       const route = parseNormalizedAppRoute('/(.)photo/[photoId]')
       const { pathnameRouteParamSegments: result } =
@@ -312,11 +315,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /gallery/(..)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'gallery',
-          {},
-          createLoaderTree('(..)photo', {}, createLoaderTree('[photoId]'))
+          [],
+          createLoaderTree('(..)photo', [], createLoaderTree('[photoId]'))
         )
       )
       const route = parseNormalizedAppRoute('/gallery/(..)photo/[photoId]')
@@ -336,14 +339,14 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /app/gallery/(...)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'app',
-          {},
+          [],
           createLoaderTree(
             'gallery',
-            {},
-            createLoaderTree('(...)photo', {}, createLoaderTree('[photoId]'))
+            [],
+            createLoaderTree('(...)photo', [], createLoaderTree('[photoId]'))
           )
         )
       )
@@ -364,14 +367,14 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /a/b/(..)(..)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'a',
-          {},
+          [],
           createLoaderTree(
             'b',
-            {},
-            createLoaderTree('(..)(..)photo', {}, createLoaderTree('[photoId]'))
+            [],
+            createLoaderTree('(..)(..)photo', [], createLoaderTree('[photoId]'))
           )
         )
       )
@@ -392,13 +395,13 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(marketing)/[slug] vs /(.)photo/[photoId]
       const routeGroupTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(marketing)', {}, createLoaderTree('[slug]'))
+        [],
+        createLoaderTree('(marketing)', [], createLoaderTree('[slug]'))
       )
       const interceptionTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {}, createLoaderTree('[photoId]'))
+        [],
+        createLoaderTree('(.)photo', [], createLoaderTree('[photoId]'))
       )
 
       const routeGroupRoute = parseNormalizedAppRoute('/[slug]')
@@ -434,8 +437,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(.)photo/[...segments]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {}, createLoaderTree('[...segments]'))
+        [],
+        createLoaderTree('(.)photo', [], createLoaderTree('[...segments]'))
       )
       const route = parseNormalizedAppRoute('/(.)photo/[...segments]')
       const { pathnameRouteParamSegments: result } =
@@ -455,7 +458,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // This is the case where -intercepted- types apply (handled by getSegmentParam)
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree('(.)[photoId]')
       )
       const route = parseNormalizedAppRoute('/[photoId]')
@@ -475,9 +478,12 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
   describe('Interception Routes in Parallel Routes', () => {
     it('should extract segment from interception route in parallel slot', () => {
       // Tree: @modal/(.)photo/[photoId]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('(.)photo', {}, createLoaderTree('[photoId]')),
-      })
+      const loaderTree = createLoaderTree('', [
+        [
+          'modal',
+          createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+        ],
+      ])
       const route = parseNormalizedAppRoute('/(.)photo/[photoId]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -495,14 +501,13 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[id] -> children + @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal: createLoaderTree(
-            '(.)photo',
-            {},
-            createLoaderTree('[photoId]')
-          ),
-        })
+        [],
+        createLoaderTree('[id]', [
+          [
+            'modal',
+            createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+          ],
+        ])
       )
       const route = parseNormalizedAppRoute('/[id]/(.)photo/[photoId]')
       const { pathnameRouteParamSegments: result } =
@@ -522,19 +527,17 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[category] -> @modal/(.)photo/[photoId] + @sidebar/(.)filter/[filterId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[category]', {
-          modal: createLoaderTree(
-            '(.)photo',
-            {},
-            createLoaderTree('[photoId]')
-          ),
-          sidebar: createLoaderTree(
-            '(.)filter',
-            {},
-            createLoaderTree('[filterId]')
-          ),
-        })
+        [],
+        createLoaderTree('[category]', [
+          [
+            'modal',
+            createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+          ],
+          [
+            'sidebar',
+            createLoaderTree('(.)filter', [], createLoaderTree('[filterId]')),
+          ],
+        ])
       )
       const route = parseNormalizedAppRoute('/[category]/(.)photo/[photoId]')
       const { pathnameRouteParamSegments: result } =
@@ -554,17 +557,16 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /gallery/[id] -> @modal/(..)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'gallery',
-          {},
-          createLoaderTree('[id]', {
-            modal: createLoaderTree(
-              '(..)photo',
-              {},
-              createLoaderTree('[photoId]')
-            ),
-          })
+          [],
+          createLoaderTree('[id]', [
+            [
+              'modal',
+              createLoaderTree('(..)photo', [], createLoaderTree('[photoId]')),
+            ],
+          ])
         )
       )
       const route = parseNormalizedAppRoute('/gallery/[id]/(..)photo/[photoId]')
@@ -585,20 +587,23 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /app/gallery/[id] -> @modal/(...)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'app',
-          {},
+          [],
           createLoaderTree(
             'gallery',
-            {},
-            createLoaderTree('[id]', {
-              modal: createLoaderTree(
-                '(...)photo',
-                {},
-                createLoaderTree('[photoId]')
-              ),
-            })
+            [],
+            createLoaderTree('[id]', [
+              [
+                'modal',
+                createLoaderTree(
+                  '(...)photo',
+                  [],
+                  createLoaderTree('[photoId]')
+                ),
+              ],
+            ])
           )
         )
       )
@@ -622,14 +627,17 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[id] -> @modal/(.)details/[...segments]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal: createLoaderTree(
-            '(.)details',
-            {},
-            createLoaderTree('[...segments]')
-          ),
-        })
+        [],
+        createLoaderTree('[id]', [
+          [
+            'modal',
+            createLoaderTree(
+              '(.)details',
+              [],
+              createLoaderTree('[...segments]')
+            ),
+          ],
+        ])
       )
       const route = parseNormalizedAppRoute('/[id]/(.)details/[...segments]')
       const { pathnameRouteParamSegments: result } =
@@ -651,17 +659,16 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(marketing)/[lang] -> @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(marketing)',
-          {},
-          createLoaderTree('[lang]', {
-            modal: createLoaderTree(
-              '(.)photo',
-              {},
-              createLoaderTree('[photoId]')
-            ),
-          })
+          [],
+          createLoaderTree('[lang]', [
+            [
+              'modal',
+              createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+            ],
+          ])
         )
       )
       const route = parseNormalizedAppRoute('/[lang]/(.)photo/[photoId]')
@@ -682,20 +689,19 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[lang]/blog/[category] -> @modal/(.)post/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[lang]',
-          {},
+          [],
           createLoaderTree(
             'blog',
-            {},
-            createLoaderTree('[category]', {
-              modal: createLoaderTree(
-                '(.)post',
-                {},
-                createLoaderTree('[slug]')
-              ),
-            })
+            [],
+            createLoaderTree('[category]', [
+              [
+                'modal',
+                createLoaderTree('(.)post', [], createLoaderTree('[slug]')),
+              ],
+            ])
           )
         )
       )
@@ -720,11 +726,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[id] -> @modal1/(.)a/[a] + @modal2/(..)b/[b]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal1: createLoaderTree('(.)a', {}, createLoaderTree('[a]')),
-          modal2: createLoaderTree('(..)b', {}, createLoaderTree('[b]')),
-        })
+        [],
+        createLoaderTree('[id]', [
+          ['modal1', createLoaderTree('(.)a', [], createLoaderTree('[a]'))],
+          ['modal2', createLoaderTree('(..)b', [], createLoaderTree('[b]'))],
+        ])
       )
       const route = parseNormalizedAppRoute('/[id]/(.)a/[a]')
       const { pathnameRouteParamSegments: result } =
@@ -744,17 +750,16 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Realistic pattern: /photos/[id] with @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'photos',
-          {},
-          createLoaderTree('[id]', {
-            modal: createLoaderTree(
-              '(.)photo',
-              {},
-              createLoaderTree('[photoId]')
-            ),
-          })
+          [],
+          createLoaderTree('[id]', [
+            [
+              'modal',
+              createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+            ],
+          ])
         )
       )
       const route = parseNormalizedAppRoute('/photos/[id]/(.)photo/[photoId]')
@@ -775,20 +780,23 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[locale]/products/[category] -> @modal/(.)product/[productId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[locale]',
-          {},
+          [],
           createLoaderTree(
             'products',
-            {},
-            createLoaderTree('[category]', {
-              modal: createLoaderTree(
-                '(.)product',
-                {},
-                createLoaderTree('[productId]')
-              ),
-            })
+            [],
+            createLoaderTree('[category]', [
+              [
+                'modal',
+                createLoaderTree(
+                  '(.)product',
+                  [],
+                  createLoaderTree('[productId]')
+                ),
+              ],
+            ])
           )
         )
       )
@@ -814,8 +822,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
     it('should return empty array for pathname with no dynamic segments', () => {
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('posts'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('posts'))
       )
       const route = parseNormalizedAppRoute('/blog/posts')
       const { pathnameRouteParamSegments: result } =
@@ -828,8 +836,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree has dynamic segments but they don't match the pathname structure
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('api', {}, createLoaderTree('[version]'))
+        [],
+        createLoaderTree('api', [], createLoaderTree('[version]'))
       )
       const route = parseNormalizedAppRoute('/different/path')
       const { pathnameRouteParamSegments: result } =
@@ -840,7 +848,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
 
     it('should handle empty segment in tree', () => {
       // Tree: '' -> [id]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[id]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[id]'))
       const route = parseNormalizedAppRoute('/[id]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -854,11 +862,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /[lang]/blog/[slug] but pathname is /[lang]/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[lang]',
-          {},
-          createLoaderTree('blog', {}, createLoaderTree('[slug]'))
+          [],
+          createLoaderTree('blog', [], createLoaderTree('[slug]'))
         )
       )
       const route = parseNormalizedAppRoute('/[lang]/[slug]')
@@ -873,9 +881,9 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
 
     it('should handle optional catchall in parallel route', () => {
       // Tree: @sidebar/[[...optional]]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[[...optional]]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[[...optional]]')],
+      ])
       const route = parseNormalizedAppRoute('/[[...optional]]')
       const { pathnameRouteParamSegments: result } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -893,14 +901,14 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /(a)/(b)/(c)/[id]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(a)',
-          {},
+          [],
           createLoaderTree(
             '(b)',
-            {},
-            createLoaderTree('(c)', {}, createLoaderTree('[id]'))
+            [],
+            createLoaderTree('(c)', [], createLoaderTree('[id]'))
           )
         )
       )
@@ -919,8 +927,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /blog/[slug] but pathname is /news/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('[slug]'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('[slug]'))
       )
       const route = parseNormalizedAppRoute('/news/[slug]')
       const { pathnameRouteParamSegments: result } =
@@ -933,11 +941,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /api/v1/[endpoint] -> /api/v1/[endpoint]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'api',
-          {},
-          createLoaderTree('v1', {}, createLoaderTree('[endpoint]'))
+          [],
+          createLoaderTree('v1', [], createLoaderTree('[endpoint]'))
         )
       )
       const route = parseNormalizedAppRoute('/api/v1/[endpoint]')
@@ -953,10 +961,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Tree: /blog/[slug] but pathname is /blog/my-slug
       const loaderTree = createLoaderTree(
         '',
-        {
-          sidebar: createLoaderTree('[[...catchAll]]'),
-        },
-        createLoaderTree('blog', {}, createLoaderTree('[slug]'))
+        [['sidebar', createLoaderTree('[[...catchAll]]')]],
+        createLoaderTree('blog', [], createLoaderTree('[slug]'))
       )
       const route = parseNormalizedAppRoute('/blog/my-slug')
       const { pathnameRouteParamSegments: result } =
@@ -980,10 +986,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // because (.)photo (static) doesn't match [category] (dynamic) at depth 0
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {
-          modal: createLoaderTree('[id]'),
-        })
+        [],
+        createLoaderTree('(.)photo', [['modal', createLoaderTree('[id]')]])
       )
       const route = parseNormalizedAppRoute('/[category]/[id]')
       const { pathnameRouteParamSegments: result } =
@@ -1008,10 +1012,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // because [lang] (dynamic) doesn't match photo (static) at depth 0
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          modal: createLoaderTree('[id]'),
-        })
+        [],
+        createLoaderTree('[lang]', [['modal', createLoaderTree('[id]')]])
       )
       const route = parseNormalizedAppRoute('/photo/[id]')
       const { pathnameRouteParamSegments: result } =
@@ -1033,10 +1035,10 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Types match AND names match, so [id] should be extracted
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('(.)photo', {}, createLoaderTree('[id]')),
-        })
+        [],
+        createLoaderTree('blog', [
+          ['modal', createLoaderTree('(.)photo', [], createLoaderTree('[id]'))],
+        ])
       )
       const route = parseNormalizedAppRoute('/blog/(.)photo/[id]')
       const { pathnameRouteParamSegments: result } =
@@ -1057,7 +1059,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
     it('should resolve single static value for dynamic segment', () => {
       // Tree: /[id]
       // Route: /123 (static value)
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[id]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[id]'))
       const route = parseNormalizedAppRoute('/123')
       const { pathnameRouteParamSegments, params } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -1071,8 +1073,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /electronics/123
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[category]', {}, createLoaderTree('[id]'))
+        [],
+        createLoaderTree('[category]', [], createLoaderTree('[id]'))
       )
       const route = parseNormalizedAppRoute('/electronics/123')
       const { pathnameRouteParamSegments, params } =
@@ -1090,10 +1092,10 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /blog/(.)photo/123
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('(.)photo', {}, createLoaderTree('[id]')),
-        })
+        [],
+        createLoaderTree('blog', [
+          ['modal', createLoaderTree('(.)photo', [], createLoaderTree('[id]'))],
+        ])
       )
       const route = parseNormalizedAppRoute('/blog/(.)photo/123')
       const { pathnameRouteParamSegments, params } =
@@ -1108,8 +1110,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /docs/getting-started/installation
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('docs', {}, createLoaderTree('[...slug]'))
+        [],
+        createLoaderTree('docs', [], createLoaderTree('[...slug]'))
       )
       const route = parseNormalizedAppRoute(
         '/docs/getting-started/installation'
@@ -1128,8 +1130,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /docs/api/reference
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('docs', {}, createLoaderTree('[[...slug]]'))
+        [],
+        createLoaderTree('docs', [], createLoaderTree('[[...slug]]'))
       )
       const route = parseNormalizedAppRoute('/docs/api/reference')
       const { pathnameRouteParamSegments, params } =
@@ -1146,8 +1148,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /docs
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('docs', {}, createLoaderTree('[[...slug]]'))
+        [],
+        createLoaderTree('docs', [], createLoaderTree('[[...slug]]'))
       )
       const route = parseNormalizedAppRoute('/docs')
       const { pathnameRouteParamSegments, params } =
@@ -1162,11 +1164,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /blog/en/[slug] (lang is static, slug is dynamic)
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'blog',
-          {},
-          createLoaderTree('[lang]', {}, createLoaderTree('[slug]'))
+          [],
+          createLoaderTree('[lang]', [], createLoaderTree('[slug]'))
         )
       )
       const route = parseNormalizedAppRoute('/blog/en/[slug]')
@@ -1187,8 +1189,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /[category]/[id] (both are placeholders)
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[category]', {}, createLoaderTree('[id]'))
+        [],
+        createLoaderTree('[category]', [], createLoaderTree('[id]'))
       )
       const route = parseNormalizedAppRoute('/[category]/[id]')
       const { pathnameRouteParamSegments, params } =
@@ -1206,11 +1208,11 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /electronics/123
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(shop)',
-          {},
-          createLoaderTree('[category]', {}, createLoaderTree('[id]'))
+          [],
+          createLoaderTree('[category]', [], createLoaderTree('[id]'))
         )
       )
       const route = parseNormalizedAppRoute('/electronics/123')
@@ -1229,10 +1231,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /blog/123 (via parallel route)
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('[id]'),
-        })
+        [],
+        createLoaderTree('blog', [['modal', createLoaderTree('[id]')]])
       )
       const route = parseNormalizedAppRoute('/blog/123')
       const { pathnameRouteParamSegments, params } =
@@ -1245,7 +1245,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
     it('should resolve params with interception markers in segment', () => {
       // Tree: /(.)[id]
       // Route: /(.)123
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('(.)[id]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('(.)[id]'))
       const route = parseNormalizedAppRoute('/(.)123')
       const { pathnameRouteParamSegments, params } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -1258,7 +1258,7 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
     it('should handle catchall with mixed static and dynamic in pathname', () => {
       // Tree: /[...slug]
       // Route: /api/[version]/users (version is dynamic, api and users are static)
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[...slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[...slug]'))
       const route = parseNormalizedAppRoute('/api/[version]/users')
       const { pathnameRouteParamSegments, params } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -1271,9 +1271,9 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
     it('should resolve complex interception route in photo gallery pattern', () => {
       // Tree: / -> @modal/(.)photo/[id]
       // Route: /(.)photo/abc123
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('(.)photo', {}, createLoaderTree('[id]')),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('(.)photo', [], createLoaderTree('[id]'))],
+      ])
       const route = parseNormalizedAppRoute('/(.)photo/abc123')
       const { pathnameRouteParamSegments, params } =
         extractPathnameRouteParamSegmentsFromLoaderTree(loaderTree, route)
@@ -1287,10 +1287,8 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /blog/(..)456
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('(..)[id]'),
-        })
+        [],
+        createLoaderTree('blog', [['modal', createLoaderTree('(..)[id]')]])
       )
       const route = parseNormalizedAppRoute('/blog/(..)456')
       const { pathnameRouteParamSegments, params } =
@@ -1305,10 +1303,10 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /blog/(..)some/path/here
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {
-          modal: createLoaderTree('(..)[...catchAll]'),
-        })
+        [],
+        createLoaderTree('blog', [
+          ['modal', createLoaderTree('(..)[...catchAll]')],
+        ])
       )
       const route = parseNormalizedAppRoute('/blog/(..)some/path/here')
       const { pathnameRouteParamSegments, params } =
@@ -1323,17 +1321,17 @@ describe('extractPathnameRouteParamSegmentsFromLoaderTree', () => {
       // Route: /en/us/shop/electronics/laptop-123
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[lang]',
-          {},
+          [],
           createLoaderTree(
             '[region]',
-            {},
+            [],
             createLoaderTree(
               'shop',
-              {},
-              createLoaderTree('[category]', {}, createLoaderTree('[id]'))
+              [],
+              createLoaderTree('[category]', [], createLoaderTree('[id]'))
             )
           )
         )

@@ -496,8 +496,8 @@ async function getDynamicStaleTime(tree: LoaderTree): Promise<number | null> {
   }
 
   const childPromises: Promise<number | null>[] = []
-  for (const parallelRouteKey in parallelRoutes) {
-    childPromises.push(getDynamicStaleTime(parallelRoutes[parallelRouteKey]))
+  for (const [, parallelRoute] of parallelRoutes) {
+    childPromises.push(getDynamicStaleTime(parallelRoute))
   }
   const childResults = await Promise.all(childPromises)
   for (const childResult of childResults) {
@@ -523,9 +523,7 @@ function createNotFoundLoaderTree(loaderTree: LoaderTree): LoaderTree {
 
   return [
     '',
-    {
-      children: [PAGE_SEGMENT_KEY, {}, notFoundTreeComponents, null],
-    },
+    [['children', [PAGE_SEGMENT_KEY, [], notFoundTreeComponents, null]]],
     // Always include global-error so that getGlobalErrorStyles can access it.
     // When global-not-found is present, use full components. Otherwise, keep
     // the root layout to render a complete HTML document.
