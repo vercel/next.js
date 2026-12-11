@@ -4,22 +4,28 @@ import type {
   PreviewPropsManifest,
   RoutesManifest,
 } from '../../../build'
-import type { NextConfigRuntime } from '../../config-shared'
+import type { NextConfigComplete, NextConfigRuntime } from '../../config-shared'
 import type { MiddlewareManifest } from '../../../build/webpack/plugins/middleware-plugin'
 import type { UnwrapPromise } from '../../../lib/coalesced-function'
 import type { PatchMatcher } from '../../../shared/lib/router/utils/path-match'
 import type { MiddlewareRouteMatch } from '../../../shared/lib/router/utils/middleware-route-matcher'
 import type { __ApiPreviewProps } from '../../api-utils'
 import type { Params } from '../../request/params'
-import type { RouteDefinition } from '../../route-definitions/route-definition'
+import type {
+  RouteDefinition,
+  RouteIdentity,
+} from '../../route-definitions/route-definition'
+import type { LocaleRouteIdentity } from '../../route-definitions/locale-route-definition'
 
 import path from 'path'
 import fs from 'fs/promises'
+import qs from 'querystring'
 import * as Log from '../../../build/output/log'
 import setupDebug from 'next/dist/compiled/debug'
 import { LRUCache } from '../lru-cache'
 import loadCustomRoutes, { type Rewrite } from '../../../lib/load-custom-routes'
 import { modifyRouteRegex } from '../../../lib/redirect-status'
+import { generateInterceptionRoutesRewrites } from '../../../lib/generate-interception-routes-rewrites'
 import { isAPIRoute } from '../../../lib/is-api-route'
 import { isAppPageRoute } from '../../../lib/is-app-page-route'
 import { isAppRouteRoute } from '../../../lib/is-app-route-route'
@@ -79,17 +85,11 @@ export type FsOutput = {
   fsPath?: string
   itemsRoot?: string
   locale?: string
-  route?: RouteDefinition
+  route?: RouteIdentity
   params?: Params
   didMatchLocalePrefixedPath?: boolean
   requestPath?: string
   error?: Error
-}
-
-type FilesystemRouteDefinition = RouteDefinition & {
-  i18n?: {
-    locale?: string
-  }
 }
 
 const debug = setupDebug('next:router-server:filesystem')
@@ -100,6 +100,55 @@ export type FilesystemDynamicRoute = ManifestRoute & {
    * The path matcher that can be used to match paths against this route.
    */
   match: PatchMatcher
+}
+
+/**
+ * All request-routing state produced by one dev route discovery update.
+ * Keeping membership separate from identities supports static metadata and
+ * useFileSystemPublicRoutes without discarding compiler route information.
+ */
+export interface DevRoutesSnapshot {
+  appRoutes: ReadonlyArray<RouteIdentity>
+  pageRoutes: ReadonlyArray<RouteIdentity>
+  appFiles: ReadonlySet<string>
+  pageFiles: ReadonlySet<string>
+  staticMetadataFiles: ReadonlyMap<string, string>
+  nextDataRoutes: ReadonlySet<string>
+  dynamicRoutes: ReadonlyArray<FilesystemDynamicRoute>
+}
+
+/**
+ * Calls the app's `exportPathMap` (user code) and turns its entries into
+ * rewrites. Returns undefined when the config has no `exportPathMap`.
+ */
+export async function getExportPathMapRoutes(opts: {
+  dir: string
+  distDir: string
+  nextConfig: NextConfigComplete
+}): Promise<ReturnType<typeof buildCustomRoute<Rewrite>>[] | undefined> {
+  const { nextConfig } = opts
+  if (typeof nextConfig.exportPathMap !== 'function') return undefined
+  const exportPathMap = await nextConfig.exportPathMap(
+    {},
+    {
+      dev: true,
+      dir: opts.dir,
+      outDir: null,
+      distDir: opts.distDir,
+      buildId: 'development',
+    }
+  )
+  return Object.entries(exportPathMap || {}).map(([source, value]) =>
+    buildCustomRoute(
+      'before_files_rewrite',
+      {
+        source,
+        destination: `${value.page}${value.query ? '?' : ''}${qs.stringify(value.query)}`,
+      },
+      nextConfig.basePath,
+      nextConfig.experimental.caseSensitiveRoutes
+    )
+  )
 }
 
 const buildFilesystemDynamicRoute = (
@@ -244,8 +293,8 @@ export async function setupFsCheck(opts: {
   // Page and app outputs need route metadata for compilation and rendering.
   // Static assets remain plain filesystem matches.
   const routeDefinitions = {
-    appFile: new Map<string, FilesystemRouteDefinition[]>(),
-    pageFile: new Map<string, FilesystemRouteDefinition[]>(),
+    appFile: new Map<string, LocaleRouteIdentity[]>(),
+    pageFile: new Map<string, LocaleRouteIdentity[]>(),
   }
 
   let middlewareMatcher:
@@ -272,7 +321,7 @@ export async function setupFsCheck(opts: {
   const setRouteDefinition = (
     type: 'appFile' | 'pageFile',
     pathname: string,
-    definition: FilesystemRouteDefinition
+    definition: LocaleRouteIdentity
   ) => {
     const definitions = routeDefinitions[type].get(pathname)
     if (definitions) {
@@ -443,7 +492,7 @@ export async function setupFsCheck(opts: {
               },
             }
           : undefined),
-      } as FilesystemRouteDefinition)
+      } as RouteDefinition)
     }
     for (const key of Object.keys(appRoutesManifest)) {
       appFiles.add(appRoutesManifest[key])
@@ -471,7 +520,7 @@ export async function setupFsCheck(opts: {
         bundlePath: appNormalizers.bundlePath.normalize(page),
         filename: appNormalizers.filename.normalize(appPathsManifest[page]),
         appPaths,
-      } as FilesystemRouteDefinition)
+      } as RouteDefinition)
       addAppDynamicRoute(pathname, RouteKind.APP_PAGE)
     }
 
@@ -488,7 +537,7 @@ export async function setupFsCheck(opts: {
         page,
         bundlePath: appNormalizers.bundlePath.normalize(page),
         filename: appNormalizers.filename.normalize(appPathsManifest[page]),
-      } as FilesystemRouteDefinition)
+      } as RouteDefinition)
       addAppDynamicRoute(pathname, RouteKind.APP_ROUTE)
     }
 
@@ -643,6 +692,9 @@ export async function setupFsCheck(opts: {
       )
     ),
   }
+  // The configured beforeFiles rewrites, before development adds the generated
+  // interception-route rewrites after them.
+  const configuredBeforeFiles = [...rewrites.beforeFiles]
 
   const { i18n } = opts.config
 
@@ -690,18 +742,69 @@ export async function setupFsCheck(opts: {
     staticMetadataFiles,
     dynamicRoutes,
     nextDataRoutes,
-    setRouteDefinitions(
-      type: 'appFile' | 'pageFile',
-      definitions: ReadonlyArray<RouteDefinition>
-    ) {
-      routeDefinitions[type].clear()
-      for (const definition of definitions) {
-        setRouteDefinition(
-          type,
-          definition.pathname,
-          definition as FilesystemRouteDefinition
-        )
+    replaceDevRoutes(snapshot: DevRoutesSnapshot) {
+      if (!opts.dev) {
+        throw new Error('replaceDevRoutes is only available in development')
       }
+
+      // There is no await between replacing these collections. A request sees
+      // route identities and membership from the same discovery update. Keep
+      // the Sets/Maps stable because getItem closes over them.
+      routeDefinitions.appFile.clear()
+      routeDefinitions.pageFile.clear()
+      for (const definition of snapshot.appRoutes) {
+        setRouteDefinition('appFile', definition.pathname, definition)
+      }
+      for (const definition of snapshot.pageRoutes) {
+        setRouteDefinition('pageFile', definition.pathname, definition)
+      }
+
+      if (snapshot.appFiles !== appFiles) {
+        appFiles.clear()
+        for (const pathname of snapshot.appFiles) appFiles.add(pathname)
+      }
+      if (snapshot.pageFiles !== pageFiles) {
+        pageFiles.clear()
+        for (const pathname of snapshot.pageFiles) pageFiles.add(pathname)
+      }
+      if (snapshot.staticMetadataFiles !== staticMetadataFiles) {
+        staticMetadataFiles.clear()
+        for (const [pathname, filename] of snapshot.staticMetadataFiles) {
+          staticMetadataFiles.set(pathname, filename)
+        }
+      }
+      if (snapshot.nextDataRoutes !== nextDataRoutes) {
+        nextDataRoutes.clear()
+        for (const pathname of snapshot.nextDataRoutes) {
+          nextDataRoutes.add(pathname)
+        }
+      }
+      dynamicRoutes = Array.from(snapshot.dynamicRoutes)
+      this.dynamicRoutes = dynamicRoutes
+    },
+    /**
+     * Replaces the generated interception-route rewrites for these App paths,
+     * keeping the configured beforeFiles rewrites in front. A later route edit
+     * replaces the previous copy instead of appending another.
+     */
+    replaceInterceptionRewrites(appPaths: readonly string[]) {
+      const interceptionRoutes = generateInterceptionRoutesRewrites(
+        [...appPaths],
+        opts.config.basePath
+      ).map((item) =>
+        buildCustomRoute(
+          'before_files_rewrite',
+          item,
+          opts.config.basePath,
+          opts.config.experimental.caseSensitiveRoutes
+        )
+      )
+      rewrites.beforeFiles.splice(
+        0,
+        Infinity,
+        ...configuredBeforeFiles,
+        ...interceptionRoutes
+      )
     },
     getRouteDefinition,
 

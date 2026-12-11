@@ -14,7 +14,7 @@ use turbopack_core::{
     asset::AssetContent,
     context::AssetContext,
     file_source::FileSource,
-    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    issue::{CollectibleIssuesExt, Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     source::Source,
     virtual_source::VirtualSource,
@@ -33,7 +33,7 @@ use crate::{
     },
     next_config::NextConfig,
     parse_segment_config_from_source,
-    segment_config::ParseSegmentMode,
+    segment_config::{NextSegmentConfig, ParseSegmentMode},
     util::NextRuntime,
 };
 
@@ -63,58 +63,92 @@ pub async fn get_app_metadata_route_source(
     })
 }
 
-#[turbo_tasks::function]
-pub async fn get_app_metadata_route_entry(
-    nodejs_context: Vc<ModuleAssetContext>,
-    edge_context: Vc<ModuleAssetContext>,
-    project_root: FileSystemPath,
-    mut page: AppPage,
-    mode: NextMode,
-    metadata: MetadataItem,
-    next_config: Vc<NextConfig>,
-) -> Result<Vc<AppEntry>> {
-    // Read original source's segment config before replacing source into
-    // dynamic|static metadata route handler.
-    let original_path = metadata.clone().into_path();
+#[turbo_tasks::value(shared)]
+pub struct MetadataRouteInfo {
+    pub page: AppPage,
+    pub is_multi_dynamic: bool,
+    pub segment_config: ResolvedVc<NextSegmentConfig>,
+}
 
-    let source = Vc::upcast(FileSource::new(original_path));
-    let segment_config = parse_segment_config_from_source(source, ParseSegmentMode::App);
-    let is_dynamic_metadata = matches!(metadata, MetadataItem::Dynamic { .. });
+/// Computes the effective metadata route without creating or compiling its endpoint. Discovery
+/// and compilation share these naming rules so generator exports cannot produce different URLs.
+#[turbo_tasks::function]
+pub async fn metadata_route_info(
+    mut page: AppPage,
+    metadata: MetadataItem,
+) -> Result<Vc<MetadataRouteInfo>> {
+    let source = Vc::upcast(FileSource::new(metadata.clone().into_path()));
+    let segment_config = parse_segment_config_from_source(source, ParseSegmentMode::App)
+        .to_resolved()
+        .await?;
     let config = segment_config.await?;
     let is_multi_dynamic = config.generate_sitemaps || config.generate_image_metadata;
-    let asset_context = if matches!(config.runtime, Some(NextRuntime::Edge)) {
-        edge_context
-    } else {
-        nodejs_context
-    };
-
-    // Map dynamic sitemap and image routes based on the exports.
-    // if there's generator export: add /[__metadata_id__] to the route;
-    // otherwise keep the original route.
-    if is_dynamic_metadata {
-        // remove the last /route segment of page
+    if matches!(metadata, MetadataItem::Dynamic { .. }) {
         page.0.pop();
-
         if is_multi_dynamic {
-            // For sitemap.xml routes with generateSitemaps, revert to sitemap
-            // since multi-dynamic sitemaps use /sitemap/[__metadata_id__]
             if page.last() == Some(&PageSegment::Static(rcstr!("sitemap.xml"))) {
                 page.0.pop();
                 page.push(PageSegment::Static(rcstr!("sitemap")))?;
             }
             page.push(PageSegment::Dynamic(rcstr!("__metadata_id__")))?;
-        };
-        // Push /route back
+        }
         page.push(PageSegment::PageType(PageType::Route))?;
+    }
+    Ok(MetadataRouteInfo {
+        page,
+        is_multi_dynamic,
+        segment_config,
+    }
+    .cell())
+}
+
+/// Route discovery names metadata routes without reporting their parse diagnostics. Those belong
+/// to the endpoint that compiles the file, not to the whole route inventory: otherwise a syntax
+/// error in `sitemap.ts` would fail every page, and a candidate shadowed by another extension
+/// would report errors for a file that is never compiled.
+#[turbo_tasks::function(root)]
+pub async fn metadata_route_info_for_discovery(
+    page: AppPage,
+    metadata: MetadataItem,
+) -> Result<Vc<MetadataRouteInfo>> {
+    let operation = metadata_route_info_operation(page, metadata);
+    let info = operation.resolve().strongly_consistent().await?;
+    operation.drop_issues();
+    Ok(*info)
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn metadata_route_info_operation(
+    page: AppPage,
+    metadata: MetadataItem,
+) -> Result<Vc<MetadataRouteInfo>> {
+    Ok(metadata_route_info(page, metadata))
+}
+
+#[turbo_tasks::function]
+pub async fn get_app_metadata_route_entry(
+    nodejs_context: Vc<ModuleAssetContext>,
+    edge_context: Vc<ModuleAssetContext>,
+    project_root: FileSystemPath,
+    page: AppPage,
+    mode: NextMode,
+    metadata: MetadataItem,
+    next_config: Vc<NextConfig>,
+) -> Result<Vc<AppEntry>> {
+    let info = metadata_route_info(page, metadata.clone()).await?;
+    let asset_context = if matches!(info.segment_config.await?.runtime, Some(NextRuntime::Edge)) {
+        edge_context
+    } else {
+        nodejs_context
     };
 
     Ok(get_app_route_entry(
         nodejs_context,
         edge_context,
-        get_app_metadata_route_source(asset_context, mode, metadata, is_multi_dynamic),
-        page,
+        get_app_metadata_route_source(asset_context, mode, metadata, info.is_multi_dynamic),
+        info.page.clone(),
         project_root,
-        Some(segment_config),
+        Some(*info.segment_config),
         next_config,
     ))
 }
