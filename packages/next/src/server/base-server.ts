@@ -571,6 +571,14 @@ export default abstract class Server<
     this[minimalModeKey] =
       minimalMode || !!process.env.NEXT_PRIVATE_MINIMAL_MODE
 
+    // The per-route prerender manifests of such a build omit the fields that
+    // only a server outside of minimal mode reads.
+    if (!dev && this.nextConfig.experimental.minimalMode && !this.minimalMode) {
+      throw new Error(
+        'This build was created with `experimental.minimalMode` and can only be served in minimal mode. Remove `experimental.minimalMode` from your Next.js config and rebuild to use `next start`.'
+      )
+    }
+
     this.enabledDirectories = this.getEnabledDirectories(dev)
 
     this.isAppPPREnabled =

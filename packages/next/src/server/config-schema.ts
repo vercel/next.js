@@ -303,6 +303,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   isrFlushToDisk: z.boolean().optional(),
+  minimalMode: z.boolean().optional(),
   largePageDataBytes: z.number().optional(),
   linkNoTouchStart: z.boolean().optional(),
   manualClientBasePath: z.boolean().optional(),
