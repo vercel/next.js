@@ -10,6 +10,37 @@ pub trait KeyBase {
     /// Hashes the key. It should not include the structure of the key, only the data. E.g. `([1,
     /// 2], [3, 4])` should hash the same as `[1, 2, 3, 4]`.
     fn hash<H: Hasher>(&self, state: &mut H);
+
+    /// If the key is exactly 4 bytes long, returns its value decoded as a little-endian `u32`.
+    fn as_u32_le(&self) -> Option<u32> {
+        if self.len() != 4 {
+            return None;
+        }
+        let mut capture = U32Capture {
+            bytes: [0; 4],
+            len: 0,
+        };
+        self.hash(&mut capture);
+        (capture.len == 4).then(|| u32::from_le_bytes(capture.bytes))
+    }
+}
+
+struct U32Capture {
+    bytes: [u8; 4],
+    len: usize,
+}
+
+impl Hasher for U32Capture {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let remaining = self.bytes.len().saturating_sub(self.len);
+        let to_copy = min(remaining, bytes.len());
+        self.bytes[self.len..self.len + to_copy].copy_from_slice(&bytes[..to_copy]);
+        self.len += bytes.len();
+    }
 }
 
 impl KeyBase for &'_ [u8] {
@@ -23,6 +54,11 @@ impl KeyBase for &'_ [u8] {
 
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(*self).ok().map(u32::from_le_bytes)
     }
 }
 
@@ -38,6 +74,11 @@ impl<const N: usize> KeyBase for [u8; N] {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write(self);
     }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&self[..]).ok().map(u32::from_le_bytes)
+    }
 }
 
 impl KeyBase for Vec<u8> {
@@ -52,6 +93,13 @@ impl KeyBase for Vec<u8> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write(self);
     }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(self.as_slice())
+            .ok()
+            .map(u32::from_le_bytes)
+    }
 }
 
 impl KeyBase for Box<[u8]> {
@@ -65,6 +113,11 @@ impl KeyBase for Box<[u8]> {
 
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
 }
 
@@ -111,6 +164,11 @@ impl<T: KeyBase> KeyBase for &'_ T {
 
     fn hash<H: Hasher>(&self, state: &mut H) {
         (*self).hash(state)
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        (*self).as_u32_le()
     }
 }
 
@@ -230,6 +288,76 @@ impl StoreKey for &'_ [u8] {
 impl<T: StoreKey> StoreKey for &'_ T {
     fn as_slice(&self) -> &[u8] {
         (*self).as_slice()
+    }
+}
+
+/// Fast 64-bit SplitMix64 finalizer for chunked integer key hashing and AMQF fingerprints.
+#[inline]
+pub(crate) fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Number of low bits preserved verbatim by [`KeyHash::ChunkedLeU32`].
+///
+/// Groups of 1,024 consecutive integer keys stay adjacent in SST sort order and land in the same
+/// small value blocks, while the upper 54 bits are uniformly mixed to keep hash shards balanced.
+const CHUNKED_U32_LOCALITY_BITS: u32 = 10;
+const CHUNKED_U32_LOCALITY_MASK: u64 = (1 << CHUNKED_U32_LOCALITY_BITS) - 1;
+
+/// How keys in a family are mapped to their 64-bit sort and shard hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyHash {
+    /// Standard `xxh3` hash of the key bytes.
+    #[default]
+    Xxh3 = 0,
+    /// Locality-preserving hash for 4-byte little-endian `u32` keys.
+    ///
+    /// Maps `key >> 10` through a 64-bit mixer into the upper 54 bits (preserving uniform shard
+    /// balance) while keeping the low 10 bits (`0..1024`) intact at the bottom so consecutive
+    /// keys stay adjacent inside SST blocks. Falls back to `Xxh3` for non-4-byte keys.
+    ChunkedLeU32 = 1,
+}
+
+impl KeyHash {
+    pub(crate) fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            v if v == Self::Xxh3 as u8 => Some(Self::Xxh3),
+            v if v == Self::ChunkedLeU32 as u8 => Some(Self::ChunkedLeU32),
+            _ => None,
+        }
+    }
+
+    /// Computes the 64-bit sort/shard hash for `key` under this strategy.
+    #[inline]
+    pub fn hash_key(self, key: &impl KeyBase) -> u64 {
+        match self {
+            KeyHash::Xxh3 => hash_key(key),
+            KeyHash::ChunkedLeU32 => {
+                if let Some(value) = key.as_u32_le() {
+                    let block = (value >> CHUNKED_U32_LOCALITY_BITS) as u64;
+                    let offset = (value as u64) & CHUNKED_U32_LOCALITY_MASK;
+                    (mix64(block) & !CHUNKED_U32_LOCALITY_MASK) | offset
+                } else {
+                    hash_key(key)
+                }
+            }
+        }
+    }
+
+    /// Derives a uniformly distributed fingerprint for AMQF (quotient filter) insertion/lookup.
+    ///
+    /// For [`KeyHash::ChunkedLeU32`], consecutive keys share identical upper bits and sequential
+    /// low bits, which would cluster into long quotient-filter runs if used directly. Mixing the
+    /// sort hash restores uniform bucket distribution in ~1 ns.
+    #[inline]
+    pub(crate) fn amqf_fingerprint(self, key_hash: u64) -> u64 {
+        match self {
+            KeyHash::Xxh3 => key_hash,
+            KeyHash::ChunkedLeU32 => mix64(key_hash),
+        }
     }
 }
 

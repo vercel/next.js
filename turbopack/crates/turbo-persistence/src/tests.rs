@@ -17,7 +17,7 @@ use rstest::rstest;
 #[cfg(miri)]
 use crate::parallel_scheduler::SerialScheduler as RayonParallelScheduler;
 use crate::{
-    AccessMode, ArcBytes, Compression, DbConfig, FamilyConfig, FamilyKind, QueryKey,
+    AccessMode, ArcBytes, Compression, DbConfig, FamilyConfig, FamilyKind, KeyHash, QueryKey,
     constants::MAX_INLINE_VALUE_SIZE,
     db::{CompactConfig, TurboPersistence, read_current_version},
     lookup_entry::IterValue,
@@ -208,6 +208,7 @@ fn multi_value_config_with_mmap(mmap: bool) -> DbConfig<1> {
             name: "test",
             kind: FamilyKind::MultiValue,
             compression: Compression::Lz4,
+            key_hash: KeyHash::Xxh3,
             initial_shard_bits: crate::shard::ShardBits::new(0),
         }],
         access_mode: if mmap {
@@ -1699,6 +1700,7 @@ fn multi_value_config() -> DbConfig<1> {
         name: "test",
         kind: FamilyKind::MultiValue,
         compression: Compression::Lz4,
+        key_hash: KeyHash::Xxh3,
         initial_shard_bits: crate::shard::ShardBits::new(0),
     };
     config
@@ -2662,7 +2664,7 @@ fn count_tombstones(
                 sequence_number: entry.sequence_number,
                 block_count: entry.block_count,
             };
-            for item in StaticSortedFileIter::open(path, sst, Compression::Lz4)? {
+            for item in StaticSortedFileIter::open(path, sst, Compression::Lz4, KeyHash::Xxh3)? {
                 if matches!(
                     item?.value,
                     IterValue::KeyDeleted | IterValue::KeyValueDeleted { .. }
@@ -3801,6 +3803,96 @@ fn batch_get_callback_error_propagates(#[case] mmap: bool) -> Result<()> {
                 "unexpected error: {error:#}"
             );
         }
+    }
+    db.shutdown();
+    Ok(())
+}
+
+#[cfg(not(miri))]
+#[rstest]
+#[case::mmap(true)]
+#[case::file(false)]
+fn chunked_le_u32_full_cycle(#[case] mmap: bool) -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let path = tempdir.path();
+    let mut config = config_with_mmap::<1>(mmap);
+    config.family_configs[0] = FamilyConfig {
+        name: "task_meta",
+        kind: FamilyKind::SingleValue,
+        compression: Compression::Zstd3,
+        key_hash: KeyHash::ChunkedLeU32,
+        initial_shard_bits: crate::shard::ShardBits::new(2),
+    };
+
+    // Exercises inline, small, and max-small values under ChunkedLeU32 + Zstd3.
+    let value_for = |k: u32, generation: u8| -> Vec<u8> {
+        let len = match k % 7 {
+            0 => 4,
+            1 => 9,
+            2 => 127,
+            3 => 128,
+            4 => 129,
+            5 => 512,
+            _ => 4096,
+        };
+        let mut v = vec![generation.wrapping_add((k >> 10) as u8); len];
+        v[0] = (k & 0xff) as u8;
+        v[1] = ((k >> 8) & 0xff) as u8;
+        v
+    };
+
+    const KEYS: u32 = 12_000;
+    {
+        let db = open_db_with_config::<1>(path, config.clone())?;
+        let batch = db.write_batch()?;
+        for k in 1..=KEYS {
+            batch.put(0, k.to_le_bytes().to_vec(), value_for(k, 1).into())?;
+        }
+        db.commit_write_batch(batch)?;
+
+        // Read a subset so hot/cold splitting exercises amqf_fingerprint in used_key_hashes.
+        for k in (1..=KEYS).step_by(3) {
+            assert_eq!(
+                db.get(0, &k.to_le_bytes())?.as_deref(),
+                Some(value_for(k, 1).as_slice())
+            );
+        }
+
+        // Overwrite in a second commit, then delete in a third commit and compact.
+        let batch = db.write_batch()?;
+        for k in (1..=KEYS).step_by(5) {
+            batch.put(0, k.to_le_bytes().to_vec(), value_for(k, 2).into())?;
+        }
+        db.commit_write_batch(batch)?;
+
+        let batch = db.write_batch()?;
+        for k in (1..=KEYS).step_by(11) {
+            batch.delete(0, k.to_le_bytes().to_vec())?;
+        }
+        db.commit_write_batch(batch)?;
+        db.full_compact()?;
+        db.shutdown();
+    }
+
+    // Reopen and verify both get() and batch_get().
+    let db = open_db_with_config::<1>(path, config)?;
+    let keys: Vec<Vec<u8>> = (1..=KEYS + 50).map(|k| k.to_le_bytes().to_vec()).collect();
+    let batch_results = batch_get_vec(&db, 0, &keys)?;
+    for (idx, key) in keys.iter().enumerate() {
+        let k = (idx + 1) as u32;
+        let expected = if k > KEYS || (k - 1).is_multiple_of(11) {
+            None
+        } else if (k - 1).is_multiple_of(5) {
+            Some(value_for(k, 2))
+        } else {
+            Some(value_for(k, 1))
+        };
+        assert_eq!(
+            batch_results[idx].as_deref(),
+            expected.as_deref(),
+            "batch_get k={k}"
+        );
+        assert_eq!(db.get(0, key)?.as_deref(), expected.as_deref(), "get k={k}");
     }
     db.shutdown();
     Ok(())
