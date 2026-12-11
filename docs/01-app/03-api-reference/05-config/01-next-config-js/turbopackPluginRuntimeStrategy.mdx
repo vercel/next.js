@@ -7,7 +7,7 @@ related:
     - app/api-reference/config/next-config-js/turbopack
 ---
 
-The `experimental.turbopackPluginRuntimeStrategy` option chooses whether Turbopack runs Node.js evaluation in child processes or worker threads. By default (`'auto'`), Turbopack uses worker threads on Node.js versions that aren't affected by a [known worker thread bug](#nodejs-compatibility) and falls back to child processes on affected versions.
+The `experimental.turbopackPluginRuntimeStrategy` option chooses whether Turbopack runs Node.js evaluation in child processes or worker threads. By default, Turbopack uses child processes.
 
 ```ts filename="next.config.ts" switcher highlight={5}
 import type { NextConfig } from 'next'
@@ -38,9 +38,9 @@ This runtime executes Node.js-based tools, including [webpack loaders](/docs/app
 
 | Value              | Default | Description                                                                                                                                                                       |
 | ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'auto'`           | Yes     | Uses worker threads on unaffected Node.js versions and silently falls back to `'childProcesses'` on affected versions.                                                            |
+| `'auto'`           | No      | Uses worker threads on unaffected Node.js versions and silently falls back to `'childProcesses'` on affected versions.                                                            |
 | `'workerThreads'`  | No      | Forces Node.js evaluation in worker threads within the Next.js process, even on affected Node.js versions. This can reduce memory and CPU overhead compared with child processes. |
-| `'childProcesses'` | No      | Forces Node.js evaluation in a pool of child processes.                                                                                                                           |
+| `'childProcesses'` | Yes     | Forces Node.js evaluation in a pool of child processes.                                                                                                                           |
 
 ## Node.js compatibility
 
@@ -51,7 +51,7 @@ On these Node.js versions, a [bug](https://github.com/nodejs/node/issues/65100) 
 - Node.js 26 releases before 26.14.0.
 - Node.js 27 prereleases before 27.0.0-alpha.0.1.0.
 
-By default (`'auto'`), Next.js falls back to `'childProcesses'` on these versions without printing a warning. Set `'workerThreads'` to force worker threads and bypass this protection, or `'childProcesses'` to always use child processes. If you previously configured `'forceWorkerThreads'`, replace it with `'workerThreads'`.
+With `'auto'`, Next.js falls back to `'childProcesses'` on these versions without printing a warning. Set `'workerThreads'` to force worker threads and bypass this protection, or use the default `'childProcesses'` to always use child processes. If you previously configured `'forceWorkerThreads'`, replace it with `'workerThreads'`.
 
 ## Version History
 
