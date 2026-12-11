@@ -772,12 +772,13 @@ Context.prototype.P = resolveAbsolutePath;
     if (typeof request !== 'string' || request.startsWith('/ROOT/') || !path.isAbsolute(request)) {
         return request;
     }
-    const rootPrefix = ABSOLUTE_ROOT.endsWith(path.sep) ? ABSOLUTE_ROOT : ABSOLUTE_ROOT + path.sep;
-    if (request.startsWith(rootPrefix)) {
-        let rest = request.slice(rootPrefix.length);
-        if (path.sep === '\\') {
-            rest = rest.replace(/\\/g, '/');
-        }
+    // On Windows, requests can mix `\` (e.g. from `__dirname`) and `/` separators.
+    const toSlashes = path.sep === '\\' ? (p)=>p.replace(/\\/g, '/') : (p)=>p;
+    const absoluteRoot = toSlashes(ABSOLUTE_ROOT);
+    const rootPrefix = absoluteRoot.endsWith('/') ? absoluteRoot : absoluteRoot + '/';
+    const slashRequest = toSlashes(request);
+    if (slashRequest.startsWith(rootPrefix)) {
+        const rest = slashRequest.slice(rootPrefix.length);
         return root ? `/ROOT/${root}/${rest}` : `/ROOT/${rest}`;
     }
     // e.g. a module outside of the root
