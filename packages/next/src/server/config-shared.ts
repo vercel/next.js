@@ -1570,7 +1570,7 @@ export interface ExperimentalConfig {
   staticGenerationRetryCount?: number
 
   /**
-   * The amount of pages to export per worker during static generation.
+   * The maximum number of pages to export concurrently per worker. Defaults to 8.
    */
   staticGenerationMaxConcurrency?: number
 
@@ -1578,6 +1578,13 @@ export interface ExperimentalConfig {
    * The minimum number of pages to be chunked into each export worker.
    */
   staticGenerationMinPagesPerWorker?: number
+
+  /**
+   * Opt into the adaptive static generation scheduler. Pages start rendering
+   * as soon as a render slot frees up instead of in fixed groups of
+   * `staticGenerationMaxConcurrency`.
+   */
+  staticGenerationAdaptive?: boolean
 
   /**
    * Allows previously fetched data to be re-used when editing server components.

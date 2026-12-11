@@ -370,7 +370,7 @@ function assignDefaultsAndValidate(
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
   phase: PHASE_TYPE,
-  skipBundlerValidation = false
+  { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1930,6 +1930,17 @@ function finalizeConfig(
     config.supportsImmutableAssets = true
   }
 
+  // Lets CI run existing test suites with the adaptive static generation
+  // scheduler without editing every fixture.
+  if (
+    process.env.__NEXT_TEST_MODE &&
+    process.env.__NEXT_EXPERIMENTAL_STATIC_GENERATION_ADAPTIVE === 'true' &&
+    config.experimental &&
+    config.experimental.staticGenerationAdaptive === undefined
+  ) {
+    config.experimental.staticGenerationAdaptive = true
+  }
+
   // Normalize again for Adapters that only set config.experimental.supportsImmutableAssets for now.
   if (
     config.supportsImmutableAssets !==
@@ -2229,7 +2240,7 @@ async function loadConfigImpl(
           },
           silent,
           phase,
-          skipBundlerValidation
+          { skipBundlerValidation }
         ),
         phase,
         silent,
@@ -2464,7 +2475,7 @@ async function loadConfigImpl(
       },
       silent,
       phase,
-      skipBundlerValidation
+      { skipBundlerValidation }
     )
 
     const finalConfig = finalizeConfig(
@@ -2538,7 +2549,7 @@ async function loadConfigImpl(
     { ...clonedDefaultConfig, configFileName },
     silent,
     phase,
-    skipBundlerValidation
+    { skipBundlerValidation }
   )
 
   setHttpClientAndAgentOptions(completeConfig)
