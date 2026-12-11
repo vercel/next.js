@@ -13,6 +13,7 @@ module.exports = function exitLoader(source) {
     // test asks for it, after the task is done. The worker can't report this
     // exit itself, since no task is running anymore.
     const signalDir = process.env.WORKER_EXIT_SIGNAL_DIR
+    fs.mkdirSync(signalDir, { recursive: true })
     fs.appendFileSync(
       path.join(signalDir, 'served'),
       `${process.pid}-${threadId}\n`
@@ -20,7 +21,8 @@ module.exports = function exitLoader(source) {
     const timer = setInterval(() => {
       if (fs.existsSync(path.join(signalDir, 'exit-now'))) {
         clearInterval(timer)
-        process.exit(0)
+        // A dedicated exit code tells this exit apart from a termination.
+        process.exit(42)
       }
     }, 50)
   }

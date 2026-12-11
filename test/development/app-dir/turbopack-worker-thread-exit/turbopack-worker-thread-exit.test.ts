@@ -14,14 +14,22 @@ import { retry } from 'next-test-utils'
 // @force-gate turbopackWorkerThreads
 describe('turbopack worker thread exit', () => {
   // Outside the project, so that the signal files don't trigger compilations.
-  const signalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-exit-'))
+  // The loader creates it when it runs.
+  const signalDir = path.join(
+    os.tmpdir(),
+    `turbopack-worker-thread-exit-${process.pid}-${Date.now()}`
+  )
   const { next } = nextTestSetup({
     files: __dirname,
     env: {
       NODE_OPTIONS:
-        `${process.env.NODE_OPTIONS ?? ''} --require ./track-worker-exit.cjs`.trim(),
+        `${process.env.NODE_OPTIONS ?? ''} --require ${JSON.stringify(path.join(__dirname, 'track-worker-exit.cjs'))}`.trim(),
       WORKER_EXIT_SIGNAL_DIR: signalDir,
     },
+  })
+
+  afterAll(() => {
+    fs.rmSync(signalDir, { recursive: true, force: true })
   })
 
   function readSignal(name: string): string[] {
