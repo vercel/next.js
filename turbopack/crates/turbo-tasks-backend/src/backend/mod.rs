@@ -1,6 +1,7 @@
 mod activity;
 mod cell_data;
 mod counter_map;
+pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
 mod operation;
@@ -71,7 +72,8 @@ use crate::{
             AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
             OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
             compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, make_task_dirty_internal, prepare_new_children, update_cell,
+            get_uppers, invalidate, invalidate_without_scheduling, is_aggregating_node,
+            make_task_dirty_internal, prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -728,6 +730,26 @@ fn collected_task_read_error(task_id: TaskId, operation: &str) -> anyhow::Error 
     )
 }
 
+/// Whether an eventually consistent read of the output of `task` waits until the aggregated
+/// subgraph of the task is clean ("partially strongly consistent" read).
+///
+/// This applies to aggregating tasks only, since only they have the aggregated dirty state of a
+/// subgraph. They aggregate their inner subgraph, not the subgraphs of their followers, so this is
+/// weaker than a strongly consistent read, which reads a root task that aggregates its whole
+/// subgraph. The task doesn't become a root. Reads of leaf tasks stay eventually consistent.
+///
+/// When the task is in progress or has no output, the read waits for the execution of the task (or
+/// executes it inline) as usual, and checks again when reading again.
+fn should_wait_until_clean_for_eventual_read(task: &TaskGuard<'_>) -> bool {
+    if !is_aggregating_node(get_aggregation_number(task)) {
+        return false;
+    }
+    if task.get_in_progress().is_some() || !task.has_output() {
+        return false;
+    }
+    task.is_dirty().is_some() || task.has_dirty_containers()
+}
+
 // Operations
 impl TurboTasksBackend {
     fn try_read_task_output(
@@ -802,7 +824,10 @@ impl TurboTasksBackend {
             }
         }
 
-        if matches!(options.consistency, ReadConsistency::Strong) {
+        // Strongly consistent reads, and eventually consistent reads of aggregating tasks (see
+        // `should_wait_until_clean_for_eventual_read`), wait until the aggregated subgraph of the
+        // task is clean.
+        let wait_until_clean = if matches!(options.consistency, ReadConsistency::Strong) {
             if task
                 .get_persistent_task_type()
                 .is_some_and(|t| !t.native_fn().is_root)
@@ -820,155 +845,154 @@ impl TurboTasksBackend {
                 );
             }
 
-            let is_dirty = task.is_dirty();
-
             // Check the dirty count of the root node
-            let has_dirty_containers = task.has_dirty_containers();
-            if has_dirty_containers || is_dirty.is_some() {
-                let activeness = task.get_activeness_state_mut();
-                let mut task_ids_to_schedule: Vec<_> = Vec::new();
-                // When there are dirty task, subscribe to the all_clean_event
-                let activeness = if let Some(activeness) = activeness {
-                    // This makes sure all tasks stay active and this task won't stale.
-                    // active_until_clean is automatically removed when this
-                    // task is clean.
-                    activeness.set_active_until_clean();
-                    activeness
-                } else {
-                    // If we don't have a root state, add one. This also makes sure all tasks stay
-                    // active and this task won't stale. active_until_clean
-                    // is automatically removed when this task is clean.
-                    if ctx.should_track_activeness() {
-                        // A newly added Activeness need to make sure to schedule the tasks
-                        task_ids_to_schedule = task.dirty_containers().collect();
-                        task_ids_to_schedule.push(task_id);
+            (task.has_dirty_containers() || task.is_dirty().is_some())
+                .then_some("strongly consistent")
+        } else {
+            should_wait_until_clean_for_eventual_read(&task)
+                .then_some("partially strongly consistent")
+        };
+        if let Some(consistency) = wait_until_clean {
+            let activeness = task.get_activeness_state_mut();
+            let mut task_ids_to_schedule: Vec<_> = Vec::new();
+            // When there are dirty task, subscribe to the all_clean_event
+            let activeness = if let Some(activeness) = activeness {
+                // This makes sure all tasks stay active and this task won't stale.
+                // active_until_clean is automatically removed when this
+                // task is clean.
+                activeness.set_active_until_clean();
+                activeness
+            } else {
+                // If we don't have a root state, add one. This also makes sure all tasks stay
+                // active and this task won't stale. active_until_clean
+                // is automatically removed when this task is clean.
+                if ctx.should_track_activeness() {
+                    // A newly added Activeness need to make sure to schedule the tasks
+                    task_ids_to_schedule = task.dirty_containers().collect();
+                    task_ids_to_schedule.push(task_id);
+                }
+                let activeness = task.activeness_state_mut_or_insert(task_id);
+                activeness.set_active_until_clean();
+                activeness
+            };
+            let listener = activeness.all_clean_event.listen_with_note(move || {
+                // Reach the backend through the pinned `turbo_tasks` handle rather than
+                // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
+                let tt = turbo_tasks.pin();
+                move || {
+                    let mut ctx = tt.backend().execute_context(&tt);
+                    let mut visited = FxHashSet::default();
+                    fn indent(s: &str) -> String {
+                        s.split_inclusive('\n')
+                            .flat_map(|line: &str| ["  ", line].into_iter())
+                            .collect::<String>()
                     }
-                    let activeness = task.activeness_state_mut_or_insert(task_id);
-                    activeness.set_active_until_clean();
-                    activeness
-                };
-                let listener = activeness.all_clean_event.listen_with_note(move || {
-                    // Reach the backend through the pinned `turbo_tasks` handle rather than
-                    // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
-                    let tt = turbo_tasks.pin();
-                    move || {
-                        let mut ctx = tt.backend().execute_context(&tt);
-                        let mut visited = FxHashSet::default();
-                        fn indent(s: &str) -> String {
-                            s.split_inclusive('\n')
-                                .flat_map(|line: &str| ["  ", line].into_iter())
-                                .collect::<String>()
+                    fn get_info(
+                        ctx: &mut ExecuteContext<'_>,
+                        task_id: TaskId,
+                        parent_and_count: Option<(TaskId, i32)>,
+                        visited: &mut FxHashSet<TaskId>,
+                    ) -> String {
+                        let task = ctx.task(task_id, TaskDataCategory::All);
+                        let is_dirty = task.is_dirty();
+                        let in_progress =
+                            task.get_in_progress()
+                                .map_or("not in progress", |p| match p {
+                                    InProgressState::InProgress(_) => "in progress",
+                                    InProgressState::Scheduled { .. } => "scheduled",
+                                    InProgressState::Canceled => "canceled",
+                                });
+                        let activeness = if task.is_active() {
+                            format!(
+                                "active count {}, {:?}",
+                                task.active_count(),
+                                task.get_activeness_state()
+                            )
+                        } else {
+                            "not active".to_string()
+                        };
+                        let aggregation_number = get_aggregation_number(&task);
+                        let missing_upper = if let Some((parent_task_id, _)) = parent_and_count {
+                            let uppers = get_uppers(&task);
+                            !uppers.contains(&parent_task_id)
+                        } else {
+                            false
+                        };
+
+                        // Check the dirty count of the root node
+                        let has_dirty_containers = task.has_dirty_containers();
+
+                        let task_description = task.get_task_description();
+                        let is_dirty_label = if let Some(parent_priority) = is_dirty {
+                            format!(", dirty({parent_priority})")
+                        } else {
+                            String::new()
+                        };
+                        let has_dirty_containers_label = if has_dirty_containers {
+                            ", dirty containers"
+                        } else {
+                            ""
+                        };
+                        let count = if let Some((_, count)) = parent_and_count {
+                            format!(" {count}")
+                        } else {
+                            String::new()
+                        };
+                        let mut info = format!(
+                            "{task_id} {task_description}{count} (aggr={aggregation_number}, \
+                             {in_progress}, \
+                             {activeness}{is_dirty_label}{has_dirty_containers_label})",
+                        );
+                        let children: Vec<_> = task.dirty_containers_with_count().collect();
+                        drop(task);
+
+                        if missing_upper {
+                            info.push_str("\n  ERROR: missing upper connection");
                         }
-                        fn get_info(
-                            ctx: &mut ExecuteContext<'_>,
-                            task_id: TaskId,
-                            parent_and_count: Option<(TaskId, i32)>,
-                            visited: &mut FxHashSet<TaskId>,
-                        ) -> String {
-                            let task = ctx.task(task_id, TaskDataCategory::All);
-                            let is_dirty = task.is_dirty();
-                            let in_progress =
-                                task.get_in_progress()
-                                    .map_or("not in progress", |p| match p {
-                                        InProgressState::InProgress(_) => "in progress",
-                                        InProgressState::Scheduled { .. } => "scheduled",
-                                        InProgressState::Canceled => "canceled",
-                                    });
-                            let activeness = if task.is_active() {
-                                format!(
-                                    "active count {}, {:?}",
-                                    task.active_count(),
-                                    task.get_activeness_state()
-                                )
-                            } else {
-                                "not active".to_string()
-                            };
-                            let aggregation_number = get_aggregation_number(&task);
-                            let missing_upper = if let Some((parent_task_id, _)) = parent_and_count
-                            {
-                                let uppers = get_uppers(&task);
-                                !uppers.contains(&parent_task_id)
-                            } else {
-                                false
-                            };
 
-                            // Check the dirty count of the root node
-                            let has_dirty_containers = task.has_dirty_containers();
+                        if has_dirty_containers || !children.is_empty() {
+                            writeln!(info, "\n  dirty tasks:").unwrap();
 
-                            let task_description = task.get_task_description();
-                            let is_dirty_label = if let Some(parent_priority) = is_dirty {
-                                format!(", dirty({parent_priority})")
-                            } else {
-                                String::new()
-                            };
-                            let has_dirty_containers_label = if has_dirty_containers {
-                                ", dirty containers"
-                            } else {
-                                ""
-                            };
-                            let count = if let Some((_, count)) = parent_and_count {
-                                format!(" {count}")
-                            } else {
-                                String::new()
-                            };
-                            let mut info = format!(
-                                "{task_id} {task_description}{count} (aggr={aggregation_number}, \
-                                 {in_progress}, \
-                                 {activeness}{is_dirty_label}{has_dirty_containers_label})",
-                            );
-                            let children: Vec<_> = task.dirty_containers_with_count().collect();
-                            drop(task);
-
-                            if missing_upper {
-                                info.push_str("\n  ERROR: missing upper connection");
-                            }
-
-                            if has_dirty_containers || !children.is_empty() {
-                                writeln!(info, "\n  dirty tasks:").unwrap();
-
-                                for (child_task_id, count) in children {
-                                    let task_description = ctx
-                                        .task(child_task_id, TaskDataCategory::Data)
-                                        .get_task_description();
-                                    if visited.insert(child_task_id) {
-                                        let child_info = get_info(
-                                            ctx,
-                                            child_task_id,
-                                            Some((task_id, count)),
-                                            visited,
-                                        );
-                                        info.push_str(&indent(&child_info));
-                                        if !info.ends_with('\n') {
-                                            info.push('\n');
-                                        }
-                                    } else {
-                                        writeln!(
-                                            info,
-                                            "  {child_task_id} {task_description} {count} \
-                                             (already visited)"
-                                        )
-                                        .unwrap();
+                            for (child_task_id, count) in children {
+                                let task_description = ctx
+                                    .task(child_task_id, TaskDataCategory::Data)
+                                    .get_task_description();
+                                if visited.insert(child_task_id) {
+                                    let child_info = get_info(
+                                        ctx,
+                                        child_task_id,
+                                        Some((task_id, count)),
+                                        visited,
+                                    );
+                                    info.push_str(&indent(&child_info));
+                                    if !info.ends_with('\n') {
+                                        info.push('\n');
                                     }
+                                } else {
+                                    writeln!(
+                                        info,
+                                        "  {child_task_id} {task_description} {count} (already \
+                                         visited)"
+                                    )
+                                    .unwrap();
                                 }
                             }
-                            info
                         }
-                        let info = get_info(&mut ctx, task_id, None, &mut visited);
-                        format!(
-                            "try_read_task_output (strongly consistent) from {reader:?}\n{info}"
-                        )
+                        info
                     }
-                });
-                drop(reader_task);
-                drop(task);
-                if !task_ids_to_schedule.is_empty() {
-                    let mut queue = AggregationUpdateQueue::new();
-                    queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
-                    queue.execute(&mut ctx);
+                    let info = get_info(&mut ctx, task_id, None, &mut visited);
+                    format!("try_read_task_output ({consistency}) from {reader:?}\n{info}")
                 }
-
-                return Ok(ReadOutcome::InProgress(listener));
+            });
+            drop(reader_task);
+            drop(task);
+            if !task_ids_to_schedule.is_empty() {
+                let mut queue = AggregationUpdateQueue::new();
+                queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
+                queue.execute(&mut ctx);
             }
+
+            return Ok(ReadOutcome::InProgress(listener));
         }
 
         let reader_description = reader_task
@@ -1276,7 +1300,7 @@ impl TurboTasksBackend {
 
     /// Refines the [`CellKeyKind::Provisional`] dependency of `reader` on `cell` of `task_id`
     /// (created by a `Vc::keyed_reader()` or `Vc::lazy_reader()` read): it's replaced with
-    /// [`CellKeyKind::Hash`] dependencies on `key_hashes`. With no `key_hashes` (an unaccessed
+    /// [`CellKeyKind::Hash`] dependencies on `keys`. With no `keys` (an unaccessed
     /// `LazyReadRef`), it's removed.
     ///
     /// When the cell content is currently missing (e.g. while `update_cell` invalidates its
@@ -1296,7 +1320,7 @@ impl TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> Result<()> {
         if !self.should_track_dependencies() || reader == task_id {
@@ -1345,13 +1369,12 @@ impl TurboTasksBackend {
         //
         // Only a new forward edge needs its reverse edge, see `try_read_task_cell`. While the
         // reader is locked, its edges can't change, so the owner side can decide that from the
-        // reader side without changing it yet. This relies on `key_hashes` being distinct: the
+        // reader side without changing it yet. This relies on `keys` being distinct: the
         // forward edges are only added after the owner pass, so a duplicate key would push its
         // reverse edge twice.
         reader_task.cell_dependencies_keyed_inflate();
-        let key_hashes = key_hashes.into_iter();
-        for k in key_hashes.clone() {
-            let key = CellKey::hash(k);
+        let keys = keys.into_iter();
+        for key in keys.clone() {
             if !reader_task.outdated_cell_dependencies_keyed_contains(&(target, key))
                 && !reader_task.cell_dependencies_keyed_contains(&(target, key))
             {
@@ -1359,8 +1382,7 @@ impl TurboTasksBackend {
             }
         }
         drop(task);
-        for k in key_hashes {
-            let key = CellKey::hash(k);
+        for key in keys {
             if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key)) {
                 let _ = reader_task.add_cell_dependencies_keyed((target, key));
             }
@@ -2176,16 +2198,25 @@ impl TurboTasksBackend {
         // Large batches are invalidated in parallel chunks. The chunks may run on other threads,
         // which don't have the calling task's state, so its priority (the parent priority of the
         // dirty tasks) is read once here and passed to every chunk.
+        //
+        // The tasks of all chunks are scheduled together after every chunk has propagated its dirty
+        // state, so no invalidated task starts before the whole batch is visible in the aggregated
+        // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
-        parallel::for_each_chunk(tasks, |chunk| {
-            invalidate(
+        let to_schedule: Vec<_> = parallel::map_collect_chunked(tasks, |chunk| {
+            let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
+            invalidate_without_scheduling(
                 chunk.iter().copied(),
                 // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
-                self.execute_context_with_priority(turbo_tasks, current_task_priority),
-            );
+                &mut ctx,
+            )
         });
+        let to_schedule: Vec<_> = to_schedule.into_iter().flatten().collect();
+        if !to_schedule.is_empty() {
+            turbo_tasks.schedule_many(&to_schedule);
+        }
     }
 
     fn invalidate_tasks_set(
@@ -3771,7 +3802,7 @@ impl TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
@@ -4279,10 +4310,10 @@ impl Backend for TurboTasksBackend {
         cell: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()> {
-        self.refine_provisional_cell_dependency(task_id, cell, reader, id, key_hashes, turbo_tasks)
+        self.refine_provisional_cell_dependency(task_id, cell, reader, id, keys, turbo_tasks)
     }
 
     fn try_read_own_task_cell(
@@ -4349,7 +4380,7 @@ impl Backend for TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<Self>,

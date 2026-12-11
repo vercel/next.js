@@ -9,7 +9,7 @@ use turbo_bitset::Bitset;
 use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 
 use crate::{
-    chunk::{ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingContext},
+    chunk::{ChunkItem, ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingContext},
     module_graph::{
         ModuleGraph,
         async_module_info::AsyncModulesInfo,
@@ -43,12 +43,7 @@ pub async fn attach_async_info_to_chunkable_module(
         .as_chunk_item(module_graph, chunking_context)
         .to_resolved()
         .await?;
-    let chunk_type = chunk_item
-        .into_trait_ref()
-        .await?
-        .ty()
-        .to_resolved()
-        .await?;
+    let chunk_type = chunk_item.ty().await?.to_resolved().await?;
     Ok(ChunkItemWithAsyncModuleInfo {
         chunk_item,
         chunk_type,

@@ -1,0 +1,7 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_workers_nested-from-async-partial_input_0prvgi_rvpw5v._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial/input/w1.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/1bw2_tests_snapshot_workers_nested-from-async-partial_output_0uy0mninb8pht._.js", ["output/1jsg_tests_snapshot_workers_nested-from-async-partial_input_a_07zgvg4svwdwq.js","output/1jsg_tests_snapshot_workers_nested-from-async-partial_input_0bjmtsal88j4d._.js","output/1ece_tests_snapshot_workers_nested-from-async-partial_input_w1_0gssirc620_q4.js"])(WorkerConstructor, workerOptions));
+}),"[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial/input/w2.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/1bw2_tests_snapshot_workers_nested-from-async-partial_output_0uy0mninb8pht._.js", ["output/1jsg_tests_snapshot_workers_nested-from-async-partial_input_a_08x6bnxrrzu5m.js","output/1jsg_tests_snapshot_workers_nested-from-async-partial_input_0411ms-4ptba1._.js","output/1ece_tests_snapshot_workers_nested-from-async-partial_input_w2_10b3pojwgrskw.js"])(WorkerConstructor, workerOptions));
+})]);

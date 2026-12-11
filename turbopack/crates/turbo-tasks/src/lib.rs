@@ -188,6 +188,11 @@ pub mod _singleton_pattern {}
 #[rustfmt::skip]
 pub use turbo_tasks_macros::function;
 
+/// Marks a method of a `#[turbo_tasks::value_trait]` trait, or of its
+/// `#[turbo_tasks::value_impl]` implementations, that runs inside the calling task instead of
+/// in a task of its own. See the "Plain trait methods" section of [`function`].
+pub use turbo_tasks_macros::plain_function;
+
 /// Implements [`VcValueType`] for the given `struct` or `enum`. These value types can be used
 /// inside of a "value cell" as [`Vc<...>`][Vc].
 ///
@@ -432,6 +437,11 @@ pub use turbo_tasks_macros::value_impl;
 ///   fields that are frequently accessed.
 /// - `default` - Use `Default::default()` semantics instead of `Option` for inline direct fields.
 /// - `filter_transient` - Filter out transient values during serialization.
+/// - `bincode_codec = "path::to::module"` - Encode and decode a collection field with the module's
+///   `encode(entries, encoder) -> usize` and `decode(decoder) -> Result<Field, DecodeError>`
+///   instead of its bincode traits. `encode` receives the collection's `iter()` (without
+///   transient entries for `filter_transient` fields), writes to the infallible
+///   `TurboBincodeEncoder`, and returns how many entries it wrote.
 /// - Serialization methods
 #[rustfmt::skip]
 pub use turbo_tasks_macros::task_storage;

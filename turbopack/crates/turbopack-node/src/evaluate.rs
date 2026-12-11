@@ -23,7 +23,7 @@ use turbopack_core::{
     context::AssetContext,
     file_source::FileSource,
     ident::AssetIdent,
-    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph,
@@ -192,10 +192,23 @@ enum EvalJavaScriptOutgoingMessage<'a> {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum EvalJavaScriptIncomingMessage {
-    Info { data: JsonValue },
-    Request { id: u64, data: JsonValue },
-    End { data: Option<String> },
+    Info {
+        data: JsonValue,
+    },
+    Request {
+        id: u64,
+        data: JsonValue,
+    },
+    End {
+        data: Option<String>,
+    },
     Error(StructuredError),
+    /// Sent by a worker thread that is about to exit (e.g. a loader called
+    /// `process.exit()`). Child processes report this by closing the IPC
+    /// connection instead.
+    Crash {
+        message: String,
+    },
 }
 
 #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
@@ -440,37 +453,6 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
-/// A Node.js process could not connect back to us over the loopback interface.
-///
-/// Backends return this when acquiring a worker operation so that it can be
-/// reported as an actionable issue. This is not a bug in the evaluated code and
-/// retrying will not help, it usually means a sandbox blocks local networking.
-#[derive(Debug)]
-pub(crate) struct NodeJsConnectError {
-    /// The error output of the child process, which contains the reason the
-    /// connection failed.
-    pub(crate) stderr: String,
-}
-
-impl std::fmt::Display for NodeJsConnectError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "The Node.js child process could not connect to the parent process\n{}",
-            self.stderr
-        )
-    }
-}
-
-impl std::error::Error for NodeJsConnectError {}
-
-impl NodeJsConnectError {
-    /// Finds a [`NodeJsConnectError`] anywhere in the cause chain of `err`.
-    fn find(err: &anyhow::Error) -> Option<&Self> {
-        err.chain().find_map(|cause| cause.downcast_ref::<Self>())
-    }
-}
-
 struct PoolErrorHandler;
 
 /// Number of attempts before we start slowing down the retry.
@@ -482,8 +464,7 @@ impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        // A process that cannot connect to us will not be able to on a retry either.
-        if attempt >= MAX_ATTEMPTS || NodeJsConnectError::find(&err).is_some() {
+        if attempt >= MAX_ATTEMPTS {
             RetryPolicy::ForwardError(err)
         } else if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
@@ -505,8 +486,6 @@ pub(crate) trait EvaluateContext {
     }
     fn args(&self) -> &[EvaluateArg];
     fn cwd(&self) -> Vc<FileSystemPath>;
-    /// The source that issues about this evaluation are attributed to.
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>>;
     fn emit_error(
         &self,
         error: StructuredError,
@@ -566,7 +545,7 @@ pub(crate) async fn custom_evaluate(
     // worker. So we retry picking workers from the pools until we succeed
     // sending the job.
 
-    let operation = FutureRetry::new(
+    let (mut operation, _) = FutureRetry::new(
         async || {
             let mut operation = pool.operation().await?;
             operation
@@ -578,27 +557,8 @@ pub(crate) async fn custom_evaluate(
         },
         PoolErrorHandler,
     )
-    .await;
-    let mut operation = match operation {
-        Ok((operation, _)) => operation,
-        Err((err, _)) => {
-            if let Some(connect_error) = NodeJsConnectError::find(&err) {
-                NodeJsConnectIssue {
-                    source: IssueSource::from_source_only(
-                        evaluate_context.context_source_for_issue(),
-                    ),
-                    crash_context: evaluate_context.crash_context_prefix(),
-                    // Connection errors happen first thing on startup, so we shouldn't be too
-                    // worried about this being overly long.
-                    stderr: connect_error.stderr.as_str().trim().into(),
-                }
-                .resolved_cell()
-                .emit();
-                return Ok(Vc::cell(None));
-            }
-            return Err(err);
-        }
-    };
+    .await
+    .map_err(|(e, _)| e)?;
 
     // The evaluation sent an initial intermediate value without completing. We'll
     // need to spawn a new thread to continually pull data out of the process,
@@ -754,6 +714,21 @@ pub async fn evaluate(
     .await
 }
 
+/// Emits an issue for a Node.js process or worker thread that stopped before
+/// sending a response, with whatever diagnostic context is available.
+async fn emit_crash<T: EvaluateContext>(
+    evaluate_context: &T,
+    pool: &EvaluatePool,
+    reason: &str,
+) -> Result<()> {
+    let message = match evaluate_context.crash_context_prefix() {
+        Some(prefix) => format!("Node.js subprocess crashed while evaluating {prefix}: {reason}"),
+        None => format!("Node.js subprocess crashed while evaluating: {reason}"),
+    };
+    let synthetic = StructuredError::from_message("Error".to_string(), message);
+    evaluate_context.emit_error(synthetic, pool).await
+}
+
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
 async fn pull_operation<T: EvaluateContext>(
@@ -775,19 +750,7 @@ async fn pull_operation<T: EvaluateContext>(
                 // context the pool managed to capture, so the user sees a
                 // real error message instead of an internal turbo-tasks
                 // execution-failed cascade.
-                let message = match evaluate_context.crash_context_prefix() {
-                    Some(prefix) => format!(
-                        "Node.js subprocess crashed while evaluating {}: {}",
-                        prefix,
-                        PrettyPrintError(&err)
-                    ),
-                    None => format!(
-                        "Node.js subprocess crashed while evaluating: {}",
-                        PrettyPrintError(&err)
-                    ),
-                };
-                let synthetic = StructuredError::from_message("Error".to_string(), message);
-                evaluate_context.emit_error(synthetic, pool).await?;
+                emit_crash(evaluate_context, pool, &PrettyPrintError(&err).to_string()).await?;
                 operation.disallow_reuse();
                 return Ok(None);
             }
@@ -800,6 +763,11 @@ async fn pull_operation<T: EvaluateContext>(
                 // Do not reuse the process in case of error
                 operation.disallow_reuse();
                 // Issue emitted, we want to break but don't want to return an error
+                return Ok(None);
+            }
+            EvalJavaScriptIncomingMessage::Crash { message } => {
+                emit_crash(evaluate_context, pool, &message).await?;
+                operation.disallow_reuse();
                 return Ok(None);
             }
             EvalJavaScriptIncomingMessage::End { data } => return Ok(data),
@@ -880,10 +848,6 @@ impl EvaluateContext for BasicEvaluateContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
-    }
-
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>> {
-        self.context_source_for_issue
     }
 
     fn keep_alive(&self) -> bool {
@@ -976,78 +940,5 @@ impl Issue for EvaluationIssue {
 
     fn source(&self) -> Option<IssueSource> {
         Some(self.source)
-    }
-}
-
-/// Node.js child processes could not connect back to the parent process, which
-/// makes it impossible to run any Node.js code (webpack loaders, PostCSS, ...).
-#[turbo_tasks::value(shared)]
-struct NodeJsConnectIssue {
-    /// The source being transformed when the connection failed. The failure is
-    /// unrelated to its contents, but this tells the user which transform hit it.
-    source: IssueSource,
-    /// What was being evaluated, e.g. the loader chain.
-    crash_context: Option<RcStr>,
-    /// Error output of the child process, describing why the connection failed.
-    stderr: RcStr,
-}
-
-#[async_trait]
-#[turbo_tasks::value_impl]
-impl Issue for NodeJsConnectIssue {
-    fn severity(&self) -> IssueSeverity {
-        IssueSeverity::Error
-    }
-
-    async fn title(&self) -> Result<StyledString> {
-        Ok(StyledString::Text(rcstr!(
-            "Node.js worker processes could not connect to Turbopack"
-        )))
-    }
-
-    fn stage(&self) -> IssueStage {
-        IssueStage::Transform
-    }
-
-    async fn file_path(&self) -> Result<FileSystemPath> {
-        self.source.file_path().await
-    }
-
-    fn source(&self) -> Option<IssueSource> {
-        Some(self.source)
-    }
-
-    async fn description(&self) -> Result<Option<StyledString>> {
-        let mut first_line = vec![StyledString::Text(rcstr!(
-            "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
-             processes that communicate with it over a loopback TCP connection, but the child \
-             process was unable to connect"
-        ))];
-
-        if let Some(crash_context) = &self.crash_context {
-            first_line.push(StyledString::Text(rcstr!(" while evaluating ")));
-            first_line.push(StyledString::Code(crash_context.clone()));
-        };
-        first_line.push(StyledString::Text(rcstr!(":")));
-        Ok(Some(StyledString::Stack(vec![
-            StyledString::Line(first_line),
-            StyledString::Code(self.stderr.clone()),
-            StyledString::Line(vec![
-                StyledString::Text(rcstr!(
-                    "This is likely caused by a sandbox or firewall that blocks connections. \
-                     Allow local connections, or run this code using worker threads by setting "
-                )),
-                StyledString::Code(rcstr!(
-                    "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
-                )),
-                StyledString::Text(rcstr!(" in your Next.js config.")),
-            ]),
-        ])))
-    }
-
-    fn documentation_link(&self) -> RcStr {
-        rcstr!(
-            "https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackPluginRuntimeStrategy"
-        )
     }
 }

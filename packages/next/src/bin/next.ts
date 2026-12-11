@@ -830,12 +830,6 @@ requestInsights
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the complete request as JSON.')
-  .addOption(
-    new Option(
-      '--kind <kind>',
-      'Select the request or its Instant Insights entry when both share an ID.'
-    ).choices(['request', 'instant-insights'])
-  )
   .action(
     (requestId: string, directory: string, options: GetRequestInsightOptions) =>
       import('../cli/next-request-insights.js').then((mod) =>

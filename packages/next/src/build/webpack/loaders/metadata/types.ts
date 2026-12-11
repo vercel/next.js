@@ -8,7 +8,8 @@ export type CollectingMetadata = {
   icon: string[]
   apple: string[]
   twitter: string[]
-  openGraph: string[]
+  openGraphImage: string[]
+  openGraphVideo: string[]
   manifest?: string
 }
 
@@ -17,7 +18,8 @@ export type CollectedMetadata = {
   icon: ModuleGetter[]
   apple: ModuleGetter[]
   twitter: ModuleGetter[] | null
-  openGraph: ModuleGetter[] | null
+  openGraphImage: ModuleGetter[] | null
+  openGraphVideo: ModuleGetter[] | null
   manifest?: string
 }
 
@@ -38,8 +40,11 @@ export type PossibleImageFileNameConvention =
   | 'apple'
   | 'favicon'
   | 'twitter'
-  | 'openGraph'
+  | 'openGraphImage'
+
+export type PossibleVideoFileNameConvention = 'openGraphVideo'
 
 export type PossibleStaticMetadataFileNameConvention =
   | PossibleImageFileNameConvention
+  | PossibleVideoFileNameConvention
   | 'manifest'

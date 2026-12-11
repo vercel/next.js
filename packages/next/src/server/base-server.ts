@@ -649,8 +649,6 @@ export default abstract class Server<
         durableUseCacheEntries: Boolean(
           this.nextConfig.experimental.durableUseCacheEntries
         ),
-        cachedNavigations:
-          this.nextConfig.experimental.cachedNavigations ?? false,
         maxPostponedStateSizeBytes: parseMaxPostponedStateSize(
           this.nextConfig.experimental.maxPostponedStateSize
         ),

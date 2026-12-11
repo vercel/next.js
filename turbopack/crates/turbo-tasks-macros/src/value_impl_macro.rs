@@ -100,6 +100,15 @@ pub fn value_impl(args: TokenStream, input: TokenStream) -> TokenStream {
                     FunctionArguments::default()
                 }
             };
+            if let Some(span) = func_args.plain {
+                span.unwrap()
+                    .error(
+                        "#[turbo_tasks::plain_function] is only supported on trait methods, use a \
+                         plain `async fn` outside of the `#[turbo_tasks::value_impl]` block \
+                         instead",
+                    )
+                    .emit();
+            }
             let is_self_used = func_args.operation.is_some() || is_self_used(block);
             let is_root = func_args.root.is_some();
             let is_session_dependent = func_args.session_dependent.is_some();
