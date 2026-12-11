@@ -1,6 +1,7 @@
 import path from 'path'
 import { pathToFileURL } from 'url'
 import { resolveCacheHandlerPathToFilesystem } from '../../lib/format-dynamic-import-path'
+import { getTurbopackSwcPluginRequest } from '../../lib/turbopack-root'
 import { arch, platform } from 'os'
 import { platformArchTriples } from 'next/dist/compiled/@napi-rs/triples'
 import * as Log from '../output/log'
@@ -661,6 +662,7 @@ function bindingToApi(
       additionalRoots,
       nextConfig: await serializeNextConfig(
         options.nextConfig,
+        options.rootPath,
         projectPath,
         path.isAbsolute(options.distDir)
           ? path.relative(projectPath, options.distDir)
@@ -672,13 +674,14 @@ function bindingToApi(
 
   async function rustifyPartialProjectOptions(
     options: PartialProjectOptions,
+    rootPath: string,
     projectPath: string
   ): Promise<NapiPartialProjectOptions> {
     return {
       ...options,
       nextConfig:
         options.nextConfig &&
-        (await serializeNextConfig(options.nextConfig, projectPath)),
+        (await serializeNextConfig(options.nextConfig, rootPath, projectPath)),
       env: options.env && rustifyEnv(options.env),
     }
   }
@@ -688,6 +691,7 @@ function bindingToApi(
 
     constructor(
       nativeProject: { __napiType: 'Project' },
+      private readonly rootPath: string,
       private readonly projectPath: string
     ) {
       this._nativeProject = nativeProject
@@ -700,7 +704,11 @@ function bindingToApi(
     async update(options: PartialProjectOptions) {
       await binding.projectUpdate(
         this._nativeProject,
-        await rustifyPartialProjectOptions(options, this.projectPath)
+        await rustifyPartialProjectOptions(
+          options,
+          this.rootPath,
+          this.projectPath
+        )
       )
     }
 
@@ -925,6 +933,7 @@ function bindingToApi(
 
   async function serializeNextConfig(
     nextConfig: NextConfigComplete,
+    rootPath: string,
     projectPath: string,
     distDir?: string
   ): Promise<string> {
@@ -1006,6 +1015,17 @@ function bindingToApi(
             ]
           })
       )
+    }
+
+    const swcPlugins = nextConfig.experimental?.swcPlugins
+    if (swcPlugins?.length) {
+      nextConfigSerializable.experimental = {
+        ...nextConfigSerializable.experimental,
+        swcPlugins: swcPlugins.map(([plugin, options]) => [
+          getTurbopackSwcPluginRequest(plugin, rootPath, projectPath),
+          options,
+        ]),
+      }
     }
 
     // Turbopack resolves a leading `/` from the project root, so make absolute
@@ -1348,6 +1368,7 @@ function bindingToApi(
     return {
       value: new ProjectImpl(
         value.project,
+        options.rootPath,
         path.join(options.rootPath, options.projectPath)
       ),
       issues,
