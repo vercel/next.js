@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use anyhow::Result;
 use indoc::{formatdoc, writedoc};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::Vc;
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
@@ -107,13 +107,16 @@ pub(crate) async fn compiling_loader_source(
     )))
 }
 
-/// The loader is named after the WebAssembly source, keeping its query, so that a `?module`
-/// import gets a different loader than a plain one.
+/// The loader keeps the ident of the WebAssembly file (for a text format source, the `.wat` file),
+/// including its query, so that a `?module` import gets a different loader than a plain one. The
+/// modifier keeps it apart from the other modules for the same file.
 async fn loader_ident(source: Vc<WebAssemblySource>) -> Result<Vc<AssetIdent>> {
     Ok(source
+        .await?
+        .source
         .ident()
         .owned()
         .await?
-        .rename_as("*_.loader.mjs")
+        .with_modifier(rcstr!("wasm loader"))
         .into_vc())
 }

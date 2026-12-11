@@ -25,7 +25,7 @@ use crate::{output_asset::WebAssemblyAsset, source::WebAssemblySource};
 /// Exports the relative path to the WebAssembly file without loading it.
 #[turbo_tasks::value]
 #[derive(Clone)]
-pub struct RawWebAssemblyModuleAsset {
+pub(crate) struct RawWebAssemblyModuleAsset {
     source: ResolvedVc<WebAssemblySource>,
     asset_context: ResolvedVc<Box<dyn AssetContext>>,
 }
@@ -33,7 +33,7 @@ pub struct RawWebAssemblyModuleAsset {
 #[turbo_tasks::value_impl]
 impl RawWebAssemblyModuleAsset {
     #[turbo_tasks::function]
-    pub fn new(
+    pub(crate) fn new(
         source: ResolvedVc<WebAssemblySource>,
         asset_context: ResolvedVc<Box<dyn AssetContext>>,
     ) -> Vc<Self> {
