@@ -101,7 +101,7 @@ use crate::{
                 EdgeSide, EdgeTransition, FollowerCountChange, apply_follower_delta,
                 edge_balance_side, edge_write_side, follower_delta, net_debt,
             },
-            invalidate::make_task_dirty_internal,
+            invalidate::{TasksToSchedule, make_task_dirty_without_scheduling},
         },
         storage_schema::{ActivenessAccessors, TaskStorageAccessors},
     },
@@ -1212,6 +1212,8 @@ type TestHook = Box<dyn FnOnce(&mut ExecuteContext<'_>) + Send>;
 /// Jobs are processed by priority: `jobs`, aggregation number updates, balancing, edge removals,
 /// optimizations, finding dirty tasks and scheduling them. Work that a job generates is again
 /// processed by this priority, so e.g. the data update of a removal runs before the next removal.
+/// Tasks that jobs invalidate (collectibles dependents) are only handed to the scheduler after the
+/// queue is drained, see `invalidated_tasks`.
 ///
 /// Edge removals (`InnerOf{Upper,Uppers}LostFollower(s)`) wait in `removal_jobs` until all
 /// additions and balancing in the queue are done. When the same edge, or a task reachable through
@@ -1237,6 +1239,13 @@ pub struct AggregationUpdateQueue {
     /// `MAX_OPTIMIZATIONS_PER_QUEUE`.
     optimizations_executed: usize,
     scheduled_tasks: FxHashMap<TaskId, TaskPriority>,
+    /// Tasks this queue invalidated (e.g. collectibles dependents), with their scheduling
+    /// priorities. They are already marked as scheduled, but are only handed to the scheduler
+    /// after the queue is drained, so the queue does not schedule them before it propagates their
+    /// dirty state to the aggregating uppers. [`Self::execute`] schedules them, while
+    /// [`Self::execute_without_scheduling`] returns them to the caller. Activation scheduling
+    /// (`find_and_schedule`) is unchanged.
+    invalidated_tasks: TasksToSchedule,
     /// One-shot interleaving at the unlocked boundary after the debt precheck and before the inner
     /// write. Per-queue (not global), and absent from production builds.
     #[cfg(test)]
@@ -1262,6 +1271,7 @@ impl AggregationUpdateQueue {
             optimize_queue: FxRingSet::default(),
             optimizations_executed: 0,
             scheduled_tasks: FxHashMap::default(),
+            invalidated_tasks: TasksToSchedule::new(),
             #[cfg(test)]
             before_inner_write: None,
             #[cfg(test)]
@@ -1309,6 +1319,7 @@ impl AggregationUpdateQueue {
             optimizations_executed: _,
             done_aggregation_number_updates: _,
             scheduled_tasks,
+            invalidated_tasks,
             #[cfg(test)]
                 before_inner_write: _,
             #[cfg(test)]
@@ -1323,6 +1334,7 @@ impl AggregationUpdateQueue {
             && balance_queue.is_empty()
             && optimize_queue.is_empty()
             && scheduled_tasks.is_empty()
+            && invalidated_tasks.is_empty()
     }
 
     /// Pushes a job to the queue.
@@ -1551,6 +1563,11 @@ impl AggregationUpdateQueue {
                 self.optimize_queue.is_empty(),
                 "a queue built with `new_without_optimizations` must never hold optimize jobs"
             );
+            // Removals can invalidate collectibles dependents. Their dirty state has been
+            // propagated, and they are already marked as scheduled, so hand them to the scheduler
+            // instead of dropping them.
+            self.schedule_invalidated_tasks(ctx);
+            debug_assert!(self.invalidated_tasks.is_empty());
             balance_queue
                 .into_iter()
                 .map(|job| (job.upper_id, job.task_id))
@@ -1844,14 +1861,21 @@ impl AggregationUpdateQueue {
                         // execution hasn't read these collectibles yet and will see the new ones
                         // when it does, so it must be made dirty but not stale.
                         let make_stale = !task.outdated_collectibles_dependencies_contains(&target);
-                        make_task_dirty_internal(
+                        // The queue hands the task to the scheduler only after it is drained,
+                        // when its dirty state has reached the aggregating uppers.
+                        if let Some(parent_priority) = make_task_dirty_without_scheduling(
                             &mut task,
                             make_stale,
                             #[cfg(feature = "task_dirty_cause")]
                             TaskDirtyCause::CollectiblesChange { collectible_type },
                             self,
                             ctx,
-                        );
+                        ) {
+                            self.invalidated_tasks.push((
+                                task_id,
+                                ctx.schedule_task_priority(&task, parent_priority),
+                            ));
+                        }
                     }
                 }
                 AggregationUpdateJob::AdjustParentCount { task_ids, delta } => {
@@ -3690,8 +3714,26 @@ impl AggregationUpdateQueue {
 }
 
 impl AggregationUpdateQueue {
+    /// Drains the queue, then schedules the tasks it invalidated.
     pub fn execute(&mut self, ctx: &mut ExecuteContext<'_>) {
         abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        self.schedule_invalidated_tasks(ctx);
+    }
+
+    /// Drains the queue like [`Self::execute`], but returns its invalidated tasks instead of
+    /// scheduling them. They are already marked as scheduled, so the caller must schedule them.
+    /// Use this to schedule them in one batch with other tasks, after all their dirty state has
+    /// been propagated. Activation scheduling is unaffected.
+    #[must_use]
+    pub fn execute_without_scheduling(&mut self, ctx: &mut ExecuteContext<'_>) -> TasksToSchedule {
+        abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        take(&mut self.invalidated_tasks)
+    }
+
+    fn schedule_invalidated_tasks(&mut self, ctx: &mut ExecuteContext<'_>) {
+        if !self.invalidated_tasks.is_empty() {
+            ctx.schedule_tasks(&take(&mut self.invalidated_tasks));
+        }
     }
 }
 
@@ -6142,6 +6184,52 @@ mod deferred_removal_tests {
         assert!(reader_is_dirty(&tt), "the reader must be invalidated");
         assert_eq!(uppers(&tt, 2), vec![]);
         tt.backend().verify_aggregation_edges();
+    }
+
+    /// A collectibles dependent that the queue invalidates is held back until the queue is
+    /// drained, so it can't start while the queue still propagates dirty state.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn collectibles_invalidation_is_scheduled_after_drain() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER), (READER, 0)], false);
+        emit(&tt, 2);
+        run(&tt, [add(1, 2)]);
+        add_reader(&tt, 1);
+        {
+            // Only active tasks are scheduled when they are invalidated.
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut reader = ctx.task(id(READER), TaskDataCategory::All);
+            reader.set_active_count(1);
+        }
+
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut queue = AggregationUpdateQueue::new_without_optimizations();
+        queue.extend([remove(1, 2)]);
+        let mut held_back = false;
+        while !queue.process(&mut ctx) {
+            if queue
+                .invalidated_tasks
+                .iter()
+                .any(|&(task_id, _)| task_id == id(READER))
+            {
+                held_back = true;
+                assert!(
+                    !queue.is_empty(),
+                    "held back tasks keep the queue non-empty"
+                );
+            }
+        }
+        assert!(held_back, "the reader must be held back during the drain");
+        let to_schedule = queue.execute_without_scheduling(&mut ctx);
+        assert_eq!(
+            to_schedule
+                .iter()
+                .map(|&(task_id, _)| task_id)
+                .collect::<Vec<_>>(),
+            vec![id(READER)]
+        );
+        assert!(queue.is_empty());
+        drop(ctx);
+        assert!(reader_is_dirty(&tt), "the reader must be invalidated");
     }
 
     /// A removal is only processed when no job, aggregation number update or balancing is pending.

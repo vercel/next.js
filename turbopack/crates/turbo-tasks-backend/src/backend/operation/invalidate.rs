@@ -80,8 +80,9 @@ pub fn invalidate_without_scheduling(
             ));
         }
     });
-    // Propagate the new dirty state to the aggregating uppers before the tasks are scheduled.
-    queue.execute(ctx);
+    // Propagate the new dirty state to the aggregating uppers before the tasks are scheduled. The
+    // propagation can invalidate more tasks (collectibles dependents), which join the batch.
+    to_schedule.extend(queue.execute_without_scheduling(ctx));
     to_schedule
 }
 
@@ -115,7 +116,7 @@ pub fn make_task_dirty_internal(
 ///
 /// [`TaskDataCategory::All`]: crate::backend::storage::TaskDataCategory::All
 #[must_use]
-pub(super) fn make_task_dirty_without_scheduling(
+pub fn make_task_dirty_without_scheduling(
     task: &mut TaskGuard<'_>,
     make_stale: bool,
     #[cfg(feature = "task_dirty_cause")] cause: TaskDirtyCause,
