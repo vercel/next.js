@@ -525,7 +525,7 @@ export class AnalyzeData {
       // Turbopack replaces polyfill-module.js with a module that only imports
       // the polyfills from `polyfills/module/` that the targets need.
       fullSourcePath.endsWith(polyfillsDir + 'polyfill-module.selected.js') ||
-      new RegExp(`${polyfillsDir}module/[^/]+\\.js$`).test(fullSourcePath)
+      isIndividualPolyfillPath(fullSourcePath)
     )
   }
 
@@ -535,4 +535,14 @@ export class AnalyzeData {
       'node_modules/next/dist/build/polyfills/polyfill-nomodule.js'
     )
   }
+}
+/**
+ * Whether a full source path is one of the individual polyfills from
+ * `next/dist/build/polyfills/module/` that Turbopack imports instead of the
+ * full polyfill-module.js.
+ */
+export function isIndividualPolyfillPath(fullSourcePath: string): boolean {
+  return /node_modules\/next\/dist\/build\/polyfills\/module\/[^/]+\.js$/.test(
+    fullSourcePath
+  )
 }
