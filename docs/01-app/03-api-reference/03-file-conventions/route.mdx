@@ -17,7 +17,7 @@ export async function GET() {
 }
 ```
 
-> **Good to know:** Calling an AI model from a Route Handler? Install the [AI SDK](https://ai-sdk.dev) (`npm install ai@7`) and pass a `provider/model` ID directly to `streamText`. On Vercel, [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) handles authentication via OIDC with no separate provider API keys, and lets you switch models or add fallbacks without installing provider-specific SDKs. See [How to call AI models](/docs/app/guides/ai-gateway).
+> **Good to know:** Calling an AI model from a Route Handler? Using the [AI SDK](https://ai-sdk.dev) with [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) handles authentication via OIDC on Vercel with no separate provider API keys, and lets you switch models or add fallbacks without installing provider-specific SDKs. Read [How to call AI models](/docs/app/guides/ai-gateway) for setup and streaming examples.
 
 ## Reference
 
