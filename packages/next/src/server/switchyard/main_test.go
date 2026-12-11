@@ -1306,6 +1306,7 @@ func startCountingProxyWith(t *testing.T, upstreamIdle time.Duration, handler ht
 			open++
 		case http.StateClosed, http.StateHijacked:
 			open--
+		case http.StateActive, http.StateIdle:
 		}
 	}
 	upstream.Start()
@@ -1696,7 +1697,7 @@ func TestClosesUpgradedTunnelsToNodeCleanly(t *testing.T) {
 	io.WriteString(conn, "last words")
 	conn.(*net.TCPConn).CloseWrite()
 	end := waitForEnd(t, ends)
-	if end.data != "last words" || end.err != io.EOF {
+	if end.data != "last words" || !errors.Is(end.err, io.EOF) {
 		t.Errorf("tunnel to Node ended with %q and %v, want %q and a clean close", end.data, end.err, "last words")
 	}
 	conn.Close()
