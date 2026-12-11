@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use either::Either;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_bitset::Bitset;
@@ -398,9 +399,10 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
         }
 
         // A list of all different execution traces (orderings) of all modules, initially a union of
-        // the partition of each chunk's modules (one for each ESM subtree in each chunks), but
-        // further split up later on.
-        // This is a list (one per chunk group, initially) of lists (one per ESM subtree) of modules
+        // the partition of each chunk's modules (one for each ESM or require subtree in each
+        // chunks), but further split up later on.
+        // This is a list (one per chunk group, initially) of lists (one per ESM or require subtree)
+        // of modules
         let mut lists;
         let mut lists_reverse_indices: FxIndexMap<
             ResolvedVc<Box<dyn MergeableModule>>,
@@ -464,91 +466,128 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     for (chunk_group_idx, chunk_group) in chunk {
                         let mut lists = vec![];
 
-                        // A partition of all modules in the chunk into several execution traces
-                        // (orderings), stored in the top-level lists and referenced here by
-                        // index.
-                        // Keyed by bitmap id.
-                        let mut chunk_lists: FxHashMap<u32, usize> =
-                            FxHashMap::with_capacity_and_hasher(
-                                module_merged_groups.len() / all_chunk_groups.len(),
-                                Default::default(),
-                            );
+                        // For the execution trace, we only want to follow hoisted parallel edges.
+                        // Otherwise, a module first reached through a lazy require() and later
+                        // through an ESM import would be ordered by the require(), rather than by
+                        // the eager import. Save the non-hoisted targets for separate traces.
+                        let mut non_hoisted_entries = FxIndexSet::default();
 
-                        // This is necessary to have the correct order with cycles: a `a -> b -> a`
-                        // graph would otherwise be visited as `b->a`, `a->b`,
-                        // leading to the list `a, b` which is not execution order.
-                        let mut visited = FxHashSet::default();
+                        let mut collect_trace = |entries,
+                                                 non_hoisted_entries: &mut FxIndexSet<
+                            ResolvedVc<Box<dyn Module>>,
+                        >| {
+                            // A partition of all modules in the chunk into several execution traces
+                            // (orderings), stored in the top-level lists and referenced here by
+                            // index.
+                            // Keyed by bitmap id.
+                            let mut trace_lists = FxHashMap::default();
 
-                        module_graph.traverse_edges_dfs(
-                            chunk_group.entries(),
-                            &mut (),
-                            |parent_info, node, _| {
-                                if parent_info.is_none_or(|(_, r)| r.chunking_type.is_parallel())
-                                    && visited.insert(node)
-                                {
-                                    Ok(GraphTraversalAction::Continue)
-                                } else {
-                                    Ok(GraphTraversalAction::Exclude)
-                                }
-                            },
-                            |parent_info, node, _| {
-                                let module = node;
-                                let bitmap = bitmap_id(module)?;
+                            // This is necessary to have the correct order with cycles: a `a -> b ->
+                            // a` graph would otherwise be visited as `b->a`, `a->b`,
+                            // leading to the list `a, b` which is not execution order.
+                            let mut visited = FxHashSet::default();
+                            module_graph.traverse_edges_dfs(
+                                entries,
+                                non_hoisted_entries,
+                                |parent_info, node, non_hoisted_entries| {
+                                    match parent_info.as_ref().map(|(_, r)| &r.chunking_type) {
+                                        Some(ChunkingType::Parallel { hoisted: true, .. })
+                                        | None => {
+                                            // empty parent_info = entry to chunk group, also treat
+                                            // as hoisted
+                                            if visited.insert(node) {
+                                                Ok(GraphTraversalAction::Continue)
+                                            } else {
+                                                Ok(GraphTraversalAction::Exclude)
+                                            }
+                                        }
+                                        Some(ChunkingType::Parallel { hoisted: false, .. }) => {
+                                            // Trace lazy require() targets separately.
+                                            non_hoisted_entries.insert(node);
+                                            Ok(GraphTraversalAction::Exclude)
+                                        }
+                                        Some(_) => {
+                                            // Non-parallel edge, will be visited via other
+                                            // traversal paths
+                                            Ok(GraphTraversalAction::Exclude)
+                                        }
+                                    }
+                                },
+                                |parent_info, node, _| {
+                                    let module = node;
+                                    let bitmap = bitmap_id(module)?;
 
-                                if mergeable.contains(&module) {
-                                    let mergeable_module =
-                                        ResolvedVc::try_downcast::<Box<dyn MergeableModule>>(
-                                            module,
+                                    if mergeable.contains(&module) {
+                                        let mergeable_module = ResolvedVc::try_downcast::<
+                                            Box<dyn MergeableModule>,
+                                        >(
+                                            module
                                         )
                                         .context(
                                             "found mergeable module which is not a MergeableModule",
                                         )?;
-                                    match chunk_lists.entry(bitmap) {
-                                        Entry::Vacant(e) => {
-                                            // New list, insert the module
-                                            let idx = lists.len();
-                                            e.insert(idx);
-                                            lists.push(vec![mergeable_module]);
-                                            lists_reverse_indices
-                                                .entry(mergeable_module)
-                                                .or_default()
-                                                .insert(ListOccurrence {
-                                                    chunk_group: chunk_group_idx,
-                                                    list: idx,
-                                                    entry: 0,
-                                                });
-                                        }
-                                        Entry::Occupied(e) => {
-                                            let list_idx = *e.get();
-                                            let list = &mut lists[list_idx];
-                                            list.push(mergeable_module);
-                                            lists_reverse_indices
-                                                .entry(mergeable_module)
-                                                .or_default()
-                                                .insert(ListOccurrence {
-                                                    chunk_group: chunk_group_idx,
-                                                    list: list_idx,
-                                                    entry: list.len() - 1,
-                                                });
+                                        match trace_lists.entry(bitmap) {
+                                            Entry::Vacant(e) => {
+                                                // New list, insert the module
+                                                let idx = lists.len();
+                                                e.insert(idx);
+                                                lists.push(vec![mergeable_module]);
+                                                lists_reverse_indices
+                                                    .entry(mergeable_module)
+                                                    .or_default()
+                                                    .insert(ListOccurrence {
+                                                        chunk_group: chunk_group_idx,
+                                                        list: idx,
+                                                        entry: 0,
+                                                    });
+                                            }
+                                            Entry::Occupied(e) => {
+                                                let list_idx = *e.get();
+                                                let list = &mut lists[list_idx];
+                                                list.push(mergeable_module);
+                                                lists_reverse_indices
+                                                    .entry(mergeable_module)
+                                                    .or_default()
+                                                    .insert(ListOccurrence {
+                                                        chunk_group: chunk_group_idx,
+                                                        list: list_idx,
+                                                        entry: list.len() - 1,
+                                                    });
+                                            }
                                         }
                                     }
-                                }
 
-                                if let Some((parent, _)) = parent_info {
-                                    let same_bitmap = bitmap_id(parent)? == bitmap;
+                                    if let Some((parent, _)) = parent_info {
+                                        let same_bitmap = bitmap_id(parent)? == bitmap;
 
-                                    if same_bitmap {
-                                        intra_group_references_rev
-                                            .entry(module)
-                                            .or_default()
-                                            .insert(parent);
+                                        if same_bitmap {
+                                            intra_group_references_rev
+                                                .entry(module)
+                                                .or_default()
+                                                .insert(parent);
+                                        }
                                     }
-                                }
-                                Ok(())
-                            },
-                            false,
-                            false,
+                                    Ok(())
+                                },
+                                false,
+                                false,
+                            )
+                        };
+
+                        collect_trace(
+                            Either::Left(chunk_group.entries()),
+                            &mut non_hoisted_entries,
                         )?;
+                        // Visit the entries separately, they might each have different module
+                        // execution orderings.
+                        let mut next_entry = 0;
+                        while let Some(&entry) = non_hoisted_entries.get_index(next_entry) {
+                            next_entry += 1;
+                            collect_trace(
+                                Either::Right(std::iter::once(entry)),
+                                &mut non_hoisted_entries,
+                            )?;
+                        }
 
                         list_lists.push(lists);
                     }
