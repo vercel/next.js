@@ -2,6 +2,10 @@
 
 const fs = require('fs/promises')
 const path = require('path')
+const {
+  generateMetricsCoverageReport,
+  publishMetricsCoverageReport,
+} = require('./google-fonts-metrics-coverage')
 
 ;(async () => {
   const { familyMetadataList } = await fetch(
@@ -101,4 +105,10 @@ const path = require('path')
       JSON.stringify(fontData, null, 2)
     ),
   ])
+
+  // Informational only: surface catalog families that the pinned
+  // @capsizecss/metrics cannot generate fallback fonts for.
+  publishMetricsCoverageReport(
+    await generateMetricsCoverageReport(Object.keys(fontData))
+  )
 })()
