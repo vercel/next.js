@@ -300,6 +300,50 @@ describe('segment cache - vary params', () => {
     expect(await content.text()).toContain('Search params target - foo: 1')
   })
 
+  it('does not reuse prefetched segment when page checks searchParams with Object.hasOwn', async () => {
+    // Setup: Page checks whether `foo` is there with `Object.hasOwn()`, and
+    // never reads its value. The check should cause the segment to vary on
+    // the search params.
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/search-params', {
+      beforePageLoad(p: Playwright.Page) {
+        act = createRouterAct(p)
+      },
+    })
+
+    // Prefetch the page with a search param first
+    await act(
+      async () => {
+        const toggle = await browser.elementByCss(
+          'input[data-link-accordion="/search-params/has-own-target?foo=1"]'
+        )
+        await toggle.click()
+      },
+      { includes: 'Has foo' }
+    )
+
+    // Prefetch the page with no search params — not cached
+    await act(
+      async () => {
+        const toggle = await browser.elementByCss(
+          'input[data-link-accordion="/search-params/has-own-target"]'
+        )
+        await toggle.click()
+      },
+      { includes: 'No foo' }
+    )
+
+    const link = await browser.elementByCss(
+      'a[href="/search-params/has-own-target"]'
+    )
+    await link.click()
+
+    const content = await browser.elementByCss(
+      '[data-search-params-content="true"]'
+    )
+    expect(await content.text()).toContain('No foo')
+  })
+
   it('reuses prefetched segment when page does not access searchParams', async () => {
     // When a page does NOT await searchParams, the cache key does NOT include
     // search params, so different values share cached prefetch data.
