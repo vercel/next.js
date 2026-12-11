@@ -3,6 +3,7 @@ import { gate, retry } from 'next-test-utils'
 import {
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -14,11 +15,15 @@ describe('webpack-loader-file-dependencies', () => {
   const externalDependencyDirectory = mkdtempSync(
     join(realpathSync(tmpdir()), 'loader-build-dependency-')
   )
+  const nativeDependency = join(externalDependencyDirectory, 'addon.node')
+  const externalDependency = join(externalDependencyDirectory, 'dependency.js')
   const externalLoader = join(externalDependencyDirectory, 'loader.js')
   const externalLoaderSource = readFileSync(
     join(__dirname, 'leaf-loader.js'),
     'utf8'
   )
+  writeFileSync(nativeDependency, 'native-one')
+  writeFileSync(externalDependency, "module.exports = 'external-one'")
   writeFileSync(externalLoader, externalLoaderSource)
 
   const { next } = nextTestSetup({
@@ -26,6 +31,9 @@ describe('webpack-loader-file-dependencies', () => {
     env: {
       // Do not let optional loader dependencies resolve from the repository's pnpm installation.
       NODE_PATH: '',
+      DYNAMIC_BUILD_DEPENDENCY: './tracking/dynamic.js',
+      NATIVE_BUILD_DEPENDENCY: nativeDependency,
+      EXTERNAL_BUILD_DEPENDENCY: externalDependency,
       EXTERNAL_LOADER: externalLoader,
       TURBO_ENGINE_IGNORE_DIRTY: '1',
       TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '0',
@@ -37,6 +45,7 @@ describe('webpack-loader-file-dependencies', () => {
       'build-dependency-esm-package': 'file:./build-dependency-esm-package',
       'build-dependency-package': 'file:./build-dependency-package',
       'directory-only-package': 'file:./directory-only-package',
+      'tracking-package': 'file:./tracking-package',
       'test-resolution-loader': 'file:./resolution-loader',
       postcss: '8.5.28',
       'postcss-loader': '8.2.1',
@@ -60,6 +69,23 @@ describe('webpack-loader-file-dependencies', () => {
     await stop()
     await next.start()
     const $2 = await next.render$('/cache')
+    if (await gate('turbopack')) {
+      expect($2('p').text()).toBe(initial)
+    } else {
+      // This fixture only enables persistent caching for Turbopack.
+      expect($2('p').text()).not.toBe(initial)
+    }
+  })
+
+  it('preserves persistent caching for loaders with cached CommonJS children', async () => {
+    const $tracking = await next.render$('/tracking')
+    expect($tracking('p').text()).toContain('cached: transitive-one')
+    const $ = await next.render$('/')
+    const initial = $('p').text()
+    expect(initial).toContain('Generated at ')
+    await stop()
+    await next.start()
+    const $2 = await next.render$('/')
     if (await gate('turbopack')) {
       expect($2('p').text()).toBe(initial)
     } else {
@@ -92,6 +118,14 @@ describe('webpack-loader-file-dependencies', () => {
     }
   })
 
+  it('ignores cached CommonJS children without filenames', async () => {
+    const $ = await next.render$('/')
+    expect($('p').text()).toContain('build dependency: build-one')
+
+    const $tracking = await next.render$('/tracking')
+    expect($tracking('p').text()).toContain('cached: transitive-one')
+  })
+
   it('should update when the dependency file changes', async () => {
     const $ = await next.render$('/')
     const initialText = await $('p').text()
@@ -108,6 +142,40 @@ describe('webpack-loader-file-dependencies', () => {
       expect(newText).not.toBe(initialText)
     })
   })
+
+  for (const [route, filename, initial, updated] of [
+    ['/native', nativeDependency, 'native-one', 'native-two'],
+    ['/external', externalDependency, 'external-one', 'external-two'],
+  ]) {
+    it(`does not reuse stale ${route} results across restarts`, async () => {
+      const $ = await next.render$(route)
+      expect($('p').text()).toBe(initial)
+      if (await gate('turbopack')) {
+        await retry(() => {
+          const files = readdirSync(
+            join(next.testDir, next.distDir, 'cache', 'turbopack'),
+            { recursive: true }
+          )
+          expect(files.some((file) => String(file).endsWith('.sst'))).toBe(true)
+        })
+      }
+      await stop()
+      const contents =
+        route === '/native' ? updated : `module.exports = '${updated}'`
+      writeFileSync(filename, contents)
+      try {
+        await next.start()
+        const $ = await next.render$(route)
+        expect($('p').text()).toBe(updated)
+      } finally {
+        await stop()
+        const contents =
+          route === '/native' ? initial : `module.exports = '${initial}'`
+        writeFileSync(filename, contents)
+        await next.start()
+      }
+    })
+  }
 
   it('should update when a missing dependency is created', async () => {
     const $ = await next.render$('/')
@@ -306,6 +374,69 @@ describe('webpack-loader-file-dependencies', () => {
     )
   })
 
+  // Shared workers keep required CommonJS modules cached until the server restarts.
+  it.each([
+    [
+      'an edited cached transitive loader dependency',
+      'tracking-value.js',
+      "module.exports = 'transitive-two'",
+      'cached: transitive-one',
+      'cached: transitive-two',
+    ],
+    [
+      'a higher-priority CommonJS candidate',
+      'tracking/candidate',
+      "module.exports = 'extensionless-two'",
+      'candidate: js-one',
+      'candidate: extensionless-two',
+    ],
+    [
+      'a higher-priority CommonJS extension',
+      'tracking/json-candidate.js',
+      "module.exports = 'js-two'",
+      'json candidate: json-one',
+      'json candidate: js-two',
+    ],
+    [
+      'a nearer CommonJS package',
+      'tracking/node_modules/tracking-package/value.js',
+      "module.exports = 'nearer-two'",
+      'package: package-one',
+      'package: nearer-two',
+    ],
+    [
+      'a changed CommonJS package export',
+      'node_modules/tracking-package/package.json',
+      JSON.stringify({
+        name: 'tracking-package',
+        version: '1.0.0',
+        exports: { './value': './two.js' },
+      }),
+      'package: package-one',
+      'package: package-two',
+    ],
+  ])(
+    'loads %s after restarting the dev server',
+    async (_name, fileName, content, initial, expected) => {
+      const $ = await next.render$('/tracking')
+      expect($('p').text()).toContain(initial)
+      await stop()
+      try {
+        await next.patchFile(fileName, content, async () => {
+          await next.start()
+          try {
+            const $ = await next.render$('/tracking')
+            expect($('p').text()).toContain(expected)
+          } finally {
+            await stop()
+          }
+        })
+      } finally {
+        await next.start()
+      }
+    }
+  )
+
   // @force-gate turbopack
   it('updates when an uncached build dependency import changes', async () => {
     const $ = await next.render$('/tracking')
@@ -320,6 +451,36 @@ describe('webpack-loader-file-dependencies', () => {
         })
       }
     )
+  })
+
+  it('loads an edited dynamic CommonJS build dependency after restarting the dev server', async () => {
+    const $ = await next.render$('/dynamic')
+    expect($('p').text()).toContain('dynamic: dynamic-one')
+    // CommonJS modules stay cached in the shared worker pool until the server restarts.
+    await stop()
+    try {
+      await next.patchFile(
+        'tracking/dynamic-value.js',
+        "module.exports = 'dynamic-two'",
+        async () => {
+          await next.start()
+          try {
+            await retry(async () => {
+              const $ = await next.render$('/dynamic')
+              expect($('p').text()).toContain('dynamic: dynamic-two')
+            })
+          } finally {
+            await stop()
+          }
+        }
+      )
+    } finally {
+      await next.start()
+    }
+    await retry(async () => {
+      const $ = await next.render$('/dynamic')
+      expect($('p').text()).toContain('dynamic: dynamic-one')
+    })
   })
 
   // @force-gate turbopack

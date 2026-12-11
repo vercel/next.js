@@ -13,10 +13,11 @@ export type IpcInfoMessage =
       directories?: Array<[string, string]>
       filePaths?: string[]
       buildFilePaths?: string[]
-      buildDependencyRequests?: Array<[string, boolean]>
+      buildDependencyRequests?: Array<[string, boolean, boolean]>
       loadedBuildFilePaths?: string[]
       buildModulePaths?: string[]
       loaderResolutions?: Array<[string[], string, string]>
+      buildModuleRequests?: Array<[string, string, string, boolean]>
     }
   | {
       type: 'emittedError'

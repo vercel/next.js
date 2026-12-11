@@ -37,6 +37,30 @@ function contextRelative(filename: string): string {
   return relative
 }
 
+const nodeModulesSegment = `${path.sep}node_modules${path.sep}`
+
+// Purely lexical package root inside `node_modules` (e.g. `.../node_modules/pkg` or
+// `.../node_modules/@scope/pkg`). Returns `null` for files outside `node_modules`.
+function nodeModulesPackage(
+  filename: string
+): { root: string; subpath: string } | null {
+  const index = filename.lastIndexOf(nodeModulesSegment)
+  if (index === -1) return null
+  const subpath = filename.slice(index + nodeModulesSegment.length)
+  const firstSep = subpath.indexOf(path.sep)
+  if (firstSep === -1) return null
+  let packageEnd = firstSep
+  if (subpath.startsWith('@')) {
+    const secondSep = subpath.indexOf(path.sep, firstSep + 1)
+    if (secondSep === -1) return null
+    packageEnd = secondSep
+  }
+  return {
+    root: filename.slice(0, index + nodeModulesSegment.length + packageEnd),
+    subpath,
+  }
+}
+
 type LoaderConfig =
   | string
   | {
@@ -49,6 +73,66 @@ const {
 }: typeof import('loader-runner') = require('@vercel/turbopack/loader-runner')
 
 const contextDir = process.cwd()
+
+type ModuleChildEdges = {
+  childCount: number
+  packageManifests: string[]
+  requests: Array<[string, [string, string, string, boolean]]>
+}
+const moduleChildEdgesCache = new WeakMap<NodeJS.Module, ModuleChildEdges>()
+
+// Reconstructs cached CommonJS child requests following webpack's
+// FileSystemInfo.resolveBuildDependencies without hooking Node's module resolver.
+// Node only appends to `children`, so the result stays valid until another child is added.
+function moduleChildEdges(
+  loadedModule: NodeJS.Module,
+  filename: string
+): ModuleChildEdges {
+  const cached = moduleChildEdgesCache.get(loadedModule)
+  if (cached?.childCount === loadedModule.children.length) return cached
+  const edges: ModuleChildEdges = {
+    childCount: loadedModule.children.length,
+    packageManifests: [],
+    requests: [],
+  }
+  const lookupPath = path.dirname(filename)
+  const relativeLookupPath = contextRelative(lookupPath)
+  const parentPackage = nodeModulesPackage(filename)
+  for (const child of loadedModule.children) {
+    if (!child.filename) continue
+    const childPackage = nodeModulesPackage(child.filename)
+    const isPackageChild =
+      childPackage !== null &&
+      childPackage.root !== parentPackage?.root &&
+      loadedModule.paths.some((modulePath) =>
+        child.filename.startsWith(`${modulePath}${path.sep}`)
+      )
+    let request: string
+    if (isPackageChild) {
+      edges.packageManifests.push(path.join(childPackage.root, 'package.json'))
+      request = childPackage.subpath
+    } else {
+      request = path.relative(lookupPath, child.filename)
+      if (
+        !path.isAbsolute(request) &&
+        !request.startsWith(`..${path.sep}`) &&
+        request !== '..'
+      ) {
+        request = `./${request}`
+      }
+    }
+    if (path.sep !== '/') {
+      request = request.replaceAll(path.sep, '/')
+    }
+    const expected = contextRelative(child.filename)
+    edges.requests.push([
+      `${relativeLookupPath}\0${request}\0${expected}\0${isPackageChild ? 1 : 0}`,
+      [relativeLookupPath, request, expected, isPackageChild],
+    ])
+  }
+  moduleChildEdgesCache.set(loadedModule, edges)
+  return edges
+}
 
 const LogType = Object.freeze({
   error: 'error',
@@ -168,7 +252,23 @@ const transform = (
       ])
       return { loader: resolvedPath, options }
     })
-    const buildDependencies = new Set<string>()
+    const buildDependencies = new Set(
+      resolvedLoaders.map((loader) => loader.loader)
+    )
+    const buildDependencyRequests = new Map<string, string | null>()
+    const addBuildDependency = (dependency: string) => {
+      if (buildDependencyRequests.has(dependency)) return
+      let resolved: string | null = null
+      if (!/[\\/]$/.test(dependency)) {
+        try {
+          // Node resolution is only used to inspect the runtime cache. Rust tracks the request,
+          // classifies filesystem inputs, and reports unresolved dependencies.
+          resolved = nodeRequire.resolve(dependency)
+          buildDependencies.add(resolved)
+        } catch {}
+      }
+      buildDependencyRequests.set(dependency, resolved)
+    }
 
     const logs: Array<{
       time: number
@@ -233,9 +333,7 @@ const transform = (
             }
             return options
           },
-          addBuildDependency(dependency: string) {
-            buildDependencies.add(dependency)
-          },
+          addBuildDependency,
           fs: {
             readdir(p: fs.PathLike, optionsOrCb: any, maybeCb?: any) {
               // Subscribe before reading, including when the directory is missing.
@@ -646,9 +744,33 @@ const transform = (
           ipc.sendInfo({ type: 'log', logs: logs })
           logs.length = 0
         }
-        const loaderFiles = resolvedLoaders.map((loader) => loader.loader)
-        const uncachedLoaderModules = loaderFiles.filter(
-          (loader) => !nodeRequire.cache[loader]
+        const pendingBuildDependencies = [...buildDependencies]
+        const loadedBuildFiles = new Set(buildDependencies)
+        const buildModuleRequests = new Map<
+          string,
+          [string, string, string, boolean]
+        >()
+        for (const dependency of pendingBuildDependencies) {
+          const loadedModule = nodeRequire.cache[dependency]
+          if (!loadedModule) continue
+          const edges = moduleChildEdges(loadedModule, dependency)
+          for (const manifest of edges.packageManifests) {
+            loadedBuildFiles.add(manifest)
+          }
+          for (const [key, request] of edges.requests) {
+            buildModuleRequests.set(key, request)
+          }
+          for (const child of loadedModule.children) {
+            if (!child.filename) continue
+            if (!buildDependencies.has(child.filename)) {
+              buildDependencies.add(child.filename)
+              loadedBuildFiles.add(child.filename)
+              pendingBuildDependencies.push(child.filename)
+            }
+          }
+        }
+        const buildModuleDependencies = [...buildDependencies].filter(
+          (dependency) => !nodeRequire.cache[dependency]
         )
         ipc.sendInfo({
           type: 'dependencies',
@@ -658,14 +780,16 @@ const transform = (
             ...result.missingDependencies,
           ],
           directories: result.contextDependencies.map((dep) => [dep, '**']),
-          loadedBuildFilePaths: loaderFiles.map(contextRelative),
-          buildModulePaths: uncachedLoaderModules.map(contextRelative),
+          loadedBuildFilePaths: [...loadedBuildFiles].map(contextRelative),
+          buildModulePaths: buildModuleDependencies.map(contextRelative),
           loaderResolutions,
-          buildDependencyRequests: [...buildDependencies]
-            .map((dependency) => {
-              // Webpack uses a trailing slash or backslash to identify directory build dependencies:
-              // https://github.com/webpack/webpack/blob/v5.98.0/lib/FileSystemInfo.js#L1741-L1748
+          buildDependencyRequests: [...buildDependencyRequests]
+            .map(([dependency, resolved]) => {
+              // Webpack identifies directory build dependencies by a trailing slash or backslash.
+              // https://github.com/webpack/webpack/blob/f1bdec5cc70236083e45b665831d5d79d6485db7/lib/FileSystemInfo.js#L1741-L1748
               const isDirectory = /[\\/]$/.test(dependency)
+              const traceModule =
+                !isDirectory && !(resolved && nodeRequire.cache[resolved])
               let request = isDirectory ? dependency.slice(0, -1) : dependency
               if (path.isAbsolute(request)) {
                 request = path.relative(contextDir, request)
@@ -678,14 +802,22 @@ const transform = (
               }
               request =
                 path.sep === '/' ? request : request.replaceAll(path.sep, '/')
-              return [request, isDirectory] as [string, boolean]
+              return [request, isDirectory, traceModule] as [
+                string,
+                boolean,
+                boolean,
+              ]
             })
             .sort(([a], [b]) => a.localeCompare(b)),
+          // Sorted so identical dependency sets share a task.
+          buildModuleRequests: [...buildModuleRequests.keys()]
+            .sort()
+            .map((key) => buildModuleRequests.get(key)!),
         })
         if (err) {
           // Include resolved loader paths in the error message using
           // the same "(from ...)" style as webpack's format-webpack-messages.
-          const loaderPathList = loaderFiles
+          const loaderPathList = resolvedLoaders.map((loader) => loader.loader)
           const loaderPaths = loaderPathList.join(', ')
 
           if (!(err instanceof Error)) {
