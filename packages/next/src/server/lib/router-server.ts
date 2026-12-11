@@ -57,7 +57,10 @@ import { normalizedAssetPrefix } from '../../shared/lib/normalized-asset-prefix'
 import { NEXT_PATCH_SYMBOL } from './patch-fetch-symbol'
 import type { ServerInitResult } from './render-server'
 import { filterInternalHeaders } from './server-ipc/utils'
-import { blockCrossSiteDEV } from './router-utils/block-cross-site-dev'
+import {
+  blockCrossSiteDEV,
+  isRequestInsightsHmrAllowed,
+} from './router-utils/block-cross-site-dev'
 import { traceGlobals } from '../../trace/shared'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import {
@@ -1189,9 +1192,8 @@ export async function initialize(opts: {
           }
         }
 
-        const isHMRRequest = req.url.startsWith(
-          ensureLeadingSlash(`${hmrPrefix}/_next/hmr`)
-        )
+        const hmrPath = ensureLeadingSlash(`${hmrPrefix}/_next/hmr`)
+        const isHMRRequest = req.url.startsWith(hmrPath)
 
         // only handle HMR requests if the basePath in the request
         // matches the basePath for the handler responding to the request
@@ -1216,7 +1218,14 @@ export async function initialize(opts: {
                   } satisfies AppIsrManifestMessage)
                 )
               }
-            }
+            },
+            isRequestInsightsEnabled() &&
+              isRequestInsightsHmrAllowed(
+                req,
+                hmrPath,
+                development.config.allowedDevOrigins,
+                opts.hostname
+              )
           )
         }
       }

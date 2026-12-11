@@ -1,0 +1,110 @@
+import { filterRequestInsightsHmrMessage } from 'next/dist/server/dev/request-insights-hmr'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER as HMR,
+  type SyncMessage,
+} from 'next/dist/server/dev/hot-reloader-types'
+import { isRequestInsightsHmrAllowed } from 'next/dist/server/lib/router-utils/block-cross-site-dev'
+import type { RequestInsightDelta } from 'next/dist/shared/lib/request-insights'
+
+describe('Request Insights HMR eligibility', () => {
+  const hmrPath = '/dev/_next/hmr'
+  const allowedOrigins = ['team.example.test', '*.preview.example.test']
+  const hostname = 'dev.example.test'
+
+  it.each([
+    'http://localhost:3000',
+    'http://app.localhost:3000',
+    'http://dev.example.test:3000',
+    'https://team.example.test',
+    'https://app.preview.example.test',
+  ])('allows %s on the configured HMR route', (origin) => {
+    expect(
+      isRequestInsightsHmrAllowed(
+        { url: `${hmrPath}?id=document`, headers: { origin } },
+        hmrPath,
+        allowedOrigins,
+        hostname
+      )
+    ).toBe(true)
+  })
+
+  it.each([undefined, 'null', 'not-an-origin', 'https://other.example.test'])(
+    'does not grant diagnostics to origin %s',
+    (origin) => {
+      expect(
+        isRequestInsightsHmrAllowed(
+          { url: hmrPath, headers: { origin } },
+          hmrPath,
+          allowedOrigins,
+          hostname
+        )
+      ).toBe(false)
+    }
+  )
+
+  it.each(['/dev/about', '/_next/hmr'])(
+    'does not grant diagnostics on %s when HMR has a prefix',
+    (url) => {
+      expect(
+        isRequestInsightsHmrAllowed(
+          { url, headers: { origin: 'http://localhost:3000' } },
+          hmrPath,
+          allowedOrigins,
+          hostname
+        )
+      ).toBe(false)
+    }
+  )
+})
+
+describe('Request Insights HMR message filtering', () => {
+  const insight: RequestInsightDelta = {
+    requestId: 'request-1',
+    htmlRequestId: 'document',
+    kind: 'request',
+    source: 'page',
+    status: 'ok',
+    startTime: 100,
+    spanOffset: 0,
+    fetchOffset: 0,
+    spans: [],
+    fetches: [],
+  }
+
+  it('keeps ordinary SYNC fields and does not mutate the shared snapshot', () => {
+    const ordinarySync: SyncMessage = {
+      type: HMR.SYNC,
+      hash: 'build',
+      errors: [{ message: 'Sample build error' }],
+      warnings: [],
+      versionInfo: { installed: '0.0.0', staleness: 'unknown' },
+      hasVulnerabilityInsight: false,
+      devIndicator: { disabledUntil: 0 },
+    }
+    const sync: SyncMessage = {
+      ...ordinarySync,
+      requestInsights: { requests: [{ ...insight, spanWindowStart: 0 }] },
+    }
+    expect(filterRequestInsightsHmrMessage(sync, false)).toStrictEqual(
+      ordinarySync
+    )
+    expect(filterRequestInsightsHmrMessage(sync, true)).toBe(sync)
+    expect(sync.requestInsights?.requests).toHaveLength(1)
+  })
+
+  it('only passes Request Insights updates to eligible connections', () => {
+    const messages = [
+      { type: HMR.REQUEST_INSIGHTS_UPDATE, insight },
+      {
+        type: HMR.REQUEST_INSIGHTS_WINDOW_UPDATE,
+        insight: { ...insight, spanWindowStart: 0 },
+      },
+    ] as const
+    for (const message of messages) {
+      expect(filterRequestInsightsHmrMessage(message, false)).toBeNull()
+      expect(filterRequestInsightsHmrMessage(message, true)).toBe(message)
+    }
+    const building = { type: HMR.BUILDING } as const
+    expect(filterRequestInsightsHmrMessage(building, false)).toBe(building)
+  })
+})

@@ -463,7 +463,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     callback: (
       client: ws.WebSocket,
       context: { isLegacyClient: boolean }
-    ) => void
+    ) => void,
+    allowRequestInsights: boolean
   ) {
     wsServer.handleUpgrade(req, req.socket, head, (client) => {
       const htmlRequestId = req.url
@@ -474,7 +475,11 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         throw new InvariantError('Did not start HotReloaderWebpack.')
       }
 
-      this.webpackHotMiddleware.onHMR(client, htmlRequestId)
+      this.webpackHotMiddleware.onHMR(
+        client,
+        htmlRequestId,
+        allowRequestInsights
+      )
       this.onDemandEntries?.onHMR(
         client,
         () => this.hmrServerError,
