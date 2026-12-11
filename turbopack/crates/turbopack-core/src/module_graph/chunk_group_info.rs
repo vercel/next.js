@@ -10,7 +10,7 @@ use tracing::Instrument;
 use turbo_bitset::Bitset;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    CellId, FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoSet, RawVc, ReadRef, ResolvedVc,
+    CellId, FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoMap, RawVc, ReadRef, ResolvedVc,
     TaskId, TaskInput, TryJoinIterExt, ValueToString, Vc, VcValueType, debug::ValueDebugFormat,
     turbofmt,
 };
@@ -23,18 +23,25 @@ use crate::{
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
 };
 
+/// The chunk groups of each module, as an interned [`ChunkGroupSetId`]. A keyed cell: read one
+/// module with [`Vc::get`] to depend only on that module.
+///
+/// Holding interned sets rather than index bitsets keeps an entry unchanged when the chunk groups
+/// are merely renumbered (a chunk group is added or removed earlier in the order), so readers of
+/// that entry aren't invalidated.
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ModuleToChunkGroups(FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>);
+pub struct ModuleToChunkGroups(FxHashMap<ResolvedVc<Box<dyn Module>>, ChunkGroupSetId>);
 
-/// See [`ChunkGroupInfo::chunk_group_ident_hashes`].
+/// The members of every [`ChunkGroupSetId`] of a [`ChunkGroupInfo`], see
+/// [`ChunkGroupInfo::chunk_group_sets`].
 #[turbo_tasks::value(transparent)]
-pub struct ChunkGroupIdentHashes(#[bincode(fixint)] Vec<u64>);
+pub struct ChunkGroupSets(FxHashMap<ChunkGroupSetId, Box<[ChunkGroupId]>>);
 
 /// The modules that are in the same chunk groups, see
 /// [`ChunkGroupInfo::module_ident_hashes_by_chunk_groups`].
 #[derive(Debug, Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct ModulesInChunkGroups {
-    pub chunk_groups: Bitset,
+    pub chunk_groups: ChunkGroupSetId,
     /// The wrapping sum of the [`chunk_group_ident_hash`]es of the idents of the modules.
     #[bincode(fixint)]
     pub ident_hash_sum: u64,
@@ -45,27 +52,13 @@ pub struct ModulesInChunkGroups {
 #[turbo_tasks::value(transparent)]
 pub struct ModuleIdentHashesByChunkGroups(Vec<ModulesInChunkGroups>);
 
-/// The identity of a chunk group: its interned [`ChunkGroupKey`].
+/// The id of the single-cell task that interns a value. Unlike a bare [`TaskId`], it reports the
+/// task's transience as a task input: a value interned from a transient value (e.g. the key of a
+/// chunk group of a transient module) is transient, and so must be every task that takes its id as
+/// an input.
 ///
-/// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; a
-/// key doesn't, so task inputs that name chunk groups use ids. [`ChunkGroupId::new`] interns a key
-/// through the [`intern_chunk_group_key`] task, which is determined by the key, so two chunk groups
-/// have the same id exactly when they have the same key. Unlike a hash, ids can't collide, and
-/// interning a key needs no [`ChunkGroupInfo`].
-///
-/// Stored as the task id of that [`intern_chunk_group_key`] task, 4 bytes instead of the 8 of a
-/// [`ResolvedVc`]. This relies on [`InternedChunkGroupKey`] being the only cell of the task, which
-/// [`ChunkGroupId::new`] checks.
-///
-/// The ordering of ids (by task id) is only stable within one cache, so nothing observable may
-/// depend on it. Output names use [`ChunkGroupInfo::chunk_group_id_to_name_hash`] instead.
-#[turbo_tasks::task_input]
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
-pub struct ChunkGroupId(InterningTaskId);
-
-/// The id of an [`intern_chunk_group_key`] task. Unlike a bare [`TaskId`], it reports the task's
-/// transience as a task input: the key of a transient task (one with a transient module) is
-/// transient, and so must be every task that takes its id as an input.
+/// 4 bytes instead of the 8 of a [`ResolvedVc`]. This relies on the interned value being the only
+/// cell of its task, which [`InterningTaskId::of`] checks.
 #[derive(
     Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode, NonLocalValue,
 )]
@@ -79,29 +72,52 @@ impl TaskInput for InterningTaskId {
     }
 }
 
-impl ChunkGroupId {
-    /// The cell an [`intern_chunk_group_key`] task stores its key in.
-    fn cell_id() -> CellId {
-        CellId::new(
-            <InternedChunkGroupKey as VcValueType>::get_value_type_id(),
-            0,
-        )
+impl InterningTaskId {
+    /// The cell an interning task stores its `T` in.
+    fn cell_id<T: VcValueType>() -> CellId {
+        CellId::new(<T as VcValueType>::get_value_type_id(), 0)
     }
 
+    /// The id of the task that `interned`, the output of an interning task, comes from.
+    async fn of<T: VcValueType>(interned: Vc<T>) -> Result<Self> {
+        let interned = interned.to_resolved().await?;
+        match Vc::into_raw(*interned).as_task_cell() {
+            Some((task, cell)) if cell == Self::cell_id::<T>() => Ok(Self(task)),
+            _ => bail!("an interned value must be the only cell of its task, got {interned:?}"),
+        }
+    }
+
+    /// The interned value.
+    fn vc<T: VcValueType>(self) -> Result<ResolvedVc<T>> {
+        ResolvedVc::try_from(RawVc::task_cell(self.0, Self::cell_id::<T>()))
+    }
+}
+
+/// The identity of a chunk group: its interned [`ChunkGroupKey`].
+///
+/// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; a
+/// key doesn't, so everything that names chunk groups outside of [`compute_chunk_group_info`] uses
+/// ids. [`ChunkGroupId::new`] interns a key through the [`intern_chunk_group_key`] task, which is
+/// determined by the key, so two chunk groups have the same id exactly when they have the same key.
+/// Unlike a hash, ids can't collide, and interning a key needs no [`ChunkGroupInfo`].
+///
+/// The ordering of ids (by task id) is only stable within one cache, so nothing observable may
+/// depend on it. Output names use [`ChunkGroupInfo::chunk_group_id_to_name_hash`] instead.
+#[turbo_tasks::task_input]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct ChunkGroupId(InterningTaskId);
+
+impl ChunkGroupId {
     /// The id of the chunk group `key`, whether or not a graph contains it.
     pub async fn new(key: ChunkGroupKey) -> Result<Self> {
-        let interned = intern_chunk_group_key(key).to_resolved().await?;
-        match Vc::into_raw(*interned).as_task_cell() {
-            Some((task, cell)) if cell == Self::cell_id() => Ok(Self(InterningTaskId(task))),
-            _ => bail!("a chunk group key must be the only cell of its task, got {interned:?}"),
-        }
+        Ok(Self(
+            InterningTaskId::of(intern_chunk_group_key(key)).await?,
+        ))
     }
 
     /// The key of the chunk group.
     pub async fn key(self) -> Result<ReadRef<InternedChunkGroupKey>> {
-        let interned: ResolvedVc<InternedChunkGroupKey> =
-            ResolvedVc::try_from(RawVc::task_cell(self.0.0, Self::cell_id()))?;
-        interned.await
+        self.0.vc::<InternedChunkGroupKey>()?.await
     }
 
     /// See [`ChunkGroupKey::debug_str`].
@@ -120,15 +136,50 @@ fn intern_chunk_group_key(key: ChunkGroupKey) -> Vc<InternedChunkGroupKey> {
     Vc::cell(key)
 }
 
-/// The [`ChunkGroupId`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]. A
-/// keyed `Vec`: read one with `get(&index)`, where `index` is a `usize`.
-#[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIds(Vec<ChunkGroupId>);
+/// A set of chunk groups, interned like a [`ChunkGroupId`].
+///
+/// Equal sets have the same id, so a set id can stand in for its members wherever only equality
+/// matters: as a task input, for grouping modules with equal chunk groups, or as the value of a
+/// keyed entry. Unlike an index [`Bitset`], it doesn't change when the chunk groups are
+/// renumbered.
+///
+/// [`ChunkGroupSetId::ids`] reads the members. The interning task never changes, so reading it
+/// doesn't make the reader depend on any graph.
+#[turbo_tasks::task_input]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct ChunkGroupSetId(InterningTaskId);
 
-/// Maps a [`ChunkGroupId`] to the index of its chunk group. See
-/// [`ChunkGroupInfo::chunk_group_id_to_index`].
-#[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupIdToIndex(FxHashMap<ChunkGroupId, u32>);
+impl ChunkGroupSetId {
+    /// Interns the set of `ids`, in any order and with duplicates.
+    pub async fn new(mut ids: Vec<ChunkGroupId>) -> Result<Self> {
+        sort_chunk_group_ids(&mut ids);
+        Ok(Self(
+            InterningTaskId::of(intern_chunk_group_set(ids.into_boxed_slice())).await?,
+        ))
+    }
+
+    /// The cell holding the members.
+    pub fn vc(self) -> Result<ResolvedVc<InternedChunkGroupSet>> {
+        self.0.vc::<InternedChunkGroupSet>()
+    }
+
+    /// The members, sorted by [`sort_chunk_group_ids`].
+    pub async fn ids(self) -> Result<ReadRef<InternedChunkGroupSet>> {
+        self.vc()?.await
+    }
+}
+
+/// The members of a [`ChunkGroupSetId`], sorted by [`sort_chunk_group_ids`]. Only created by
+/// [`intern_chunk_group_set`].
+#[turbo_tasks::value(transparent)]
+pub struct InternedChunkGroupSet(Box<[ChunkGroupId]>);
+
+/// Interns `ids`, which must be sorted and deduplicated: the task (and so its id) is determined by
+/// the set.
+#[turbo_tasks::function]
+fn intern_chunk_group_set(ids: Box<[ChunkGroupId]>) -> Vc<InternedChunkGroupSet> {
+    Vc::cell(ids)
+}
 
 /// Maps a [`ChunkGroupId`] to its [`chunk_group_ident_hash`]. See
 /// [`ChunkGroupInfo::chunk_group_id_to_name_hash`].
@@ -142,136 +193,21 @@ pub fn sort_chunk_group_ids(idents: &mut Vec<ChunkGroupId>) {
     idents.dedup();
 }
 
-/// A set of chunk groups of one [`ModuleGraph`], identified by [`ChunkGroupId`] rather than by
-/// index.
-///
-/// A task input holding an index [`Bitset`] gets a new identity whenever the chunk groups are
-/// renumbered, even though the set itself is unchanged, and so does everything derived from it.
-/// Task inputs use this instead and resolve it to the current indices with
-/// [`ChunkGroupIdSet::to_bitset`].
-#[turbo_tasks::task_input]
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Encode, Decode)]
-pub struct ChunkGroupIdSet {
-    module_graph: ResolvedVc<ModuleGraph>,
-    /// Sorted and deduplicated, see [`sort_chunk_group_ids`].
-    ids: Box<[ChunkGroupId]>,
-}
-
-impl ChunkGroupIdSet {
-    pub fn from_ids(module_graph: ResolvedVc<ModuleGraph>, mut idents: Vec<ChunkGroupId>) -> Self {
-        sort_chunk_group_ids(&mut idents);
-        Self {
-            module_graph,
-            ids: idents.into_boxed_slice(),
+/// Whether the sorted (see [`sort_chunk_group_ids`]) sets `a` and `b` have no member in common.
+pub fn is_disjoint_sorted(a: &[ChunkGroupId], b: &[ChunkGroupId]) -> bool {
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+        match x.cmp(y) {
+            std::cmp::Ordering::Less => {
+                a.next();
+            }
+            std::cmp::Ordering::Greater => {
+                b.next();
+            }
+            std::cmp::Ordering::Equal => return false,
         }
     }
-
-    /// Converts the index set `chunk_groups` of `module_graph`, given all of that graph's
-    /// [`ChunkGroupInfo::chunk_group_ids`].
-    pub fn from_bitset(
-        module_graph: ResolvedVc<ModuleGraph>,
-        chunk_groups: &Bitset,
-        chunk_group_ids: &[ChunkGroupId],
-    ) -> Result<Self> {
-        let idents = chunk_groups
-            .iter()
-            .map(|index| {
-                chunk_group_ids
-                    .get(index as usize)
-                    .copied()
-                    .with_context(|| format!("chunk group {index} is out of range"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self::from_ids(module_graph, idents))
-    }
-
-    pub fn module_graph(&self) -> ResolvedVc<ModuleGraph> {
-        self.module_graph
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    /// The ids, sorted and deduplicated.
-    pub fn ids(&self) -> &[ChunkGroupId] {
-        &self.ids
-    }
-
-    /// The chunk groups as indices into the current [`ChunkGroupInfo`] of the graph. Every member
-    /// must be a chunk group of the graph.
-    pub async fn to_bitset(&self) -> Result<Bitset> {
-        chunk_group_ids_to_bitset(self.module_graph, &self.ids, UnknownChunkGroups::Error).await
-    }
-}
-
-/// What [`chunk_group_ids_to_bitset`] does with an identity that isn't a chunk group of the
-/// graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnknownChunkGroups {
-    /// Fail. With eventual consistency this is transient: the caller is recomputed once the
-    /// graph is consistent again.
-    Error,
-    /// Leave it out. For availability this is the conservative direction: it can only lead to a
-    /// module being emitted again, never to one being omitted.
-    Skip,
-}
-
-/// Resolves chunk group identities to indices into the current [`ChunkGroupInfo`] of
-/// `module_graph`.
-///
-/// Reads the whole [`ChunkGroupIdToIndex`] map, one dependency, rather than one keyed read per
-/// member: every keyed read is persisted as a forward edge in the reader and a reverse edge on the
-/// map, which for batches and availabilities with many members costs far more cache than the
-/// narrower invalidation saves. A renumbering changes most of these results anyway, and when
-/// nothing is renumbered the recomputed bitset is equal and doesn't propagate.
-pub async fn chunk_group_ids_to_bitset(
-    module_graph: ResolvedVc<ModuleGraph>,
-    idents: &[ChunkGroupId],
-    unknown: UnknownChunkGroups,
-) -> Result<Bitset> {
-    let indices = module_graph
-        .chunk_group_info()
-        .chunk_group_id_to_index()
-        .await?;
-    let mut chunk_groups = Bitset::new();
-    for ident in idents {
-        match indices.get(ident) {
-            Some(index) => {
-                chunk_groups.insert(*index);
-            }
-            None if unknown == UnknownChunkGroups::Skip => {}
-            None => {
-                bail!(
-                    "chunk group {} is not part of the module graph",
-                    ident.debug_str().await?
-                );
-            }
-        }
-    }
-    Ok(chunk_groups)
-}
-
-/// See [`chunk_group_id_set_of_indices`].
-#[turbo_tasks::value(transparent)]
-pub struct ChunkGroupIdSetValue(ChunkGroupIdSet);
-
-/// The identities of the chunk groups `chunk_groups` (indices) of `module_graph`.
-///
-/// A task of its own, so the caller depends on this one result rather than on the whole
-/// [`ChunkGroupIds`] table or on one keyed entry per member. When chunk groups are added
-/// without renumbering these, the result is equal and the caller isn't invalidated.
-#[turbo_tasks::function]
-pub async fn chunk_group_id_set_of_indices(
-    module_graph: ResolvedVc<ModuleGraph>,
-    chunk_groups: Bitset,
-) -> Result<Vc<ChunkGroupIdSetValue>> {
-    let idents = module_graph.chunk_group_info().chunk_group_ids().await?;
-    Ok(Vc::cell(ChunkGroupIdSet::from_bitset(
-        module_graph,
-        &chunk_groups,
-        &idents,
-    )?))
+    true
 }
 
 /// The hash of a [`ChunkGroupKey::ident_str`], i.e. of the identity of one chunk group.
@@ -281,23 +217,12 @@ pub fn chunk_group_ident_hash(ident: &str) -> u64 {
     hasher.finish()
 }
 
-/// The index of a chunk group in [`ChunkGroupInfo::chunk_groups`] and its id. Read its key with
-/// [`ChunkGroupId::key`].
-#[turbo_tasks::value]
-pub struct ChunkGroupSummary {
-    pub index: u32,
-    pub id: ChunkGroupId,
-}
+/// A list of chunk groups.
+#[turbo_tasks::value(transparent)]
+pub struct ChunkGroupIds(Vec<ChunkGroupId>);
 
 #[turbo_tasks::value(transparent)]
-pub struct ChunkGroupSummaries(Vec<ChunkGroupSummary>);
-
-#[turbo_tasks::value(transparent)]
-pub struct OptionChunkGroupSummary(Option<ChunkGroupSummary>);
-
-/// Indices of chunk groups in [`ChunkGroupInfo::chunk_groups`].
-#[turbo_tasks::value(transparent)]
-pub struct ChunkGroupIndices(Vec<u32>);
+pub struct OptionChunkGroupId(Option<ChunkGroupId>);
 
 /// The parts of an [`crate::chunk::availability_info::AvailabilityInfo`] that chunking an async
 /// chunk group can observe, including everything that is chunked from it (nested async chunk
@@ -307,14 +232,14 @@ pub struct ChunkGroupIndices(Vec<u32>);
 /// chunk groups. Two availabilities that give the same answers for all of them produce the same
 /// chunks. Async loaders use this to avoid being keyed by availability they never look at, which
 /// would make them unique per parent chunk group.
-#[derive(Debug, Default, Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct AsyncLoaderRelevantChunkGroups {
     /// The distinct chunk group sets the chunking tests against the available chunk groups: the
-    /// chunk groups of every module it visits and of every async loader it creates. Sorted by
-    /// content.
-    pub observed_chunk_groups: Vec<Bitset>,
+    /// chunk groups of every module it visits and of every async loader it creates. Sorted by id,
+    /// so the value only changes when the sets do.
+    pub observed_chunk_groups: Box<[ChunkGroupSetId]>,
     /// The union of [`Self::observed_chunk_groups`].
-    pub chunk_groups: Bitset,
+    pub chunk_groups: ChunkGroupSetId,
     /// Whether the chunking visits a collecting module, which reads the entry group of the
     /// availability.
     pub reaches_collecting_module: bool,
@@ -333,29 +258,67 @@ impl AsyncLoaderRelevantChunkGroups {
         self.reaches_collecting_module || self.reaches_activatable
     }
 
-    /// A replacement for `available` that answers every observed test the same way.
-    ///
-    /// Usually it is canonical: everything in [`Self::chunk_groups`] except the members of observed
-    /// sets that `available` misses. A set that `available` hits keeps `set ∩ available` (those
-    /// chunk groups are in no missed set), and a missed set loses all of its members. The result
-    /// only depends on which sets are hit, so availabilities that make the same modules available
-    /// map to the same value. It can contain chunk groups that are not in `available`.
-    ///
-    /// With [`Self::reaches_activatable`], it is `available ∩ chunk_groups` instead: a subset of
-    /// `available`, so tests that aren't observed here can only lose availability (which emits a
-    /// module again), never gain it.
-    pub fn canonicalize(&self, available: &Bitset) -> Bitset {
+    /// A replacement for the available chunk groups `available` (sorted by
+    /// [`sort_chunk_group_ids`]) that answers every observed test the same way. See
+    /// [`canonicalize_available`].
+    pub async fn canonicalize(&self, available: &[ChunkGroupId]) -> Result<Vec<ChunkGroupId>> {
+        let chunk_groups = self.chunk_groups.ids().await?;
         if self.reaches_activatable {
-            return &self.chunk_groups & available;
+            return Ok(canonicalize_available(&[], &chunk_groups, true, available));
         }
-        let mut missed = Bitset::new();
-        for observed in &self.observed_chunk_groups {
-            if observed.is_disjoint(available) {
-                missed |= observed;
-            }
-        }
-        &self.chunk_groups - &missed
+        let observed = self
+            .observed_chunk_groups
+            .iter()
+            .map(|set| set.ids())
+            .try_join()
+            .await?;
+        Ok(canonicalize_available(
+            &observed.iter().map(|set| &***set).collect::<Vec<_>>(),
+            &chunk_groups,
+            false,
+            available,
+        ))
     }
+}
+
+/// See [`AsyncLoaderRelevantChunkGroups::canonicalize`]. All sets are sorted.
+///
+/// Usually the result is canonical: everything in `chunk_groups` (the union of `observed`) except
+/// the members of observed sets that `available` misses. A set that `available` hits keeps `set ∩
+/// available` (those chunk groups are in no missed set), and a missed set loses all of its members.
+/// The result only depends on which sets are hit, so availabilities that make the same modules
+/// available map to the same value. It can contain chunk groups that are not in `available`.
+///
+/// With `reaches_activatable`, it is `available ∩ chunk_groups` instead: a subset of `available`,
+/// so tests that aren't observed can only lose availability (which emits a module again), never
+/// gain it.
+fn canonicalize_available<T: Copy + Ord + Hash>(
+    observed: &[&[T]],
+    chunk_groups: &[T],
+    reaches_activatable: bool,
+    available: &[T],
+) -> Vec<T> {
+    if reaches_activatable {
+        return chunk_groups
+            .iter()
+            .copied()
+            .filter(|group| available.binary_search(group).is_ok())
+            .collect();
+    }
+    let mut missed = FxHashSet::default();
+    for observed in observed {
+        if observed
+            .iter()
+            .all(|group| available.binary_search(group).is_err())
+        {
+            missed.extend(observed.iter().copied());
+        }
+    }
+    chunk_groups
+        .iter()
+        .copied()
+        .filter(|group| !missed.contains(group))
+        .collect()
 }
 
 /// [`AsyncLoaderRelevantChunkGroups`] for each async chunk group, keyed by the module the async
@@ -369,32 +332,18 @@ pub struct AsyncLoaderRelevantChunkGroupsMap(
     FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>,
 );
 
-/// The chunk groups by index, in index order. A keyed cell, so a reader of one chunk group (e.g.
-/// chunking that group) only depends on that entry: adding or changing another chunk group doesn't
-/// invalidate it. Keyed by index, so renumbering the chunk groups changes the affected keys.
+/// The chunk groups by id, in the order they were found. A keyed cell, so a reader of one chunk
+/// group (e.g. chunking that group) only depends on that entry: adding or changing another chunk
+/// group doesn't invalidate it.
 ///
-/// Indexed like every other chunk-group index ([`ChunkGroupInfo::module_chunk_groups`],
-/// [`ChunkGroupInfo::chunk_group_indices`], ...). A keyed `Vec`: read one chunk group with
-/// `get(&index)`, where `index` is a `usize`.
+/// The order is observable to readers of the whole map, so equality is order-sensitive.
 #[turbo_tasks::value(transparent, cell = "keyed")]
-pub struct ChunkGroupsByIndex(Vec<ChunkGroup>);
+pub struct ChunkGroupsById(OrderedAutoMap<ChunkGroupId, ChunkGroup>);
 
-/// Returns the chunk group at `index` of the [`ChunkGroupsByIndex`] `chunk_groups`, for an index
-/// read from another cell of the same [`ChunkGroupInfo`].
+/// The chunk groups of a module graph and the chunk groups of each module.
 ///
-/// [`compute_chunk_group_info`] creates all of these cells in one execution, but an eventually
-/// consistent reader can pair this cell with another one from a newer execution while it
-/// recomputes, so the index can be out of range. The reader depends on both and is recomputed once
-/// both are updated, so an error here is transient, but indexing would panic.
-pub fn chunk_group_at(chunk_groups: &[ChunkGroup], index: usize) -> Result<&ChunkGroup> {
-    chunk_groups.get(index).with_context(|| {
-        format!(
-            "chunk group index {index} is out of range ({} chunk groups)",
-            chunk_groups.len()
-        )
-    })
-}
-
+/// Every field is a cell of the same task, so this value itself never changes: readers depend on
+/// the cells they read.
 #[turbo_tasks::value]
 pub struct ChunkGroupInfo {
     pub module_chunk_groups: ResolvedVc<ModuleToChunkGroups>,
@@ -403,44 +352,33 @@ pub struct ChunkGroupInfo {
     /// For each async module, the parts of an availability that chunking its async chunk group
     /// can observe. See [`AsyncLoaderRelevantChunkGroups`].
     pub async_loader_relevant_chunk_groups: ResolvedVc<AsyncLoaderRelevantChunkGroupsMap>,
-    /// The chunk groups by index, see [`ChunkGroupsByIndex`]. Read one chunk group with
-    /// [`Vc::get`] (or [`ChunkGroupInfo::get_chunk_group`]) to depend only on that group.
-    pub chunk_groups: ResolvedVc<ChunkGroupsByIndex>,
-    /// The key of each chunk group, indexed like `chunk_groups`. Ordered, so that equality is
-    /// order-sensitive: a recomputation that only renumbers the chunk groups must not compare
-    /// equal and keep the old order, while the bitsets in `module_chunk_groups` and the indices in
-    /// `chunk_group_id_to_index` use the new numbering. It is also what makes the whole
-    /// `ChunkGroupInfo` compare unequal when the set or the numbering of chunk groups changes (the
-    /// other fields are cells of the same task, which keep their identity).
-    #[turbo_tasks(unsafe_ignore)]
-    pub chunk_group_keys: OrderedAutoSet<ChunkGroupKey>,
-    /// The id of each chunk group, indexed like `chunk_groups`. See [`ChunkGroupIds`].
-    pub chunk_group_ids: ResolvedVc<ChunkGroupIds>,
-    /// The index of each chunk group by id, see [`ChunkGroupIdToIndex`].
-    pub chunk_group_id_to_index: ResolvedVc<ChunkGroupIdToIndex>,
-    /// In its own cell, so chunking, which only needs the heuristics, doesn't depend on the whole
-    /// `ChunkGroupInfo`.
+    /// The chunk groups, see [`ChunkGroupsById`]. Read one chunk group with [`Vc::get`] (or
+    /// [`ChunkGroupInfo::get_chunk_group`]) to depend only on that group.
+    pub chunk_groups: ResolvedVc<ChunkGroupsById>,
+    /// The members of every set in `module_chunk_groups` and `async_loader_chunk_groups`, for
+    /// readers that look up many sets synchronously. Changes exactly when these maps gain or lose
+    /// a set, so a reader of one of them whole doesn't gain a dependency by reading this too.
+    pub chunk_group_sets: ResolvedVc<ChunkGroupSets>,
+    /// In its own cell, so chunking, which only needs the heuristics, doesn't depend on the chunk
+    /// groups.
     pub chunking_heuristics: ResolvedVc<ChunkingHeuristicsInfo>,
 }
 
-/// Chunking heuristics computed by [`compute_chunk_group_info`]. `clusters` is indexed by
-/// chunk-group index (same length and order as [`ChunkGroupInfo::chunk_groups`]); `priority_routes`
-/// is a set of those indices.
+/// Chunking heuristics computed by [`compute_chunk_group_info`]. Chunk groups without clusters
+/// and outside of priority routes have no entries, so adding such a chunk group doesn't change
+/// the heuristics.
 #[turbo_tasks::value]
 #[derive(Debug, Default, Clone)]
 pub struct ChunkingHeuristicsInfo {
-    /// For each chunk group (by index), the set of cluster IDs it belongs to. A cluster ID is the
-    /// index of a configured cluster. A route's chunk group carries that route's clusters; chunk
-    /// groups it pulls in inherit them.
+    /// For each chunk group with clusters, the set of cluster IDs it belongs to. A cluster ID is
+    /// the index of a configured cluster. A route's chunk group carries that route's clusters;
+    /// chunk groups it pulls in inherit them.
     ///
-    /// Example: `clusters[5] = [0, 2]` — chunk group 5 is part of clusters 0 and 2.
-    pub clusters: Vec<Vec<u16>>,
-    /// The set of chunk-group indices that belong to a priority route: the priority
-    /// routes themselves, plus every chunk group they pull in.
-    ///
-    /// Example: `priority_routes = {3, 7}` — chunk groups 3 and 7 are served by a priority
-    /// route; any group not in the set (e.g. 4) is not.
-    pub priority_routes: Bitset,
+    /// Example: `clusters[g] = [0, 2]` — chunk group `g` is part of clusters 0 and 2.
+    pub clusters: FxHashMap<ChunkGroupId, Vec<u16>>,
+    /// The chunk groups that belong to a priority route: the priority routes themselves, plus
+    /// every chunk group they pull in.
+    pub priority_routes: FxHashSet<ChunkGroupId>,
 }
 
 #[turbo_tasks::value_impl]
@@ -448,6 +386,12 @@ impl ChunkGroupInfo {
     #[turbo_tasks::function]
     pub fn module_chunk_groups(&self) -> Vc<ModuleToChunkGroups> {
         *self.module_chunk_groups
+    }
+
+    /// The members of every chunk group set of the graph, see [`ChunkGroupInfo::chunk_group_sets`].
+    #[turbo_tasks::function]
+    pub fn chunk_group_sets(&self) -> Vc<ChunkGroupSets> {
+        *self.chunk_group_sets
     }
 
     /// The modules grouped by the chunk groups that contain them, with the identity of each group
@@ -460,7 +404,7 @@ impl ChunkGroupInfo {
         let module_chunk_groups = self.module_chunk_groups.await?;
         let hashes = module_chunk_groups
             .iter()
-            .map(async |(module, chunk_groups)| {
+            .map(async |(module, &chunk_groups)| {
                 Ok((
                     chunk_groups,
                     chunk_group_ident_hash(&module.ident().to_string().await?),
@@ -468,24 +412,25 @@ impl ChunkGroupInfo {
             })
             .try_join()
             .await?;
-        let mut by_chunk_groups = FxIndexMap::<&Bitset, (u64, u64)>::default();
+        let mut by_chunk_groups = FxIndexMap::<ChunkGroupSetId, (u64, u64)>::default();
         for (chunk_groups, hash) in hashes {
             let (sum, count) = by_chunk_groups.entry(chunk_groups).or_default();
             *sum = sum.wrapping_add(hash);
             *count += 1;
         }
-        Ok(Vc::cell(
-            by_chunk_groups
-                .into_iter()
-                .map(
-                    |(chunk_groups, (ident_hash_sum, count))| ModulesInChunkGroups {
-                        chunk_groups: chunk_groups.clone(),
-                        ident_hash_sum,
-                        count,
-                    },
-                )
-                .collect(),
-        ))
+        let mut modules = by_chunk_groups
+            .into_iter()
+            .map(
+                |(chunk_groups, (ident_hash_sum, count))| ModulesInChunkGroups {
+                    chunk_groups,
+                    ident_hash_sum,
+                    count,
+                },
+            )
+            .collect::<Vec<_>>();
+        // Hash map order. Sort, so that the value only changes when the buckets do.
+        modules.sort_unstable_by_key(|modules| modules.chunk_groups);
+        Ok(Vc::cell(modules))
     }
 
     /// The keyed async module -> chunk groups containing its loader map. Read a single entry
@@ -496,9 +441,9 @@ impl ChunkGroupInfo {
         *self.async_loader_chunk_groups
     }
 
-    /// The chunk groups as a keyed `Vec` (keyed by index), see [`ChunkGroupsByIndex`].
+    /// The chunk groups as a keyed map, see [`ChunkGroupsById`].
     #[turbo_tasks::function]
-    pub fn chunk_groups(&self) -> Vc<ChunkGroupsByIndex> {
+    pub fn chunk_groups(&self) -> Vc<ChunkGroupsById> {
         *self.chunk_groups
     }
 
@@ -515,91 +460,54 @@ impl ChunkGroupInfo {
         *self.async_loader_relevant_chunk_groups
     }
 
-    /// A hash of the identity of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]:
-    /// [`chunk_group_ident_hash`] of [`ChunkGroupKey::ident_str`].
+    /// The [`chunk_group_ident_hash`] of [`ChunkGroupKey::ident_str`] of each chunk group, in a
+    /// keyed cell.
     ///
     /// Unlike a [`ChunkGroupId`], these hashes are derived from content only, so they are the
-    /// same in every cache. Output names use them, through
-    /// [`ChunkGroupInfo::chunk_group_id_to_name_hash`]: each chunk group is rendered once per
-    /// graph, not once for every availability that contains it.
+    /// same in every cache. Output names use them: each chunk group is rendered once per graph,
+    /// not once for every availability that contains it.
     #[turbo_tasks::function]
-    pub async fn chunk_group_ident_hashes(&self) -> Result<Vc<ChunkGroupIdentHashes>> {
-        let hashes = self
-            .chunk_group_keys
+    pub async fn chunk_group_id_to_name_hash(&self) -> Result<Vc<ChunkGroupIdToNameHash>> {
+        let chunk_groups = self.chunk_groups.await?;
+        let map = chunk_groups
             .iter()
-            .map(async |key| Ok(chunk_group_ident_hash(&key.ident_str().await?)))
+            .map(async |(&id, chunk_group)| {
+                let ident = chunk_group.key().ident_str().await?;
+                Ok((id, chunk_group_ident_hash(&ident)))
+            })
             .try_join()
-            .await?;
-        Ok(Vc::cell(hashes))
-    }
-
-    /// The [`ChunkGroupId`] of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`].
-    #[turbo_tasks::function]
-    pub fn chunk_group_ids(&self) -> Vc<ChunkGroupIds> {
-        *self.chunk_group_ids
-    }
-
-    /// The inverse of [`ChunkGroupInfo::chunk_group_ids`], in a keyed cell, so resolving a few
-    /// ids to indices only depends on those entries.
-    #[turbo_tasks::function]
-    pub fn chunk_group_id_to_index(&self) -> Vc<ChunkGroupIdToIndex> {
-        *self.chunk_group_id_to_index
-    }
-
-    /// The [`chunk_group_ident_hash`] of each [`ChunkGroupId`], in a keyed cell.
-    #[turbo_tasks::function]
-    pub async fn chunk_group_id_to_name_hash(self: Vc<Self>) -> Result<Vc<ChunkGroupIdToNameHash>> {
-        let idents = self.chunk_group_ids().await?;
-        let hashes = self.chunk_group_ident_hashes().await?;
-        let map = idents
-            .iter()
-            .zip(hashes.iter())
-            .map(|(&ident, &hash)| (ident, hash))
-            .collect();
+            .await?
+            .into_iter()
+            .collect::<FxHashMap<_, _>>();
         Ok(Vc::cell(map))
     }
 
     /// Returns the exact chunk groups that contain `module`, as derived while traversing the module
     /// graph.
     ///
-    /// Only depends on the entries of `module` and of its chunk groups, not on the whole
-    /// [`ChunkGroupInfo`].
+    /// Only depends on the entry of `module`, not on the whole [`ChunkGroupInfo`].
     #[turbo_tasks::function]
     pub async fn get_chunk_groups_for_module(
         self: Vc<Self>,
         module: ResolvedVc<Box<dyn Module>>,
-    ) -> Result<Vc<ChunkGroupSummaries>> {
-        let Some(groups) = self.module_chunk_groups().get(&module).await? else {
-            return Ok(Vc::cell(Vec::new()));
-        };
-        let ids = self.chunk_group_ids().keyed_reader().await?;
-        let result = groups
-            .iter()
-            .map(|index| {
-                Ok(ChunkGroupSummary {
-                    index,
-                    id: *ids
-                        .get(&(index as usize))
-                        .with_context(|| format!("chunk group index {index} is out of range"))?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        drop(ids);
-        Ok(Vc::cell(result))
+    ) -> Result<Vc<InternedChunkGroupSet>> {
+        Ok(match self.module_chunk_groups().get(&module).await? {
+            Some(groups) => *groups.vc()?,
+            None => Vc::cell(Box::default()),
+        })
     }
 
-    /// Returns the indices of the chunk groups containing loaders of `module`, including their
-    /// transitive importers across async boundaries. Non-async groups terminate a path; an async
-    /// cycle is visited only once.
+    /// Returns the chunk groups containing loaders of `module`, including their transitive
+    /// importers across async boundaries. Non-async groups terminate a path; an async cycle is
+    /// visited only once.
     ///
     /// Only depends on the entries it visits, not on the whole [`ChunkGroupInfo`].
     #[turbo_tasks::function]
     pub async fn get_async_loader_ancestor_chunk_groups(
         self: Vc<Self>,
         module: ResolvedVc<Box<dyn Module>>,
-    ) -> Result<Vc<ChunkGroupIndices>> {
+    ) -> Result<Vc<ChunkGroupIds>> {
         let loaders = self.async_loader_chunk_groups().keyed_reader().await?;
-        let chunk_groups = self.chunk_groups().keyed_reader().await?;
         let mut pending = vec![module];
         let mut visited = FxHashSet::default();
         let mut groups = FxIndexSet::default();
@@ -607,19 +515,17 @@ impl ChunkGroupInfo {
             if !visited.insert(module) {
                 continue;
             }
-            if let Some(indices) = loaders.get(&module) {
-                for index in indices.iter() {
-                    if !groups.insert(index) {
+            if let Some(set) = loaders.get(&module) {
+                for &group in set.ids().await?.iter() {
+                    if !groups.insert(group) {
                         continue;
                     }
-                    let chunk_group = keyed_chunk_group_at(&chunk_groups, index as usize)?;
-                    if let ChunkGroupKey::Async(parent_module) = chunk_group.key() {
+                    if let ChunkGroupKey::Async(parent_module) = &*group.key().await? {
                         pending.push(*parent_module);
                     }
                 }
             }
         }
-        drop(chunk_groups);
         drop(loaders);
         Ok(Vc::cell(groups.into_iter().collect()))
     }
@@ -630,80 +536,52 @@ impl ChunkGroupInfo {
     /// A merge tag collects everything reachable through the tagged shared references of one
     /// parent group into a single group, so there is at most one such group per parent and tag.
     ///
-    /// Only depends on the entries of that key and that chunk group.
+    /// Only depends on the entry of that chunk group.
     #[turbo_tasks::function]
     pub async fn get_shared_merged_chunk_group(
         self: Vc<Self>,
         parent: ChunkGroupId,
         merge_tag: RcStr,
-    ) -> Result<Vc<OptionChunkGroupSummary>> {
+    ) -> Result<Vc<OptionChunkGroupId>> {
         let id = ChunkGroupId::new(ChunkGroupKey::SharedMerged { parent, merge_tag }).await?;
-        let index = self.chunk_group_id_to_index().get(&id).await?;
-        Ok(Vc::cell(
-            index.map(|index| ChunkGroupSummary { index: *index, id }),
-        ))
+        let exists = self.chunk_groups().contains_key(&id).await?;
+        Ok(Vc::cell(exists.then_some(id)))
     }
 }
 
-/// Like [`chunk_group_at`], for a keyed reader (which only depends on the entries it reads).
-fn keyed_chunk_group_at(
-    chunk_groups: &turbo_tasks::KeyedReadRef<ChunkGroupsByIndex>,
-    index: usize,
-) -> Result<&ChunkGroup> {
-    chunk_groups
-        .get(&index)
-        .with_context(|| format!("chunk group index {index} is out of range"))
-}
-
 impl ChunkGroupInfo {
-    /// Returns the index of the chunk group identified by `key` in
-    /// [`ChunkGroupInfo::chunk_groups`].
+    /// Returns the registered chunk group identified by `key`.
     ///
-    /// Interns `key` and looks its id up in the keyed [`ChunkGroupIdToIndex`] cell, so the caller
-    /// depends only on the queried chunk group: adding or changing an unrelated chunk group does
-    /// not invalidate it.
+    /// Chunking takes a [`ChunkGroupKey`] and resolves the group here, so a group's contents (e.g.
+    /// the entries of a merged group) always come from the module graph rather than the caller.
+    ///
+    /// Interns `key` and reads its entry of the keyed [`ChunkGroupsById`] cell, so the caller
+    /// depends only on that chunk group: adding or changing an unrelated chunk group doesn't
+    /// invalidate it.
     ///
     /// This is deliberately *not* a `turbo_tasks::function`. Making it one would create a separate
     /// task per key argument, which is exactly the per-chunk-group overhead the keyed cell is meant
-    /// to avoid; the single argument-less [`ChunkGroupInfo::chunk_group_id_to_index`] task is what
-    /// provides the caching.
-    pub async fn get_index_of(self: Vc<Self>, key: ChunkGroupKey) -> Result<usize> {
+    /// to avoid.
+    pub async fn get_chunk_group(self: Vc<Self>, key: ChunkGroupKey) -> Result<ChunkGroup> {
         let id = ChunkGroupId::new(key).await?;
-        if let Some(index) = self.chunk_group_id_to_index().get(&id).await? {
-            Ok(*index as usize)
+        if let Some(chunk_group) = self.chunk_groups().get(&id).await? {
+            Ok((*chunk_group).clone())
         } else if cfg!(debug_assertions) {
             // Only taken on the failure path, so the happy path keeps its narrow dependency.
             let chunk_groups = self.chunk_groups().await?;
             bail!(
-                "Couldn't find chunk group index for {} in {}",
+                "Couldn't find chunk group {} in {}",
                 id.debug_str().await?,
                 chunk_groups
-                    .iter()
+                    .values()
                     .map(|c| c.debug_str())
                     .try_join()
                     .await?
                     .join(", ")
             )
         } else {
-            bail!("Couldn't find chunk group index")
+            bail!("Couldn't find chunk group")
         }
-    }
-
-    /// Returns the registered chunk group identified by `key`.
-    ///
-    /// Chunking takes a [`ChunkGroupKey`] and resolves the group here, so a group's contents (e.g.
-    /// the entries of a merged group) always come from the module graph rather than the caller.
-    ///
-    /// Only depends on the entries of that key and that chunk group, not on the whole
-    /// `ChunkGroupInfo`.
-    pub async fn get_chunk_group(self: Vc<Self>, key: ChunkGroupKey) -> Result<ChunkGroup> {
-        let index = self.get_index_of(key).await?;
-        Ok((*self
-            .chunk_groups()
-            .get(&index)
-            .await?
-            .with_context(|| format!("chunk group index {index} is out of range"))?)
-        .clone())
     }
 }
 
@@ -891,9 +769,9 @@ impl ChunkGroupKey {
     /// tags. The parent of a merged chunk group is rendered recursively.
     ///
     /// [`crate::chunk::available_chunk_groups::AvailableChunkGroups::hash`] derives output file
-    /// names from this (through [`ChunkGroupInfo::chunk_group_ident_hashes`]), so two chunk groups
-    /// must render equally exactly when they are the same chunk group. Changing the rendering
-    /// renames assets; adding anything graph-local to it is a correctness bug.
+    /// names from this (through [`ChunkGroupInfo::chunk_group_id_to_name_hash`]), so two chunk
+    /// groups must render equally exactly when they are the same chunk group. Changing the
+    /// rendering renames assets; adding anything graph-local to it is a correctness bug.
     pub async fn ident_str(&self) -> Result<String> {
         Ok(match self {
             ChunkGroupKey::Entry(entries) => format!(
@@ -1361,7 +1239,7 @@ pub async fn compute_chunk_group_info(
         // chunk groups carry their route's clusters / priority-route flag; other chunk groups
         // inherit the union of clusters (and OR of the flag) from their referencing chunk groups.
         let mut clusters: Vec<Bitset> = vec![Bitset::new(); chunk_groups_map.len()];
-        let mut priority_routes = Bitset::new();
+        let mut priority_routes: Bitset = Bitset::new();
 
         let mut worklist: Vec<usize> = Vec::new();
 
@@ -1419,36 +1297,119 @@ pub async fn compute_chunk_group_info(
             collected_modules,
         )?;
 
-        let chunk_group_clusters: Vec<Vec<u16>> = clusters
-            .into_iter()
-            .map(|bm| bm.iter().map(|id| id as u16).collect())
-            .collect();
-        let chunk_group_priority_routes = priority_routes;
+        // Everything below is keyed by chunk group id, so it doesn't change when the chunk groups
+        // are merely renumbered.
+        let id_of = |index: u32| -> Result<ChunkGroupId> {
+            chunk_group_ids
+                .get(index as usize)
+                .copied()
+                .with_context(|| format!("chunk group {index} is out of range"))
+        };
+
+        // Intern every distinct set of chunk groups.
+        let mut distinct_sets = FxIndexSet::<&Bitset>::default();
+        distinct_sets.extend(module_chunk_groups.values());
+        distinct_sets.extend(async_loader_chunk_groups.values());
+        for relevant in async_loader_relevant_chunk_groups.values() {
+            distinct_sets.extend(relevant.observed_chunk_groups.iter());
+            distinct_sets.insert(&relevant.chunk_groups);
+        }
+        let set_members = distinct_sets
+            .iter()
+            .map(|set| set.iter().map(id_of).collect::<Result<Vec<_>>>())
+            .collect::<Result<Vec<_>>>()?;
+        let set_ids = set_members
+            .iter()
+            .map(|members| ChunkGroupSetId::new(members.clone()))
+            .try_join()
+            .await?;
+        let set_id_of = |set: &Bitset| -> ChunkGroupSetId {
+            set_ids[distinct_sets
+                .get_index_of(set)
+                .expect("every set of chunk groups is interned")]
+        };
+
+        let to_set_ids = |map: &FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>| {
+            map.iter()
+                .map(|(&module, set)| (module, set_id_of(set)))
+                .collect::<FxHashMap<_, _>>()
+        };
+        let module_chunk_groups_by_set = to_set_ids(&module_chunk_groups);
+        let async_loader_chunk_groups_by_set = to_set_ids(&async_loader_chunk_groups);
+        let chunk_group_sets = module_chunk_groups
+            .values()
+            .chain(async_loader_chunk_groups.values())
+            .map(|set| {
+                let index = distinct_sets
+                    .get_index_of(set)
+                    .expect("every set of chunk groups is interned");
+                (
+                    set_ids[index],
+                    set_members[index].clone().into_boxed_slice(),
+                )
+            })
+            .collect::<FxHashMap<_, _>>();
+
+        let async_loader_relevant_chunk_groups = async_loader_relevant_chunk_groups
+            .iter()
+            .map(|(&module, relevant)| {
+                let mut observed_chunk_groups = relevant
+                    .observed_chunk_groups
+                    .iter()
+                    .map(set_id_of)
+                    .collect::<Vec<_>>();
+                // Sort by id, so that an entry only changes when its sets do.
+                observed_chunk_groups.sort_unstable();
+                observed_chunk_groups.dedup();
+                (
+                    module,
+                    AsyncLoaderRelevantChunkGroups {
+                        observed_chunk_groups: observed_chunk_groups.into_boxed_slice(),
+                        chunk_groups: set_id_of(&relevant.chunk_groups),
+                        reaches_collecting_module: relevant.reaches_collecting_module,
+                        reaches_activatable: relevant.reaches_activatable,
+                    },
+                )
+            })
+            .collect::<FxHashMap<_, _>>();
+
+        let mut heuristics = ChunkingHeuristicsInfo::default();
+        for (index, clusters) in clusters.iter().enumerate() {
+            if !clusters.is_zero() {
+                heuristics.clusters.insert(
+                    id_of(index as u32)?,
+                    clusters.iter().map(|id| id as u16).collect(),
+                );
+            }
+        }
+        for index in priority_routes.iter() {
+            heuristics.priority_routes.insert(id_of(index)?);
+        }
+
+        let mut chunk_groups = OrderedAutoMap::default();
+        for ((&id, key), merged_entries) in chunk_group_ids
+            .iter()
+            .zip(chunk_group_keys)
+            .zip(chunk_groups_map.into_values())
+        {
+            let chunk_group = ChunkGroup {
+                key,
+                merged_entries: merged_entries.into_iter().collect(),
+            };
+            if chunk_groups.insert(id, chunk_group).is_some() {
+                bail!("two chunk groups have the same key");
+            }
+        }
 
         Ok(ChunkGroupInfo {
-            module_chunk_groups: ResolvedVc::cell(module_chunk_groups),
-            async_loader_chunk_groups: ResolvedVc::cell(async_loader_chunk_groups),
+            module_chunk_groups: ResolvedVc::cell(module_chunk_groups_by_set),
+            async_loader_chunk_groups: ResolvedVc::cell(async_loader_chunk_groups_by_set),
             async_loader_relevant_chunk_groups: ResolvedVc::cell(
                 async_loader_relevant_chunk_groups,
             ),
-            chunk_group_id_to_index: ResolvedVc::cell(chunk_group_id_to_index(&chunk_group_ids)?),
-            chunk_group_ids: ResolvedVc::cell(chunk_group_ids),
-            chunking_heuristics: ChunkingHeuristicsInfo {
-                clusters: chunk_group_clusters,
-                priority_routes: chunk_group_priority_routes,
-            }
-            .resolved_cell(),
-            chunk_groups: ResolvedVc::cell(
-                chunk_group_keys
-                    .iter()
-                    .zip(chunk_groups_map.into_values())
-                    .map(|(key, merged_entries)| ChunkGroup {
-                        key: key.clone(),
-                        merged_entries: merged_entries.into_iter().collect(),
-                    })
-                    .collect(),
-            ),
-            chunk_group_keys: chunk_group_keys.into_iter().collect(),
+            chunk_groups: ResolvedVc::cell(chunk_groups),
+            chunk_group_sets: ResolvedVc::cell(chunk_group_sets),
+            chunking_heuristics: heuristics.resolved_cell(),
         }
         .cell())
     }
@@ -1513,17 +1474,6 @@ async fn intern_chunk_group_keys(
     ))
 }
 
-/// Maps each of `ids` to its index. Errors when two chunk groups have the same id.
-fn chunk_group_id_to_index(ids: &[ChunkGroupId]) -> Result<FxHashMap<ChunkGroupId, u32>> {
-    let mut map = FxHashMap::with_capacity_and_hasher(ids.len(), Default::default());
-    for (index, &id) in ids.iter().enumerate() {
-        if map.insert(id, index as u32).is_some() {
-            bail!("two chunk groups have the same key");
-        }
-    }
-    Ok(map)
-}
-
 /// An async reference: `(referencing module, referenced module)`.
 type AsyncReference = (ResolvedVc<Box<dyn Module>>, ResolvedVc<Box<dyn Module>>);
 
@@ -1533,6 +1483,14 @@ type SharedReference = (
     ResolvedVc<Box<dyn Module>>,
     Option<RcStr>,
 );
+
+/// [`AsyncLoaderRelevantChunkGroups`] with chunk group indices, before the sets are interned.
+struct RelevantChunkGroupIndices {
+    observed_chunk_groups: Vec<Bitset>,
+    chunk_groups: Bitset,
+    reaches_collecting_module: bool,
+    reaches_activatable: bool,
+}
 
 /// Computes [`AsyncLoaderRelevantChunkGroups`] for every async chunk group whose chunking is fully
 /// known (see the opaque chunk groups below; the others get no entry and keep their availability).
@@ -1575,7 +1533,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
     async_references: &FxHashSet<AsyncReference>,
     shared_references: &FxHashSet<SharedReference>,
     collected_modules: &ReadRef<CollectedModules>,
-) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>> {
+) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, RelevantChunkGroupIndices>> {
     let _span = tracing::info_span!("compute async loader relevant chunk groups").entered();
 
     let index_of = |key: &TraversalKey| chunk_groups_map.get_index_of(key).map(|i| i as u32);
@@ -1784,20 +1742,17 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
             if *is_opaque || activatable.contains(index) {
                 return None;
             }
-            let mut observed_chunk_groups = sets
+            let observed_chunk_groups = sets
                 .iter()
                 .map(|set| observed_sets[set as usize].clone())
                 .collect::<Vec<_>>();
-            // Interned ids follow hash map order. Sort by content, so that an entry only changes
-            // when its sets do.
-            observed_chunk_groups.sort_by(|a, b| a.iter().cmp(b.iter()));
             let mut chunk_groups = Bitset::new();
             for set in &observed_chunk_groups {
                 chunk_groups |= set;
             }
             Some((
                 module,
-                AsyncLoaderRelevantChunkGroups {
+                RelevantChunkGroupIndices {
                     observed_chunk_groups,
                     chunk_groups,
                     reaches_collecting_module: *reaches_collecting_module,
@@ -1812,7 +1767,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
 mod tests {
     use turbo_bitset::Bitset;
 
-    use super::AsyncLoaderRelevantChunkGroups;
+    use super::canonicalize_available;
 
     /// All subsets of `0..n`, as bitsets.
     fn subsets(n: u32) -> Vec<Bitset> {
@@ -1826,6 +1781,27 @@ mod tests {
             .iter()
             .map(|set| !set.is_disjoint(available))
             .collect()
+    }
+
+    /// [`canonicalize_available`] on bitsets.
+    fn canonicalize(
+        observed: &[Bitset],
+        chunk_groups: &Bitset,
+        reaches_activatable: bool,
+        available: &Bitset,
+    ) -> Bitset {
+        let observed = observed
+            .iter()
+            .map(|set| set.iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        canonicalize_available(
+            &observed.iter().map(|set| &set[..]).collect::<Vec<_>>(),
+            &chunk_groups.iter().collect::<Vec<_>>(),
+            reaches_activatable,
+            &available.iter().collect::<Vec<_>>(),
+        )
+        .into_iter()
+        .collect()
     }
 
     fn union(a: &Bitset, b: &Bitset) -> Bitset {
@@ -1852,27 +1828,20 @@ mod tests {
                     for set in &observed {
                         chunk_groups |= set;
                     }
-                    let relevant = AsyncLoaderRelevantChunkGroups {
-                        observed_chunk_groups: observed,
-                        chunk_groups,
-                        reaches_collecting_module: false,
-                        reaches_activatable: false,
-                    };
-                    let observed = &relevant.observed_chunk_groups;
-                    let subset_only = AsyncLoaderRelevantChunkGroups {
-                        reaches_activatable: true,
-                        ..relevant.clone()
-                    };
+                    let observed = &observed;
                     let mut by_hits = rustc_hash::FxHashMap::default();
                     for available in &all {
                         // Reaching an activatable chunk group only removes chunk groups.
-                        let subset = subset_only.canonicalize(available);
+                        let subset = canonicalize(observed, &chunk_groups, true, available);
                         assert!(subset.is_subset(available));
                         assert_eq!(hits(observed, available), hits(observed, &subset));
 
-                        let canonical = relevant.canonicalize(available);
+                        let canonical = canonicalize(observed, &chunk_groups, false, available);
                         assert_eq!(hits(observed, available), hits(observed, &canonical));
-                        assert_eq!(relevant.canonicalize(&canonical), canonical);
+                        assert_eq!(
+                            canonicalize(observed, &chunk_groups, false, &canonical),
+                            canonical
+                        );
                         let previous = by_hits
                             .entry(hits(observed, available))
                             .or_insert_with(|| canonical.clone());

@@ -2,16 +2,16 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, ShrinkToFit, Vc};
+use turbo_tasks::{ResolvedVc, Vc};
 
 use crate::{
-    chunk::available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
+    chunk::available_chunk_groups::{AvailableChunkGroups, available_chunk_groups_of},
     module::{Module, Modules},
     module_graph::{
         ModuleGraph,
         chunk_group_info::{
-            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupId, ChunkGroupKey,
-            chunk_group_id_set_of_indices,
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupId, ChunkGroupKey, ChunkGroupSetId,
+            is_disjoint_sorted,
         },
         module_batch::ChunkableModuleOrBatch,
     },
@@ -93,15 +93,20 @@ impl AvailabilityInfo {
             },
             ChunkableModuleOrBatch::None(_) => return Ok(false),
         };
-        let available = available_chunk_group_indices(available_chunk_groups, module_graph).await?;
+        let available = available_chunk_groups_of(available_chunk_groups, module_graph).await?;
         // A keyed read of the one module's chunk groups, so this neither depends on the whole
-        // `ChunkGroupInfo` nor on the chunk groups of other modules.
-        Ok(module_graph
+        // `ChunkGroupInfo` nor on the chunk groups of other modules. Reading the members of the
+        // interned set depends on nothing that can change.
+        let Some(groups) = module_graph
             .chunk_group_info()
             .module_chunk_groups()
             .get(&module)
             .await?
-            .is_some_and(|groups| !groups.is_disjoint(&available)))
+        else {
+            return Ok(false);
+        };
+        let groups = groups.ids().await?;
+        Ok(!is_disjoint_sorted(&groups, available.members()))
     }
 
     pub fn in_async_module(self) -> Self {
@@ -174,22 +179,15 @@ impl AvailabilityInfo {
         let available_chunk_groups = match self.available_chunk_groups {
             Some(available_chunk_groups) => {
                 let available =
-                    available_chunk_group_indices(available_chunk_groups, module_graph).await?;
-                let canonical = relevant.canonicalize(&available);
-                if canonical.is_zero() {
+                    available_chunk_groups_of(available_chunk_groups, module_graph).await?;
+                let canonical = relevant.canonicalize(available.members()).await?;
+                if canonical.is_empty() {
                     None
                 } else {
-                    // The set becomes a task input, so pass it by chunk group identity rather than
-                    // by index: indices shift when chunk groups are added earlier in the order.
-                    // The set operations in `canonicalize` can leave leading and trailing zero
-                    // blocks, which would make equal sets distinct task inputs.
-                    let mut canonical = canonical;
-                    canonical.shrink_to_fit();
-                    let members = chunk_group_id_set_of_indices(*module_graph, canonical)
-                        .owned()
-                        .await?;
+                    // Interned, so equal sets become identical task inputs.
+                    let members = ChunkGroupSetId::new(canonical).await?;
                     Some(
-                        AvailableChunkGroups::from_chunk_groups(members)
+                        AvailableChunkGroups::from_chunk_groups(*module_graph, members)
                             .to_resolved()
                             .await?,
                     )

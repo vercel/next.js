@@ -5,7 +5,6 @@ use bincode::{Decode, Encode};
 use either::Either;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
-use turbo_bitset::Bitset;
 use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 
 use crate::{
@@ -13,6 +12,7 @@ use crate::{
     module_graph::{
         ModuleGraph,
         async_module_info::AsyncModulesInfo,
+        chunk_group_info::ChunkGroupSetId,
         module_batch::{ChunkableModuleBatchGroup, ChunkableModuleOrBatch, ModuleBatch},
     },
 };
@@ -113,7 +113,7 @@ impl ChunkItemOrBatchWithAsyncModuleInfo {
 #[derive(Debug, Clone, Hash)]
 pub struct ChunkItemBatchWithAsyncModuleInfo {
     pub chunk_items: Vec<ChunkItemWithAsyncModuleInfo>,
-    pub chunk_groups: Option<Bitset>,
+    pub chunk_groups: Option<ChunkGroupSetId>,
 }
 
 #[turbo_tasks::value_impl]
@@ -150,7 +150,7 @@ impl ChunkItemBatchWithAsyncModuleInfo {
             .await?;
         Ok(Self {
             chunk_items,
-            chunk_groups: batch.chunk_groups.clone(),
+            chunk_groups: batch.chunk_groups,
         }
         .cell())
     }
@@ -185,7 +185,7 @@ impl ChunkItemBatchWithAsyncModuleInfo {
                                 ChunkItemOrBatchWithAsyncModuleInfo::Batch(
                                     Self {
                                         chunk_items,
-                                        chunk_groups: this.chunk_groups.clone(),
+                                        chunk_groups: this.chunk_groups,
                                     }
                                     .resolved_cell(),
                                 )
@@ -231,7 +231,7 @@ pub struct ChunkItemBatchGroups(Vec<ResolvedVc<ChunkItemBatchGroup>>);
 #[turbo_tasks::value]
 pub struct ChunkItemBatchGroup {
     pub items: Vec<ChunkItemOrBatchWithAsyncModuleInfo>,
-    pub chunk_groups: Bitset,
+    pub chunk_groups: ChunkGroupSetId,
 }
 
 #[turbo_tasks::value_impl]
@@ -259,7 +259,7 @@ impl ChunkItemBatchGroup {
             .await?;
         Ok(Self {
             items,
-            chunk_groups: batch_group.chunk_groups.clone(),
+            chunk_groups: batch_group.chunk_groups,
         }
         .cell())
     }
@@ -285,7 +285,7 @@ impl ChunkItemBatchGroup {
                         ty,
                         ChunkItemBatchGroup {
                             items,
-                            chunk_groups: this.chunk_groups.clone(),
+                            chunk_groups: this.chunk_groups,
                         }
                         .resolved_cell(),
                     )
