@@ -28,7 +28,7 @@ use turbopack_core::{
     module_graph::{
         ModuleGraph,
         binding_usage_info::{BindingUsageInfo, ModuleExportUsage},
-        chunk_group_info::{ChunkGroup, ChunkGroupKey},
+        chunk_group_info::ChunkGroupKey,
     },
     output::{ExpandOutputAssetsInput, OutputAsset, OutputAssets, expand_output_assets},
     source_map::{OptionSourceMapType, SourceMapGenerationOptions, SourceMapType},
@@ -1064,7 +1064,7 @@ impl ChunkingContext for BrowserChunkingContext {
                 .to_resolved()
                 .await?;
             let chunk_group_bootstrap_params =
-                if this.shared_runtime && matches!(chunk_group, ChunkGroup::Entry(_)) {
+                if this.shared_runtime && matches!(chunk_group.key(), ChunkGroupKey::Entry(_)) {
                     Some(
                         evaluate_chunk
                             .chunk_group_bootstrap_params()

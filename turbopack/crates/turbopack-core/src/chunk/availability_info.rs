@@ -5,14 +5,13 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, ShrinkToFit, Vc};
 
 use crate::{
-    chunk::available_chunk_groups::{
-        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_of,
-    },
+    chunk::available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
     module::{Module, Modules},
     module_graph::{
         ModuleGraph,
         chunk_group_info::{
-            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupKey, chunk_group_ident_set_of_indices,
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupId, ChunkGroupKey,
+            chunk_group_id_set_of_indices,
         },
         module_batch::ChunkableModuleOrBatch,
     },
@@ -54,9 +53,9 @@ impl AvailabilityInfo {
         module_graph: ResolvedVc<ModuleGraph>,
         chunk_group: ChunkGroupKey,
     ) -> Result<Self> {
-        // Resolve the key to the chunk group's identity here, in the caller, so the availability
-        // tasks are keyed by identity. See `AvailableChunkGroups::new`.
-        let chunk_group = chunk_group_ident_of(module_graph, chunk_group).await?;
+        // Intern the key here, in the caller, so the availability tasks are keyed by id. See
+        // `AvailableChunkGroups::new`.
+        let chunk_group = ChunkGroupId::new(chunk_group).await?;
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -186,7 +185,7 @@ impl AvailabilityInfo {
                     // blocks, which would make equal sets distinct task inputs.
                     let mut canonical = canonical;
                     canonical.shrink_to_fit();
-                    let members = chunk_group_ident_set_of_indices(*module_graph, canonical)
+                    let members = chunk_group_id_set_of_indices(*module_graph, canonical)
                         .owned()
                         .await?;
                     Some(
