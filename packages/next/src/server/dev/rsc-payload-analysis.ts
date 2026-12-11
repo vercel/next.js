@@ -35,8 +35,13 @@ import type {
   RequestInsightRscPayloadBoundary,
 } from '../../shared/lib/request-insights'
 
-/** Raw Flight bytes buffered for analysis before giving up. */
-export const RSC_PAYLOAD_ANALYSIS_MAX_BYTES = 16 * 1024 * 1024
+/**
+ * Raw Flight bytes buffered for analysis before giving up. Analysis runs
+ * synchronously on the dev server's main thread, and its cost grows with the
+ * number of JSON values. At this size, a payload of many tiny values takes
+ * roughly 0.4 s; larger payloads are reported as too large instead.
+ */
+export const RSC_PAYLOAD_ANALYSIS_MAX_BYTES = 4 * 1024 * 1024
 const MAX_LISTED_BOUNDARIES = 10
 // Hex ids and lengths beyond this many digits can't be represented exactly.
 const MAX_HEX_DIGITS = 13
