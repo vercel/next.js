@@ -12,7 +12,8 @@ const MAX_BF_CACHE_ENTRIES = process.env.__NEXT_CACHE_COMPONENTS ? 3 : 1
 
 /**
  * The values that `useParams()`, `usePathname()` and `useSearchParams()` read
- * in the subtree of a bfcache entry.
+ * in the subtree of a bfcache entry, and the URL its layout router context
+ * holds.
  *
  * The active entry gets the router's current values. An inactive entry keeps
  * the values it had when it was last active. Inactive trees then see the
@@ -27,6 +28,7 @@ const MAX_BF_CACHE_ENTRIES = process.env.__NEXT_CACHE_COMPONENTS ? 3 : 1
  * again with new search params.
  */
 export type RouterNavigationState = {
+  url: string
   params: Params | null
   pathname: string | null
   searchParams: URLSearchParams | null
@@ -169,6 +171,7 @@ function isNavigationStateEqual(
     return false
   }
   return (
+    a.url === b.url &&
     a.params === b.params &&
     a.pathname === b.pathname &&
     a.searchParams === b.searchParams &&
