@@ -5,8 +5,8 @@
 //! workers that need to be terminated.
 //!
 //! A worker thread can also exit on its own. Such a dead worker is discarded the next time the
-//! pool touches it: when it's returned after an operation, or popped as an idle worker. It's
-//! removed from the stats exactly once, like a worker that is terminated.
+//! pool touches it: when it's returned after an operation, popped as an idle worker, or when the
+//! idle reaper runs. It's removed from the stats exactly once, like a worker that is terminated.
 
 use std::{ops::Deref, sync::Arc, time::Duration};
 
@@ -167,7 +167,8 @@ impl IdleQueue for PoolState {
     type Item = WorkerId;
 
     /// Keeps the `min_idle` workers that have spent the most time in operations, which
-    /// [`PoolState::pop_idle`] hands out first.
+    /// [`PoolState::pop_idle`] hands out first. Dead idle workers are discarded first, so that they
+    /// don't count towards `min_idle`.
     fn expire_idle(
         &self,
         options: &NodePoolOptions,
@@ -178,11 +179,16 @@ impl IdleQueue for PoolState {
         if waiters.closed {
             return None;
         }
+        let dead = self
+            .idle_workers
+            .remove_where(|worker| !(self.is_alive)(worker.id));
+        let expired = self.idle_workers.expire_idle(options, now);
+        drop(waiters);
+        self.stats.lock().remove_workers(dead);
         let ExpiredIdle {
             expired,
             next_expiry,
-        } = self.idle_workers.expire_idle(options, now)?;
-        drop(waiters);
+        } = expired?;
         self.stats.lock().remove_workers(expired.len());
         Some(ExpiredIdle {
             expired: expired.into_iter().map(|worker| worker.id).collect(),
@@ -752,11 +758,12 @@ mod tests {
         add_worker_to_stats(&state);
         assert_eq!(state.return_worker(fresh(135)), None);
         exit(135);
-        // Expired before anything popped it: removed from the stats here, and only here.
+        // Discarded by the idle reaper before anything popped it: removed from the stats here, and
+        // only here. It isn't terminated: its thread is gone already.
         let ExpiredIdle { expired, .. } = state
             .expire_idle(&options, Instant::now() + Duration::from_secs(2))
             .unwrap();
-        assert_eq!(expired, ids([135]));
+        assert_eq!(expired, ids([]));
         assert_eq!(workers_in_stats(&state), 1);
         assert_eq!(state.pop_idle(), None);
         assert_eq!(workers_in_stats(&state), 1);
@@ -772,5 +779,30 @@ mod tests {
         assert_eq!(workers_in_stats(&closed), 1);
         assert_eq!(closed.pop_idle(), None);
         assert_eq!(workers_in_stats(&closed), 1);
+    }
+
+    #[test]
+    fn a_worker_that_exited_while_idle_does_not_count_towards_min_idle() {
+        let options = NodePoolOptions {
+            idle_timeout: Duration::from_secs(1),
+            min_idle: 1,
+        };
+        let state = PoolState::new(alive_unless_exited);
+        for _ in 0..3 {
+            add_worker_to_stats(&state);
+        }
+        // The dead worker is the most warmed up, so it would be the one kept for `min_idle`.
+        assert_eq!(state.return_worker(worker(137, 500)), None);
+        assert_eq!(state.return_worker(worker(138, 100)), None);
+        assert_eq!(state.return_worker(worker(139, 0)), None);
+        exit(137);
+
+        let ExpiredIdle { expired, .. } = state
+            .expire_idle(&options, Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        // A live worker is kept instead, and the dead one isn't terminated.
+        assert_eq!(expired, ids([139]));
+        assert_eq!(state.idle_workers(), vec![138]);
+        assert_eq!(workers_in_stats(&state), 1);
     }
 }
