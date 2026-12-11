@@ -109,6 +109,7 @@ import {
 } from './hot-reloader-shared-utils'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { recordMcpTelemetry } from '../mcp/mcp-telemetry-tracker'
 import { getFileLogger } from './browser-logs/file-logger'
 import { createAtomicManifestOutputFileSystem } from './atomic-manifest-output-fs'
@@ -1307,6 +1308,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       compiler.outputFileSystem = outputFileSystem
       // This is set for the initial compile. After that Watching class in webpack adds it.
       compiler.fsStartTime = Date.now()
+      compiler.hooks.invalid.tap('NextjsHotReloader', (filename) => {
+        // On-demand builds invalidate the compiler without a changed file.
+        if (filename) clearServerRuntimeErrors()
+      })
       // Ensure NodeEnvironmentPlugin doesn't purge the inputFileSystem. Purging is handled in `done` below.
       compiler.hooks.beforeRun.intercept({
         register(tapInfo: any) {

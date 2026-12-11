@@ -129,7 +129,10 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
-import { recordServerRuntimeError } from '../../mcp/tools/next-instance-error-state'
+import {
+  clearServerRuntimeErrors,
+  recordServerRuntimeError,
+} from '../../mcp/tools/next-instance-error-state'
 import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
@@ -1634,7 +1637,11 @@ async function startWatcher(
         }
       }
     })
-    wp.on('aggregated', scheduleScan)
+    wp.on('aggregated', () => {
+      // Route additions and removals may not invalidate a compiled entry.
+      if (hadInitialScan) clearServerRuntimeErrors()
+      scheduleScan()
+    })
 
     wp.watch({ directories: [dir], startTime: 0 })
   })

@@ -156,6 +156,7 @@ import {
 } from '../lib/trace/request-insights'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
 import { handleErrorStateResponse } from '../mcp/tools/get-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { handlePageMetadataResponse } from '../mcp/tools/get-page-metadata'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
 import { createRuntimeErrorStateHandler } from './runtime-error-state'
@@ -1205,6 +1206,7 @@ export async function createHotReloaderTurbopack(
       endpoint,
       server: side === 'server',
       onChange: async (change) => {
+        clearServerRuntimeErrors()
         // TODO: Get an actual content hash from Turbopack.
         const message = await createMessage(
           change,

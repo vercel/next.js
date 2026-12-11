@@ -133,6 +133,43 @@ describe('mcp-server get_errors tool without a browser session', () => {
     })
   })
 
+  it('should keep server errors across route requests and clear them after a code change', async () => {
+    const failed = await next.fetch('/runtime-error')
+    expect(failed.status).toBe(500)
+    await failed.text()
+
+    const other = await next.fetch('/')
+    expect(other.status).toBe(200)
+    await other.text()
+
+    await retry(async () => {
+      const errors = await getErrors('server-error-before-edit-' + Date.now())
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          message: 'Test runtime error',
+          route: '/runtime-error',
+        })
+      )
+    })
+
+    await next.patchFile(
+      'app/runtime-error/page.tsx',
+      `export default function Page() { return <p>Fixed</p> }`,
+      async () => {
+        await retry(async () => {
+          const errors = await getErrors(
+            'server-error-after-edit-' + Date.now()
+          )
+          expect(errors.browserConnected).toBe(false)
+          expect(errors.serverErrors).toEqual([])
+        })
+
+        const fixed = await next.fetch('/runtime-error')
+        expect(fixed.status).toBe(200)
+      }
+    )
+  })
+
   // Edge Runtime is incompatible with Cache Components.
   // @force-gate !cacheComponents
   it('should report a failed Edge request once with its route', async () => {

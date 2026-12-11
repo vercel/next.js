@@ -16,8 +16,8 @@
  * NextInstanceErrorState.[errorType].push(err)
  *
  * Server runtime errors are recorded with `recordServerRuntimeError()`, which
- * keeps only the most recent `MAX_SERVER_RUNTIME_ERRORS` entries until the
- * dev server restarts.
+ * keeps only the most recent `MAX_SERVER_RUNTIME_ERRORS` entries since the
+ * last code change or dev server restart.
  */
 export interface ServerRuntimeErrorEntry {
   error: unknown
@@ -53,6 +53,10 @@ const _global = globalThis as typeof globalThis & {
 
 export function getServerRuntimeErrors(): ServerRuntimeErrorEntry[] {
   return (_global[SERVER_RUNTIME_ERRORS_KEY] ??= [])
+}
+
+export function clearServerRuntimeErrors(): void {
+  getServerRuntimeErrors().length = 0
 }
 
 export function recordServerRuntimeError(

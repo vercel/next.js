@@ -137,7 +137,7 @@ export function registerGetErrorsTool(
     'get_errors',
     {
       description:
-        'Get build errors of compiled routes, the last 20 server errors with the route they came from (including Cache Components validation errors), and next.config warnings. Includes dev overlay errors for pages open in a browser.',
+        'Get build errors of compiled routes, up to 20 server errors since the last code change (including Cache Components validation errors) with the route they came from, and next.config warnings. Includes dev overlay errors for pages open in a browser.',
       inputSchema: {},
     },
     async (_request) => {
