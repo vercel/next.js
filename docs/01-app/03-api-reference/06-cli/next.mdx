@@ -48,6 +48,7 @@ The following commands are available:
 | [`info`](#next-info-options)                                                   | Prints relevant details about the current system which can be used to report Next.js bugs.                    |
 | [`telemetry`](#next-telemetry-options)                                         | Allows you to enable or disable Next.js' completely anonymous telemetry collection.                           |
 | [`typegen`](#next-typegen-options)                                             | Generates TypeScript definitions for routes, pages, layouts, and route handlers without running a full build. |
+| [`check`](#next-check-options)                                                 | Checks the given routes on the development server and in a headless browser, and reports the errors of each.  |
 | [`upgrade`](#next-upgrade-options)                                             | Upgrades your Next.js application to the latest version.                                                      |
 | [`analyze`](#next-analyze-options)                                             | Analyzes bundle output using Turbopack. Does not produce build artifacts.                                     |
 | [`experimental-request-insights`](#next-experimental-request-insights-options) | Inspects recent App Router request timelines from a running development server.                               |
@@ -213,6 +214,36 @@ The `next-env.d.ts` file is included into your `tsconfig.json` file, to make Nex
 To ensure `next-env.d.ts` is present before type-checking run `next typegen`. The commands `next dev` and `next build` also generate the `next-env.d.ts` file, but it is often undesirable to run these just to type-check, for example in CI/CD environments.
 
 > **Good to know**: `next typegen` loads your Next.js config (`next.config.js`, `next.config.mjs`, or `next.config.ts`) using the production build phase. Ensure any required environment variables and dependencies are available so the config can load correctly.
+
+### `next check` options
+
+`next check` requests the routes you give it from the development server, loads each in a headless browser, and reports the errors of each route. It uses the development server that is already running for the project, or starts one for the duration of the check.
+
+```bash filename="Terminal"
+next check /dashboard /settings
+```
+
+Use `next check` on changed routes as you iterate. Use `next build` when you need to check the whole application in production mode.
+
+The following options are available for the `next check` command:
+
+| Option         | Description                                                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-h, --help`   | Show all available options.                                                                                                                                         |
+| `[routes...]`  | Paths to check, such as `/dashboard`.                                                                                                                               |
+| `[directory]`  | The directory of the application. If not provided, the current directory will be used.                                                                              |
+| `--all`        | Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application. Prefer passing the routes you changed. |
+| `--no-browser` | Skips loading each route in a headless browser.                                                                                                                     |
+| `--json`       | Outputs the result as JSON.                                                                                                                                         |
+| `--url <url>`  | The URL of the development server to check. By default, the project's server is discovered.                                                                         |
+
+> **Good to know**:
+>
+> - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next check`, for the routes you give.
+> - For custom viewports, screenshots, and interactions, use the [browser inspection guide](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser).
+> - A route that redirects is listed with its destination and is not checked. Pass the destination to check it.
+> - `next check` launches headless Chromium directly at its default viewport. It can use a browser binary installed by Playwright, a system Chrome installation, or the executable at `CHROME_PATH`.
+> - With `--all`, a dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
 
 ### `next upgrade` options
 

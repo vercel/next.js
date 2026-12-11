@@ -17,6 +17,17 @@ When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheCompo
 
 The migration is driven by **instant navigation validation**. With Cache Components enabled, Next.js validates in development whether navigating into each route renders instantly, and surfaces the code that would block it as an error or insight.
 
+<AgentsOnly>
+
+> **For coding agents**
+>
+> - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. Add `--no-browser` for faster checks when you only need server diagnostics or have already verified the browser behavior. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
+> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
+> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
+> - **Verify production when needed.** Development checks are usually enough while you iterate. If you need to verify production behavior during final checks or reproduce a production-only issue, run [`next build`](/docs/app/api-reference/cli/next#next-build-options) and test the result with [`next start`](/docs/app/api-reference/cli/next#next-start-options).
+
+</AgentsOnly>
+
 ## Use the adoption skill (recommended)
 
 The [`next-cache-components-adoption`](/docs/app/guides/ai-agents#next-cache-components-adoption) skill drives this migration with a coding agent, one feature at a time, checking in at every feature boundary. It supports two modes:

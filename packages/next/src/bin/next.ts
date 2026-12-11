@@ -35,6 +35,7 @@ import type {
 } from '../cli/next-analyze.js'
 import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
+import type { NextCheckOptions } from '../cli/next-check.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
 import type {
@@ -658,6 +659,33 @@ program
     )
   )
   .usage('[directory] [options]')
+
+program
+  .command('check')
+  .description(
+    'Requests the given routes from the dev server and a headless browser, and reports the errors of each.'
+  )
+  .argument('[routes...]', 'Paths to check, such as /dashboard.')
+  .option(
+    '--all',
+    'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
+  )
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the result as JSON.')
+  .option(
+    '--no-browser',
+    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'
+  )
+  .action((args: string[], options: NextCheckOptions) => {
+    // `next check /a /b ./app-dir`: an argument that is not a path of the app
+    // is the directory of the application.
+    const routes = args.filter((arg) => arg.startsWith('/'))
+    const directory = args.find((arg) => !arg.startsWith('/'))
+    return import('../cli/next-check.js').then((mod) =>
+      mod.nextCheck(options, routes, directory)
+    )
+  })
+  .usage('[routes...] [directory] [options]')
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
