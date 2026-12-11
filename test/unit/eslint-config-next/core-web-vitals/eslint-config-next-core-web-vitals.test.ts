@@ -90,10 +90,16 @@ describe('eslint-config-next/core-web-vitals', () => {
          "@next/next/no-img-element": [
            1,
          ],
+         "@next/next/no-invalid-cache-life": [
+           1,
+         ],
          "@next/next/no-location-assign-relative-destination": [
            1,
          ],
          "@next/next/no-page-custom-font": [
+           1,
+         ],
+         "@next/next/no-request-apis-in-use-cache": [
            1,
          ],
          "@next/next/no-script-component-in-head": [
