@@ -9,6 +9,9 @@ pub(crate) mod visit_client_reference;
 pub static CLIENT_MERGE_TAG: RcStr = rcstr!("client");
 /// Merge tag of the isolated chunk groups for the SSR side of ecmascript client references.
 pub static SSR_MERGE_TAG: RcStr = rcstr!("ssr");
+/// Merge tag of the isolated chunk groups for the RSC side of ecmascript client references, i.e.
+/// the client reference proxy modules themselves.
+pub static RSC_MERGE_TAG: RcStr = rcstr!("rsc");
 
 pub use css_client_reference::{
     css_client_reference_module::CssClientReferenceModule,

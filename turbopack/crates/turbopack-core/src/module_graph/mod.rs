@@ -4602,6 +4602,171 @@ pub mod tests {
         .unwrap();
     }
 
+    // ---- merge-tagged self-references ----
+
+    /// A module with a merge-tagged isolated self-reference, reached from the entry and from an
+    /// async chunk group:
+    ///
+    /// ```text
+    /// page -> proxy -isolated(merge_tag "m")-> proxy
+    ///  |-async-> lazy -> proxy2 -isolated(merge_tag "m")-> proxy2
+    /// proxy, proxy2 -> lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn self_reference_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let merged = ChunkingType::Isolated {
+            _ty: crate::chunk::ChunkGroupType::Entry,
+            merge_tag: Some(rcstr!("m")),
+        };
+        let repo = TestRepo::new_with_chunking_types(
+            &root,
+            [
+                ("page.js", vec!["proxy.js", "lazy.js"]),
+                ("lazy.js", vec!["proxy2.js"]),
+                ("proxy.js", vec!["proxy.js", "lib.js"]),
+                ("proxy2.js", vec!["proxy2.js", "lib.js"]),
+            ],
+            [
+                ("page.js", "lazy.js", ChunkingType::Async),
+                ("proxy.js", "proxy.js", merged.clone()),
+                ("proxy2.js", "proxy2.js", merged),
+            ],
+        );
+        let page =
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join("page.js").unwrap(), repo))
+                .to_resolved()
+                .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(
+                vec![ChunkGroupEntry::Entry {
+                    modules: vec![page],
+                    heuristics: EntryHeuristics::default(),
+                }],
+                vec![],
+            )),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let module_graph = ModuleGraph::from_graphs(vec![graph], None).connect();
+        let chunk_group_info = module_graph.chunk_group_info().await?;
+        // Batching derives the merged chunk groups from the edges again, it must agree with the
+        // chunk group info.
+        module_graph
+            .module_batches(module_batches::BatchingConfig::new(
+                module_batches::BatchingConfig {
+                    use_heuristic: false,
+                },
+            ))
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A merge-tagged self-reference creates one merged chunk group per chunk group of the module
+    /// (with the module as its entry), and doesn't nest merged groups into each other, which would
+    /// never terminate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_merged_self_reference() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        // Without the guard against nesting merged groups, computing the chunk group info doesn't
+        // terminate, so this test hangs.
+        tt.run_once(async move {
+            let setup = self_reference_test_graph()
+                .read_strongly_consistent()
+                .await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+
+            fn describe(
+                info: &[ChunkGroup],
+                index: usize,
+                names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
+            ) -> String {
+                match chunk_group_at(info, index).unwrap() {
+                    ChunkGroup::Entry(modules) => format!(
+                        "entry {}",
+                        modules
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                    ChunkGroup::Async(module) => format!("async {}", names[module]),
+                    ChunkGroup::IsolatedMerged {
+                        parent,
+                        merge_tag,
+                        entries,
+                    } => format!(
+                        "isolated merged {merge_tag} [{}] of ({})",
+                        entries
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        describe(info, *parent, names)
+                    ),
+                    other => panic!("unexpected chunk group {other:?}"),
+                }
+            }
+
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups
+                        .iter()
+                        .map(|i| describe(&chunk_groups, i as usize, names))
+                        .collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let page = "entry page.js".to_string();
+            let lazy = "async lazy.js".to_string();
+            let proxy = "isolated merged m [proxy.js] of (entry page.js)".to_string();
+            let proxy2 = "isolated merged m [proxy2.js] of (async lazy.js)".to_string();
+            assert_eq!(
+                membership,
+                vec![
+                    ("lazy.js".to_string(), vec![lazy.clone()]),
+                    (
+                        "lib.js".to_string(),
+                        vec![lazy.clone(), page.clone(), proxy.clone(), proxy2.clone()]
+                    ),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("proxy.js".to_string(), vec![page.clone(), proxy.clone()]),
+                    ("proxy2.js".to_string(), vec![lazy.clone(), proxy2.clone()]),
+                ]
+            );
+            assert_eq!(chunk_groups.len(), 4);
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     // ---- async loader availability ----
 
     /// The chunking types used by the async loader availability test graphs, by short name.

@@ -15,6 +15,8 @@ use crate::next_client_reference::ecmascript_client_reference::ecmascript_client
 pub struct NextEcmascriptClientReferenceTransition {
     client_transition: ResolvedVc<Box<dyn Transition>>,
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
+    /// See [`EcmascriptClientReferenceModule::new`].
+    rsc_chunk_group: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -23,10 +25,12 @@ impl NextEcmascriptClientReferenceTransition {
     pub fn new(
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
+        rsc_chunk_group: bool,
     ) -> Vc<Self> {
         NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
+            rsc_chunk_group,
         }
         .cell()
     }
@@ -112,6 +116,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
                 Vc::upcast(server_context),
                 *client_module,
                 *ssr_module,
+                this.rsc_chunk_group,
             )
             .to_resolved()
             .await?,
