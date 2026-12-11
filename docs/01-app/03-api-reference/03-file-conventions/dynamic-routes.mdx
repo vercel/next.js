@@ -145,8 +145,7 @@ export default async function Page(props: PageProps<'/[locale]'>) {
 
 ## Behavior
 
-- Since the `params` prop is a promise. You must use `async`/`await` or React's use function to access the values.
-  - In version 14 and earlier, `params` was a synchronous prop. To help with backwards compatibility, you can still access it synchronously in Next.js 15, but this behavior will be deprecated in the future.
+The `params` prop is a promise. Read its values with `await` or React's [`use`](https://react.dev/reference/react/use) API. In Next.js 14 and earlier, `params` was synchronous. Next.js 15 still allowed synchronous access, which [Next.js 16 removed](/docs/app/guides/upgrading/version-16#async-request-apis-breaking-change).
 
 ### With Cache Components
 
@@ -154,7 +153,7 @@ When using [Cache Components](/docs/app/getting-started/caching) with dynamic ro
 
 Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
 
-With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Pages rendered with runtime params are saved to disk after a successful first request.
+With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Next.js renders paths with other param values on demand and can cache the result for later requests.
 
 The sections below demonstrate both patterns.
 
@@ -198,24 +197,24 @@ async function Content({ slug }: { slug: string }) {
 
 #### With `generateStaticParams`
 
-Provide params ahead of time to prerender pages at build time. You can prerender all routes or a subset depending on your needs.
+Return all or a subset of your slugs from `generateStaticParams` to prerender those pages at build time. During the build, Next.js renders the route with each sample param to generate its HTML. If the route accesses dynamic content or runtime data incorrectly, the build fails.
 
-During the build process, the route is executed with each sample param to collect the HTML result. If dynamic content or runtime data are accessed incorrectly, the build will fail.
-
-```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,8,19}
+```tsx filename="app/blog/[slug]/page.tsx" highlight={3-5,11-15,31}
 import { Suspense } from 'react'
 
 export async function generateStaticParams() {
   return [{ slug: '1' }, { slug: '2' }, { slug: '3' }]
 }
 
-export default async function Page({ params }: PageProps<'/blog/[slug]'>) {
-  const { slug } = await params
-
+export default function Page({ params }: PageProps<'/blog/[slug]'>) {
   return (
     <div>
       <h1>Blog Post</h1>
-      <Content slug={slug} />
+      <Suspense fallback={<div>Loading...</div>}>
+        {params.then(({ slug }) => (
+          <Content slug={slug} />
+        ))}
+      </Suspense>
     </div>
   )
 }
@@ -237,7 +236,11 @@ async function getPost(slug: string) {
 }
 ```
 
-Build-time validation only covers code paths that execute with the sample params. If your route has conditional logic that accesses runtime APIs for certain param values not in your samples, those branches won't be validated at build time:
+This example assumes [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching). Reading `params` inside `<Suspense>` shows a fallback on the first visit to an unlisted path like `/blog/4` while Next.js [generates and caches the page](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime). It also avoids the [URL data outside of Suspense insight](/docs/messages/instant-shell-url-data).
+
+> **Good to know**: Without Partial Prefetching, await `params` outside `<Suspense>` to [cache unlisted pages with ISR](/docs/app/guides/incremental-static-regeneration-cache-components). The first request waits for the page to render.
+
+Build-time validation only covers code paths that run with the sample params. If a branch reads runtime data only for unlisted params, the build doesn't validate it. In the blocking example below, neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`:
 
 ```tsx filename="app/blog/[slug]/page.tsx"
 import { cookies } from 'next/headers'
@@ -262,9 +265,13 @@ async function PrivatePost({ slug }: { slug: string }) {
   const token = (await cookies()).get('token')
   // ... fetch and render private post using token for auth
 }
+
+async function PublicPost({ slug }: { slug: string }) {
+  // ... fetch and render public post
+}
 ```
 
-For runtime params not returned by `generateStaticParams`, validation occurs during the first request. In the example above, requests for slugs starting with `private-` will fail because `PrivatePost` accesses `cookies()` without a Suspense boundary. Other runtime params that don't hit the conditional branch will render successfully and be saved to disk for subsequent requests.
+For runtime params not returned by `generateStaticParams`, validation occurs during the first request. In the example above, requests for slugs starting with `private-` will fail because `PrivatePost` accesses `cookies()` without a Suspense boundary. Other runtime params that don't hit the conditional branch will render successfully and be stored for later requests.
 
 To fix this, wrap `PrivatePost` with Suspense:
 
@@ -294,6 +301,10 @@ async function PrivatePost({ slug }: { slug: string }) {
   const token = (await cookies()).get('token')
   // ... fetch and render private post using token for auth
 }
+
+async function PublicPost({ slug }: { slug: string }) {
+  // ... fetch and render public post
+}
 ```
 
 ## Examples
@@ -322,7 +333,7 @@ export async function generateStaticParams() {
 }
 ```
 
-When using `fetch` inside the `generateStaticParams` function, the requests are [automatically deduplicated](/docs/app/glossary#memoization). This avoids multiple network calls for the same data Layouts, Pages, and other `generateStaticParams` functions, speeding up build time.
+When using `fetch` inside the `generateStaticParams` function, the requests are [automatically deduplicated](/docs/app/glossary#memoization). This avoids multiple network calls for the same data in Layouts, Pages, and other `generateStaticParams` functions, speeding up build time.
 
 ### Dynamic GET Route Handlers with `generateStaticParams`
 
