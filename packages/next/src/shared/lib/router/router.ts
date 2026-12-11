@@ -719,9 +719,14 @@ function handleHardNavigation({
 
 function untrackDevNavigation(router: Router, navId: number | undefined) {
   if (navId !== undefined) {
-    router._activeNavigations?.delete(navId)
     if (router._inFlightNavigationId === navId) {
       router._inFlightNavigationId = undefined
+    }
+    if (
+      router._activeNavigations?.delete(navId) &&
+      router._activeNavigations.size === 0
+    ) {
+      router._onNavigationIdle?.()
     }
   }
 }
@@ -734,12 +739,7 @@ function trackDevNavigation(
   const navId = (router._nextNavigationId = (router._nextNavigationId ?? 0) + 1)
   activeNavigations.add(navId)
   return run(navId).finally(() => {
-    if (router._inFlightNavigationId === navId) {
-      router._inFlightNavigationId = undefined
-    }
-    if (activeNavigations.delete(navId) && activeNavigations.size === 0) {
-      router._onNavigationIdle?.()
-    }
+    untrackDevNavigation(router, navId)
   })
 }
 

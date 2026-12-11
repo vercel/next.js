@@ -289,6 +289,76 @@ describe('hmr-data-change-during-navigation', () => {
     }
   })
 
+  it("refreshes the current page's data when a change arrives during a non-unloading hard navigation", async () => {
+    await retry(async () => {
+      expect(await next.render('/')).toContain('a one')
+    })
+
+    let page!: Page
+    let announced = false
+    let apiStatus: number | undefined
+    let held: (() => Promise<void>) | undefined
+
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+        p.on('response', (res) => {
+          if (res.url().endsWith('/api/no-content')) {
+            apiStatus = res.status()
+          }
+        })
+        p.on('websocket', (ws) => {
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload !== 'string' || !payload.startsWith('{')) return
+            const message = JSON.parse(payload)
+            if (
+              message.type === 'serverOnlyChanges' &&
+              message.pages.includes('/')
+            ) {
+              announced = true
+            }
+          })
+        })
+      },
+    })
+
+    expect(await browser.elementByCss('#a-data').text()).toBe('a one')
+    await browser.eval('window.__noReload = true')
+
+    await page.route(
+      /\/_next\/static\/development\/_devPagesManifest\.json/,
+      async (route: Route) => {
+        if (held) return route.continue()
+        const response = await route.fetch()
+        held = () => route.fulfill({ response })
+      }
+    )
+
+    const original = await next.readFile('lib/a-data.ts')
+    try {
+      await browser.elementByCss('#to-api-204').click()
+      await retry(async () => {
+        expect(held).toBeDefined()
+      })
+
+      await next.patchFile('lib/a-data.ts', `export const data = 'a two'\n`)
+      await retry(async () => {
+        expect(announced).toBe(true)
+      })
+
+      await held!()
+      await retry(async () => {
+        expect(apiStatus).toBe(204)
+        expect(await browser.elementByCss('#a-data').text()).toBe('a two')
+      })
+      expect(await browser.eval('window.__noReload')).toBe(true)
+    } finally {
+      await held?.().catch(() => {})
+      await next.patchFile('lib/a-data.ts', original)
+      await browser.close()
+    }
+  })
+
   it('fetches fresh data when re-navigating to a page after a server-side change', async () => {
     await retry(async () => {
       expect(await next.render('/p')).toContain('p one')
