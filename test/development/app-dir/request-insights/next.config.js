@@ -8,7 +8,6 @@ const nextConfig = {
     return [{ source: '/catalog/:slug', destination: '/legacy/:slug' }]
   },
   experimental: {
-    requestInsights: true,
     instantInsights: {
       validationLevel: 'manual-warning',
     },

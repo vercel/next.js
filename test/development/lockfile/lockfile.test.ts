@@ -7,7 +7,6 @@ import stripAnsi from 'strip-ansi'
 describe('lockfile', () => {
   const { next, isTurbopack, isRspack } = nextTestSetup({
     files: __dirname,
-    nextConfig: { experimental: { requestInsights: true } },
   })
 
   it.each(['default', 'explicit', 'fallback'] as const)(

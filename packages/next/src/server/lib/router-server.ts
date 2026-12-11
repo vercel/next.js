@@ -77,6 +77,7 @@ import {
   recordRequestInsightMatchedRoute,
   recordRequestInsightSource,
   registerRequestInsightsExporter,
+  REQUEST_INSIGHTS_DISABLED_ERROR,
 } from './trace/request-insights'
 import {
   NEXT_HTML_REQUEST_ID_HEADER,
@@ -185,12 +186,13 @@ export async function initialize(opts: {
   if (bundlerBeforeConfig !== undefined) {
     finalizeBundlerFromConfig(bundlerBeforeConfig)
   }
-  // Set before workers fork so they inherit the opt-in.
+  // Set both ways before workers fork, so they inherit this server's setting
+  // rather than one left by an earlier server in this process or the parent.
   if (opts.dev && config.experimental.requestInsights) {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    delete process.env.__NEXT_REQUEST_INSIGHTS
     registerRequestInsightsExporter()
   } else {
-    delete process.env.__NEXT_REQUEST_INSIGHTS
+    process.env.__NEXT_REQUEST_INSIGHTS = 'false'
   }
 
   let compress: ReturnType<typeof setupCompression> | undefined
@@ -372,8 +374,7 @@ export async function initialize(opts: {
       // reference to it.
       (req, res) => {
         return requestHandlers[opts.dir](req, res)
-      },
-      Boolean(developmentConfig.experimental.requestInsights)
+      }
     )
 
     development = {
@@ -411,15 +412,11 @@ export async function initialize(opts: {
 
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
         res.setHeader('Cache-Control', 'private, no-store')
-        if (
-          !config.experimental.requestInsights &&
-          !isRequestInsightsEnabled()
-        ) {
+        if (!isRequestInsightsEnabled()) {
           res.statusCode = 404
           res.end(
             JSON.stringify({
-              error:
-                'Request Insights is not enabled. Set experimental.requestInsights = true and restart next dev.',
+              error: REQUEST_INSIGHTS_DISABLED_ERROR,
             })
           )
           return
@@ -788,14 +785,12 @@ export async function initialize(opts: {
         }
 
         try {
-          if (config.experimental.requestInsights) {
-            const requestInsightsIdentity = getRequestMeta(
-              req,
-              'requestInsightsIdentity'
-            )
-            if (requestInsightsIdentity) {
-              recordRequestInsightSource(requestInsightsIdentity, 'asset')
-            }
+          const requestInsightsIdentity = getRequestMeta(
+            req,
+            'requestInsightsIdentity'
+          )
+          if (requestInsightsIdentity) {
+            recordRequestInsightSource(requestInsightsIdentity, 'asset')
           }
           return await serveStatic(req, res, matchedOutput.itemPath, {
             root: matchedOutput.itemsRoot,
@@ -1048,7 +1043,7 @@ export async function initialize(opts: {
       }
       return await requestHandlerInner(req, res)
     } finally {
-      if (opts.dev && config.experimental.requestInsights) {
+      if (opts.dev) {
         const identity = getRequestMeta(req, 'requestInsightsIdentity')
         if (identity) {
           void waitForResponseToFinish(res).then(() => {
