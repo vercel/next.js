@@ -389,23 +389,25 @@ describe('parseMatchedParameter', () => {
   })
 })
 
+type TestParallelRoutes = Array<[key: string, tree: TestLoaderTree]>
+
 // Helper to create LoaderTree structures for testing
 type TestLoaderTree = [
   segment: string,
-  parallelRoutes: Array<[key: string, tree: TestLoaderTree]>,
+  parallelRoutes: TestParallelRoutes,
   modules: Record<string, unknown>,
   staticSiblings: readonly string[] | null,
 ]
 
 function createLoaderTree(
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree } = {},
+  parallelRoutes: TestParallelRoutes = [],
   children?: TestLoaderTree
 ): TestLoaderTree {
   // `children` must always be at index 0 of the parallel routes array.
-  const routes: Array<[string, TestLoaderTree]> = children
-    ? [['children', children], ...Object.entries(parallelRoutes)]
-    : Object.entries(parallelRoutes)
+  const routes: TestParallelRoutes = children
+    ? [['children', children], ...parallelRoutes]
+    : parallelRoutes
   return [segment, routes, {}, null]
 }
 
@@ -413,12 +415,10 @@ describe('interpolateParallelRouteParams', () => {
   it('should interpolate parallel route params', () => {
     const loaderTree = createLoaderTree(
       '',
-      {},
+      [],
       createLoaderTree(
         'optional-catch-all',
-        {
-          modal: createLoaderTree('[[...catchAll]]'),
-        },
+        [['modal', createLoaderTree('[[...catchAll]]')]],
         createLoaderTree('[[...path]]')
       )
     )

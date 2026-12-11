@@ -11,7 +11,7 @@ export type ParallelRoute = [parallelRouteKey: string, tree: LoaderTree]
 /**
  * The parallel routes of a {@link LoaderTree} segment.
  *
- * Invariants (asserted in development by `assertParallelRoutesInvariant`):
+ * Invariants (asserted in development by `parseLoaderTree`):
  * - When a `children` slot exists, it is always at index 0. Code that needs
  *   the `children` slot reads it via `getChildrenParallelRoute`.
  * - Each slot key appears at most once.

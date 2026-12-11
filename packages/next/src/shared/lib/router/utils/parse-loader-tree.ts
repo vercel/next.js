@@ -7,12 +7,10 @@ import type {
 
 /**
  * Checks the {@link ParallelRoutes} invariants in development: `children`
- * (if present) is at index 0, and no slot key is duplicated. This is a no-op in
- * production builds.
+ * (if present) is at index 0, and no slot key is duplicated. Runs once per
+ * segment as part of `parseLoaderTree`. This is a no-op in production builds.
  */
-export function assertParallelRoutesInvariant(
-  parallelRoutes: ParallelRoutes
-): void {
+function assertParallelRoutesInvariant(parallelRoutes: ParallelRoutes): void {
   if (process.env.NODE_ENV !== 'production') {
     for (let i = 0; i < parallelRoutes.length; i++) {
       const key = parallelRoutes[i][0]
@@ -34,12 +32,12 @@ export function assertParallelRoutesInvariant(
 
 /**
  * Returns the `children` parallel route subtree, if any. Relies on the
- * invariant that `children` is always at index 0.
+ * invariant that `children` is always at index 0 (checked in development by
+ * `parseLoaderTree`).
  */
 export function getChildrenParallelRoute(
   parallelRoutes: ParallelRoutes
 ): LoaderTree | undefined {
-  assertParallelRoutesInvariant(parallelRoutes)
   const first = parallelRoutes[0]
   return first !== undefined && first[0] === 'children' ? first[1] : undefined
 }

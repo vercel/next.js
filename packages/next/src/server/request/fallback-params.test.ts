@@ -8,23 +8,25 @@ import type { FallbackRouteParam } from '../../build/static-paths/types'
 import type AppPageRouteModule from '../route-modules/app-page/module'
 import type { LoaderTree } from '../lib/app-dir-module'
 
+type TestParallelRoutes = Array<[key: string, tree: TestLoaderTree]>
+
 // Helper to create LoaderTree structures for testing
 type TestLoaderTree = [
   segment: string,
-  parallelRoutes: Array<[key: string, tree: TestLoaderTree]>,
+  parallelRoutes: TestParallelRoutes,
   modules: Record<string, unknown>,
   staticSiblings: readonly string[] | null,
 ]
 
 function createLoaderTree(
   segment: string,
-  parallelRoutes: { [key: string]: TestLoaderTree } = {},
+  parallelRoutes: TestParallelRoutes = [],
   children?: TestLoaderTree
 ): TestLoaderTree {
   // `children` must always be at index 0 of the parallel routes array.
-  const routes: Array<[string, TestLoaderTree]> = children
-    ? [['children', children], ...Object.entries(parallelRoutes)]
-    : Object.entries(parallelRoutes)
+  const routes: TestParallelRoutes = children
+    ? [['children', children], ...parallelRoutes]
+    : parallelRoutes
   return [segment, routes, {}, null]
 }
 
@@ -129,7 +131,7 @@ describe('getFallbackRouteParams', () => {
   describe('Regular Routes (children segments)', () => {
     it('should extract single dynamic segment from children route', () => {
       // Tree: /[slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[slug]'))
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[slug]', routeModule)
 
@@ -142,8 +144,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[category]/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[category]', {}, createLoaderTree('[slug]'))
+        [],
+        createLoaderTree('[category]', [], createLoaderTree('[slug]'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[category]/[slug]', routeModule)
@@ -158,7 +160,7 @@ describe('getFallbackRouteParams', () => {
 
     it('should extract catchall segment', () => {
       // Tree: /[...slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[...slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[...slug]'))
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[...slug]', routeModule)
 
@@ -172,7 +174,7 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[[...slug]]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree('[[...slug]]')
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -188,14 +190,14 @@ describe('getFallbackRouteParams', () => {
       // Tree: /blog/[category]/posts/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'blog',
-          {},
+          [],
           createLoaderTree(
             '[category]',
-            {},
-            createLoaderTree('posts', {}, createLoaderTree('[slug]'))
+            [],
+            createLoaderTree('posts', [], createLoaderTree('[slug]'))
           )
         )
       )
@@ -215,8 +217,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /blog/posts
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('posts'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('posts'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/blog/posts', routeModule)
@@ -229,8 +231,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[teamSlug]/[projectSlug] but page is /vercel/[projectSlug]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[teamSlug]', {}, createLoaderTree('[projectSlug]'))
+        [],
+        createLoaderTree('[teamSlug]', [], createLoaderTree('[projectSlug]'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams(
@@ -248,8 +250,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[teamSlug]/[projectSlug] but page is /vercel/%5BprojectSlug%5D
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[teamSlug]', {}, createLoaderTree('[projectSlug]'))
+        [],
+        createLoaderTree('[teamSlug]', [], createLoaderTree('[projectSlug]'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams(
@@ -268,11 +270,11 @@ describe('getFallbackRouteParams', () => {
       // Tree: /(marketing)/blog/[slug]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(marketing)',
-          {},
-          createLoaderTree('blog', {}, createLoaderTree('[slug]'))
+          [],
+          createLoaderTree('blog', [], createLoaderTree('[slug]'))
         )
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -287,14 +289,14 @@ describe('getFallbackRouteParams', () => {
       // Tree: /(app)/dashboard/(users)/[userId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(app)',
-          {},
+          [],
           createLoaderTree(
             'dashboard',
-            {},
-            createLoaderTree('(users)', {}, createLoaderTree('[userId]'))
+            [],
+            createLoaderTree('(users)', [], createLoaderTree('[userId]'))
           )
         )
       )
@@ -310,9 +312,9 @@ describe('getFallbackRouteParams', () => {
   describe('Parallel Routes', () => {
     it('should extract segment from parallel route matching pathname', () => {
       // Tree: / -> @modal/[id]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('[id]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['modal', createLoaderTree('[id]')],
+      ])
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[id]', routeModule)
 
@@ -325,10 +327,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[lang] -> children + @modal/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[lang]', {
-          modal: createLoaderTree('[photoId]'),
-        })
+        [],
+        createLoaderTree('[lang]', [['modal', createLoaderTree('[photoId]')]])
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[lang]/[photoId]', routeModule)
@@ -343,10 +343,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[id] -> @modal/[photoId] (photoId is not in pathname /[id])
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal: createLoaderTree('[photoId]'),
-        })
+        [],
+        createLoaderTree('[id]', [['modal', createLoaderTree('[photoId]')]])
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[id]', routeModule)
@@ -364,8 +362,8 @@ describe('getFallbackRouteParams', () => {
       // Tree: /(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('(.)photo', {}, createLoaderTree('[photoId]'))
+        [],
+        createLoaderTree('(.)photo', [], createLoaderTree('[photoId]'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/(.)photo/[photoId]', routeModule)
@@ -379,11 +377,11 @@ describe('getFallbackRouteParams', () => {
       // Tree: /gallery/(..)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'gallery',
-          {},
-          createLoaderTree('(..)photo', {}, createLoaderTree('[photoId]'))
+          [],
+          createLoaderTree('(..)photo', [], createLoaderTree('[photoId]'))
         )
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -401,7 +399,7 @@ describe('getFallbackRouteParams', () => {
       // Tree: /(.)[photoId] - the interception marker is PART OF the dynamic segment
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree('(.)[photoId]')
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -417,9 +415,12 @@ describe('getFallbackRouteParams', () => {
   describe('Interception Routes in Parallel Routes', () => {
     it('should extract segment from interception route in parallel slot', () => {
       // Tree: @modal/(.)photo/[photoId]
-      const loaderTree = createLoaderTree('', {
-        modal: createLoaderTree('(.)photo', {}, createLoaderTree('[photoId]')),
-      })
+      const loaderTree = createLoaderTree('', [
+        [
+          'modal',
+          createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+        ],
+      ])
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/(.)photo/[photoId]', routeModule)
 
@@ -432,14 +433,13 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[id] -> children + @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[id]', {
-          modal: createLoaderTree(
-            '(.)photo',
-            {},
-            createLoaderTree('[photoId]')
-          ),
-        })
+        [],
+        createLoaderTree('[id]', [
+          [
+            'modal',
+            createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+          ],
+        ])
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams(
@@ -457,17 +457,16 @@ describe('getFallbackRouteParams', () => {
       // Realistic pattern: /photos/[id] with @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           'photos',
-          {},
-          createLoaderTree('[id]', {
-            modal: createLoaderTree(
-              '(.)photo',
-              {},
-              createLoaderTree('[photoId]')
-            ),
-          })
+          [],
+          createLoaderTree('[id]', [
+            [
+              'modal',
+              createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+            ],
+          ])
         )
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -488,17 +487,16 @@ describe('getFallbackRouteParams', () => {
       // Tree: /(marketing)/[lang] -> @modal/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '(marketing)',
-          {},
-          createLoaderTree('[lang]', {
-            modal: createLoaderTree(
-              '(.)photo',
-              {},
-              createLoaderTree('[photoId]')
-            ),
-          })
+          [],
+          createLoaderTree('[lang]', [
+            [
+              'modal',
+              createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+            ],
+          ])
         )
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -517,20 +515,23 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[locale]/products/[category] -> @modal/(.)product/[productId]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[locale]',
-          {},
+          [],
           createLoaderTree(
             'products',
-            {},
-            createLoaderTree('[category]', {
-              modal: createLoaderTree(
-                '(.)product',
-                {},
-                createLoaderTree('[productId]')
-              ),
-            })
+            [],
+            createLoaderTree('[category]', [
+              [
+                'modal',
+                createLoaderTree(
+                  '(.)product',
+                  [],
+                  createLoaderTree('[productId]')
+                ),
+              ],
+            ])
           )
         )
       )
@@ -551,11 +552,11 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[locale]/products/[category] but page is /en/products/[category]
       const loaderTree = createLoaderTree(
         '',
-        {},
+        [],
         createLoaderTree(
           '[locale]',
-          {},
-          createLoaderTree('products', {}, createLoaderTree('[category]'))
+          [],
+          createLoaderTree('products', [], createLoaderTree('[category]'))
         )
       )
       const routeModule = createMockRouteModule(loaderTree)
@@ -575,14 +576,13 @@ describe('getFallbackRouteParams', () => {
       // Tree: /[locale]/(.)photo/[photoId] but page is /en/(.)photo/[photoId]
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('[locale]', {
-          modal: createLoaderTree(
-            '(.)photo',
-            {},
-            createLoaderTree('[photoId]')
-          ),
-        })
+        [],
+        createLoaderTree('[locale]', [
+          [
+            'modal',
+            createLoaderTree('(.)photo', [], createLoaderTree('[photoId]')),
+          ],
+        ])
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams(
@@ -602,8 +602,8 @@ describe('getFallbackRouteParams', () => {
     it('should return null for pathname with no dynamic segments', () => {
       const loaderTree = createLoaderTree(
         '',
-        {},
-        createLoaderTree('blog', {}, createLoaderTree('posts'))
+        [],
+        createLoaderTree('blog', [], createLoaderTree('posts'))
       )
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/blog/posts', routeModule)
@@ -613,7 +613,7 @@ describe('getFallbackRouteParams', () => {
 
     it('should handle empty segment in tree', () => {
       // Tree: '' -> [id]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[id]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[id]'))
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[id]', routeModule)
 
@@ -624,7 +624,7 @@ describe('getFallbackRouteParams', () => {
 
     it('should handle root dynamic route', () => {
       // Tree: /[slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[slug]'))
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[slug]', routeModule)
 
@@ -635,7 +635,7 @@ describe('getFallbackRouteParams', () => {
 
     it('should handle catchall at root', () => {
       // Tree: /[...slug]
-      const loaderTree = createLoaderTree('', {}, createLoaderTree('[...slug]'))
+      const loaderTree = createLoaderTree('', [], createLoaderTree('[...slug]'))
       const routeModule = createMockRouteModule(loaderTree)
       const result = getFallbackRouteParams('/[...slug]', routeModule)
 
@@ -647,9 +647,9 @@ describe('getFallbackRouteParams', () => {
 
     it('should handle optional catchall in parallel route', () => {
       // Tree: @sidebar/[[...optional]]
-      const loaderTree = createLoaderTree('', {
-        sidebar: createLoaderTree('[[...optional]]'),
-      })
+      const loaderTree = createLoaderTree('', [
+        ['sidebar', createLoaderTree('[[...optional]]')],
+      ])
       const routeModule = createMockRouteModule(loaderTree)
 
       let result = getFallbackRouteParams('/[[...optional]]', routeModule)

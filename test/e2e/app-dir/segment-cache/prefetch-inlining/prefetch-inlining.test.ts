@@ -183,7 +183,7 @@ async function getRouteTreeFromHistory(
 }
 
 describe('prefetch inlining', () => {
-  const { next, isNextDev, isNextStart, isTurbopack } = nextTestSetup({
+  const { next, isNextDev, isNextStart } = nextTestSetup({
     files: __dirname,
   })
 
@@ -326,31 +326,17 @@ describe('prefetch inlining', () => {
     // data and is fetched independently.
     //
     const tree = await getRouteTreeFromHistory(next, '/test-parallel')
-    if (isTurbopack) {
-      // Turbopack iterates children before @sidebar, so the parent
-      // inlines into children/__PAGE__.
-      expect(renderInliningTree(tree)).toMatchInlineSnapshot(`
-       "
-                ⇣  root
-                ⇣  └── "test-parallel"
-       outlined ■      ├── "__PAGE__" (+metadata)
-                ⇣      └── @sidebar/"(__SLOT__)"
-       outlined ■          └── "__PAGE__"
-       "
-      `)
-    } else {
-      // Webpack iterates @sidebar before children, so the parent
-      // inlines into @sidebar/__PAGE__ instead.
-      expect(renderInliningTree(tree)).toMatchInlineSnapshot(`
-       "
-                ⇣  root
-                ⇣  └── "test-parallel"
-                ⇣      ├── @sidebar/"(__SLOT__)"
-       outlined ■      │   └── "__PAGE__" (+metadata)
-       outlined ■      └── "__PAGE__"
-       "
-      `)
-    }
+    // `children` is always the first parallel route in the loader tree, so
+    // the parent inlines into children/__PAGE__.
+    expect(renderInliningTree(tree)).toMatchInlineSnapshot(`
+     "
+              ⇣  root
+              ⇣  └── "test-parallel"
+     outlined ■      ├── "__PAGE__" (+metadata)
+              ⇣      └── @sidebar/"(__SLOT__)"
+     outlined ■          └── "__PAGE__"
+     "
+    `)
 
     let page: Playwright.Page
     const browser = await next.browser('/', {
