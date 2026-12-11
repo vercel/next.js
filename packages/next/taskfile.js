@@ -3002,17 +3002,9 @@ export async function release(task) {
   await task.clear('dist').start('build')
 }
 
-export async function next_bundle_app_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-prod-turbo',
-  })
-}
-
+// The `app` and `pages` runtime bundles serve both Turbopack and webpack
+// builds: `module.compiled.js` passes the bundler to the factory each bundle
+// exports (see next-runtime.webpack-config.js).
 export async function next_bundle_app_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3021,18 +3013,6 @@ export async function next_bundle_app_prod(task, opts) {
       bundleType: 'app',
     }),
     name: 'next-bundle-app-prod',
-  })
-}
-
-export async function next_bundle_app_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-dev-turbo',
   })
 }
 
@@ -3047,18 +3027,6 @@ export async function next_bundle_app_dev(task, opts) {
   })
 }
 
-export async function next_bundle_app_prod_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-prod-turbo-experimental',
-  })
-}
-
 export async function next_bundle_app_prod_experimental(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3068,19 +3036,6 @@ export async function next_bundle_app_prod_experimental(task, opts) {
       experimental: true,
     }),
     name: 'next-bundle-app-prod-experimental',
-  })
-}
-
-export async function next_bundle_app_dev_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-dev-turbo-experimental',
   })
 }
 
@@ -3118,29 +3073,6 @@ export async function next_bundle_pages_dev(task, opts) {
   })
 }
 
-export async function next_bundle_pages_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-prod-turbo',
-  })
-}
-
-export async function next_bundle_pages_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-dev-turbo',
-  })
-}
-
 export async function next_bundle_server(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3153,8 +3085,9 @@ export async function next_bundle_server(task, opts) {
 }
 
 // The `app-worker` bundle holds the dev-only worker entries (the use-cache
-// probe worker and the dev validation worker). We therefore build just the four
-// dev variants (turbo × experimental). If a future worker entry needs to run in
+// probe worker and the dev validation worker). We therefore build just the two
+// dev variants (stable and experimental React); the bundler is read from
+// `process.env.TURBOPACK` at runtime. If a future worker entry needs to run in
 // prod, add the matching prod tasks then.
 export async function next_bundle_app_worker_dev(task, opts) {
   await task.source('dist').webpack({
@@ -3164,18 +3097,6 @@ export async function next_bundle_app_worker_dev(task, opts) {
       bundleType: 'app-worker',
     }),
     name: 'next-bundle-app-worker-dev',
-  })
-}
-
-export async function next_bundle_app_worker_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app-worker',
-    }),
-    name: 'next-bundle-app-worker-dev-turbo',
   })
 }
 
@@ -3191,19 +3112,51 @@ export async function next_bundle_app_worker_dev_experimental(task, opts) {
   })
 }
 
-export async function next_bundle_app_worker_dev_turbo_experimental(
-  task,
-  opts
-) {
+// The React Flight bindings for Turbopack and webpack, loaded on demand by the
+// `app` and `app-worker` bundles.
+export async function next_bundle_flight_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
     config: require('./next-runtime.webpack-config')({
-      turbo: true,
+      dev: false,
+      bundleType: 'flight',
+    }),
+    name: 'next-bundle-flight-prod',
+  })
+}
+
+export async function next_bundle_flight_dev(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
       dev: true,
-      bundleType: 'app-worker',
+      bundleType: 'flight',
+    }),
+    name: 'next-bundle-flight-dev',
+  })
+}
+
+export async function next_bundle_flight_prod_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: false,
+      bundleType: 'flight',
       experimental: true,
     }),
-    name: 'next-bundle-app-worker-dev-turbo-experimental',
+    name: 'next-bundle-flight-prod-experimental',
+  })
+}
+
+export async function next_bundle_flight_dev_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: true,
+      bundleType: 'flight',
+      experimental: true,
+    }),
+    name: 'next-bundle-flight-dev-experimental',
   })
 }
 
@@ -3221,27 +3174,24 @@ export async function next_bundle(task, opts) {
   await task.parallel(
     [
       // builds the app (route/page) bundles
-      'next_bundle_app_prod_turbo',
       'next_bundle_app_prod',
-      'next_bundle_app_dev_turbo',
       'next_bundle_app_dev',
       // builds the app (route/page) bundles with react experimental
-      'next_bundle_app_prod_turbo_experimental',
       'next_bundle_app_prod_experimental',
-      'next_bundle_app_dev_turbo_experimental',
       'next_bundle_app_dev_experimental',
+      // builds the React Flight sidecars of the app bundles
+      'next_bundle_flight_prod',
+      'next_bundle_flight_dev',
+      'next_bundle_flight_prod_experimental',
+      'next_bundle_flight_dev_experimental',
       // builds the pages (page/api) bundles
       'next_bundle_pages_prod',
       'next_bundle_pages_dev',
-      'next_bundle_pages_prod_turbo',
-      'next_bundle_pages_dev_turbo',
       // builds the minimal server
       'next_bundle_server',
       // builds dev-only worker bundles (use-cache probe, etc.)
       'next_bundle_app_worker_dev',
-      'next_bundle_app_worker_dev_turbo',
       'next_bundle_app_worker_dev_experimental',
-      'next_bundle_app_worker_dev_turbo_experimental',
       // devtools
       'next_bundle_devtools',
     ],

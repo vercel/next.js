@@ -33,7 +33,7 @@ For runtime flags, also add the field to the `NextConfigRuntime` Pick type in `c
 
 - Runtime bundles are built by `next-runtime.webpack-config.js` (rspack) via `taskfile.js` bundle tasks.
 - Bundle selection occurs at runtime in `src/server/route-modules/app-page/module.compiled.js` based on `process.env` vars.
-- Variants: `{turbo/webpack} × {experimental/stable/nodestreams/experimental-nodestreams} × {dev/prod}` = up to 16 bundles per route type.
+- Variants: `{experimental/stable} × {dev/prod}` for the `app` bundles (`app-page`, `app-route`) and `{dev/prod}` for the `pages` bundles (`pages`, `pages-api`). Each bundle serves Turbopack and webpack alike: it exports a factory, and `module.compiled.js` passes `process.env.TURBOPACK` (inlined by the user's bundler) to it, so inside the bundle `process.env.TURBOPACK` is a runtime value. The React Flight bindings for each bundler live in separate `flight-*.runtime.*.js` sidecars next to the bundles.
 - `define-env.ts` affects user bundling, not pre-compiled runtime internals.
 - `process.env.X` checks in `app-render.tsx` are either replaced by DefinePlugin at runtime-bundle-build time, or read as actual env vars at server startup. They are NOT affected by the user's defines from `define-env.ts`.
 - **Gotcha**: DefinePlugin entries in `next-runtime.webpack-config.js` must be scoped to the correct `bundleType` (e.g. `app` only, not `server`) to avoid replacing assignment targets in `next-server.ts`.

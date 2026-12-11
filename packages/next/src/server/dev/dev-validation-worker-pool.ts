@@ -146,16 +146,15 @@ export function installDevValidationWorker(options: InstallOptions): void {
     if (pool) {
       return pool
     }
-    // The worker is shipped as four pre-bundled dev-only artifacts
-    // ({webpack,turbopack} × {stable,experimental}), one per combination of the
-    // user's bundler and vendored React channel. Pick the matching artifact
-    // from runtime env so the worker stays in lockstep with the user's app
-    // bundle. `needsExperimentalReact` is the same predicate `define-env.ts`
-    // uses to wire `__NEXT_EXPERIMENTAL_REACT`.
-    const turbo = process.env.TURBOPACK ? '-turbo' : ''
+    // The worker is shipped as two pre-bundled dev-only artifacts, one per
+    // vendored React channel (stable, experimental). Pick the one matching the
+    // user's app bundle. `needsExperimentalReact` is the same predicate
+    // `define-env.ts` uses to wire `__NEXT_EXPERIMENTAL_REACT`. The bundle
+    // serves both bundlers: it reads `process.env.TURBOPACK`, which the worker
+    // thread inherits from this process (`lib/worker` passes the parent env).
     const channel = needsExperimentalReact(nextConfig) ? '-experimental' : ''
     const workerPath = require.resolve(
-      `next/dist/compiled/next-server/dev-validation-worker${turbo}${channel}.runtime.dev.js`
+      `next/dist/compiled/next-server/dev-validation-worker${channel}.runtime.dev.js`
     )
 
     const worker = new Worker(workerPath, {

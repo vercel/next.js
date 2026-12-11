@@ -36,7 +36,7 @@ describe('getThirdPartyPackageName', () => {
     ['<anonymous>'],
     ['/app/node_modules/next/dist/server/app-render/app-render.js'],
     [
-      '/app/node_modules/.pnpm/next@16.5.0/node_modules/next/dist/compiled/next-server/app-page-turbo.runtime.prod.js',
+      '/app/node_modules/.pnpm/next@16.5.0/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js',
     ],
     ['/app/node_modules/react-dom/cjs/react-dom-server.node.production.js'],
     ['/app/node_modules/react/index.js'],
