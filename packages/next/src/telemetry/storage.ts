@@ -41,7 +41,7 @@ function getStorageDirectory(distDir: string): string | undefined {
   const isLikelyEphemeral = ciEnvironment.isCI || isDockerFunction()
 
   if (isLikelyEphemeral) {
-    return path.join(distDir, 'cache')
+    return path.resolve(distDir, 'cache')
   }
 
   return undefined
@@ -61,7 +61,9 @@ export class Telemetry {
 
   private conf: Conf<any> | null
   private preferencesConf: Conf<any> | null
+  private consentConfs: (Conf<any> | null)[]
   private distDir: string
+  private projectDir: string
   private loadProjectId: undefined | string | Promise<string>
   private NEXT_TELEMETRY_DISABLED: any
   private NEXT_TELEMETRY_DEBUG: any
@@ -70,9 +72,11 @@ export class Telemetry {
 
   constructor({
     distDir,
+    projectDir,
     skipNotify = false,
   }: {
     distDir: string
+    projectDir: string
     skipNotify?: boolean
   }) {
     // Read in the constructor so that .env can be loaded before reading
@@ -80,20 +84,33 @@ export class Telemetry {
     this.NEXT_TELEMETRY_DISABLED = NEXT_TELEMETRY_DISABLED
     this.NEXT_TELEMETRY_DEBUG = NEXT_TELEMETRY_DEBUG
     this.distDir = distDir
+    this.projectDir = path.resolve(projectDir)
     const storageDirectory = getStorageDirectory(distDir)
 
     this.conf = createConf(storageDirectory)
-    // The CLI, dev server, and build can use different cache directories.
-    // Read the preference from the CLI's working-directory cache while keeping
-    // ephemeral identifiers in their existing caches.
+    // Keep ephemeral identifiers in the output cache, but honor opt-outs
+    // saved by `next telemetry disable` in the invoking or target directory.
     const preferencesDirectory =
       storageDirectory === undefined
         ? undefined
-        : path.join(process.cwd(), 'cache')
+        : path.join(this.projectDir, 'cache')
     this.preferencesConf =
       storageDirectory === preferencesDirectory
         ? this.conf
         : createConf(preferencesDirectory)
+    this.consentConfs = [this.conf]
+    if (this.preferencesConf !== this.conf) {
+      this.consentConfs.push(this.preferencesConf)
+    }
+    if (storageDirectory !== undefined) {
+      const invokingCache = path.join(process.cwd(), 'cache')
+      if (
+        invokingCache !== preferencesDirectory &&
+        invokingCache !== storageDirectory
+      ) {
+        this.consentConfs.push(createConf(invokingCache))
+      }
+    }
     this.sessionId = randomBytes(32).toString('hex')
     this.queue = new Set()
 
@@ -154,13 +171,11 @@ export class Telemetry {
   }
 
   private get isDisabled(): boolean {
-    if (!!this.NEXT_TELEMETRY_DISABLED || !this.conf || !this.preferencesConf) {
-      return true
-    }
     return (
-      this.preferencesConf.get(TELEMETRY_KEY_ENABLED, true) === false ||
-      (this.preferencesConf !== this.conf &&
-        this.conf.get(TELEMETRY_KEY_ENABLED, true) === false)
+      Boolean(this.NEXT_TELEMETRY_DISABLED) ||
+      this.consentConfs.some(
+        (conf) => !conf || conf.get(TELEMETRY_KEY_ENABLED, true) === false
+      )
     )
   }
 
@@ -191,7 +206,7 @@ export class Telemetry {
   }
 
   private async getProjectId(): Promise<string> {
-    this.loadProjectId = this.loadProjectId || getRawProjectId()
+    this.loadProjectId = this.loadProjectId || getRawProjectId(this.projectDir)
     return this.oneWayHash(await this.loadProjectId)
   }
 
@@ -253,11 +268,9 @@ export class Telemetry {
   // the main process from exiting
   flushDetached = ({
     mode,
-    dir,
     events,
   }: {
     mode: 'dev'
-    dir: string
     events: TelemetryEvent[] | null
   }) => {
     if (!this.isEnabled) {
@@ -309,7 +322,7 @@ export class Telemetry {
       [
         require.resolve('./detached-flush'),
         mode,
-        dir,
+        this.projectDir,
         eventsFile,
         // Use the same directory as the batch file, without reloading user config.
         this.distDir,

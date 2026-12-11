@@ -14,7 +14,7 @@ describe('TurbopackInternalError', () => {
 
     try {
       const distDir = path.join(os.tmpdir(), 'next-telemetry')
-      const telemetry = new Telemetry({ distDir })
+      const telemetry = new Telemetry({ projectDir: distDir, distDir })
       setGlobal('telemetry', telemetry)
       const submitRecord = jest
         // @ts-ignore

@@ -45,18 +45,24 @@ jest.mock('next/dist/telemetry/post-telemetry-payload', () => ({
 
 describe('telemetry preference storage', () => {
   let directory: string
+  let invokingDirectory: string
   let cwdSpy: jest.SpyInstance
   const originalDisabled = process.env.NEXT_TELEMETRY_DISABLED
   const originalDebug = process.env.NEXT_TELEMETRY_DEBUG
 
   const telemetry = (distDir: string) =>
-    new Telemetry({ distDir: join(directory, distDir), skipNotify: true })
+    new Telemetry({
+      projectDir: mockProjectDirectory,
+      distDir: join(directory, distDir),
+      skipNotify: true,
+    })
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'next-telemetry-opt-out-'))
     mockPreferencesDirectory = join(directory, 'preferences')
     mockProjectDirectory = join(directory, 'app')
-    cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(mockProjectDirectory)
+    invokingDirectory = join(directory, 'invoking')
+    cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(invokingDirectory)
     mockIsCI = false
     mockPreferencesUnavailable = false
     jest.mocked(isDocker).mockReturnValue(false)
@@ -143,6 +149,22 @@ describe('telemetry preference storage', () => {
     jest.mocked(isDocker).mockReturnValue(true)
     telemetry('app').setEnabled(false)
     await telemetry('app/.next/dev').record({
+      eventName: 'TEST_TELEMETRY_OPT_OUT',
+      payload: {},
+    })
+
+    expect(postNextTelemetryPayload).not.toHaveBeenCalled()
+  })
+
+  it('does not post events when the invoking directory opted out in CI', async () => {
+    mockIsCI = true
+    new Telemetry({
+      projectDir: invokingDirectory,
+      distDir: invokingDirectory,
+      skipNotify: true,
+    }).setEnabled(false)
+
+    await telemetry('app/custom-build').record({
       eventName: 'TEST_TELEMETRY_OPT_OUT',
       payload: {},
     })

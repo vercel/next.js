@@ -198,6 +198,7 @@ const handleSessionStop = async (
           typeof import('../telemetry/storage').Telemetry
         >) ||
         new Telemetry({
+          projectDir: dir,
           distDir: path.join(dir, distDir || '.next'),
         })
       : undefined
@@ -212,7 +213,7 @@ const handleSessionStop = async (
       }),
       true
     )
-    telemetry?.flushDetached({ mode: 'dev', dir, events: null })
+    telemetry?.flushDetached({ mode: 'dev', events: null })
   } catch (_) {
     // errors here aren't actionable so don't add
     // noise to the output

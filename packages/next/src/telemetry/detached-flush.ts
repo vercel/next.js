@@ -21,7 +21,7 @@ setTimeout(() => process.exit(0), 10 * 60 * 1000).unref()
       `Invalid flags should be run as node detached-flush dev <projectDir> <eventsFile> <distDir>`
     )
   }
-  getProjectDir(inputDir)
+  const projectDir = getProjectDir(inputDir)
 
   const distDir = path.resolve(suppliedDistDir)
   const eventsPath = path.join(distDir, 'cache', eventsFile)
@@ -37,7 +37,7 @@ setTimeout(() => process.exit(0), 10 * 60 * 1000).unref()
     throw err
   }
 
-  const telemetry = new Telemetry({ distDir })
+  const telemetry = new Telemetry({ projectDir, distDir })
   await telemetry.record(events)
   await telemetry.flush()
 

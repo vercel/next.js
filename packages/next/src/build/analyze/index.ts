@@ -22,7 +22,7 @@ import http from 'node:http'
 // @ts-expect-error types are in @types/serve-handler
 import serveHandler from 'next/dist/compiled/serve-handler'
 import { Telemetry } from '../../telemetry/storage'
-import { eventAnalyzeCompleted } from '../../telemetry/events'
+import { eventAnalyzeCompleted } from '../../telemetry/events/build'
 import { traceGlobals } from '../../trace/shared'
 import { Bundler } from '../../lib/bundler'
 
@@ -61,7 +61,7 @@ export default async function analyze({
     process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
 
     const distDir = path.join(dir, config.distDir)
-    const telemetry = new Telemetry({ distDir })
+    const telemetry = new Telemetry({ projectDir: dir, distDir })
     setGlobal('phase', PHASE_ANALYZE)
     setGlobal('distDir', distDir)
     setGlobal('telemetry', telemetry)
@@ -125,7 +125,7 @@ export default async function analyze({
     Log.event(logMessage)
 
     telemetry.record(
-      eventAnalyzeCompleted({
+      eventAnalyzeCompleted(output ? 'output' : 'server', {
         success: true,
         durationInSeconds: Math.round(analyzeDuration),
         totalPageCount: routes.length,
@@ -140,7 +140,7 @@ export default async function analyze({
     const telemetry = traceGlobals.get('telemetry') as Telemetry | undefined
     if (telemetry) {
       telemetry.record(
-        eventAnalyzeCompleted({
+        eventAnalyzeCompleted(output ? 'output' : 'server', {
           success: false,
         })
       )
