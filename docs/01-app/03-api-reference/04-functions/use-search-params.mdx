@@ -379,6 +379,8 @@ export default function ExampleClientComponent() {
 }
 ```
 
+> **Good to know**: If you have [`typedRoutes`](/docs/app/api-reference/config/next-config-js/typedRoutes) enabled, concatenating `pathname + '?' + ...` widens to `string` and will fail type-checking. To update query params on the current route with `typedRoutes`, pass a query-only template literal such as `` `?${createQueryString('sort', 'asc')}` ``, or cast the full string with `as Route`. See [Query strings and helper functions](/docs/app/api-reference/config/typescript#query-strings-and-helper-functions) for more examples.
+
 ## Version History
 
 | Version   | Changes                       |
