@@ -812,9 +812,11 @@ async function createTreeCodeFromPath(
       }
     }
     // Parallel routes are serialized as an array of [key, subtree] tuples.
-    // `children` must always be at index 0 (see `ParallelRoutes`). Synthetic
-    // defaults may have added `children` after the named slots, so move it to
-    // the front here; named slots keep their relative order.
+    // `children` must always be at index 0 (see `ParallelRoutes`), matching
+    // Turbopack. Slots are collected in `appPaths` order, where e.g.
+    // `/x/@slot/page` sorts before `/x/page`, and synthetic defaults may also
+    // add `children` after the named slots, so move it to the front here;
+    // named slots keep their relative order.
     const parallelRouteEntries = Object.entries(props)
     const childrenIndex = parallelRouteEntries.findIndex(
       ([key]) => key === 'children'
