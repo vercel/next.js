@@ -106,7 +106,7 @@ describe('app-dir action size limit invalid config', () => {
         () => browser.elementByCss('#size-3mb').click(),
         { request: { method: 'POST', pathname: '/file' } }
       )
-      expect(actionResponse.status()).toBe(500) // TODO: 413?
+      expect(actionResponse.status()).toBe(413)
       expect(
         await actionResponse.request().headerValue('content-type')
       ).toStartWith('text/plain')
