@@ -658,9 +658,9 @@ pub async fn make_production_chunks(
             // of all candidates, so a size change of one chunk would reorder the chunk list of the
             // chunk group, and with it every output that lists these chunks. A module is in at
             // most one candidate, so the keys of the candidates are unique.
-            let candidates = heap.into_vec();
-            let keys = candidates
-                .iter()
+            let mut keyed_candidates = heap
+                .into_vec()
+                .into_iter()
                 .map(async |candidate| {
                     let mut smallest = smallest_sort_key(&candidate.chunk_items).await?;
                     if smallest.is_none() {
@@ -672,13 +672,12 @@ pub async fn make_production_chunks(
                             }
                         }
                     }
-                    Ok(smallest)
+                    Ok((smallest, candidate))
                 })
                 .try_join()
                 .await?;
-            let mut candidates = keys.into_iter().zip(candidates).collect::<Vec<_>>();
             // Only a candidate without any keyed item or batch group keeps its heap order here.
-            candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
+            keyed_candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
 
             let mut total_size = 0;
             for ChunkCandidate {
@@ -687,7 +686,7 @@ pub async fn make_production_chunks(
                 size,
                 components,
                 ..
-            } in candidates.into_iter().map(|(_, candidate)| candidate)
+            } in keyed_candidates.into_iter().map(|(_, candidate)| candidate)
             {
                 total_size += size;
                 // Only chunks that were not merged can be bigger than `max_chunk_size`, since
