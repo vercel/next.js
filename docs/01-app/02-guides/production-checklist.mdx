@@ -12,9 +12,10 @@ This page provides best practices that you can use as a reference when [building
 
 > **For coding agents**
 >
-> Start with development checks. [`next check`](/docs/app/api-reference/cli/next#next-check-options) reports server errors and browser diagnostics for the routes you give it, such as `next check /dashboard`. It uses the running dev server or starts one for the check. For interactions and responsive layouts, open the app in a browser against `next dev`.
->
-> With Cache Components enabled, [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) checks what appears immediately on a page load or link click. Save `next build` for final production verification or to reproduce a production-only issue.
+> - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
+> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
+> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
+> - **Verify production.** Save [`next build`](/docs/app/api-reference/cli/next#next-build-options) for the final build check. Use [`next start`](/docs/app/api-reference/cli/next#next-start-options) with that build when you need to verify behavior in production mode.
 
 </AgentsOnly>
 

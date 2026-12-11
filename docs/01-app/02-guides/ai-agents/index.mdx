@@ -175,9 +175,13 @@ First, `next dev` forwards browser console errors and warnings to the terminal (
 
 The **framework's view** comes from the [Next.js MCP server](/docs/app/guides/mcp) at `/_next/mcp`, which exposes the running dev server's routes, server logs, and compilation issues. Its `get_compilation_issues` and `compile_route` tools report whether the code compiles straight from the dev server, so an agent doesn't have to run a full `next build` to find out.
 
-The [`next-dev-loop` skill](#next-dev-loop) adds the **browser's view** through [`agent-browser`](https://github.com/vercel-labs/agent-browser), a CLI that exposes the DOM, console, network, and Web Vitals as structured text. The skill opens the browser with React inspection enabled. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
+### Browser inspection with agent-browser
 
-Together with the Next.js MCP server, `next-dev-loop` combines the framework's and the browser's perspectives into one edit-and-verify loop.
+Open a route on your development server in a browser to check layout and reproduce interactions. [`agent-browser`](https://agent-browser.dev/) exposes the DOM, console, network, and Web Vitals as structured text. For a narrow viewport, you can run `agent-browser set viewport 390 844`.
+
+Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
+
+### Route checks with `next check`
 
 To check routes from the command line, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with their paths. It requests each from the development server, loads it in a headless browser and reports its errors.
 
