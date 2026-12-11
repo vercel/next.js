@@ -1861,6 +1861,14 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
         ),
         ("other_plan9.go", "package other\nfunc POST() {}\n"),
         ("cgo.go", "package route\nimport \"C\"\nfunc PUT() {}\n"),
+        // Go test files are never parsed: not reported in `packages`, not compiled into the
+        // package. Valid Go keeps this independent of the parser's error recovery, so a
+        // regression in the `_test.go` filter shows up in the `packages` list and the two
+        // assertions below rather than only as a syntax error.
+        (
+            "ignored_test.go",
+            "package testonly\nfunc NotAHandler() {}\nconst NotAValue = 1\n",
+        ),
     ] {
         session
             .write(&format!("{directory}/{name}"), source)
@@ -1888,10 +1896,10 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
             let declarations = selected_declarations(sources, options, files)
                 .read_strongly_consistent()
                 .await?;
-            Ok((sources, declarations))
+            Ok(declarations)
         })
     };
-    let (_, declarations) = analyze().await?;
+    let declarations = analyze().await?;
     // Every parsed file is reported; only files Go compiles into the package are selected.
     assert_eq!(
         declarations.packages,
@@ -1899,6 +1907,14 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
     );
     assert_eq!(declarations.selected_packages, vec![rcstr!("route")]);
     assert_eq!(declarations.selected_functions, vec![rcstr!("GET")]);
+    assert!(
+        !declarations.values.contains_key("NotAValue"),
+        "_test.go files must not be parsed"
+    );
+    assert!(
+        !declarations.functions.contains(&rcstr!("NotAHandler")),
+        "_test.go files must not be parsed"
+    );
     assert!(matches!(
         declarations.values["MaxDuration"].value,
         GoValue::Int { value: 30, .. }
@@ -1944,27 +1960,6 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
             GoValue::Unsupported { .. }
         ));
     }
-    let build = |sources, package: &str| {
-        let options = options.clone();
-        let generated = BTreeMap::from([
-            (
-                rcstr!("app/_next_go_route/zz_generated.go"),
-                RcStr::from(format!("package {package}\n")),
-            ),
-            (
-                rcstr!("app/_next_go_main/main.go"),
-                rcstr!(
-                    "package main\nimport _ \
-                     \"example.com/native-fixture/app/_next_go_route\"\nfunc main() {}\n"
-                ),
-            ),
-        ]);
-        session.tt.run_once(async move {
-            selected_package_bundle(sources, options, rcstr!("app/_next_go_route"), generated)
-                .read_strongly_consistent()
-                .await
-        })
-    };
     // Go checks the package clause of cgo files even when cgo is disabled.
     session
         .write(
@@ -1979,16 +1974,124 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
                 &format!("package api\nfunc {handler}() {{ var value = }}\n"),
             )
             .await?;
-        let (sources, declarations) = analyze().await?;
+        let declarations = analyze().await?;
         assert_eq!(declarations.selected_packages, vec![rcstr!("api")]);
         assert_eq!(declarations.selected_functions, vec![RcStr::from(handler)]);
         assert!(!declarations.syntax_errors.is_empty());
-        // Consumers generate code using the recovered package and leave syntax errors to Go.
-        let package = declarations
-            .selected_packages
-            .first()
-            .map_or("route", |name| name.as_str());
-        let result = build(sources, package).await?;
+    }
+    session
+        .write(
+            &format!("{directory}/route.go"),
+            "package api\nfunc GET() {}\n",
+        )
+        .await?;
+    let declarations = analyze().await?;
+    assert_eq!(declarations.selected_packages, vec![rcstr!("api")]);
+    assert!(declarations.syntax_errors.is_empty());
+    session
+        .write(
+            &format!("{directory}/route.go"),
+            "this is not a package clause\n",
+        )
+        .await?;
+    let declarations = analyze().await?;
+    assert!(declarations.selected_packages.is_empty());
+    assert!(!declarations.syntax_errors.is_empty());
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selected_package_bundle_recovers_syntax_errors() -> Result<()> {
+    // Keep bundle validation in its own session. Its invalidations may overlap a subsequent
+    // declaration read, which intentionally accepts an immutable source snapshot without doing
+    // the live-input validation performed below.
+    let session = Session::new().await?;
+    let directory = "app/[id]";
+    for (name, source) in [
+        ("route.go", "package route\nfunc GET() {}\n"),
+        (
+            "gen.go",
+            "//go:build ignore\n\npackage main\nfunc main() {}\n",
+        ),
+        ("other_plan9.go", "package other\nfunc POST() {}\n"),
+        ("cgo.go", "package api\nimport \"C\"\nfunc PUT() {}\n"),
+    ] {
+        session
+            .write(&format!("{directory}/{name}"), source)
+            .await?;
+    }
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    let options = session.go_context.options.clone();
+    let tt = session.tt.clone();
+    let build = || {
+        let root = root.clone();
+        let options = options.clone();
+        let generated = BTreeMap::from([
+            (
+                rcstr!("app/_next_go_route/zz_generated.go"),
+                // A fixed fixture value rather than a package name recovered from a declaration
+                // read: reading declarations here would reintroduce the overlapping invalidations
+                // the split removes. It matches what the declaration test asserts for the same
+                // source state.
+                rcstr!("package api\n"),
+            ),
+            (
+                rcstr!("app/_next_go_main/main.go"),
+                rcstr!(
+                    "package main\nimport _ \
+                     \"example.com/native-fixture/app/_next_go_route\"\nfunc main() {}\n"
+                ),
+            ),
+        ]);
+        let tt = tt.clone();
+        async move {
+            tt.run_once(async move {
+                read_with_validated_inputs(
+                    || {
+                        let root = root.clone();
+                        let options = options.clone();
+                        let generated = generated.clone();
+                        async move {
+                            let sources = selected_sources(
+                                root.clone(),
+                                root.join(directory)?,
+                                GoSourceSelection::Directory,
+                                options.clone(),
+                            )
+                            .resolve()
+                            .strongly_consistent()
+                            .await?;
+                            selected_package_bundle(
+                                sources,
+                                options,
+                                rcstr!("app/_next_go_route"),
+                                generated,
+                            )
+                            .read_strongly_consistent()
+                            .await
+                        }
+                    },
+                    |value| Some(&**value),
+                )
+                .await
+            })
+            .await
+        }
+    };
+    for handler in ["GET", "Proxy"] {
+        session
+            .write(
+                &format!("{directory}/route.go"),
+                &format!("package api\nfunc {handler}() {{ var value = }}\n"),
+            )
+            .await?;
+        // Go reports the source's own syntax error: the generated package clause matches the
+        // fixture above, so a package mismatch must not mask it.
+        let result = build().await?;
         let GoBuildOutcome::Failed(message) = &result.outcome else {
             anyhow::bail!("unexpected result: {:?}", result.outcome);
         };
@@ -2007,24 +2110,35 @@ async fn selected_declarations_follow_package_file_selection() -> Result<()> {
             "package api\nfunc GET() {}\n",
         )
         .await?;
-    let (sources, declarations) = analyze().await?;
-    assert_eq!(declarations.selected_packages, vec![rcstr!("api")]);
-    assert!(declarations.syntax_errors.is_empty());
-    assert!(matches!(
-        build(sources, "api").await?.outcome,
-        GoBuildOutcome::Success(_)
-    ));
-    session
-        .write(
-            &format!("{directory}/route.go"),
-            "this is not a package clause\n",
-        )
-        .await?;
-    let (_, declarations) = analyze().await?;
-    assert!(declarations.selected_packages.is_empty());
-    assert!(!declarations.syntax_errors.is_empty());
+    assert!(matches!(build().await?.outcome, GoBuildOutcome::Success(_)));
     session.stop().await;
     Ok(())
+}
+
+/// Derive the consumer's generated dispatch from the analysis, as a route shim generator does:
+/// the package clause and the handler methods both come from the declarations.
+fn go_dispatch_from_declarations(declarations: &GoDeclarations) -> RcStr {
+    let package = declarations
+        .selected_packages
+        .first()
+        .map_or("route", |name| name.as_str());
+    let methods = declarations
+        .selected_functions
+        .iter()
+        .map(|method| format!("\t\"{method}\": {method},"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    RcStr::from(
+        [
+            format!("package {package}"),
+            "func NextGoDispatch() map[string]func() string {".to_owned(),
+            "\treturn map[string]func() string{".to_owned(),
+            methods,
+            "\t}".to_owned(),
+            "}".to_owned(),
+        ]
+        .join("\n"),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2032,17 +2146,22 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
     let session = Session::new().await?;
     let directory = "app/(group)/[id]";
     std::fs::create_dir_all(session.project.join(directory))?;
+    // An importable package, not `main`: the aliased bundle imports it, and the derived dispatch
+    // takes its package clause from the declarations.
+    let handler_v1 = "package route\nconst Version = \"v1\"\nfunc GET() string { return \"v1\" \
+                      }\ntype Handler struct{}\nfunc (Handler) POST() {}\n";
     session
-        .write(
-            &format!("{directory}/handler.go"),
-            "package main\nconst Version = \"v1\"\nfunc GET() string { return \"v1\" }\ntype \
-             Handler struct{}\nfunc (Handler) POST() {}\n",
-        )
+        .write(&format!("{directory}/handler.go"), handler_v1)
         .await?;
+    // Excluded by its build constraint and by the `_windows.go` suffix: the aliased package
+    // build mirrors the whole source directory, so Go parses this file even though the selection
+    // and the declarations exclude it. It must therefore be syntactically valid to be skippable.
+    // The `_test.go` suffix exclusion is pinned separately by the declaration-only test, which
+    // performs no bundle builds.
     session
         .write(
-            &format!("{directory}/ignored_test.go"),
-            "invalid Go deliberately excluded",
+            &format!("{directory}/ignored_windows.go"),
+            "//go:build ignore\n\npackage excluded\nfunc NotAHandler() {}\n",
         )
         .await?;
     let root = FileSystemPath {
@@ -2086,12 +2205,14 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
         })
         .await?;
     assert_eq!(declarations.functions, vec![rcstr!("GET")]);
+    assert_eq!(declarations.selected_functions, vec![rcstr!("GET")]);
+    assert_eq!(declarations.selected_packages, vec![rcstr!("route")]);
     assert_eq!(
         declarations.values["Version"].value,
         GoValue::String {
             pos: GoSourcePosition {
                 file: format!("{directory}/handler.go").into(),
-                offset: 29,
+                offset: handler_v1.find("\"v1\"").unwrap() as u32,
                 line: 2,
                 column: 17,
             },
@@ -2099,27 +2220,60 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
         }
     );
     assert!(declarations.syntax_errors.is_empty());
-    let generated = BTreeMap::from([(
-        RcStr::from(format!("{directory}/generated.go")),
-        rcstr!("package main\nimport \"fmt\"\nfunc main() { fmt.Print(GET()) }\n"),
-    )]);
+    assert!(
+        !declarations
+            .selected_functions
+            .contains(&rcstr!("NotAHandler")),
+        "the build-constrained sibling must not contribute a handler"
+    );
+    // Generate the dispatch from the analysis rather than hand-writing it: this is what a
+    // consumer does, and it is the only way a wrongly derived shim that still compiles can be
+    // caught. The package clause and the handler set are both derived, not constants. The alias
+    // keeps `(group)` and `[id]` out of the import path.
+    let alias = rcstr!("app/_next_go_route");
+    let generated = BTreeMap::from([
+        (
+            RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
+            go_dispatch_from_declarations(&declarations),
+        ),
+        (
+            rcstr!("app/_next_go_main/main.go"),
+            rcstr!(
+                "package main\nimport (\n\t\"fmt\"\n\troute \
+                 \"example.com/native-fixture/app/_next_go_route\"\n)\nfunc main() {\n\tfor _, \
+                 method := range []string{\"GET\", \"POST\"} {\n\t\tif handler, ok := \
+                 route.NextGoDispatch()[method]; ok {\n\t\t\tfmt.Print(handler())\n\t\t}\n\t}\n}\n"
+            ),
+        ),
+    ]);
     let build = |sources: ResolvedVc<GoSourceSet>, generated| {
         let options = options.clone();
+        let alias = alias.clone();
         let tt = session.tt.clone();
         async move {
             tt.run_once(async move {
-                selected_bundle(sources, options, generated)
+                selected_package_bundle(sources, options, alias, generated)
                     .read_strongly_consistent()
                     .await
             })
             .await
         }
     };
+    // The derived generation serves exactly the handlers its analysis reported: no POST yet.
+    let initial = build(sources, generated.clone()).await?;
+    assert!(
+        matches!(initial.outcome, GoBuildOutcome::Success(_)),
+        "unexpected result: {:?}",
+        initial.outcome
+    );
+    assert_eq!(run_package_bundle(&session, initial).await?, "v1");
     // The dispatch was analyzed from v1. A new compiler snapshot must not publish v2 with it.
+    // Adding POST changes the analysis, so the derived dispatch must change with it.
     session
         .write(
             &format!("{directory}/handler.go"),
-            "package main\nfunc GET() string { return \"v2\" }\n",
+            "package route\nfunc GET() string { return \"v2\" }\nfunc POST() string { return \
+             \"p2\" }\n",
         )
         .await?;
     // Refresh discovery before consuming the captured handle. This makes cell reuse
@@ -2131,12 +2285,45 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
         sources, current,
         "source generations must have distinct identities"
     );
+    // The edit changed the declarations, so the derived dispatch must be re-derived: the v1 map
+    // still compiles but would silently omit POST. Serving both handlers is what proves the
+    // consumer's derivation followed the analysis rather than a constant.
+    let v2 = build(current, generated.clone()).await?;
+    assert!(matches!(v2.outcome, GoBuildOutcome::Success(_)));
+    let rederived = session
+        .tt
+        .run_once({
+            let options = options.clone();
+            async move {
+                let declarations = selected_declarations(
+                    current,
+                    options.clone(),
+                    vec![format!("{directory}/handler.go").into()],
+                )
+                .read_strongly_consistent()
+                .await?;
+                anyhow::Ok(go_dispatch_from_declarations(&declarations))
+            }
+        })
+        .await?;
+    let dispatch_path: RcStr = format!("{alias}/zz_next_route_dispatch.go").into();
+    assert_ne!(
+        generated[&dispatch_path], rederived,
+        "adding a handler must change the derived dispatch"
+    );
+    assert!(rederived.contains("\"POST\": POST,"));
+    let mut v2_generated = generated.clone();
+    v2_generated.insert(dispatch_path, rederived.clone());
+    let v2_result = build(current, v2_generated).await?;
+    assert_eq!(run_package_bundle(&session, v2_result).await?, "v2p2");
+    // The retry below starts from a stale cached attempt, so it must re-derive to serve p3.
     let result = build(current, generated.clone()).await?;
     // An edit after a cached graph read must also recover before publication, without
     // a watcher event or caller-owned retry loop. Re-select and re-analyze on retry.
     std::fs::write(
         session.project.join(directory).join("handler.go"),
-        "package main\nfunc GET() string { return \"v3\" }\n",
+        "package route\nfunc GET() string { return \"v3\" }\nfunc POST() string { return \"p3\" \
+         }\n",
     )?;
     let result = session
         .tt
@@ -2144,6 +2331,7 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
             let root = root.clone();
             let options = options.clone();
             let generated = generated.clone();
+            let alias = alias.clone();
             async move {
                 let mut cached = Some(result);
                 read_with_validated_inputs(
@@ -2152,6 +2340,7 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
                         let root = root.clone();
                         let options = options.clone();
                         let generated = generated.clone();
+                        let alias = alias.clone();
                         async move {
                             if let Some(result) = cached {
                                 return Ok(result);
@@ -2172,10 +2361,27 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
                             )
                             .read_strongly_consistent()
                             .await?;
-                            assert_eq!(declarations.functions, vec![rcstr!("GET")]);
-                            selected_bundle(sources, options.clone(), generated.clone())
-                                .read_strongly_consistent()
-                                .await
+                            // The re-read must observe the handler the edit added, otherwise
+                            // re-deriving below would silently drop it.
+                            assert!(
+                                declarations.selected_functions.contains(&rcstr!("POST")),
+                                "the retry must re-read the edited declarations"
+                            );
+                            // Re-derive on retry, as the consumer does: reusing the old dispatch
+                            // here would silently drop the handler added by the edit.
+                            let mut generated = generated.clone();
+                            generated.insert(
+                                RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
+                                go_dispatch_from_declarations(&declarations),
+                            );
+                            selected_package_bundle(
+                                sources,
+                                options.clone(),
+                                alias.clone(),
+                                generated,
+                            )
+                            .read_strongly_consistent()
+                            .await
                         }
                     },
                     |value| Some(&**value),
@@ -2200,12 +2406,12 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
             anyhow::Ok(bytes)
         })
         .await?;
-    assert_eq!(session.run_bytes(bytes).await?, "v3");
+    assert_eq!(session.run_bytes(bytes).await?, "v3p3");
     // A newly selected sibling also invalidates the existing artifact's publication token.
     session
         .write(
             &format!("{directory}/other_windows.go"),
-            "//go:build excluded\n\npackage main\nfunc DELETE() {}\n",
+            "//go:build excluded\n\npackage route\nfunc DELETE() {}\n",
         )
         .await?;
     session
@@ -2239,9 +2445,12 @@ async fn analyzed_sources_and_generated_dispatch_share_one_identity() -> Result<
             }
         })
         .await?;
-    assert_eq!(both.functions, vec![rcstr!("DELETE"), rcstr!("GET")]);
+    assert_eq!(
+        both.functions,
+        vec![rcstr!("DELETE"), rcstr!("GET"), rcstr!("POST")]
+    );
     // Selected siblings are compiled but only the requested files are parsed.
-    assert_eq!(entrypoint.functions, vec![rcstr!("GET")]);
+    assert_eq!(entrypoint.functions, vec![rcstr!("GET"), rcstr!("POST")]);
     // Creating a nearer go.mod must reselect the module even though no source bytes changed.
     session
         .write(

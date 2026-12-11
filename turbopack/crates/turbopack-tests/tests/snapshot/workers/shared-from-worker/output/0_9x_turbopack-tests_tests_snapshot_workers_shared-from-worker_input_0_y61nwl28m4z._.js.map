@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-from-worker/input/dep.js"],"sourcesContent":["export const dep = 'dep'\n"],"names":["dep"],"mappings":";;;;AAAO,MAAMA,MAAM"}},
+    {"offset": {"line": 11, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-from-worker/input/shared-worker.js"],"sourcesContent":["import { dep } from './dep.js'\n\nself.onconnect = (event) => event.ports[0].postMessage(dep)\n"],"names":["self","onconnect","event","ports","postMessage"],"mappings":";AAAA;;AAEAA,KAAKC,SAAS,GAAG,CAACC,QAAUA,MAAMC,KAAK,CAAC,EAAE,CAACC,WAAW,CAAC,sNAAG"}}]
+}
