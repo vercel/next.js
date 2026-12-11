@@ -2017,6 +2017,10 @@ async fn selected_package_bundle_recovers_syntax_errors() -> Result<()> {
         let generated = BTreeMap::from([
             (
                 rcstr!("app/_next_go_route/zz_generated.go"),
+                // A fixed fixture value rather than a package name recovered from a declaration
+                // read: reading declarations here would reintroduce the overlapping invalidations
+                // the split removes. It matches what the declaration test asserts for the same
+                // source state.
                 rcstr!("package api\n"),
             ),
             (
