@@ -154,6 +154,14 @@ export interface RequestMeta {
   isMarkdownAlternateAvailable?: boolean
 
   /**
+   * `experimental.acceptMarkdown`, dev only: the pathname a `.md` URL would
+   * be an alternate of, when only a dynamic route can serve that pathname.
+   * The router can't tell whether that page exports `markdown`, so the `.md`
+   * URL is routed as-is and the page that matches it decides.
+   */
+  markdownCandidatePathname?: string
+
+  /**
    * A search param set by the Next.js client when performing RSC requests.
    * Because some CDNs do not vary their cache entries on our custom headers,
    * this search param represents a hash of the header values. For any cached

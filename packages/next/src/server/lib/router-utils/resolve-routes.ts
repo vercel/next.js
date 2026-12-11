@@ -382,19 +382,26 @@ export function getResolveRoutes(
           fsChecker.markdownAlternates!.has(candidate)
         )
       } else if (!(await fsChecker.getItem(pathname))) {
-        // `/index.md` is ambiguous when both `/` and `/index` exist.
+        // Dev knows which routes exist, not which pages export `markdown`.
+        // Only alias to a page served by a static route; `/index.md` is
+        // ambiguous when both `/` and `/index` exist.
         const existing: string[] = []
         for (const candidate of candidates) {
           if (
-            candidates.length === 1 ||
-            (await fsChecker.getItem(
-              withBasePath(toRequestPathname(candidate))
-            ))
+            await fsChecker.getItem(withBasePath(toRequestPathname(candidate)))
           ) {
             existing.push(candidate)
           }
         }
-        if (existing.length === 1) pagePathname = existing[0]
+        if (existing.length === 1) {
+          pagePathname = existing[0]
+        } else if (existing.length === 0 && candidates.length === 1) {
+          // Only a dynamic route can serve the page, and it may not have an
+          // alternate (e.g. `app/[slug]/page.tsx` serving `slug: 'a.md'`).
+          // Route the `.md` URL as-is and let the page that matches it serve
+          // its alternate if it has one.
+          addRequestMeta(req, 'markdownCandidatePathname', encodedBase)
+        }
       }
       if (!pagePathname) return
 

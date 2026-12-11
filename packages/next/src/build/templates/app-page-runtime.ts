@@ -112,6 +112,7 @@ import {
   getPageMarkdownExport,
   isGeneratedParams,
   MARKDOWN_CONTENT_TYPE,
+  matchPageParams,
   prefersMarkdown,
   readPrerenderedMarkdown,
   resolveMarkdown,
@@ -853,8 +854,15 @@ export function createAppPageEntrypoint({
         !nextConfig.cacheComponents &&
         process.env.NEXT_RUNTIME !== 'edge'
       ) {
+        const isGetOrHead = method === 'GET' || method === 'HEAD'
         const isMarkdownRequest =
-          getRequestMeta(req, 'isMarkdownRequest') === true
+          getRequestMeta(req, 'isMarkdownRequest') === true &&
+          // Rewrites can't match on the method, so other requests reach the
+          // `.md` URL too: a progressive-enhancement form submission has no
+          // `next-action` header. Those are handled like any request to the
+          // page, so actions still run.
+          isGetOrHead &&
+          !isPossibleServerAction
         // The router reports when this path's `.md` URL belongs to something
         // else; the page then serves HTML only.
         const markdownExport =
@@ -868,13 +876,36 @@ export function createAppPageEntrypoint({
         const isNegotiatedInDev =
           routeModule.isDev &&
           markdownExport !== undefined &&
-          (method === 'GET' || method === 'HEAD') &&
+          isGetOrHead &&
           !isRouterRequest &&
           !isPossibleServerAction &&
           !isDraftMode &&
           prefersMarkdown(req.headers.accept)
 
-        if (isMarkdownRequest || isNegotiatedInDev) {
+        // Dev: a `.md` URL that only a dynamic route could alias was routed
+        // as-is (see `markdownCandidatePathname`). It's this page's alternate
+        // only if the page has one and its route also matches the aliased
+        // pathname; otherwise the page renders the `.md` URL normally.
+        const markdownCandidate =
+          routeModule.isDev &&
+          markdownExport !== undefined &&
+          isGetOrHead &&
+          !isRouterRequest &&
+          !isPossibleServerAction &&
+          !isDraftMode
+            ? getRequestMeta(req, 'markdownCandidatePathname')
+            : undefined
+        const candidateParams =
+          markdownCandidate !== undefined
+            ? matchPageParams(normalizedSrcPage, markdownCandidate)
+            : undefined
+        const markdownParams = candidateParams ?? params ?? {}
+
+        if (
+          isMarkdownRequest ||
+          isNegotiatedInDev ||
+          candidateParams !== undefined
+        ) {
           let markdown: string | undefined
           if (markdownExport === undefined) {
             // No alternate: `.md` URLs 404 below.
@@ -883,12 +914,12 @@ export function createAppPageEntrypoint({
             // alternate.
             if (
               !pageIsDynamic ||
-              (await isGeneratedParams(tree, params ?? {}))
+              (await isGeneratedParams(tree, markdownParams))
             ) {
               markdown = await resolveMarkdown(
                 markdownExport,
                 normalizedSrcPage,
-                (params ?? {}) as Record<string, string | string[]>
+                markdownParams as Record<string, string | string[]>
               )
             }
           } else if (isPrerendered) {

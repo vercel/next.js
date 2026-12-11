@@ -198,6 +198,36 @@ describe('accept-markdown', () => {
     expect(served).toEqual([])
   })
 
+  it('runs progressive-enhancement form actions instead of serving markdown', async () => {
+    // Without JavaScript a form posts multipart data with no `next-action`
+    // header, so the request still matches the generated rewrite.
+    const html = await (await get('/action-form', BROWSER_ACCEPT)).text()
+    const actionField = html.match(/name="(\$ACTION_ID_[^"]+)"/)?.[1]
+    expect(actionField).toBeDefined()
+
+    const body = new FormData()
+    body.append(actionField!, '')
+    const res = await get('/action-form', 'text/markdown', {
+      method: 'POST',
+      body,
+      redirect: 'manual',
+    })
+    expect(res.headers.get('content-type')).not.toBe(MD)
+    // The action ran and redirected.
+    expect(res.status).toBe(303)
+    expect(new URL(res.headers.get('location')!, 'http://n').pathname).toBe(
+      '/static'
+    )
+
+    // A direct `.md` URL isn't an action endpoint either.
+    const direct = await get('/action-form.md', undefined, {
+      method: 'POST',
+      body,
+      redirect: 'manual',
+    })
+    expect(direct.headers.get('content-type')).not.toBe(MD)
+  })
+
   it('serves alternates at .md URLs regardless of Accept', async () => {
     const cases: Array<[pathname: string, body: string]> = [
       ['/static.md', '# Static page\n\nHello *agents*.\n'],
@@ -212,6 +242,13 @@ describe('accept-markdown', () => {
         expect(await res.text()).toBe(body)
       }
     }
+  })
+
+  it('keeps .md params for dynamic pages without an alternate', async () => {
+    const res = await get('/plain-dynamic/readme.md', BROWSER_ACCEPT)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toMatch(/text\/html/)
+    expect(await res.text()).toContain('<p id="slug">readme.md</p>')
   })
 
   it('returns 404 for .md URLs without an alternate', async () => {
@@ -374,6 +411,7 @@ describe('accept-markdown', () => {
       expect(generated.map((r) => [r.source, r.destination]).sort()).toEqual(
         [
           ['/', '/index.md'],
+          ['/action-form', '/action-form.md'],
           ['/empty', '/empty.md'],
           ['/guides/intro/setup', '/guides/intro/setup.md'],
           // Sources match the percent-encoded request path, with punctuation
@@ -480,8 +518,8 @@ describe('accept-markdown flag off', () => {
 })
 
 // `experimental.acceptMarkdown` is unsupported with Cache Components: the
-// build warns and serves HTML only.
-// @force-gate !deploy
+// build warns and serves HTML only. That holds on deployments too, so only the
+// build-log assertion is limited to `next start`.
 // @force-gate cacheComponents
 describe('accept-markdown with Cache Components', () => {
   const { next } = nextTestSetup({
@@ -699,6 +737,32 @@ describe('accept-markdown build', () => {
       const direct = await next.fetch('/base/static.md')
       expect(direct.headers.get('content-type')).toBe(MD)
       expect(await direct.text()).toBe('# Base path page\n')
+    })
+  })
+
+  // A page's `.md` URL can also be a directory of other pages.
+  describe('pages nested under another page’s .md URL', () => {
+    const { next } = nextTestSetup({
+      files: {
+        app: new FileRef(path.join(__dirname, 'fixtures/nested-md/app')),
+        'app/layout.tsx': layout,
+        'next.config.js': config(),
+      },
+    })
+
+    it('builds and serves both alternates', async () => {
+      const foo = await next.fetch('/foo.md')
+      expect(foo.headers.get('content-type')).toBe(MD)
+      expect(await foo.text()).toBe('# Foo\n')
+
+      const nested = await next.fetch('/foo.md/bar', {
+        headers: { accept: 'text/markdown' },
+      })
+      expect(nested.headers.get('content-type')).toBe(MD)
+      expect(await nested.text()).toBe('# Nested under foo.md\n')
+
+      const nestedDirect = await next.fetch('/foo.md/bar.md')
+      expect(await nestedDirect.text()).toBe('# Nested under foo.md\n')
     })
   })
 
