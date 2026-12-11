@@ -101,6 +101,7 @@ export function Trace({
 
       if (event.key === 'Escape' && inspectedItemId !== null) {
         event.preventDefault()
+        event.stopPropagation()
         setInspectedItemId(null)
         return
       }
@@ -343,6 +344,7 @@ function TraceInspector({
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault()
+          event.stopPropagation()
           onClose()
         }
       }}
