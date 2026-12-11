@@ -1,14 +1,20 @@
 # @next/playwright
 
 > - **Status:** Experimental. This API is not yet stable.
-> - **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) to be enabled.
 
-Playwright helpers for testing Next.js applications.
+Playwright helpers for testing Next.js applications:
+
+- [`instant()`](#instant-navigation-testing) asserts on what a navigation
+  shows before dynamic data streams in.
+- [`suspenseLayoutShifts()`](#suspense-layout-shifts) returns the Suspense
+  boundaries whose content moved the page when it replaced its fallback.
 
 See the [Playwright guide](https://nextjs.org/docs/app/guides/testing/playwright#testing-instant-navigations)
 for installation, parameters, initial page loads, and navigation caveats.
 
 ## Instant Navigation Testing
+
+> **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) to be enabled.
 
 An **instant navigation** commits immediately without waiting for data fetching.
 The cached shell — including any Suspense loading boundaries — renders right
@@ -121,3 +127,41 @@ document.cookie = 'next-instant-navigation-testing=; path=/; max-age=0'
 
 See the [helper implementation](https://github.com/vercel/next.js/blob/canary/packages/next-playwright/src/index.ts)
 for browser-context cookie handling and cleanup when assertions fail.
+
+## Suspense layout shifts
+
+`suspenseLayoutShifts()` loads a page and returns each streamed Suspense
+boundary whose content had a different height than its fallback and moved what
+follows it. It reports what the
+[`experimental.suspenseLayoutShiftWarning`](https://nextjs.org/docs/app/api-reference/config/next-config-js/suspenseLayoutShiftWarning)
+warning logs, as data, and does not need that option or Cache Components. It
+works in `next dev` and against a production build.
+
+```ts
+import { expect, test } from '@playwright/test'
+import { suspenseLayoutShifts } from '@next/playwright'
+
+test('the dashboard loads without moving', async ({ page }) => {
+  const shifts = await suspenseLayoutShifts(page, async () => {
+    await page.goto('/dashboard')
+  })
+
+  expect(shifts.map((shift) => shift.message)).toEqual([])
+})
+```
+
+Each shift has the warning's `message`, the `fallback` and `content` elements,
+their heights, the fallback's markup (`fallbackHTML`), and the element that
+moved with its distance. In `next dev` it also has the component that renders
+the boundary and its file and line. See
+[Finding Suspense layout shifts](https://nextjs.org/docs/app/guides/testing/playwright#finding-suspense-layout-shifts)
+for the fields, parameters and limitations.
+
+### How it works
+
+The helper adds an init script to the page that runs the detector behind the
+warning, read from the `next` package installed in the project, so the two stay
+in step with the React version that Next.js ships. The detector watches the
+comment markers React writes around a streaming boundary and measures the
+fallback and the content. Its reports are sent to the test through a function
+exposed on the page.
