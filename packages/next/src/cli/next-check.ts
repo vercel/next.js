@@ -414,7 +414,9 @@ async function checkInBrowser(
   } finally {
     child.kill()
     await exited
-    rmSync(profile, { recursive: true, force: true })
+    // Chromium subprocesses can still write to the profile after the
+    // main process exits. Retry if the directory changes during removal.
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
   }
   if (!connected) {
     const reason = browserOutput.trim().split('\n').pop()
