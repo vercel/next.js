@@ -4,6 +4,7 @@ mod counter_map;
 pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
+mod keyed_dependents_lookup;
 mod operation;
 mod snapshot_coordinator;
 mod storage;
@@ -520,6 +521,18 @@ impl TurboTasksBackend {
             return 0;
         };
         task.iter_cell_dependents_keyed().count()
+    }
+
+    /// Whether `update_cell` currently has a lookup of the hashed keyed dependents
+    /// (`cell_dependents_keyed`) of a resident task built. Test-only hook.
+    #[doc(hidden)]
+    pub fn keyed_cell_dependents_lookup_built_for_testing(&self, task: TaskId) -> bool {
+        self.storage
+            .with_task(task, |t| {
+                t.get_cell_dependents_keyed_lookup()
+                    .is_some_and(|lookup| lookup.is_built())
+            })
+            .unwrap_or(false)
     }
 
     /// The effective aggregation number of a task (`None` if it doesn't exist). `u32::MAX` means

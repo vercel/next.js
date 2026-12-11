@@ -13,6 +13,7 @@ use turbo_tasks::{
 use crate::{
     backend::{
         TaskDataCategory,
+        keyed_dependents_lookup::{KeyedDependentsLookup, use_lookup},
         operation::{
             AggregationUpdateQueue, ExecuteContext, TaskGuard,
             invalidate::make_task_dirty_without_scheduling,
@@ -21,6 +22,22 @@ use crate::{
     },
     data::CellRef,
 };
+
+/// How `update_cell` finds the hashed keyed dependents of a keyed change, see
+/// [`KeyedDependentsLookup`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupUse {
+    /// The set is small, or the change isn't keyed or not sparse: scan it, and leave its lookup
+    /// as it is.
+    None,
+    /// The set is large and the change sparse, but the set changed since the previous such
+    /// update: scan it, and mark it as scanned.
+    Scan,
+    /// The set was scanned once for such an update since it last changed: build its lookup.
+    Build,
+    /// The set's lookup is built.
+    Reuse,
+}
 
 pub fn update_cell(
     task_id: TaskId,
@@ -132,32 +149,103 @@ pub fn update_cell(
                         .push(None);
                 }
             }
-            for (
-                CellRef {
-                    task: dependent_task,
-                    cell: dependent_cell,
-                },
-                key,
-            ) in task.iter_keyed_cell_dependents()
-            {
-                if dependent_cell != cell {
-                    continue;
+            // For a sparse keyed change of a large `cell_dependents_keyed` set, the first update
+            // since the set last changed scans it and the second one builds a lookup by cell and
+            // key, which later sparse updates reuse until the set changes again. Other updates
+            // scan and leave the lookup as it is (see `KeyedDependentsLookup`).
+            let lookup_use = match &updated_key_hashes_set {
+                Some(updated_key_hashes_set)
+                    if use_lookup(task.cell_dependents_keyed_len(), || {
+                        updated_key_hashes_set.len()
+                    }) =>
+                {
+                    match task.get_cell_dependents_keyed_lookup() {
+                        None => LookupUse::Scan,
+                        Some(KeyedDependentsLookup::Scanned) => LookupUse::Build,
+                        Some(KeyedDependentsLookup::Built(_)) => LookupUse::Reuse,
+                    }
                 }
-                let affected = match key.kind() {
-                    // Hashed dependents: invalidate only when the changed sub-value (key)
-                    // matches.
-                    CellKeyKind::Hash(_) => updated_key_hashes_set
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&key)),
-                    // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
-                    // invalidate, like keyless dependents.
-                    CellKeyKind::Provisional(_) => true,
-                };
-                if affected {
-                    dependent_tasks
-                        .entry(dependent_task)
-                        .or_default()
-                        .push(Some(key));
+                _ => LookupUse::None,
+            };
+            if lookup_use == LookupUse::Build {
+                let lookup = KeyedDependentsLookup::build(task.iter_cell_dependents_keyed());
+                task.set_cell_dependents_keyed_lookup(lookup);
+            }
+            if let (LookupUse::Build | LookupUse::Reuse, Some(updated_key_hashes_set)) =
+                (lookup_use, &updated_key_hashes_set)
+            {
+                let lookup = task
+                    .get_cell_dependents_keyed_lookup()
+                    .expect("the lookup was built above or before");
+                // The lookup is never updated incrementally: every change of
+                // `cell_dependents_keyed` must drop it. A stale lookup would silently skip
+                // dependents, so catch a mutation that doesn't drop it.
+                debug_assert_eq!(
+                    lookup.built_len(),
+                    Some(task.cell_dependents_keyed_len()),
+                    "stale `cell_dependents_keyed_lookup`: `cell_dependents_keyed` changed \
+                     without dropping it"
+                );
+                // Hashed dependents: invalidate only when the changed sub-value (key) matches.
+                for &key in updated_key_hashes_set.iter() {
+                    for dependent_task in lookup
+                        .dependents(cell, key)
+                        .expect("the lookup was built above or before")
+                    {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                // invalidate, like keyless dependents.
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_cell_dependents_provisional()
+                {
+                    if dependent_cell == cell {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+            } else {
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_keyed_cell_dependents()
+                {
+                    if dependent_cell != cell {
+                        continue;
+                    }
+                    let affected = match key.kind() {
+                        // Hashed dependents: invalidate only when the changed sub-value (key)
+                        // matches.
+                        CellKeyKind::Hash(_) => updated_key_hashes_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&key)),
+                        // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                        // invalidate, like keyless dependents.
+                        CellKeyKind::Provisional(_) => true,
+                    };
+                    if affected {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                if lookup_use == LookupUse::Scan {
+                    task.set_cell_dependents_keyed_lookup(KeyedDependentsLookup::Scanned);
                 }
             }
         }
