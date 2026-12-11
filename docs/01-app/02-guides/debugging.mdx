@@ -74,19 +74,7 @@ If you're running Next.js from a subdirectory (for example, if you're using Turb
 
 Now go to the Debug panel (`Ctrl+Shift+D` on Windows/Linux, `⇧+⌘+D` on macOS), select a launch configuration, then press `F5` or select **Debug: Start Debugging** from the Command Palette to start your debugging session.
 
-<AppOnly>
-
-Server breakpoints can appear unbound until Next.js compiles and loads the route. Request the page that renders the Server Component or call the Route Handler's URL to load it.
-
-</AppOnly>
-
-<PagesOnly>
-
-Server breakpoints can appear unbound until Next.js compiles and loads the route. Request the page or API route that runs the server-side code to load it.
-
-</PagesOnly>
-
-If you use a Node.js attach configuration to connect to a running development server, set `port` to the **Debugger port** shown in the Next.js startup output. When you run `next dev --inspect`, the server listens on port `9229` by default. When you start the CLI itself with Node.js inspection enabled (for example, with `NODE_OPTIONS=--inspect` or `node --inspect node_modules/next/dist/bin/next dev`), the CLI listens on `9229` and the server listens on `9230` by default. Your application's server-side code executes in the server process.
+Server breakpoints can appear unbound until Next.js compiles and loads the route. Request the page or endpoint that runs the code to bind them.
 
 ## Using the Debugger in Jetbrains WebStorm
 
@@ -173,6 +161,8 @@ For Firefox:
 Debugging server-side code works similarly to client-side debugging. When searching for files (`Ctrl+P`/`⌘+P`), your source files will have paths starting with `webpack://{application-name}/./` (where `{application-name}` will be replaced with the name of your application according to your `package.json` file).
 
 To use `--inspect-brk` or `--inspect-wait`, you have to specify `NODE_OPTIONS` instead. e.g. `NODE_OPTIONS=--inspect-brk next dev`.
+
+To attach an editor's debugger to a running development server, use the **Debugger port** printed at startup. By default, this is `9229` with `next dev --inspect`, or `9230` when the CLI process itself is started with the inspector (for example, through `NODE_OPTIONS`), because the CLI process takes `9229`.
 
 ### Inspect Server Errors with Browser DevTools
 
