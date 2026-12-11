@@ -413,6 +413,32 @@ describe('request insights', () => {
     )
   })
 
+  it('includes an earlier router handoff recorded after the request span', () => {
+    const requestId = 'req_router_handoff'
+    startRequestInsight({ requestId })
+
+    recordSpan({
+      name: 'GET /dashboard',
+      requestId,
+      startTime: 140,
+      durationMs: 30,
+      attributes: { 'next.span_type': 'BaseServer.handleRequest' },
+    })
+    recordSpan({
+      name: 'route to render',
+      requestId,
+      startTime: 100,
+      durationMs: 90,
+      attributes: { 'next.span_type': 'Router.invokeRender' },
+    })
+
+    // Include the handoff's start, but keep the HTTP request span's end.
+    expect(getRequestInsightsSnapshot().requests[0]).toMatchObject({
+      startTime: 100,
+      durationMs: 70,
+    })
+  })
+
   it.each([false, true])(
     'includes both Proxy and page passes in request timing (reverse delivery: %s)',
     (reverse) => {
