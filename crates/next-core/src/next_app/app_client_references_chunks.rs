@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use smallvec::SmallVec;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
@@ -11,7 +11,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         ModuleGraph,
-        chunk_group_info::{ChunkGroupInfo, ChunkGroupKey, ChunkGroupKind},
+        chunk_group_info::{ChunkGroupId, ChunkGroupInfo, ChunkGroupKey},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
 };
@@ -26,16 +26,16 @@ use crate::{
 };
 
 fn is_isolated_merged_group_for_parent(
-    kind: &ChunkGroupKind,
-    parent_indices: &FxIndexSet<u32>,
+    key: &ChunkGroupKey,
+    parents: &FxIndexSet<ChunkGroupId>,
     merge_tag: &RcStr,
 ) -> bool {
     matches!(
-        kind,
-        ChunkGroupKind::IsolatedMerged {
+        key,
+        ChunkGroupKey::IsolatedMerged {
             parent,
             merge_tag: group_merge_tag,
-        } if group_merge_tag == merge_tag && parent_indices.contains(&(*parent as u32))
+        } if group_merge_tag == merge_tag && parents.contains(parent)
     )
 }
 
@@ -70,11 +70,7 @@ async fn derived_isolated_merged_groups(
         let source_groups = chunk_group_info
             .get_chunk_groups_for_module(*source_module)
             .await?;
-        let source_indices = source_groups
-            .iter()
-            .map(|group| group.index)
-            .collect::<FxIndexSet<_>>();
-        let parent_indices = if let Some(server_component) = server_component {
+        let parents = if let Some(server_component) = server_component {
             let groups = chunk_group_info
                 .get_chunk_groups_for_module(*server_component)
                 .await?;
@@ -86,30 +82,33 @@ async fn derived_isolated_merged_groups(
                 );
             };
             let server_component_index = group.index;
-            let mut indices = FxIndexSet::default();
-            if source_indices.contains(&server_component_index) {
-                indices.insert(server_component_index);
+            let mut parents = FxIndexSet::default();
+            if source_groups
+                .iter()
+                .any(|group| group.index == server_component_index)
+            {
+                parents.insert(group.id);
             }
             // A reference may be imported both directly and through async chunks inside its server
             // component.
             // Follow async importer ancestry, not every group containing the shared proxy:
             // unrelated pages' merged groups can also contain other client entries.
             for group in source_groups.iter() {
-                if let ChunkGroupKind::Async(module) = &group.kind
+                if let ChunkGroupKey::Async(module) = &*group.id.key().await?
                     && chunk_group_info
                         .get_async_loader_ancestor_chunk_groups(**module)
                         .await?
                         .contains(&server_component_index)
                 {
-                    indices.insert(group.index);
+                    parents.insert(group.id);
                 }
             }
-            indices
+            parents
         } else {
             // These are the framework-level references, fall back to the source module's groups.
-            source_indices
+            source_groups.iter().map(|group| group.id).collect()
         };
-        if parent_indices.is_empty() {
+        if parents.is_empty() {
             let error = anyhow::anyhow!("source chunk groups have no eligible parent");
             // ast-grep-ignore: no-context-format
             return Err(error.context(format!(
@@ -124,15 +123,12 @@ async fn derived_isolated_merged_groups(
             .await?
             .iter()
         {
-            if is_isolated_merged_group_for_parent(&group.kind, &parent_indices, merge_tag) {
+            let key = group.id.key().await?;
+            if is_isolated_merged_group_for_parent(&key, &parents, merge_tag) {
                 found = true;
-                if !groups.contains_key(&group.index) {
-                    let key = group
-                        .kind
-                        .key()
-                        .context("isolated merged chunk groups always have a key")?;
-                    groups.insert(group.index, key);
-                }
+                groups
+                    .entry(group.index)
+                    .or_insert_with(|| ChunkGroupKey::clone(&key));
             }
         }
         if !found {
@@ -553,35 +549,57 @@ pub async fn get_client_references_chunks_for_hmr(
 
 #[cfg(test)]
 mod tests {
-    use turbo_tasks::FxIndexSet;
-    use turbopack_core::module_graph::chunk_group_info::ChunkGroupKind;
+    use anyhow::Result;
+    use turbo_tasks::{Completion, FxIndexSet, Vc};
+    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+    use turbopack_core::module_graph::chunk_group_info::{ChunkGroupId, ChunkGroupKey};
 
     use crate::{
         next_app::app_client_references_chunks::is_isolated_merged_group_for_parent,
         next_client_reference::{CLIENT_MERGE_TAG, SSR_MERGE_TAG},
     };
 
-    #[test]
-    fn isolated_merged_groups_must_match_parent_and_tag() {
-        let group = ChunkGroupKind::IsolatedMerged {
-            parent: 7,
+    #[turbo_tasks::function(operation, root)]
+    async fn isolated_merged_groups_must_match_parent_and_tag_operation() -> Result<Vc<Completion>>
+    {
+        let parent = ChunkGroupId::new(ChunkGroupKey::Entry(vec![])).await?;
+        let other = ChunkGroupId::new(ChunkGroupKey::SharedMultiple(vec![])).await?;
+        let group = ChunkGroupKey::IsolatedMerged {
+            parent,
             merge_tag: CLIENT_MERGE_TAG.clone(),
         };
 
         assert!(is_isolated_merged_group_for_parent(
             &group,
-            &FxIndexSet::from_iter([7]),
+            &FxIndexSet::from_iter([parent]),
             &CLIENT_MERGE_TAG,
         ));
         assert!(!is_isolated_merged_group_for_parent(
             &group,
-            &FxIndexSet::from_iter([8]),
+            &FxIndexSet::from_iter([other]),
             &CLIENT_MERGE_TAG,
         ));
         assert!(!is_isolated_merged_group_for_parent(
             &group,
-            &FxIndexSet::from_iter([7]),
+            &FxIndexSet::from_iter([parent]),
             &SSR_MERGE_TAG,
         ));
+        Ok(Completion::new())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn isolated_merged_groups_must_match_parent_and_tag() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            isolated_merged_groups_must_match_parent_and_tag_operation()
+                .read_strongly_consistent()
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }
