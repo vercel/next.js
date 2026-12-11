@@ -42,11 +42,11 @@ export function generateImageMetadata({ params }) {
 
 ## Returns
 
-The `generateImageMetadata` function should return an `array` of objects containing the image's metadata such as `alt` and `size`. In addition, each item **must** include an `id` value which will be passed as a promise to the props of the image generating function.
+The `generateImageMetadata` function should return an `array` of objects containing the image's metadata such as `alt` and `size`. In addition, each item **must** include an `id`. The image generation function receives the selected ID as a promise that resolves to a string.
 
 | Image Metadata Object | Type                                |
 | --------------------- | ----------------------------------- |
-| `id`                  | `string` (required)                 |
+| `id`                  | `string` or `number` (required)     |
 | `alt`                 | `string`                            |
 | `size`                | `{ width: number; height: number }` |
 | `contentType`         | `string`                            |
@@ -69,7 +69,7 @@ export function generateImageMetadata() {
   ]
 }
 
-export default async function Icon({ id }: { id: Promise<string | number> }) {
+export default async function Icon({ id }: { id: Promise<string> }) {
   const iconId = await id
   return new ImageResponse(
     (
@@ -139,10 +139,10 @@ When using `generateImageMetadata`, the default export image generation function
 
 #### `id`
 
-A promise that resolves to the `id` value from one of the items returned by `generateImageMetadata`. The `id` will be a `string` or `number` depending on what was returned from `generateImageMetadata`.
+A promise that resolves to the selected ID as a `string`, even when `generateImageMetadata` returns a numeric ID. Convert it to a number in the image generation function if you use it as a numeric index.
 
 ```tsx filename="icon.tsx" switcher
-export default async function Icon({ id }: { id: Promise<string | number> }) {
+export default async function Icon({ id }: { id: Promise<string> }) {
   const iconId = await id
   // Use iconId to generate the image
 }
@@ -207,10 +207,10 @@ export default async function Image({
   id,
 }: {
   params: Promise<{ id: string }>
-  id: Promise<number>
+  id: Promise<string>
 }) {
   const productId = (await params).id
-  const imageId = await id
+  const imageId = Number(await id)
   const text = await getCaptionForImage(productId, imageId)
 
   return new ImageResponse(
@@ -246,7 +246,7 @@ export async function generateImageMetadata({ params }) {
 
 export default async function Image({ params, id }) {
   const productId = (await params).id
-  const imageId = await id
+  const imageId = Number(await id)
   const text = await getCaptionForImage(productId, imageId)
 
   return new ImageResponse(
@@ -269,6 +269,6 @@ export default async function Image({ params, id }) {
 
 | Version   | Changes                                                                                             |
 | --------- | --------------------------------------------------------------------------------------------------- |
-| `v16.0.0` | `id` passed to the Image generation function is now a promise that resolves to `string` or `number` |
+| `v16.0.0` | `id` passed to the Image generation function is now a promise that resolves to a string           |
 | `v16.0.0` | `params` passed to the Image generation function is now a promise that resolves to an object        |
 | `v13.3.0` | `generateImageMetadata` introduced.                                                                 |
