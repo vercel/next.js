@@ -157,7 +157,7 @@ describe('loadConfig', () => {
 
     function loadWithStrategy(
       node: string,
-      strategy: 'auto' | 'workerThreads' | 'childProcesses' = 'auto'
+      strategy: 'auto' | 'workerThreads' | 'childProcesses'
     ) {
       Object.defineProperty(process, 'versions', {
         value: { ...process.versions, node },
@@ -179,32 +179,30 @@ describe('loadConfig', () => {
       )
     })
 
-    it('defaults to worker threads on unaffected Node.js versions', async () => {
-      Object.defineProperty(process, 'versions', {
-        value: { ...process.versions, node: '22.24.0' },
-      })
-      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
-        customConfig: {},
-      })
+    it('uses worker threads for auto on unaffected Node.js versions', async () => {
+      const result = await loadWithStrategy('22.24.0', 'auto')
       expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
         'workerThreads'
       )
     })
 
-    it('defaults to child processes silently on affected Node.js versions', async () => {
-      Object.defineProperty(process, 'versions', {
-        value: { ...process.versions, node: '24.13.1' },
-      })
-      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
-        customConfig: {},
-      })
-      expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
-        'childProcesses'
-      )
-      expect(console.warn).not.toHaveBeenCalledWith(
-        expect.stringContaining('turbopackPluginRuntimeStrategy')
-      )
-    })
+    it.each(['22.24.0', '24.13.1'])(
+      'defaults to child processes silently on Node.js %s',
+      async (node) => {
+        Object.defineProperty(process, 'versions', {
+          value: { ...process.versions, node },
+        })
+        const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: {},
+        })
+        expect(result.experimental.turbopackPluginRuntimeStrategy).toBe(
+          'childProcesses'
+        )
+        expect(console.warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('turbopackPluginRuntimeStrategy')
+        )
+      }
+    )
 
     it('forces worker threads on affected Node.js versions with a warning', async () => {
       const result = await loadWithStrategy('24.13.1', 'workerThreads')
