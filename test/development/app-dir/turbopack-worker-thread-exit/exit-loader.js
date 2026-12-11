@@ -1,5 +1,6 @@
 const fs = require('fs')
 const path = require('path')
+const { threadId } = require('worker_threads')
 
 module.exports = function exitLoader(source) {
   const value = source.trim()
@@ -8,12 +9,20 @@ module.exports = function exitLoader(source) {
     process.exit(0)
   }
   if (value === 'exit-later') {
-    // Ends only this worker thread, after its task is done. The worker can't
-    // report this exit itself, since no task is running anymore.
-    setTimeout(() => {
-      fs.writeFileSync(path.join(__dirname, 'exited-later.marker'), '')
-      process.exit(0)
-    }, 500)
+    // Records which worker thread ran this task, and ends that thread once the
+    // test asks for it, after the task is done. The worker can't report this
+    // exit itself, since no task is running anymore.
+    const signalDir = process.env.WORKER_EXIT_SIGNAL_DIR
+    fs.appendFileSync(
+      path.join(signalDir, 'served'),
+      `${process.pid}-${threadId}\n`
+    )
+    const timer = setInterval(() => {
+      if (fs.existsSync(path.join(signalDir, 'exit-now'))) {
+        clearInterval(timer)
+        process.exit(0)
+      }
+    }, 50)
   }
 
   return `export default ${JSON.stringify(value)}`

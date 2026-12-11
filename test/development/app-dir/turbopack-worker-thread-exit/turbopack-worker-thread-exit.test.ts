@@ -1,5 +1,8 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 
 // Tests that Turbopack doesn't wait forever for a loader worker thread that
 // exited. A `process.exit()` during a task is reported by the worker itself
@@ -10,9 +13,23 @@ import { retry, waitFor } from 'next-test-utils'
 // @force-gate turbopack
 // @force-gate turbopackWorkerThreads
 describe('turbopack worker thread exit', () => {
+  // Outside the project, so that the signal files don't trigger compilations.
+  const signalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-exit-'))
   const { next } = nextTestSetup({
     files: __dirname,
+    env: {
+      NODE_OPTIONS:
+        `${process.env.NODE_OPTIONS ?? ''} --require ./track-worker-exit.cjs`.trim(),
+      WORKER_EXIT_SIGNAL_DIR: signalDir,
+    },
   })
+
+  function readSignal(name: string): string[] {
+    const file = path.join(signalDir, name)
+    return fs.existsSync(file)
+      ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+      : []
+  }
 
   it('fails a task whose worker thread exits, then recovers', async () => {
     const res = await next.fetch('/exit', {
@@ -31,17 +48,20 @@ describe('turbopack worker thread exit', () => {
   })
 
   it('does not reuse a worker thread that exited after its task', async () => {
-    // The loader returns, then ends its worker thread shortly after.
     const res = await next.fetch('/exit-later', {
       signal: AbortSignal.timeout(30_000),
     })
     expect(res.status).toBe(200)
     expect(await res.text()).toContain('exit-later')
+
+    // The task is done, so its worker is back in the pool. End that worker,
+    // and wait until the main thread has handled its `exit` event.
+    const served = readSignal('served')
+    expect(served).not.toHaveLength(0)
+    fs.writeFileSync(path.join(signalDir, 'exit-now'), '')
     await retry(async () => {
-      expect(await next.hasFile('exited-later.marker')).toBe(true)
+      expect(readSignal('exited')).toEqual(expect.arrayContaining(served))
     })
-    // Let the main thread receive the worker's `exit` event.
-    await waitFor(1000)
 
     // The next loader task in the same pool must not be sent to the dead
     // worker, which would never answer.
