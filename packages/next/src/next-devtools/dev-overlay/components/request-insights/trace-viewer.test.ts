@@ -132,7 +132,7 @@ describe('request insights trace viewer', () => {
     expect(items).toEqual(original)
   })
 
-  it('shows a decoded timing label without including it in agent instructions', () => {
+  it('uses a fixed React descriptor instead of the decoded label in copied prompts', () => {
     const label = 'render SampleWidget'
     const request = createRequest({
       spans: [
@@ -154,11 +154,13 @@ describe('request insights trace viewer', () => {
     const [item] = getTraceItems(request, false)
     expect(item.label).toBe(label)
     expect(item.fullLabel).toContain(label)
-    expect(
-      getRequestInsightSpanAgentPrompt(request.requestId, item.spanId!)
-    ).toBe(
-      'Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span sample-span. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.'
+    const prompt = getRequestInsightSpanAgentPrompt(
+      request.requestId,
+      item.spanId!,
+      item.reactTiming?.kind
     )
+    expect(prompt).toContain('focus on span sample-span (React render).')
+    expect(prompt).not.toContain(label)
   })
 
   it('moves the active trace row without leaving the listbox', () => {
