@@ -283,6 +283,22 @@ async fn resolve_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<
     }
 }
 
+/// Subscribes to the content of a file that the loader reported as read, and returns whether the
+/// file might have changed at or after `started` (when the loader execution started) without the
+/// loader task having been subscribed to that change yet.
+async fn track_loader_file(cwd: &FileSystemPath, file: &str, started: Option<u64>) -> Result<bool> {
+    if let Ok(Some(path)) = resolve_loader_path(cwd, file).await
+        && let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
+    {
+        let tracked = fs.track_file_with_timestamps(path).await?;
+        return Ok(started.is_some_and(|started| tracked.may_have_changed_since(started)));
+    }
+    // The real path can't be resolved, so there is no timestamp signal. Still subscribe to the
+    // content, which reports real errors.
+    loader_path(cwd, file).await?.read().await?;
+    Ok(false)
+}
+
 async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> Result<()> {
     let Some(path) = resolve_loader_path(cwd, file).await? else {
         return Ok(());
@@ -888,41 +904,31 @@ impl EvaluateContext for WebpackLoaderContext {
                     // These are reported _after_ the loader actually read the dependency, so a
                     // change that races with the loader execution could be missed: the
                     // subscriptions below would only see the new content, while the loader result
-                    // was computed from the old content. The timestamp checks below detect that
-                    // case and invalidate the loader execution.
+                    // was computed from the old content. The subscriptions below also report
+                    // until when a change might have gone unnoticed, which detects that case and
+                    // invalidates the loader execution.
 
                     // Track all the subscriptions in parallel, since certain loaders like tailwind
                     // might add thousands of subscriptions.
+                    let started = state.evaluation_started;
                     let env_subscriptions = env_variables
                         .iter()
                         .map(|e| self.env.read(e.clone()))
                         .try_join();
                     let file_subscriptions = file_paths
                         .iter()
-                        .map(async |p| loader_path(&self.cwd, p).await?.read().await)
+                        .map(|p| track_loader_file(&self.cwd, p, started))
                         .try_join();
-                    // Detects files that might have changed after the loader execution started,
-                    // but before they were tracked here.
-                    let file_timestamps = file_paths
+                    // Build files are subscribed to (and errors reported) by
+                    // `build_files_changed` below, which also supports build dependencies that
+                    // aren't files. This only adds the timestamp check.
+                    let build_file_timestamps = build_file_paths
                         .iter()
-                        .chain(build_file_paths.iter())
                         .map(async |p| {
-                            let Some(started) = state.evaluation_started else {
-                                return Ok(false);
-                            };
-                            // Best effort: a path that can't be resolved gives no signal. The
-                            // content subscriptions above report real errors.
-                            let Ok(Some(path)) = resolve_loader_path(&self.cwd, p).await else {
-                                return Ok(false);
-                            };
-                            let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
-                            else {
-                                return Ok(false);
-                            };
                             anyhow::Ok(
-                                fs.track_file_with_timestamps(path)
-                                    .await?
-                                    .may_have_changed_since(started),
+                                track_loader_file(&self.cwd, p, started)
+                                    .await
+                                    .unwrap_or(false),
                             )
                         })
                         .try_join();
@@ -950,42 +956,31 @@ impl EvaluateContext for WebpackLoaderContext {
                     let directory_subscriptions = directories
                         .iter()
                         .map(async |(dir, glob)| {
-                            loader_path(&self.cwd, dir)
+                            let tracked = loader_path(&self.cwd, dir)
                                 .await?
-                                .track_glob(Glob::new(glob.clone(), GlobOptions::default()), false)
-                                .await
-                        })
-                        .try_join();
-                    let directory_timestamps = directories
-                        .iter()
-                        .map(async |(dir, glob)| {
-                            let Some(started) = state.evaluation_started else {
-                                return Ok(false);
-                            };
+                                .track_glob_with_timestamps(
+                                    Glob::new(glob.clone(), GlobOptions::default()),
+                                    false,
+                                )
+                                .await?;
                             anyhow::Ok(
-                                loader_path(&self.cwd, dir)
-                                    .await?
-                                    .track_glob_with_timestamps(
-                                        Glob::new(glob.clone(), GlobOptions::default()),
-                                        false,
-                                    )
-                                    .await?
-                                    .may_have_changed_since(started),
+                                started
+                                    .is_some_and(|started| tracked.may_have_changed_since(started)),
                             )
                         })
                         .try_join();
-                    let (_, _, file_timestamps, _, _, _, directory_timestamps) = try_join!(
+                    let (_, file_changed, build_file_changed, _, _, directory_changed) = try_join!(
                         env_subscriptions,
                         file_subscriptions,
-                        file_timestamps,
+                        build_file_timestamps,
                         build_file_subscriptions,
                         build_dependency_request_subscriptions,
-                        directory_subscriptions,
-                        directory_timestamps
+                        directory_subscriptions
                     )?;
-                    if file_timestamps
+                    if file_changed
                         .into_iter()
-                        .chain(directory_timestamps)
+                        .chain(build_file_changed)
+                        .chain(directory_changed)
                         .any(|c| c)
                     {
                         // The loader might have read an outdated version of a dependency. Run it

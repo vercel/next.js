@@ -1036,13 +1036,14 @@ impl DiskFileSystem {
     /// [`FileSystem::read`] reads different content after restoring from a persistent cache. A
     /// changed modification time alone (e.g. after a fresh git clone) doesn't invalidate it through
     /// that subscription, and the result doesn't store the modification time.
+    ///
+    /// Returns the error of [`FileSystem::read`] when the file can't be read.
     #[turbo_tasks::function(fs)]
     pub async fn track_file_with_timestamps(
-        self: Vc<Self>,
+        &self,
         fs_path: FileSystemPath,
     ) -> Result<Vc<CompletionWithTimestamps>> {
-        let this = self.await?;
-        if this.inner.is_path_denied(&fs_path) {
+        if self.inner.is_path_denied(&fs_path) {
             return Ok(CompletionWithTimestamps::new(
                 Mtime::NotFound {
                     ancestor_mtime: None,
@@ -1051,28 +1052,24 @@ impl DiskFileSystem {
             )
             .cell());
         }
-        // Subscribe to the content. The file is read by the reader's own content subscriptions
-        // anyway, so this doesn't read it again. An error is reported by those subscriptions, and
-        // means that the file might have changed at any point.
-        let read_failed = fs_path.read().await.is_err();
+        // Subscribe to the content. A read error is returned to the caller, like a plain content
+        // subscription would. It's not treated as a possible change: a file that can't be read at
+        // all would otherwise invalidate its readers again after every re-read.
+        fs_path.read().await?;
         // Content changes from this point on invalidate this task. Since `read()` may have been
         // cached, this is an upper bound on when the subscription started.
         let read_timestamp = system_time_to_nanos(SystemTime::now());
-        let full_path = this.to_sys_path_raw(&fs_path);
-        let mut mtime = if read_failed {
-            Mtime::Unknown
-        } else {
-            stat_mtime(&this.inner, &full_path).await
-        };
+        let full_path = self.to_sys_path_raw(&fs_path);
+        let mut mtime = stat_mtime(&self.inner, &full_path).await;
         if matches!(mtime, Mtime::NotFound { .. }) {
             // The file might have been deleted after it was read. That changed the modification
             // time of its directory, or of a further ancestor if the directory was deleted as well.
-            let root = this.inner.root_path();
+            let root = self.inner.root_path();
             let mut dir = full_path.parent();
             while let Some(current) = dir
                 && current.starts_with(root)
             {
-                match stat_mtime(&this.inner, current).await {
+                match stat_mtime(&self.inner, current).await {
                     Mtime::Known(ancestor_mtime) => {
                         mtime = Mtime::NotFound {
                             ancestor_mtime: Some(ancestor_mtime),
