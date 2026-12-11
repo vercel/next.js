@@ -17,7 +17,11 @@ Caching is a technique for storing the result of data fetching and other computa
 
 <AgentsOnly>
 
-> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with the routes you changed, such as `next check /dashboard`. It loads each route once and reports its errors on the server and in a browser. To check an interaction, a navigation or how the page looks, open it in a browser yourself. Run `next build` once, when all your changes are done, not after each check.
+> **For coding agents**
+>
+> Start with development checks. [`next check`](/docs/app/api-reference/cli/next#next-check-options) reports server errors and browser diagnostics for the routes you give it, such as `next check /dashboard`. It uses the running dev server or starts one for the check. For interactions and responsive layouts, open the app in a browser against `next dev`.
+>
+> With Cache Components enabled, [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) checks what appears immediately on a page load or link click. Save `next build` for final production verification or to reproduce a production-only issue.
 
 </AgentsOnly>
 
