@@ -20,7 +20,7 @@ pub mod embed;
 pub(crate) mod loader;
 pub mod module_asset;
 pub(crate) mod output_asset;
-pub mod raw;
+pub(crate) mod raw;
 pub mod source;
 
 #[turbo_tasks::function]

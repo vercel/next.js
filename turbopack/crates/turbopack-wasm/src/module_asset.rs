@@ -3,25 +3,44 @@ use turbo_rcstr::rcstr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::FileSystem;
 use turbopack_core::{
-    context::AssetContext, environment::ChunkLoading, file_source::FileSource, module::Module,
-    reference_type::ReferenceType, source::Source,
+    context::AssetContext,
+    environment::ChunkLoading,
+    file_source::FileSource,
+    reference_type::{InnerAssets, ReferenceType},
+    source::Source,
 };
 
 use crate::{
     embed,
     loader::{compiling_loader_source, instantiating_loader_source},
     raw::RawWebAssemblyModuleAsset,
-    source::WebAssemblySource,
+    source::{WebAssemblySource, WebAssemblySourceType},
 };
 
-/// The module for a WebAssembly source: a generated ES module that loads the WebAssembly file
-/// and instantiates it, re-exporting its exports, or with a `?module` query only compiles it and
-/// exports the `WebAssembly.Module`. It is processed like any other ES module.
+/// The generated ES module for a WebAssembly source: it loads the WebAssembly file and
+/// instantiates it, re-exporting its exports, or with a `?module` query only compiles it and
+/// exports the `WebAssembly.Module`.
+///
+/// The loader source keeps the path of the WebAssembly file, so it must be processed as an ES
+/// module directly: processing it through the module rules would match the WebAssembly rule again.
+/// Keeping the path makes path-based lookups, such as `sideEffects` in `package.json`, see the
+/// WebAssembly file.
+#[turbo_tasks::value]
+pub struct WebAssemblyLoader {
+    pub source: ResolvedVc<Box<dyn Source>>,
+    /// The `WASM_PATH` and `WASM_HELPER` modules imported by the loader.
+    pub inner_assets: ResolvedVc<InnerAssets>,
+}
+
 #[turbo_tasks::function]
-pub async fn wasm_module(
-    source: ResolvedVc<WebAssemblySource>,
+pub async fn wasm_loader(
+    source: ResolvedVc<Box<dyn Source>>,
+    source_ty: WebAssemblySourceType,
     asset_context: ResolvedVc<Box<dyn AssetContext>>,
-) -> Result<Vc<Box<dyn Module>>> {
+) -> Result<Vc<WebAssemblyLoader>> {
+    let source = WebAssemblySource::new(*source, source_ty)
+        .to_resolved()
+        .await?;
     let query = &source.ident().await?.query;
 
     let chunk_loading = asset_context
@@ -64,23 +83,19 @@ pub async fn wasm_module(
         .to_resolved()
         .await?;
 
-    Ok(asset_context
-        .process(
-            loader_source,
-            ReferenceType::Internal(ResolvedVc::cell(
-                [
-                    (
-                        rcstr!("WASM_PATH"),
-                        ResolvedVc::upcast(
-                            RawWebAssemblyModuleAsset::new(*source, *asset_context)
-                                .to_resolved()
-                                .await?,
-                        ),
-                    ),
-                    (rcstr!("WASM_HELPER"), helper),
-                ]
-                .into(),
-            )),
-        )
-        .module())
+    let raw = RawWebAssemblyModuleAsset::new(*source, *asset_context)
+        .to_resolved()
+        .await?;
+
+    Ok(WebAssemblyLoader {
+        source: loader_source.to_resolved().await?,
+        inner_assets: ResolvedVc::cell(
+            [
+                (rcstr!("WASM_PATH"), ResolvedVc::upcast(raw)),
+                (rcstr!("WASM_HELPER"), helper),
+            ]
+            .into(),
+        ),
+    }
+    .cell())
 }

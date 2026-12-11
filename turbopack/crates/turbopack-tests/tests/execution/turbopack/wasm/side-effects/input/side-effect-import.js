@@ -1,0 +1,1 @@
+import './pkg/init.wat'
