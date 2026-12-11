@@ -1,4 +1,5 @@
-import { getNamedRouteRegex } from './route-regex'
+import { getNamedRouteRegex, getRouteRegex } from './route-regex'
+import { getRouteMatcher } from './route-matcher'
 import { parseParameter } from './get-dynamic-param'
 import { pathToRegexp } from 'next/dist/compiled/path-to-regexp'
 
@@ -1261,5 +1262,96 @@ describe('getNamedRouteRegex - pathToRegexpPattern Conformance', () => {
         ]
       `)
     })
+  })
+})
+
+describe('getNamedRouteRegex - Object.prototype parameter names', () => {
+  describe.each([true, false])('prefixRouteKeys: %s', (prefixRouteKeys) => {
+    it.each(Object.getOwnPropertyNames(Object.prototype))(
+      'should treat [%s] like any other parameter',
+      (name) => {
+        const key = prefixRouteKeys ? `nxtP${name}` : name
+        const regex = getNamedRouteRegex(`/a/[${name}]`, { prefixRouteKeys })
+
+        expect(regex.namedRegex).toBe(`^/a/(?<${key}>[^/]+?)(?:/)?$`)
+        expect(regex.pathToRegexpPattern).toBe(`/a/:${key}`)
+        expect(Object.keys(regex.routeKeys)).toEqual([key])
+        expect(regex.routeKeys[key]).toBe(key)
+        expect(new RegExp(regex.namedRegex).exec('/a/x')?.groups?.[key]).toBe(
+          'x'
+        )
+      }
+    )
+  })
+
+  it('should use a named group, not a backreference, on the first use', () => {
+    const regex = getNamedRouteRegex('/a/[toString]', {
+      prefixRouteKeys: false,
+      backreferenceDuplicateKeys: true,
+    })
+
+    expect(regex.namedRegex).toBe('^/a/(?<toString>[^/]+?)(?:/)?$')
+    expect(new RegExp(regex.namedRegex).exec('/a/x')?.groups).toEqual({
+      toString: 'x',
+    })
+  })
+
+  it('should reuse the name of a repeated prototype-named parameter', () => {
+    const regex = getNamedRouteRegex('/a/[toString]/b/[toString]', {
+      prefixRouteKeys: false,
+      backreferenceDuplicateKeys: true,
+    })
+
+    expect(regex.namedRegex).toBe(
+      '^/a/(?<toString>[^/]+?)/b/\\k<toString>(?:/)?$'
+    )
+    expect(regex.pathToRegexpPattern).toBe('/a/:toString/b/:toString')
+    expect(new RegExp(regex.namedRegex).test('/a/x/b/x')).toBe(true)
+    expect(new RegExp(regex.namedRegex).test('/a/x/b/y')).toBe(false)
+  })
+
+  it('should only use the interception prefix for intercepted parameters', () => {
+    const regex = getNamedRouteRegex('/a/(.)[constructor]/[valueOf]', {
+      prefixRouteKeys: true,
+    })
+
+    expect(regex.pathToRegexpPattern).toBe(
+      '/a/(.):nxtIconstructor/:nxtPvalueOf'
+    )
+    expect(regex.routeKeys).toEqual({
+      nxtIconstructor: 'nxtIconstructor',
+      nxtPvalueOf: 'nxtPvalueOf',
+    })
+  })
+})
+
+describe('getRouteRegex and getRouteMatcher - Object.prototype parameter names', () => {
+  it.each(Object.getOwnPropertyNames(Object.prototype))(
+    'should match [%s] like any other parameter',
+    (name) => {
+      const regex = getRouteRegex(`/a/[${name}]`)
+
+      expect(Object.keys(regex.groups)).toEqual([name])
+      expect(regex.groups[name]).toEqual({
+        pos: 1,
+        repeat: false,
+        optional: false,
+      })
+
+      const params = getRouteMatcher(regex)('/a/x')
+      expect(params && Object.keys(params)).toEqual([name])
+      expect(
+        params && Object.getOwnPropertyDescriptor(params, name)?.value
+      ).toBe('x')
+    }
+  )
+
+  it('should match a catch-all [...__proto__] parameter', () => {
+    const params = getRouteMatcher(getRouteRegex('/a/[...__proto__]'))('/a/x/y')
+
+    expect(
+      params && Object.getOwnPropertyDescriptor(params, '__proto__')?.value
+    ).toEqual(['x', 'y'])
+    expect(params && Object.getPrototypeOf(params)).toBe(Object.prototype)
   })
 })
