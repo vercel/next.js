@@ -308,9 +308,10 @@ impl InProgressCellState {
 /// A task's position in the aggregation tree.
 ///
 /// `base` can be set explicitly (e.g. root tasks get `u32::MAX`). `distance` grows with the number
-/// of children. An update raises `effective` to `base + distance` (saturating) when that is higher,
-/// and never lowers it. The exception is a leaf whose `base + distance` would reach the aggregating
-/// range: its `base` is raised to `LEAF_NUMBER`, and the target becomes `LEAF_NUMBER + distance`.
+/// of children. An update computes a target of `base + distance` (saturating), where `base` is the
+/// higher of the current and the requested base. If that base is below `LEAF_NUMBER` but the sum
+/// reaches it, `base` is raised to `LEAF_NUMBER` and the target becomes `LEAF_NUMBER + distance`
+/// (saturating). `effective` is raised to the target when that is higher, and is never lowered.
 /// `effective` determines whether the task is a leaf, an aggregating node, or a root node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
 pub struct AggregationNumber {
