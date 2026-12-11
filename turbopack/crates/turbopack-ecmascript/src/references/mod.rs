@@ -59,7 +59,9 @@ use swc_core::{
         visit::{
             AstParentKind,
             fields::{
-                AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
+                AssignExprField, AssignTargetField, BindingIdentField, CalleeField, ExprField,
+                MemberExprField, OptCallField, OptChainBaseField, OptChainExprField,
+                ParenExprField, SimpleAssignTargetField, TaggedTplField,
             },
         },
     },
@@ -135,7 +137,8 @@ use crate::{
         esm::{
             EsmAssetReference, EsmAssetReferenceOptions, EsmAsyncAssetReference, ImportMetaBinding,
             ImportMetaRef, UrlAssetReference, UrlRewriteBehavior, base::EsmAssetReferences,
-            binding::EsmBindingsBuilder, module_id::EsmModuleIdAssetReference,
+            binding::EsmBindingsBuilder, esm_reference_export_uses_this,
+            module_id::EsmModuleIdAssetReference,
         },
         exports::{EcmascriptExportsAnalysis, compute_ecmascript_module_exports},
         exports_info::{ExportsInfoBinding, ExportsInfoRef},
@@ -1507,14 +1510,37 @@ async fn analyze_ecmascript_module_internal(
                             ValueLinkContext::Default,
                         )
                     } else {
+                        let original_reference = r.await?;
+                        let is_namespace_member = matches!(
+                            original_reference.export_name,
+                            None | Some(ModulePart::Exports)
+                        ) && !original_reference.has_internal_binding()
+                            && export.is_some();
+
+                        if is_namespace_member
+                            && let Some(export_name) = export.as_ref()
+                            && is_member_expr_call_callee(&ast_path)
+                            && *esm_reference_export_uses_this(**r, export_name.clone()).await?
+                        {
+                            // Calling a namespace member whose exported function uses `this`
+                            // requires the full unmangled namespace object as receiver. Replace
+                            // only the namespace identifier so the member call stays intact.
+                            let mut ident_ast_path = Vec::with_capacity(ast_path.len() + 1);
+                            ident_ast_path.extend_from_slice(&ast_path);
+                            ident_ast_path.push(AstParentKind::Expr(ExprField::Ident));
+                            analysis.add_esm_reference(esm_reference_index);
+                            analysis.esm_bindings.add(
+                                *r,
+                                None,
+                                analysis.intern_path(&ident_ast_path),
+                            );
+                            continue;
+                        }
+
                         if options.follow_reexports || options.module_fragments_enabled {
                             // TODO move this logic into Effect creation itself and don't create new
                             // references after the fact here.
-                            let original_reference = r.await?;
-                            if matches!(
-                                original_reference.export_name,
-                                None | Some(ModulePart::Exports)
-                            ) && !original_reference.has_internal_binding()
+                            if is_namespace_member
                                 && !eval_context.imports.should_import_all(esm_reference_index)
                                 && let Some(export) = export
                             {
@@ -1569,9 +1595,17 @@ async fn analyze_ecmascript_module_internal(
                         }
 
                         analysis.add_esm_reference(esm_reference_index);
-                        analysis
-                            .esm_bindings
-                            .add(*r, export, analysis.intern_path(&ast_path));
+                        if is_namespace_member {
+                            analysis.esm_bindings.add_keep_this(
+                                *r,
+                                export,
+                                analysis.intern_path(&ast_path),
+                            );
+                        } else {
+                            analysis
+                                .esm_bindings
+                                .add(*r, export, analysis.intern_path(&ast_path));
+                        }
                     }
                 }
                 Effect::TypeOf {
@@ -4854,4 +4888,55 @@ fn is_invoking_node_process_eval(args: &[JsValue<'_>]) -> bool {
     }
 
     false
+}
+
+/// Returns whether an `ast_path` ending at `MemberExpr(Obj)` (for a namespace member read `ns.fn`)
+/// is directly invoked as a call, optional call, or tagged template — where `ns` becomes `this`.
+fn is_member_expr_call_callee(ast_path: &[AstParentKind]) -> bool {
+    let mut i = ast_path.len();
+    if i == 0
+        || !matches!(
+            ast_path[i - 1],
+            AstParentKind::MemberExpr(MemberExprField::Obj)
+        )
+    {
+        return false;
+    }
+    i -= 1;
+
+    if i >= 1 && matches!(ast_path[i - 1], AstParentKind::Expr(ExprField::Member)) {
+        i -= 1;
+    } else if i >= 3
+        && matches!(
+            ast_path[i - 1],
+            AstParentKind::OptChainBase(OptChainBaseField::Member)
+        )
+        && matches!(
+            ast_path[i - 2],
+            AstParentKind::OptChainExpr(OptChainExprField::Base)
+        )
+        && matches!(ast_path[i - 3], AstParentKind::Expr(ExprField::OptChain))
+    {
+        i -= 3;
+    } else {
+        return false;
+    }
+
+    while i >= 2
+        && matches!(
+            ast_path[i - 1],
+            AstParentKind::ParenExpr(ParenExprField::Expr)
+        )
+        && matches!(ast_path[i - 2], AstParentKind::Expr(ExprField::Paren))
+    {
+        i -= 2;
+    }
+
+    i >= 1
+        && matches!(
+            ast_path[i - 1],
+            AstParentKind::Callee(CalleeField::Expr)
+                | AstParentKind::OptCall(OptCallField::Callee)
+                | AstParentKind::TaggedTpl(TaggedTplField::Tag)
+        )
 }

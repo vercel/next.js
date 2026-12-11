@@ -167,31 +167,37 @@ impl ChunkableModule for EcmascriptCollectModuleWithChunkGroup {
     }
 }
 
+#[turbo_tasks::function]
+fn collect_module_exports() -> Vc<EcmascriptExports> {
+    EcmascriptExports::EsmExports(
+        EsmExports {
+            exports: [(
+                COLLECT_LIST_EXPORT.clone(),
+                EsmExport::LocalBinding(COLLECT_LIST_EXPORT.clone(), Liveness::Constant),
+            )]
+            .into(),
+            star_exports: vec![],
+            // This module is code-generated but never referenced in the module graph (it is
+            // reached through `collected_modules`), so it has no entry in the graph's
+            // used-export map and `module_export_usage` cannot answer for it — the same class
+            // of module as the wasm loader and the client-reference proxy, which
+            // `BindingUsageInfo::used_exports` special-cases by ident with a `TODO fix these
+            // cases`. Mangling therefore cannot be computed here at all, rather than being
+            // merely undesirable. Keeping this `false` makes `mangled_export_names` answer
+            // before it consults the graph; flip it once this module is graph-tracked.
+            mangle_export_names: false,
+            local_exports_using_this: Default::default(),
+        }
+        .resolved_cell(),
+    )
+    .cell()
+}
+
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptCollectModuleWithChunkGroup {
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
-        EcmascriptExports::EsmExports(
-            EsmExports {
-                exports: [(
-                    COLLECT_LIST_EXPORT.clone(),
-                    EsmExport::LocalBinding(COLLECT_LIST_EXPORT.clone(), Liveness::Constant),
-                )]
-                .into(),
-                star_exports: vec![],
-                // This module is code-generated but never referenced in the module graph (it is
-                // reached through `collected_modules`), so it has no entry in the graph's
-                // used-export map and `module_export_usage` cannot answer for it — the same class
-                // of module as the wasm loader and the client-reference proxy, which
-                // `BindingUsageInfo::used_exports` special-cases by ident with a `TODO fix these
-                // cases`. Mangling therefore cannot be computed here at all, rather than being
-                // merely undesirable. Keeping this `false` makes `mangled_export_names` answer
-                // before it consults the graph; flip it once this module is graph-tracked.
-                mangle_export_names: false,
-            }
-            .resolved_cell(),
-        )
-        .cell()
+        collect_module_exports()
     }
 
     #[turbo_tasks::function]

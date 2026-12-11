@@ -37,11 +37,11 @@ use crate::{
 /// namespace object under a different name.
 #[turbo_tasks::value]
 pub struct EcmascriptModuleRenameModule {
-    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    pub(crate) module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     /// The part of the module that this facade represents.
     /// ModulePart::Facade | ModulePart::RenamedExport |
     /// ModulePart::RenamedNamespace | ModulePart::RenamedPartialNamespace
-    part: ModulePart,
+    pub(crate) part: ModulePart,
 }
 
 #[turbo_tasks::value_impl]
@@ -258,6 +258,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleRenameModule {
                 EcmascriptExports::EsmExports(exports) => exports.await?.mangle_export_names,
                 _ => false,
             },
+            local_exports_using_this: Default::default(),
         }
         .resolved_cell();
         Ok(EcmascriptExports::EsmExports(exports).cell())

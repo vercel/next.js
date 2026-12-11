@@ -310,6 +310,7 @@ impl EcmascriptExports {
                         exports: exports.exports.clone(),
                         star_exports: exports.star_exports.clone(),
                         mangle_export_names: false,
+                        local_exports_using_this: exports.local_exports_using_this.clone(),
                     }
                     .resolved_cell(),
                 )

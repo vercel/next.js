@@ -198,6 +198,7 @@ pub async fn compute_ecmascript_module_exports(
                     exports: esm_exports,
                     star_exports: esm_star_exports,
                     mangle_export_names: options.mangle_export_names,
+                    local_exports_using_this: eval_context.imports.local_exports_using_this.clone(),
                 }
                 .cell();
 
@@ -220,6 +221,7 @@ pub async fn compute_ecmascript_module_exports(
                                 exports: Default::default(),
                                 star_exports: Default::default(),
                                 mangle_export_names: options.mangle_export_names,
+                                local_exports_using_this: Default::default(),
                             }
                             .resolved_cell(),
                         )
@@ -232,6 +234,7 @@ pub async fn compute_ecmascript_module_exports(
                             exports: Default::default(),
                             star_exports: Default::default(),
                             mangle_export_names: options.mangle_export_names,
+                            local_exports_using_this: Default::default(),
                         }
                         .resolved_cell(),
                     ),
@@ -248,6 +251,7 @@ pub async fn compute_ecmascript_module_exports(
                                 exports: Default::default(),
                                 star_exports: Default::default(),
                                 mangle_export_names: options.mangle_export_names,
+                                local_exports_using_this: Default::default(),
                             }
                             .resolved_cell(),
                         )

@@ -464,6 +464,9 @@ pub(crate) struct ImportMap {
     /// Map from exported name to local binding id (includes the syntax context).
     pub(crate) exports_ids: FxHashMap<RcStr, (Id, Span)>,
 
+    /// Sorted names of locally exported functions that reference their own `this` receiver.
+    pub(crate) local_exports_using_this: Box<[RcStr]>,
+
     /// CommonJS imports: stores the "resolved" imports (eg. `const { a } = require("m")`)
     /// and the generic whole-module imports (eg. `const x = require("m")`).
     cjs_imports: CjsImports,
@@ -869,6 +872,7 @@ impl ImportMap {
             state: Default::default(),
             program_decl_usage: Default::default(),
             current_module_item_order: 0,
+            this_using_bindings: FxHashSet::default(),
         };
 
         // A prepass to detect imports to be able to rewrite import+export pairs to true reexports
@@ -985,7 +989,26 @@ impl ImportMap {
 
         m.visit_with(&mut analyzer);
 
+        let local_exports_using_this = if analyzer.this_using_bindings.is_empty() {
+            Box::new([])
+        } else {
+            let mut names: Vec<RcStr> = analyzer
+                .data
+                .exports
+                .iter()
+                .filter_map(|(name, export)| {
+                    matches!(export, Export::LocalBinding(..))
+                        .then(|| analyzer.data.exports_ids.get(name))
+                        .flatten()
+                        .filter(|(id, _)| analyzer.this_using_bindings.contains(id))
+                        .map(|_| name.clone())
+                })
+                .collect();
+            names.sort();
+            names.into_boxed_slice()
+        };
         data.import_usage = analyzer.program_decl_usage.compute_import_usage();
+        data.local_exports_using_this = local_exports_using_this;
 
         data
     }
@@ -1067,6 +1090,9 @@ struct Analyzer<'a> {
     current_module_item_order: usize,
 
     state: analyzer_state::AnalyzerState,
+
+    /// Top-level local bindings initialized with a non-arrow function that references `this`.
+    this_using_bindings: FxHashSet<Id>,
 }
 
 impl Analyzer<'_> {
@@ -1152,6 +1178,87 @@ impl Analyzer<'_> {
             self.data.full_star_imports.insert(module_path.clone());
         }
     }
+}
+
+/// Returns whether a non-arrow [`Function`] references its own `this` receiver (including via
+/// nested arrow functions or default parameter initializers, while ignoring nested scopes that
+/// rebind `this`).
+fn function_uses_this(func: &Function) -> bool {
+    struct ThisFinder {
+        found: bool,
+    }
+
+    impl Visit for ThisFinder {
+        fn visit_this_expr(&mut self, _: &ThisExpr) {
+            self.found = true;
+        }
+
+        fn visit_expr(&mut self, node: &Expr) {
+            if !self.found {
+                node.visit_children_with(self);
+            }
+        }
+
+        fn visit_stmt(&mut self, node: &Stmt) {
+            if !self.found {
+                node.visit_children_with(self);
+            }
+        }
+
+        fn visit_function(&mut self, _: &Function) {}
+
+        fn visit_getter_prop(&mut self, node: &GetterProp) {
+            if let PropName::Computed(computed) = &node.key {
+                computed.visit_with(self);
+            }
+        }
+
+        fn visit_setter_prop(&mut self, node: &SetterProp) {
+            if let PropName::Computed(computed) = &node.key {
+                computed.visit_with(self);
+            }
+        }
+
+        fn visit_method_prop(&mut self, node: &MethodProp) {
+            if let PropName::Computed(computed) = &node.key {
+                computed.visit_with(self);
+            }
+        }
+
+        fn visit_class(&mut self, node: &Class) {
+            if self.found {
+                return;
+            }
+            node.super_class.visit_with(self);
+            for member in &node.body {
+                match member {
+                    ClassMember::Method(m) => {
+                        if let PropName::Computed(c) = &m.key {
+                            c.visit_with(self);
+                        }
+                    }
+                    ClassMember::ClassProp(p) => {
+                        if let PropName::Computed(c) = &p.key {
+                            c.visit_with(self);
+                        }
+                    }
+                    ClassMember::AutoAccessor(a) => {
+                        if let Key::Public(PropName::Computed(c)) = &a.key {
+                            c.visit_with(self);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut finder = ThisFinder { found: false };
+    func.params.visit_with(&mut finder);
+    if !finder.found {
+        func.body.visit_with(&mut finder);
+    }
+    finder.found
 }
 
 impl Visit for Analyzer<'_> {
@@ -1392,6 +1499,12 @@ impl Visit for Analyzer<'_> {
             }
         };
 
+        if let DefaultDecl::Fn(fn_expr) = &n.decl
+            && function_uses_this(&fn_expr.function)
+        {
+            self.this_using_bindings.insert(id.clone());
+        }
+
         self.register_assignment_scope(id.clone());
         self.data.exports.insert(
             rcstr!("default"),
@@ -1429,6 +1542,12 @@ impl Visit for Analyzer<'_> {
                 n.span,
             ),
         );
+
+        if let Expr::Fn(fn_expr) = unparen(&n.expr)
+            && function_uses_this(&fn_expr.function)
+        {
+            self.this_using_bindings.insert(default_id.clone());
+        }
 
         self.register_assignment_scope(default_id);
         n.visit_children_with(self);
@@ -1677,6 +1796,9 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_fn_decl(&mut self, node: &FnDecl) {
+        if !self.state.is_in_fn() && function_uses_this(&node.function) {
+            self.this_using_bindings.insert(node.ident.to_id());
+        }
         self.enter_top_level_decl(&node.ident, |this| {
             node.visit_children_with(this);
         });
@@ -1709,6 +1831,14 @@ impl Visit for Analyzer<'_> {
 
     fn visit_var_declarator(&mut self, node: &VarDeclarator) {
         self.record_require_usage_var(node);
+        if !self.state.is_in_fn()
+            && let Pat::Ident(binding) = &node.name
+            && let Some(init) = &node.init
+            && let Expr::Fn(fn_expr) = unparen(init)
+            && function_uses_this(&fn_expr.function)
+        {
+            self.this_using_bindings.insert(binding.id.to_id());
+        }
         node.visit_children_with(self);
     }
 

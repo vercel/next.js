@@ -36,11 +36,17 @@ use crate::{
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
-    module_fragments::part::module::EcmascriptModulePartAsset,
-    references::esm::{
-        base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
-        mangle::mangled_export_names,
+    module_fragments::{
+        part::module::EcmascriptModulePartAsset, side_effects::module::SideEffectsModule,
     },
+    references::{
+        esm::{
+            base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
+            mangle::mangled_export_names,
+        },
+        exports::compute_ecmascript_module_exports,
+    },
+    rename::module::EcmascriptModuleRenameModule,
     runtime_functions::{TURBOPACK_DYNAMIC, TURBOPACK_ESM, TURBOPACK_ESM_REEXPORT},
     side_effect_optimization::reference::EcmascriptModulePartReference,
     utils::module_id_to_lit,
@@ -543,6 +549,138 @@ pub struct EsmExports {
     /// so a module deriving its exports from another (facade, locals, part, rename) inherits it.
     /// `mangle::mangled_export_names` decides whether they actually are.
     pub mangle_export_names: bool,
+    /// Sorted names of locally exported functions that reference their own `this` receiver.
+    pub local_exports_using_this: Box<[RcStr]>,
+}
+
+/// Returns whether calling `export_name` on the namespace referenced by `reference` may observe
+/// `this` inside an exported ESM function.
+#[turbo_tasks::function]
+pub async fn esm_reference_export_uses_this(
+    reference: ResolvedVc<EsmAssetReference>,
+    export_name: RcStr,
+) -> Result<Vc<bool>> {
+    let ReferencedAsset::Some(module) = reference.get_referenced_asset().await? else {
+        return Ok(Vc::cell(false));
+    };
+    Ok(esm_export_uses_this(*module, export_name))
+}
+
+/// Reads a module's [`EsmExports`] without invoking `analyze_ecmascript_module` (which
+/// [`EcmascriptModuleAsset::get_exports`] does for CommonJS targets).
+async fn get_esm_exports_without_analyze(
+    mut module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+) -> Result<Option<ResolvedVc<EsmExports>>> {
+    loop {
+        if let Some(side_effects) = ResolvedVc::try_downcast_type::<SideEffectsModule>(module) {
+            module = side_effects.await?.resolved_as;
+            continue;
+        }
+        if let Some(part_module) =
+            ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module)
+            && matches!(
+                part_module.await?.part,
+                ModulePart::Exports | ModulePart::Export(_) | ModulePart::PartialExport { .. }
+            )
+        {
+            module = ResolvedVc::upcast(part_module.await?.full_module);
+            continue;
+        }
+        let exports =
+            if let Some(ecma) = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module) {
+                compute_ecmascript_module_exports(*ecma, None)
+                    .await?
+                    .exports
+                    .await?
+            } else {
+                module.get_exports().await?
+            };
+        return Ok(match *exports {
+            EcmascriptExports::EsmExports(esm) => Some(esm),
+            _ => None,
+        });
+    }
+}
+
+#[turbo_tasks::function]
+pub async fn esm_export_uses_this(
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    export_name: RcStr,
+) -> Result<Vc<bool>> {
+    let mut visited = FxHashSet::default();
+    let mut stack = vec![(module, export_name)];
+
+    while let Some((current_module, current_export)) = stack.pop() {
+        if !visited.insert((current_module, current_export.clone())) {
+            continue;
+        }
+
+        if let Some(rename) =
+            ResolvedVc::try_downcast_type::<EcmascriptModuleRenameModule>(current_module)
+        {
+            let rename = rename.await?;
+            if let ModulePart::RenamedExport {
+                original_export,
+                export,
+            } = &rename.part
+                && *export == current_export
+            {
+                stack.push((rename.module, original_export.clone()));
+            }
+            continue;
+        }
+
+        let Some(exports) = get_esm_exports_without_analyze(current_module).await? else {
+            continue;
+        };
+        let exports_ref = exports.await?;
+
+        if let Some(export) = exports_ref.exports.get(&current_export) {
+            match export {
+                EsmExport::LocalBinding(..) => {
+                    if exports_ref
+                        .local_exports_using_this
+                        .binary_search(&current_export)
+                        .is_ok()
+                    {
+                        return Ok(Vc::cell(true));
+                    }
+                }
+                EsmExport::ImportedBinding(reference, target_export, _) => {
+                    if let ReferencedAsset::Some(target_module) =
+                        ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?
+                    {
+                        stack.push((target_module, target_export.clone()));
+                    }
+                }
+                EsmExport::ImportedNamespace(_) | EsmExport::Error => {}
+            }
+            continue;
+        }
+
+        if !exports_ref.star_exports.is_empty() && current_export != "default" {
+            let star_targets = exports_ref
+                .star_exports
+                .iter()
+                .map(async |star_ref| {
+                    Ok(
+                        match ReferencedAsset::from_resolve_result(star_ref.resolve_reference())
+                            .await?
+                        {
+                            ReferencedAsset::Some(target_module) => Some(target_module),
+                            _ => None,
+                        },
+                    )
+                })
+                .try_flat_join()
+                .await?;
+            for target_module in star_targets {
+                stack.push((target_module, current_export.clone()));
+            }
+        }
+    }
+
+    Ok(Vc::cell(false))
 }
 
 /// The expanded version of [`EsmExports`], the `exports` field here includes all exports that could
@@ -584,6 +722,7 @@ impl EsmExports {
                 // These facades exist so that a host framework can find the wrapped module's
                 // exports by name, so their keys have to stay as written.
                 mangle_export_names: false,
+                local_exports_using_this: Default::default(),
             }
             .resolved_cell(),
         )
