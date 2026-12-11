@@ -1881,6 +1881,109 @@ describe('request insights', () => {
     })
   })
 
+  it('keeps fetch inspector focus when the matching span arrives', async () => {
+    let sendUpdate: ((insight: object) => void) | undefined
+    const browser = await next.browser('/', {
+      beforePageLoad: async (page) => {
+        await page.routeWebSocket(/\/_next\/hmr/, (client) => {
+          client.connectToServer()
+          sendUpdate = (insight) => {
+            client.send(
+              JSON.stringify({ type: 'requestInsightsUpdate', insight })
+            )
+          }
+        })
+      },
+    })
+    await openRequestInsightsPanel(browser)
+
+    const request = {
+      requestId: 'fetch-inspector-request',
+      htmlRequestId: 'fetch-inspector-document',
+      kind: 'request',
+      source: 'page',
+      status: 'ok',
+      url: '/fetch-inspector',
+      route: '/fetch-inspector',
+      startTime: 100,
+      durationMs: 30,
+    }
+    expect(sendUpdate).toBeDefined()
+    // A fetch metric is recorded before the corresponding span ends.
+    sendUpdate!({
+      ...request,
+      spanOffset: 0,
+      fetchOffset: 0,
+      spans: [],
+      fetches: [
+        {
+          index: 1,
+          url: 'https://example.com/data',
+          startTime: 110,
+          durationMs: 10,
+        },
+      ],
+    })
+    await browser
+      .locator('nextjs-portal .request-insights-row')
+      .filter({ hasText: '/fetch-inspector' })
+      .click()
+    await browser
+      .locator('nextjs-portal .request-insights-span-row[data-kind="fetch"]')
+      .click()
+    const closeButton = browser.locator(
+      'nextjs-portal .request-insights-trace-inspector-close'
+    )
+    await closeButton.focus()
+
+    sendUpdate!({
+      ...request,
+      spanOffset: 0,
+      fetchOffset: 1,
+      spans: [
+        {
+          name: 'fetch',
+          spanId: 'fetch-span',
+          category: 'nextjs',
+          startTime: 110,
+          durationMs: 10,
+          attributes: {
+            'next.span_type': 'AppRender.fetch',
+            'next.fetch.idx': 1,
+          },
+        },
+      ],
+      fetches: [],
+    })
+    await retry(async () => {
+      const state = await browser.eval(() => {
+        const root = document.querySelector('nextjs-portal')?.shadowRoot
+        const focused = root?.activeElement
+        return {
+          details: root?.querySelector('.request-insights-trace-inspector')
+            ?.textContent,
+          closeButtonFocused: focused?.matches(
+            '.request-insights-trace-inspector-close'
+          ),
+        }
+      })
+      expect(state.details).toContain('fetch-span')
+      expect(state.closeButtonFocused).toBe(true)
+    })
+    // Send Escape without focusing a locator first.
+    await browser.keydown('Escape').keyup('Escape')
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-trace-inspector'
+      )
+    ).toBe(false)
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-panel'
+      )
+    ).toBe(true)
+  })
+
   it('classifies an App Route before its handler completes', async () => {
     const existingRequestIds = new Set(
       (

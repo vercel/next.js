@@ -238,7 +238,8 @@ function getFetchTraceItem(
   const url = getFetchUrlPresentation(fetch.url, currentOrigin)
 
   return {
-    id: `fetch:${matchingSpan?.spanId ?? fetch.index ?? index}:${startTime}`,
+    // The matching span may arrive after the fetch row is already selected.
+    id: `fetch:${fetch.index ?? `row-${index}`}:${startTime}`,
     traceId: matchingSpan?.traceId,
     spanId: matchingSpan?.spanId,
     parentSpanId: matchingSpan?.parentSpanId,
