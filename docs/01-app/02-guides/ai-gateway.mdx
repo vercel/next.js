@@ -1,0 +1,123 @@
+---
+title: How to call AI models in your Next.js application
+nav_title: AI Models
+description: Call language models from a Next.js API endpoint and stream the response using the AI SDK and AI Gateway.
+related:
+  links:
+    - app/getting-started/route-handlers
+    - app/guides/streaming
+    - app/guides/environment-variables
+---
+
+Use a [Route Handler](/docs/app/getting-started/route-handlers) to call a language model from an API endpoint and stream the response as text becomes available. The model call runs on the server, so the browser only needs to send the prompt. You can deploy the Route Handler to Vercel or another host that supports [Next.js streaming](/docs/app/guides/streaming#streaming-in-route-handlers).
+
+This example uses the [AI SDK](https://ai-sdk.dev) with [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). AI Gateway can use your project's identity on Vercel and accepts an API key on other hosts. To call a model provider directly, see the [Route Handler example that uses a provider SDK](/docs/app/api-reference/file-conventions/route#streaming).
+
+## Authenticate with AI Gateway
+
+Install the AI SDK in your Next.js project. AI SDK 7 requires Node.js 22 or later. Model requests through AI Gateway are billable and require available credits or a billing method on your Vercel account.
+
+```bash
+npm install ai@7
+```
+
+- **On Vercel**, the AI SDK uses the deployment's short-lived OpenID Connect (OIDC) token automatically when `AI_GATEWAY_API_KEY` is unset.
+- **For local development with a Vercel project**, use the Vercel CLI to link your project and save its development environment variables, including `VERCEL_OIDC_TOKEN`, to `.env.local`.
+
+  ```bash
+  vercel link
+  vercel env pull .env.local
+  ```
+
+  Local OIDC tokens expire after 12 hours. Pull the environment variables again and restart the dev server to refresh the token. If you expect to use OIDC, check for `AI_GATEWAY_API_KEY` in your local environment. The SDK uses that key first.
+
+- **On another host or in an unlinked local project**, authenticate to AI Gateway with an [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys). Set it as the server-side environment variable `AI_GATEWAY_API_KEY`.
+
+## Stream a response from a Route Handler
+
+Create an endpoint at `/api/generate` that accepts a prompt and returns a plain-text stream.
+
+```ts filename="app/api/generate/route.ts" switcher
+import { createTextStreamResponse, streamText, toTextStream } from 'ai'
+
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => null)
+  const prompt = body?.prompt
+
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    return Response.json({ error: 'A prompt is required' }, { status: 400 })
+  }
+
+  const result = streamText({
+    model: 'anthropic/claude-sonnet-5',
+    prompt,
+  })
+
+  return createTextStreamResponse({
+    stream: toTextStream({ stream: result.stream }),
+  })
+}
+```
+
+```js filename="app/api/generate/route.js" switcher
+import { createTextStreamResponse, streamText, toTextStream } from 'ai'
+
+export async function POST(request) {
+  const body = await request.json().catch(() => null)
+  const prompt = body?.prompt
+
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    return Response.json({ error: 'A prompt is required' }, { status: 400 })
+  }
+
+  const result = streamText({
+    model: 'anthropic/claude-sonnet-5',
+    prompt,
+  })
+
+  return createTextStreamResponse({
+    stream: toTextStream({ stream: result.stream }),
+  })
+}
+```
+
+Start the dev server with `npm run dev`, then send a request from another terminal.
+
+```bash
+curl -N http://localhost:3000/api/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"Explain what a Next.js Route Handler does in one sentence."}'
+```
+
+The response prints as plain text. The `-N` option turns off curl's output buffering so the text appears as it arrives.
+
+In the Vercel dashboard, you can check which model and provider served the request, how many tokens it used, and what it cost. See [AI Gateway Logs](https://vercel.com/docs/ai-gateway/observability-and-spend/logs).
+
+> **Warning:** Do not deploy an unauthenticated public endpoint in front of a billable model. Before exposing this Route Handler to users, add [authentication](/docs/app/guides/authentication) and [rate limiting](/docs/app/guides/backend-for-frontend#rate-limiting) to control who can call it and how often.
+
+## Try another model
+
+To compare responses for the same prompt, change `model` to `'google/gemini-3.5-flash'` and repeat the request. The endpoint and credentials are the same. You can also use separate model IDs for different tasks, such as writing a short summary and answering a question about it. Check which settings and features each model supports in the [model catalog](https://vercel.com/ai-gateway/models).
+
+## Add a fallback model
+
+If a request should be able to use a different model when the primary model is unavailable, list the backup models in `providerOptions.gateway.models`. Choose backups that support the features your request uses, such as tool calls or structured output.
+
+```ts filename="app/api/generate/route.ts"
+const result = streamText({
+  model: 'anthropic/claude-sonnet-5',
+  prompt,
+  providerOptions: {
+    gateway: {
+      models: ['google/gemini-3.5-flash'],
+    },
+  },
+})
+```
+
+AI Gateway tries the primary model first, then tries the backup models in the order listed if the primary model fails. See [model fallbacks](https://vercel.com/docs/ai-gateway/models-and-providers/model-fallbacks).
+
+## Next steps
+
+- **Build a chat interface.** Use the AI SDK's UI message stream to send chat history and handle message parts such as tool calls. See the [AI SDK App Router guide](https://ai-sdk.dev/docs/getting-started/nextjs-app-router) for an example with `useChat`, or see model selection and streaming in the [Next.js Chatbot template](https://github.com/vercel/chatbot).
+- **Connect an existing SDK.** AI Gateway supports compatible provider SDKs through its API endpoints. See [supported SDKs and APIs](https://vercel.com/docs/ai-gateway/sdks-and-apis).
