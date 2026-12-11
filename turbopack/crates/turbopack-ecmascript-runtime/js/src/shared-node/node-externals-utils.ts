@@ -40,6 +40,9 @@ Context.prototype.P = resolveAbsolutePath
  * Requests with a dynamic part that are built from `__dirname` or `__filename` (e.g.
  * `path.join(__dirname, name)`) are absolute paths at runtime, while the keys of their module
  * context are in the `/ROOT/<path>` form. Other requests are returned unchanged.
+ *
+ * The keys keep the segments of the request as written (e.g. `__dirname + '/../a.js'`), so the
+ * part of the request after the root is kept as is. Only the native separators are replaced.
  */
 function toProjectPath(request: string, root: string): string {
   if (
@@ -49,6 +52,17 @@ function toProjectPath(request: string, root: string): string {
   ) {
     return request
   }
+  const rootPrefix = ABSOLUTE_ROOT.endsWith(path.sep)
+    ? ABSOLUTE_ROOT
+    : ABSOLUTE_ROOT + path.sep
+  if (request.startsWith(rootPrefix)) {
+    let rest = request.slice(rootPrefix.length)
+    if (path.sep === '\\') {
+      rest = rest.replace(/\\/g, '/')
+    }
+    return root ? `/ROOT/${root}/${rest}` : `/ROOT/${rest}`
+  }
+  // e.g. a module outside of the root
   const relativePath = path.relative(ABSOLUTE_ROOT, request)
   if (path.isAbsolute(relativePath)) {
     // e.g. on another drive on Windows
