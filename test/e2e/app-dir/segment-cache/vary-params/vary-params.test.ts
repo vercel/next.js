@@ -571,6 +571,53 @@ describe('segment cache - vary params', () => {
     expect(await page.text()).toContain('Slug: aaa')
   })
 
+  it.each([
+    ['the in operator', '/optional-catchall-presence-in'],
+    ['Object.keys', '/optional-catchall-presence-keys'],
+    ['Object.hasOwn', '/optional-catchall-presence-has-own'],
+  ])(
+    'does not reuse cached segment for optional catch-all with a value when page checks for slug with %s',
+    async (_name, href) => {
+      // Setup: Page checks whether slug is there, and never reads its value.
+      // The check should cause the segment to vary on the optional catch-all
+      // param, even when the page is rendered with a value first.
+      let act: ReturnType<typeof createRouterAct>
+      const browser = await next.browser('/optional-catchall-presence-index', {
+        beforePageLoad(p: Playwright.Page) {
+          act = createRouterAct(p)
+        },
+      })
+
+      // Prefetch the page with a slug first
+      await act(
+        async () => {
+          const toggle = await browser.elementByCss(
+            `input[data-link-accordion="${href}/aaa"]`
+          )
+          await toggle.click()
+        },
+        { includes: 'Has slug' }
+      )
+
+      // Prefetch the empty-slug page — not cached
+      await act(
+        async () => {
+          const toggle = await browser.elementByCss(
+            `input[data-link-accordion="${href}"]`
+          )
+          await toggle.click()
+        },
+        { includes: 'No slug' }
+      )
+
+      const link = await browser.elementByCss(`a[href="${href}"]`)
+      await link.click()
+
+      const page = await browser.elementById('optional-catchall-presence-page')
+      expect(await page.text()).toContain('No slug')
+    }
+  )
+
   it('shares cached segment across all params when none accessed statically (runtime prefetch)', async () => {
     // Both params are accessed only after connection(), so varyParams is
     // empty. ALL param combinations share the same cached loading shell.

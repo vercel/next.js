@@ -478,15 +478,17 @@ async function createComponentTreeInternal(
     }
   }
 
-  // Track optional catch-all params with no value (e.g., [[...slug]] at /).
-  // These params won't exist as properties on the params object, so vary
-  // params tracking needs to use a Proxy to detect access. We propagate this
-  // through the tree so that child segments (like __PAGE__) also know about
-  // the missing param. In practice, this only gets passed down one level —
-  // from the optional catch-all layout segment to the page segment — so it's
-  // always very close to the leaf of the tree.
+  // Track optional catch-all params (e.g., [[...slug]]). With no value (at /),
+  // the param won't exist as a property on the params object, so whether it's
+  // there is something a segment can depend on without reading its value.
+  // Vary params tracking needs to use a Proxy to detect that, both when the
+  // param is missing and when it's present. We propagate this through the
+  // tree so that child segments (like __PAGE__) also know about the param. In
+  // practice, this only gets passed down one level — from the optional
+  // catch-all layout segment to the page segment — so it's always very close
+  // to the leaf of the tree.
   const optionalCatchAllParamName: string | null =
-    segmentParam?.type === 'oc' && segmentParam.value === null
+    segmentParam?.type === 'oc'
       ? segmentParam.param
       : parentOptionalCatchAllParamName
 
