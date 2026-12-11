@@ -13,6 +13,7 @@ pub mod external_module;
 pub mod hot_module;
 pub mod ident;
 pub mod import_meta_glob;
+pub mod input_relative;
 pub mod member;
 pub mod node;
 pub mod pattern_mapping;
@@ -142,6 +143,7 @@ use crate::{
         hot_module::{ModuleHotReferenceAssetReference, ModuleHotReferenceCodeGen},
         ident::IdentReplacement,
         import_meta_glob::{import_meta_glob_reference, parse_import_meta_glob},
+        input_relative::InputRelativeCodeGen,
         member::MemberReplacement,
         node::PackageJsonReference,
         raw::{DirAssetReference, FileSourceReference},
@@ -4148,8 +4150,8 @@ async fn handle_free_var_reference(
                 InputRelativeConstant::DirName => source_path.parent(),
                 InputRelativeConstant::FileName => source_path,
             };
-            analysis.add_code_gen(ConstantValueCodeGen::new(
-                as_abs_path(source_path).into(),
+            analysis.add_code_gen(InputRelativeCodeGen::new(
+                source_path,
                 analysis.intern_path(ast_path),
             ));
         }
@@ -4422,17 +4424,13 @@ async fn analyze_amd_define_with_deps(
     Ok(())
 }
 
-/// Used to generate the "root" path to a __filename/__dirname/import.meta.url
-/// reference.
+/// Used to generate the "root" path to a __filename/__dirname reference, or of `process.cwd()`.
 ///
 /// Paths are in the form `/ROOT/<path>`. The root directory itself is `/ROOT`, without a trailing
-/// separator, like any other directory, so that e.g. `__dirname + '/' + name` has no `//` in it.
+/// separator, like any other directory (and like the real path that the Node.js runtime resolves
+/// it to, see `InputRelativeCodeGen`), so that e.g. `__dirname + '/' + name` has no `//` in it.
 /// Use [`root_relative_path`] to recognize paths in this form.
 pub fn as_abs_path(path: FileSystemPath) -> String {
-    // TODO: This should be updated to generate a real system path on the fly
-    // during runtime, so that the generated code is constant between systems
-    // but the runtime evaluation can take into account the project's
-    // actual root directory.
     if path.path.is_empty() {
         return ROOT_PATH.to_string();
     }
