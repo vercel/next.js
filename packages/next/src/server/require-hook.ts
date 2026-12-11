@@ -45,7 +45,10 @@ export function addHookAliases(aliases: [string, string][] = []) {
 
 addHookAliases(toResolveMap(defaultOverrides))
 
-const nextDistPrefix = path.resolve(__dirname, '..') + path.sep
+// This path is only used to check where an import came from. Do not trace
+// every file under Next's dist directory.
+const nextDistPrefix =
+  path.resolve(/* turbopackIgnore: true */ __dirname, '..') + path.sep
 const styledJsxPrefix = defaultOverrides['styled-jsx']
   ? defaultOverrides['styled-jsx'] + path.sep
   : undefined
@@ -86,7 +89,11 @@ export function getBoundProjectReactDir() {
   return projectReactDir
 }
 
-if (process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR) {
+// The precompiled minimal server does not run as a CLI build worker.
+if (
+  !process.env.NEXT_MINIMAL &&
+  process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR
+) {
   bindProjectReactForCli(process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR)
   delete process.env.__NEXT_PRIVATE_BUILD_PROJECT_REACT_DIR
 }
