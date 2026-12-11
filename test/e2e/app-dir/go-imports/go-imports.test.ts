@@ -97,11 +97,7 @@ describe('go-imports', () => {
 
   it("doesn't block the JS thread and runs async Go calls concurrently", async () => {
     const $ = await next.render$('/')
-    const syncElapsed = Number($('#sync-elapsed').text())
-    const totalElapsed = Number($('#total-elapsed').text())
-    expect(syncElapsed).toBeLessThan(100)
-    expect(totalElapsed).toBeGreaterThanOrEqual(180)
-    expect(totalElapsed).toBeLessThan(360)
+    expect($('#rendezvous').text()).toBe('second,first')
   })
 
   it('renders cached and uncached calls', async () => {

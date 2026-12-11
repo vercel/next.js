@@ -136,7 +136,7 @@ It never reads another package, so a type written as another package's (`pkg.T`)
 problem, while any other type that doesn't resolve is left for the compiler to report. A dot
 import (`import . "pkg"`) is a problem at the import, since the scanner can't tell which
 package a dot-imported type comes from.
-It applies build constraints for the host with no build tags. A function whose first parameter
+It applies build constraints for the session's target OS, architecture, and build tags with cgo enabled. A function whose first parameter
 is a `context.Context` is reported as async, without that parameter; the scanner
 recognizes it by how it's written, a selector of `Context` on the file's import of
 `"context"`, since imports aren't read. A `context.Context` in any other parameter is a
