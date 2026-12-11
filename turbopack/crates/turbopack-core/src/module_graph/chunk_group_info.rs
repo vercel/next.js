@@ -342,7 +342,7 @@ impl AsyncLoaderRelevantChunkGroups {
 
     /// Identifies what the available chunk groups `available` (sorted by
     /// [`sort_chunk_group_ids`]) make available to this chunking: the modules and async loaders
-    /// of the observed sets that `available` hits, see [`sum_available_observed`]. `None` when the
+    /// of the observed sets that `available` hits, see `sum_available_observed`. `None` when the
     /// chunking reaches an activatable chunk group, which tests sets that aren't observed.
     ///
     /// `hashes` are the [`ChunkGroupInfo::ident_hashes_by_chunk_groups`] of the same graph.
