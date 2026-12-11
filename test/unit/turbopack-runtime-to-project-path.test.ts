@@ -39,7 +39,8 @@ describe('turbopack runtime toProjectPath', () => {
   })
 
   it('maps requests in the root, keeping their segments', () => {
-    expect(toProjectPath(absoluteRoot, '')).toBe('/ROOT')
+    expect(toProjectPath(absoluteRoot, '')).toBe('/ROOT/')
+    expect(toProjectPath(absoluteRoot + '/', '')).toBe('/ROOT/')
     expect(toProjectPath(path.join(absoluteRoot, 'a.js'), '')).toBe(
       '/ROOT/a.js'
     )
@@ -79,6 +80,9 @@ describe('turbopack runtime toProjectPath', () => {
 
     it('maps the root itself', () => {
       expect(toProjectPath(absoluteRoot, 'apps/web')).toBe('/ROOT/apps/web')
+      expect(toProjectPath(absoluteRoot + '/', 'apps/web')).toBe(
+        '/ROOT/apps/web/'
+      )
     })
 
     it('returns requests outside of the filesystem unchanged', () => {
