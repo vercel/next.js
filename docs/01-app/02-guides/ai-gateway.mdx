@@ -11,7 +11,7 @@ related:
 
 Use a [Route Handler](/docs/app/getting-started/route-handlers) to call a language model from an API endpoint and stream the response as text becomes available. The model call runs on the server, so the browser only needs to send the prompt. You can deploy the Route Handler to Vercel or another host that supports [Next.js streaming](/docs/app/guides/streaming#streaming-in-route-handlers).
 
-This example uses the [AI SDK](https://ai-sdk.dev) with [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). AI Gateway can use your project's identity on Vercel and accepts an API key on other hosts. To call a model provider directly, see the [Route Handler example that uses a provider SDK](/docs/app/api-reference/file-conventions/route#streaming).
+This example uses the [AI SDK](https://ai-sdk.dev) with [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). AI Gateway can use your project's identity on Vercel and accepts an API key on other hosts. To call a model provider directly, install its provider package (for example `@ai-sdk/openai`) or see the [AI SDK providers documentation](https://ai-sdk.dev/providers/ai-sdk-providers).
 
 ## Authenticate with AI Gateway
 
