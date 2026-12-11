@@ -97,7 +97,7 @@ impl InterningTaskId {
 ///
 /// Chunk group indices shift whenever a chunk group is added or removed earlier in the order; a
 /// key doesn't, so everything that names chunk groups outside of [`compute_chunk_group_info`] uses
-/// ids. [`ChunkGroupId::new`] interns a key through the [`intern_chunk_group_key`] task, which is
+/// ids. [`ChunkGroupId::new`] interns a key through the `intern_chunk_group_key` task, which is
 /// determined by the key, so two chunk groups have the same id exactly when they have the same key.
 /// Unlike a hash, ids can't collide, and interning a key needs no [`ChunkGroupInfo`].
 ///
@@ -260,7 +260,7 @@ impl AsyncLoaderRelevantChunkGroups {
 
     /// A replacement for the available chunk groups `available` (sorted by
     /// [`sort_chunk_group_ids`]) that answers every observed test the same way. See
-    /// [`canonicalize_available`].
+    /// `canonicalize_available`.
     pub async fn canonicalize(&self, available: &[ChunkGroupId]) -> Result<Vec<ChunkGroupId>> {
         let chunk_groups = self.chunk_groups.ids().await?;
         if self.reaches_activatable {
