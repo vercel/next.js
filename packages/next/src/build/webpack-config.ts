@@ -92,6 +92,7 @@ import {
 import {
   INSTRUMENTATION_INJECT_STUB_PATH,
   NEXT_PROJECT_ROOT,
+  NEXT_PROJECT_ROOT_DIST,
   NEXT_PROJECT_ROOT_DIST_CLIENT,
 } from './next-dir-paths'
 import { getRspackCore } from '../shared/lib/get-rspack'
@@ -100,7 +101,7 @@ import getWebpackBundler from '../shared/lib/get-webpack-bundler'
 import type { NextBuildContext } from './build-context'
 import type { RootParamsLoaderOpts } from './webpack/loaders/next-root-params-loader'
 import type { InvalidImportLoaderOpts } from './webpack/loaders/next-invalid-import-error-loader'
-import { defaultOverrides } from '../server/require-hook'
+import { defaultOverrides, getProjectReactDir } from '../server/require-hook'
 import JSON5 from 'next/dist/compiled/json5'
 
 type ExcludesFalse = <T>(x: T | false) => x is T
@@ -390,6 +391,7 @@ export default async function getBaseWebpackConfig(
 ): Promise<webpack.Configuration> {
   const bundler = getWebpackBundler()
   const isClient = compilerType === COMPILER_NAMES.client
+  const projectReactDir = !dev && isClient ? getProjectReactDir(dir) : undefined
   const isEdgeServer = compilerType === COMPILER_NAMES.edgeServer
   const isNodeServer = compilerType === COMPILER_NAMES.server
 
@@ -2015,6 +2017,27 @@ export default async function getBaseWebpackConfig(
       ],
     },
     plugins: [
+      projectReactDir &&
+        new bundler.NormalModuleReplacementPlugin(
+          /^(?:react|react-dom)(?:\/|$)/,
+          (resource) => {
+            const { issuer, issuerLayer } = resource.contextInfo
+            if (
+              !resource.createData?.resource &&
+              issuer &&
+              !isWebpackBundledLayer(
+                issuerLayer as WebpackLayerName | null | undefined
+              ) &&
+              (issuer.startsWith(NEXT_PROJECT_ROOT_DIST + path.sep) ||
+                (defaultOverrides['styled-jsx'] &&
+                  issuer.startsWith(defaultOverrides['styled-jsx'] + path.sep)))
+            ) {
+              // The Next.js Pages client may be installed above the app's React.
+              // Keep the original request so Webpack applies browser exports.
+              resource.context = projectReactDir
+            }
+          }
+        ),
       !isClient &&
         config.instrumentationInject?.length &&
         new bundler.NormalModuleReplacementPlugin(

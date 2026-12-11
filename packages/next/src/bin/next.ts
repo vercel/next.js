@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import '../server/require-hook'
+import { bindProjectReactForCli } from '../server/require-hook'
+import { getProjectDir } from '../lib/get-project-dir'
 
 import os from 'os'
 import path from 'path'
@@ -291,11 +292,13 @@ program
           : String(options.internalTrace)
     }
     setupProfilesDir(directory || process.cwd())
+    const dir = getProjectDir(directory)
+    bindProjectReactForCli(dir)
 
     // ensure process exits after build completes so open handles/connections
     // don't cause process to hang
     return import('../cli/next-build.js').then((mod) =>
-      mod.nextBuild(options, directory).then(async () => {
+      mod.nextBuild(options, dir).then(async () => {
         // Save CPU profile before exiting if enabled
         if (options.experimentalCpuProf) {
           await mod.saveCpuProfile()
@@ -598,8 +601,10 @@ program
       process.env.__NEXT_PRIVATE_CPU_PROFILE = 'start-main'
     }
     setupProfilesDir(directory || process.cwd())
+    const dir = getProjectDir(directory)
+    bindProjectReactForCli(dir)
     return import('../cli/next-start.js').then((mod) =>
-      mod.nextStart(options, directory)
+      mod.nextStart(options, dir)
     )
   })
   .usage('[directory] [options]')
