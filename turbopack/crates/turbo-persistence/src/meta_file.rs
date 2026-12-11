@@ -462,7 +462,7 @@ impl MetaFile {
 
             let amqf_bytes = amqf_data
                 .get(start_of_amqf_data_offset as usize..end_of_amqf_data_offset as usize)
-                .expect("AMQF data out of bounds");
+                .context("AMQF data out of bounds")?;
             // Deserialize the filter borrowing from the stable backing, then erase the lifetime.
             let amqf: qfilter::FilterRef<'_> =
                 postcard::from_bytes(amqf_bytes).with_context(|| {

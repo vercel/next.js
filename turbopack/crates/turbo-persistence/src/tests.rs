@@ -3871,6 +3871,22 @@ fn chunked_le_u32_full_cycle(#[case] mmap: bool) -> Result<()> {
         }
         db.commit_write_batch(batch)?;
         db.full_compact()?;
+        let metas = db.meta_info()?;
+        let hot_bottom_count = metas
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter(|e| e.flags.bottom() && !e.flags.cold())
+            .count();
+        let cold_bottom_count = metas
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter(|e| e.flags.bottom() && e.flags.cold())
+            .count();
+        assert!(
+            hot_bottom_count > 0 && cold_bottom_count > 0,
+            "expected compaction to split read vs unread keys into hot ({hot_bottom_count}) and \
+             cold ({cold_bottom_count}) bottom files"
+        );
         db.shutdown();
     }
 
@@ -3895,6 +3911,37 @@ fn chunked_le_u32_full_cycle(#[case] mmap: bool) -> Result<()> {
         assert_eq!(db.get(0, key)?.as_deref(), expected.as_deref(), "get k={k}");
     }
     db.shutdown();
+    Ok(())
+}
+
+#[test]
+fn key_hash_config_mismatch_fails_to_open() -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let path = tempdir.path();
+
+    let mut chunked_config = DbConfig::<1>::default();
+    chunked_config.family_configs[0].key_hash = KeyHash::ChunkedLeU32;
+    {
+        let db = open_db_with_config::<1>(path, chunked_config)?;
+        let batch = db.write_batch()?;
+        batch.put(
+            0,
+            1u32.to_le_bytes().to_vec(),
+            b"hello world!".to_vec().into(),
+        )?;
+        db.commit_write_batch(batch)?;
+        db.shutdown();
+    }
+
+    let mut xxh3_config = DbConfig::<1>::default();
+    xxh3_config.family_configs[0].key_hash = KeyHash::Xxh3;
+    let err = open_db_with_config::<1>(path, xxh3_config)
+        .err()
+        .expect("opening with mismatched KeyHash must fail");
+    assert!(
+        format!("{err:#}").contains("KeyHash configuration mismatch"),
+        "unexpected error: {err:#}"
+    );
     Ok(())
 }
 

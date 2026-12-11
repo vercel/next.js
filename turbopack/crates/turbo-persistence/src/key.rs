@@ -372,7 +372,10 @@ pub fn hash_key(key: &impl KeyBase) -> u64 {
 mod tests {
     use std::cmp::Ordering;
 
-    use crate::{QueryKey, key::hash_key};
+    use crate::{
+        QueryKey,
+        key::{CHUNKED_U32_LOCALITY_MASK, KeyBase, KeyHash, hash_key},
+    };
 
     #[test]
     fn tuple() {
@@ -396,5 +399,55 @@ mod tests {
         let h3 = hash_key(&(vec![1, 2, 3], 4u8));
         assert_eq!(h2, h1);
         assert_eq!(h3, h1);
+    }
+
+    #[test]
+    fn chunked_le_u32_preserves_locality_and_falls_back() {
+        // Consecutive keys within the same 1,024-key chunk produce strictly adjacent sort hashes.
+        let base = 2048u32;
+        let first = KeyHash::ChunkedLeU32.hash_key(&base.to_le_bytes());
+        for offset in 1..1024u32 {
+            let h = KeyHash::ChunkedLeU32.hash_key(&(base + offset).to_le_bytes());
+            assert_eq!(h, first + offset as u64);
+        }
+
+        // Keys in a different chunk get a distinct mixed upper prefix.
+        let next_chunk = KeyHash::ChunkedLeU32.hash_key(&(base + 1024).to_le_bytes());
+        assert_ne!(
+            next_chunk & !CHUNKED_U32_LOCALITY_MASK,
+            first & !CHUNKED_U32_LOCALITY_MASK
+        );
+
+        // Non-4-byte keys fall back to standard xxh3.
+        let short_key: &[u8] = &[1, 2, 3];
+        let long_key: &[u8] = &[1, 2, 3, 4, 5];
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&short_key),
+            hash_key(&short_key)
+        );
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&long_key),
+            hash_key(&long_key)
+        );
+
+        // Default KeyBase::as_u32_le on composite keys matches the slice fast path.
+        let composite_4 = (&[1u8, 2][..], &[3u8, 4][..]);
+        let flat_4: &[u8] = &[1, 2, 3, 4];
+        assert_eq!(composite_4.as_u32_le(), flat_4.as_u32_le());
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&composite_4),
+            KeyHash::ChunkedLeU32.hash_key(&flat_4)
+        );
+        let composite_3 = (&[1u8, 2][..], 3u8);
+        assert_eq!(composite_3.as_u32_le(), None);
+
+        // AMQF fingerprint is identity for Xxh3 and mixed for ChunkedLeU32.
+        assert_eq!(KeyHash::Xxh3.amqf_fingerprint(first), first);
+        assert_ne!(
+            KeyHash::ChunkedLeU32.amqf_fingerprint(first + 1),
+            KeyHash::ChunkedLeU32
+                .amqf_fingerprint(first)
+                .wrapping_add(1)
+        );
     }
 }

@@ -1874,7 +1874,7 @@ mod tests {
     fn many_small_values() -> Result<()> {
         let dir = tempfile::tempdir()?;
         // Create enough small entries to trigger multiple small value block flushes.
-        // MIN_SMALL_VALUE_BLOCK_SIZE = 8KB, each value is 200 bytes -> ~40 entries per block.
+        // MIN_SMALL_VALUE_BLOCK_SIZE = 16KB, each value is 200 bytes -> ~80 entries per block.
         let count = 200;
         let mut entries: Vec<TestEntry> = (0..count)
             .map(|i| {
