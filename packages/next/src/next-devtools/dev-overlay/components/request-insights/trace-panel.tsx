@@ -95,6 +95,10 @@ export function Trace({
   })
   const handleTraceKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.target !== event.currentTarget) {
+        return
+      }
+
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return
       }
