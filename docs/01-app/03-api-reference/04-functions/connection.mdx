@@ -3,9 +3,11 @@ title: connection
 description: API Reference for the connection function.
 ---
 
-The `connection()` function allows you to indicate rendering should wait for an incoming user request before continuing.
+The `connection()` function asserts that the code after it only runs for an incoming user request. Rendering waits for the request before continuing, and calling it inside a cache scope throws an error.
 
-It's useful when a component doesn't use [Request-time APIs](/docs/app/glossary#request-time-apis) like `cookies` or `headers`, but still needs to produce different output per request, such as `Math.random()` or `new Date()`.
+It's useful when a component doesn't use [Request-time APIs](/docs/app/glossary#request-time-apis) like `cookies` or `headers`, but its output must never be prerendered or cached. Without Cache Components, it's also how such a component renders per request, for example to produce `Math.random()` or `new Date()`.
+
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), use [`io()`](/docs/app/api-reference/functions/io) for per-request values like these instead, unless the code must never be cached. See [how `io()` differs from `connection()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection).
 
 ```tsx filename="app/page.tsx" switcher
 import { connection } from 'next/server'
@@ -39,7 +41,7 @@ async function getRandomValue() {
 
 ### Synchronous database drivers
 
-Queries from synchronous database drivers like `better-sqlite3` complete during prerendering. Call `connection()` before your query to wait for an incoming request before running it:
+Queries from synchronous database drivers like `better-sqlite3` complete during prerendering. Call `connection()` before your query to wait for an incoming request before running it. With Cache Components, use [`io()`](/docs/app/api-reference/functions/io#usage) instead unless the query must never run inside a cache scope:
 
 ```ts filename="app/lib/data.ts" switcher
 import { connection } from 'next/server'
@@ -88,7 +90,7 @@ function connection(): Promise<void>
 - `connection` replaces [`unstable_noStore`](/docs/app/api-reference/functions/unstable_noStore) to better align with the future of Next.js.
 - The function is only necessary when dynamic rendering is required and common Request-time APIs are not used.
 - With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), place the component that calls `connection()` inside a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary, either directly or through an ancestor such as a [`loading.js`](/docs/app/api-reference/file-conventions/loading) file. The nearest boundary's fallback is prerendered into the [static shell](/docs/app/glossary#static-shell), and the code after `connection()` runs at request time. Without a boundary, navigations to the route [block instead of being instant](/docs/messages/blocking-prerender-dynamic).
-- With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), prefer [`io()`](/docs/app/api-reference/functions/io) for excluding content from the static shell. It works the same way, and it can also be called inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, where it resolves immediately. Reach for `connection()` only when rendering should wait for a real user request.
+- Calling `connection()` inside [`"use cache"`](/docs/app/api-reference/directives/use-cache) or [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private) throws an error. Call it outside the cached function. [`io()`](/docs/app/api-reference/functions/io) resolves immediately inside a cache scope instead, so the value is cached with the result.
 
 ### Version History
 
