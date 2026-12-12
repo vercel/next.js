@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
+import { findPagesDir } from '../lib/find-pages-dir'
+import { discoverRoutes } from '../build/route-discovery'
 import loadConfig from '../server/config'
 import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
 
@@ -25,22 +26,52 @@ export async function nextGraph(
   const projectRequire = createRequire(join(dir, 'package.json'))
   let entry: string
   try {
-    entry = projectRequire.resolve('@vercel/turbograph-query/cli')
+    entry = projectRequire.resolve('@next/route-graph')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') {
       throw error
     }
     console.error(
-      'next graph requires @vercel/turbograph-query in the project.'
+      'Install @next/route-graph as a dev dependency matching your next version to use next graph.'
     )
     process.exitCode = 1
     return
   }
 
-  const args = [entry, lens]
-  if (target !== undefined) args.push(target)
-  if (json) args.push('--json')
-  const result = spawnSync(process.execPath, args, { stdio: 'inherit' })
-  if (result.error) throw result.error
-  process.exitCode = result.status ?? 1
+  const { appDir, pagesDir } = findPagesDir(dir)
+  const routes = await discoverRoutes({
+    appDir,
+    pagesDir,
+    baseDir: dir,
+    isDev: false,
+    isSrcDir:
+      appDir === join(dir, 'src', 'app') ||
+      pagesDir === join(dir, 'src', 'pages'),
+    pageExtensions: config.pageExtensions,
+  })
+  const context = {
+    entries: [
+      ...routes.appRoutes.map((r) => ({ ...r, kind: 'page' as const })),
+      ...routes.appRouteHandlers.map((r) => ({
+        ...r,
+        kind: 'handler' as const,
+      })),
+      ...routes.pageRoutes.map((r) => ({ ...r, kind: 'page' as const })),
+      ...routes.pageApiRoutes.map((r) => ({ ...r, kind: 'handler' as const })),
+    ],
+    layouts: routes.layoutRoutes.map((r) => r.filePath),
+    appDir: appDir && relative(dir, appDir),
+    pageExtensions: config.pageExtensions,
+    tsconfigPath: config.typescript.tsconfigPath ?? 'tsconfig.json',
+    distDir: config.distDir,
+  }
+  const graph: typeof import('@next/route-graph') = projectRequire(entry)
+  try {
+    const rows = await graph.queryRouteGraph(dir, context, lens, target)
+    console.log(json ? JSON.stringify(rows) : graph.formatGraph(rows))
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    console.error(error.message)
+    process.exitCode = 1
+  }
 }

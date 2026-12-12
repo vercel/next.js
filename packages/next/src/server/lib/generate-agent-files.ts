@@ -28,7 +28,7 @@ const LEGACY_AGENT_RULES_END_MARKER = '<!-- NEXT-AGENTS-MD-END -->'
 
 function buildAgentRulesBlock(routeGraph: boolean): string {
   const graphHint = routeGraph
-    ? 'When tracing a route through the source, you can use `next graph routes` to find its entry point and `next graph traps <route>` to inspect its Suspense boundaries and data reads.\n\n'
+    ? 'If `@next/route-graph` is installed and you are investigating a blocked navigation or a Suspense fallback, run `next graph routes`, then `next graph traps <route>` before editing. Open the reported source locations to check which reads are inside each boundary.\n\n'
     : ''
   return `${AGENT_RULES_START_MARKER}
 

@@ -138,6 +138,7 @@
     "@next/plugin-storybook": "workspace:*",
     "@next/polyfill-module": "workspace:*",
     "@next/polyfill-nomodule": "workspace:*",
+    "@next/route-graph": "workspace:*",
     "@next/swc": "workspace:*",
     "@next/third-parties": "workspace:*",
     "@opentelemetry/api": "1.4.1",

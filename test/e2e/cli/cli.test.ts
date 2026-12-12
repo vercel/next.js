@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, killApp, retry } from 'next-test-utils'
 import path, { join } from 'path'
+import { tmpdir } from 'os'
 // @ts-expect-error
 import pkg from 'next/package'
 import http from 'http'
@@ -493,10 +494,10 @@ describe('CLI Usage', () => {
   })
 
   describe('graph', () => {
-    test('resolves the optional query package from the project and forwards its result', async () => {
-      const cwd = await fs.mkdtemp(join(next.testDir, 'graph-project-'))
+    test('runs source queries only when the project opts in and installs the package', async () => {
+      const cwd = await fs.mkdtemp(join(tmpdir(), 'next-graph-'))
       try {
-        const args = ['graph', 'traps', '/settings', '--json']
+        const args = ['graph', 'routes', '--json']
         const config = join(cwd, 'next.config.mjs')
         await fs.writeFile(config, 'export default {}')
         const disabled = await next.runCommand(args, { cwd })
@@ -508,26 +509,41 @@ describe('CLI Usage', () => {
         )
         const missing = await next.runCommand(args, { cwd })
         expect(missing.code).toBe(1)
-        expect(missing.stderr).toContain('@vercel/turbograph-query')
-
-        const dir = join(cwd, 'node_modules/@vercel/turbograph-query')
-        await fs.mkdir(dir, { recursive: true })
-        await fs.writeFile(
-          join(dir, 'package.json'),
-          JSON.stringify({ exports: { './cli': './query.mjs' } })
+        expect(missing.stderr).toContain('Install @next/route-graph')
+        const scope = join(cwd, 'node_modules', '@next')
+        await fs.mkdir(scope, { recursive: true })
+        await fs.symlink(
+          path.dirname(require.resolve('@next/route-graph/package.json')),
+          join(scope, 'route-graph'),
+          'junction'
         )
+        const routeDir = join(cwd, 'src', 'app', '(group)', '[slug]')
+        await fs.mkdir(routeDir, { recursive: true })
         await fs.writeFile(
-          join(dir, 'query.mjs'),
-          'console.log(JSON.stringify(process.argv.slice(2))); process.exitCode = 7'
+          join(routeDir, 'page.jsx'),
+          'export default async function Page() { return await getData() }'
         )
         const result = await next.runCommand(args, { cwd })
-        expect(result.code).toBe(7)
+        expect(result.code).toBe(0)
         expect(JSON.parse(result.stdout)).toEqual([
-          'traps',
-          '/settings',
-          '--json',
+          {
+            kind: 'page',
+            detail: '/[slug]',
+            file: 'src/app/(group)/[slug]/page.jsx',
+          },
         ])
-
+        const trace = await next.runCommand(['graph', 'traps', '/[slug]'], {
+          cwd,
+        })
+        expect(trace.code).toBe(0)
+        expect(trace.stdout).toContain(
+          'await getData()  src/app/(group)/[slug]/page.jsx:1:'
+        )
+        const unknown = await next.runCommand(['graph', 'traps', '/absent'], {
+          cwd,
+        })
+        expect(unknown.code).toBe(1)
+        expect(unknown.stderr).toContain('next graph routes')
         const invalid = await next.runCommand(['graph', 'check'], {
           cwd,
         })

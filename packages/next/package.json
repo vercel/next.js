@@ -175,6 +175,7 @@
     "@next/polyfill-module": "workspace:*",
     "@next/polyfill-nomodule": "workspace:*",
     "@next/react-refresh-utils": "workspace:*",
+    "@next/route-graph": "workspace:*",
     "@next/swc": "workspace:*",
     "@opentelemetry/api": "1.6.0",
     "@playwright/test": "1.61.0",
