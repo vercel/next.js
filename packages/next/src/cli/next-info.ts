@@ -53,6 +53,18 @@ type PlatformTaskScript =
     }
 
 function getPackageVersion(packageName: string) {
+  // Resolve from the app directory first so the versions reported are the ones
+  // the app installed. Resolving from the CLI's own path picks up whatever copy
+  // sits next to (or inside) it instead, which differs when the CLI runs from a
+  // global or `npx` install, or when the package next ships with is nested.
+  try {
+    return require(
+      require.resolve(`${packageName}/package.json`, {
+        paths: [process.cwd()],
+      })
+    ).version
+  } catch {}
+
   try {
     return require(`${packageName}/package.json`).version
   } catch {

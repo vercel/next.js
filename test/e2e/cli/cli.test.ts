@@ -1228,6 +1228,36 @@ Next.js Config:
       matchInfoOutput(info.stdout)
     })
 
+    test('should report the versions installed in the project', async () => {
+      // The CLI resolves packages from its own path too, and that copy is not
+      // necessarily the one the project installed. Cover a project whose copy
+      // disagrees with the one next ships alongside it.
+      const projectDir = await fs.mkdtemp(
+        join(next.testDir, 'next-info-project-')
+      )
+
+      try {
+        await fs.writeFile(
+          join(projectDir, 'package.json'),
+          JSON.stringify({ name: 'next-info-project', private: true })
+        )
+        const projectReactDir = join(projectDir, 'node_modules', 'react')
+        await fs.mkdir(projectReactDir, { recursive: true })
+        await fs.writeFile(
+          join(projectReactDir, 'package.json'),
+          JSON.stringify({ name: 'react', version: '0.0.0-project' })
+        )
+
+        const info = await next.runCommand(['info'], { cwd: projectDir })
+
+        expect(info.stdout).toContain('react: 0.0.0-project')
+        // The CLI still reports its own version when the project has no copy.
+        expect(info.stdout).toMatch(/\n {2}next: \d/)
+      } finally {
+        await fs.rm(projectDir, { recursive: true, force: true })
+      }
+    })
+
     test('should not leak package manager command errors', async () => {
       const marker = 'next-info-yarn-command-not-found'
       const binDir = await fs.mkdtemp(join(next.testDir, 'next-info-bin-'))
