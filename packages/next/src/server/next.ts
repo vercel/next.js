@@ -695,7 +695,11 @@ function createServer(
 
 // Support commonjs `require('next')`
 module.exports = createServer
-// exports = module.exports
+// The compiled `export default` below is defined on the original `exports`
+// object, which the line above replaces. Code compiled from
+// `import next from 'next'` without esModuleInterop reads
+// `require('next').default`, so define it on the new export too.
+module.exports.default = createServer
 
 // Support `import next from 'next'`
 export default createServer
