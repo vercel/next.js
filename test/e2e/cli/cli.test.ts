@@ -497,25 +497,9 @@ describe('CLI Usage', () => {
     test('runs source queries only when the project opts in and installs the package', async () => {
       const cwd = await fs.mkdtemp(join(tmpdir(), 'next-graph-'))
       try {
-        const args = ['graph', 'routes', '--json']
-        const config = join(cwd, 'next.config.mjs')
-        await fs.writeFile(config, 'export default {}')
-        const disabled = await next.runCommand(args, { cwd })
-        expect(disabled.code).toBe(1)
-        expect(disabled.stderr).toContain('experimental.routeGraph')
         await fs.writeFile(
-          config,
-          'export default { experimental: { routeGraph: true } }'
-        )
-        const missing = await next.runCommand(args, { cwd })
-        expect(missing.code).toBe(1)
-        expect(missing.stderr).toContain('Install @next/route-graph')
-        const scope = join(cwd, 'node_modules', '@next')
-        await fs.mkdir(scope, { recursive: true })
-        await fs.symlink(
-          path.dirname(require.resolve('@next/route-graph/package.json')),
-          join(scope, 'route-graph'),
-          'junction'
+          join(cwd, 'package.json'),
+          JSON.stringify({ name: 'graph-fixture', private: true })
         )
         const routeDir = join(cwd, 'src', 'app', '(group)', '[slug]')
         await fs.mkdir(routeDir, { recursive: true })
@@ -524,6 +508,32 @@ describe('CLI Usage', () => {
           'export default async function Page() { return await getData() }'
         )
         await fs.writeFile(join(cwd, 'src/app/robots.txt'), 'User-agent: *')
+        const args = ['graph', 'routes', '--json']
+        const config = join(cwd, 'next.config.mjs')
+        await fs.writeFile(config, 'export default {}')
+        const disabled = await next.runCommand(args, { cwd })
+        expect(disabled).toMatchObject({
+          code: 1,
+          stdout: '',
+          stderr: expect.stringContaining('experimental.routeGraph'),
+        })
+        await fs.writeFile(
+          config,
+          'export default { experimental: { routeGraph: true } }'
+        )
+        const missing = await next.runCommand(args, { cwd })
+        expect(missing).toMatchObject({
+          code: 1,
+          stdout: '',
+          stderr: expect.stringContaining('Install @next/route-graph'),
+        })
+        const scope = join(cwd, 'node_modules', '@next')
+        await fs.mkdir(scope, { recursive: true })
+        await fs.symlink(
+          path.dirname(require.resolve('@next/route-graph/package.json')),
+          join(scope, 'route-graph'),
+          'junction'
+        )
         const result = await next.runCommand(args, { cwd })
         expect(result.code).toBe(0)
         expect(JSON.parse(result.stdout)).toEqual([

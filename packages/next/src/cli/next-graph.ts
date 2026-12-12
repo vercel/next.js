@@ -6,6 +6,7 @@ import { isAPIRoute } from '../lib/is-api-route'
 import { createValidFileMatcher } from '../server/lib/find-page-file'
 import { discoverRoutes } from '../build/route-discovery'
 import loadConfig from '../server/config'
+import { printAndExit } from '../server/lib/utils'
 import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
 
 export async function nextGraph(
@@ -18,11 +19,9 @@ export async function nextGraph(
     silent: true,
   })
   if (!config.experimental.routeGraph) {
-    console.error(
+    return printAndExit(
       'Enable experimental.routeGraph in next.config to use next graph.'
     )
-    process.exitCode = 1
-    return
   }
 
   const projectRequire = createRequire(join(dir, 'package.json'))
@@ -33,11 +32,9 @@ export async function nextGraph(
     if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') {
       throw error
     }
-    console.error(
+    return printAndExit(
       'Install @next/route-graph as a dev dependency matching your next version to use next graph.'
     )
-    process.exitCode = 1
-    return
   }
 
   const { appDir, pagesDir } = findPagesDir(dir)
@@ -83,7 +80,6 @@ export async function nextGraph(
     console.log(json ? JSON.stringify(rows) : graph.formatGraph(rows))
   } catch (error) {
     if (!(error instanceof Error)) throw error
-    console.error(error.message)
-    process.exitCode = 1
+    printAndExit(error.message)
   }
 }
