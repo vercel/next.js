@@ -72,10 +72,10 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "scheduler": "0.0.0-experimental-a1612768-20261130"
+    "scheduler": "0.0.0-experimental-1b7f0e29-20261204"
   },
   "peerDependencies": {
-    "react": "0.0.0-experimental-a1612768-20261130"
+    "react": "0.0.0-experimental-1b7f0e29-20261204"
   },
   "browser": {
     "./server.js": "./server.browser.js",

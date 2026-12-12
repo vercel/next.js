@@ -2966,7 +2966,7 @@ var teeDispatcher = Object.freeze({
 function createTee$1(response) {
   var readerTasks = [],
     tee = {
-      _version: "19.3.0-experimental-a1612768-20261130",
+      _version: "19.3.0-experimental-1b7f0e29-20261204",
       _dispatcher: teeDispatcher,
       _elementFields: ELEMENT_FIELDS,
       _response: response,

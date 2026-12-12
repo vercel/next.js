@@ -1090,7 +1090,7 @@ function RequestInstance(
   pingedTasks.push(type);
 }
 function attachTee(request, tee) {
-  if ("19.3.0-experimental-a1612768-20261130" !== tee._version)
+  if ("19.3.0-experimental-1b7f0e29-20261204" !== tee._version)
     throw Error(
       "The tee was created by a different version of React than the one rendering. The Flight Client and Server must be the same version."
     );
@@ -1234,6 +1234,7 @@ function writeLedgerEntry(unit, type, entry) {
 function addToLedger(type, entry) {
   var unit = resolveRunningUnit();
   null !== unit &&
+    0 < unit.request.abortableTasks.size &&
     (("string" !== typeof entry && "bigint" !== typeof entry) ||
       throwIfTaintedValue(entry),
     writeLedgerEntry(unit, type, entry));
@@ -1304,8 +1305,8 @@ function serializeThenable(request, task, thenable) {
       var settled = !1;
       thenable.then(
         function (value) {
-          settled ||
-            11 < request.status ||
+          !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size &&
             ((settled = !0),
             (value = createTaskWithID(
               request,
@@ -1324,7 +1325,10 @@ function serializeThenable(request, task, thenable) {
             pingTask(request, value));
         },
         function (reason) {
-          if (!(settled || 11 < request.status)) {
+          if (
+            !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size
+          ) {
             settled = !0;
             var newTask = createTaskWithID(
               request,
@@ -1570,12 +1574,13 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
   return serializeByValueID(streamTask.id);
 }
 function emitHint(request, code, model) {
-  model = stringify(model);
-  code = ":H" + code + model + "\n";
-  request.completedHintChunks.push(code);
-  teeWireRow(request, code);
-  completeWork(request);
-  enqueueFlush(request);
+  0 < request.abortableTasks.size &&
+    ((model = stringify(model)),
+    (code = ":H" + code + model + "\n"),
+    request.completedHintChunks.push(code),
+    teeWireRow(request, code),
+    completeWork(request),
+    enqueueFlush(request));
 }
 function readThenable(thenable) {
   if ("fulfilled" === thenable.status) return thenable.value;
@@ -2356,6 +2361,22 @@ function serializeBlob(request, blob) {
 function escapeStringValue(value) {
   return "$" === value[0] ? "$" + value : value;
 }
+var surrogateCodeUnit = /[\uD800-\uDFFF]/;
+function isWellFormedString(value) {
+  if ("function" === typeof value.isWellFormed) return value.isWellFormed();
+  var start = value.search(surrogateCodeUnit);
+  if (-1 === start) return !0;
+  for (; start < value.length; start++) {
+    var code = value.charCodeAt(start);
+    if (!(55296 > code || 57343 < code)) {
+      if (56319 < code) return !1;
+      code = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+      if (56320 > code || 57343 < code) return !1;
+      start++;
+    }
+  }
+  return !0;
+}
 function serializeImportString(request, value) {
   if (16 > value.length) return escapeStringValue(value);
   var writtenStrings = request.writtenImportStrings,
@@ -2721,7 +2742,9 @@ function renderModelDestructive(
       "Z" === value[value.length - 1] &&
       parent[parentPropertyName] instanceof Date
         ? "$D" + value
-        : 1024 <= value.length && null !== byteLengthOfChunk
+        : 1024 <= value.length &&
+            null !== byteLengthOfChunk &&
+            isWellFormedString(value)
           ? (request.pendingChunks++,
             (task = request.nextChunkId++),
             emitTextChunk(request, task, value, !1),
@@ -3103,9 +3126,15 @@ function emitTextChunk(request, id, text, debug) {
 }
 function emitChunk(request, task, value, byValue) {
   var id = task.id;
-  if ("string" === typeof value && null !== byteLengthOfChunk)
-    throwIfTaintedValue(value), emitTextChunk(request, id, value, !1);
-  else if (
+  if (
+    "string" === typeof value &&
+    null !== byteLengthOfChunk &&
+    (throwIfTaintedValue(value), isWellFormedString(value))
+  ) {
+    emitTextChunk(request, id, value, !1);
+    return;
+  }
+  if (
     "object" === typeof value &&
     null !== value &&
     value.$$typeof === SERVER_REFERENCE_TAG
