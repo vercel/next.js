@@ -38,8 +38,8 @@ use crate::{
     },
     references::async_module::{AsyncModule, OptionAsyncModule},
     runtime_functions::{
-        TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_EXPORT_VALUE, TURBOPACK_EXTERNAL_IMPORT,
-        TURBOPACK_EXTERNAL_REQUIRE, TURBOPACK_LOAD_BY_URL,
+        TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_EXTERNAL_IMPORT, TURBOPACK_EXTERNAL_REQUIRE,
+        TURBOPACK_LOAD_BY_URL, TURBOPACK_MODULE,
     },
     utils::StringifyJs,
 };
@@ -241,7 +241,9 @@ impl CachedExternalModule {
         {
             writeln!(code, "{TURBOPACK_EXPORT_NAMESPACE}(mod);")?;
         } else {
-            writeln!(code, "{TURBOPACK_EXPORT_VALUE}(mod);")?;
+            // Not `TURBOPACK_EXPORT_VALUE`: that gives `export default` semantics, but globals
+            // and scripts keep the usual ESM interop (e.g. `__esModule`) of their `exports`.
+            writeln!(code, "{TURBOPACK_MODULE}.exports = mod;")?;
         }
 
         Ok(EcmascriptModuleContent {

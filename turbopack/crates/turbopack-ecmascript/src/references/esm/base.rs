@@ -263,6 +263,20 @@ impl ReferencedAsset {
         Ok(match self {
             ReferencedAsset::Some(asset) => {
                 if let Some(ctxt) = scope_hoisting_context.get_module_syntax_context(*asset)
+                    && export.as_deref() == Some("default")
+                    && let EcmascriptExports::Value = *asset.get_exports().await?
+                {
+                    // A merged module with a single `__turbopack_export_value__(expr)` statement
+                    // declares the value as its default export binding, like `export default expr`
+                    // (see `ExportValueLowering`). Other exports are read from the value through
+                    // the runtime namespace of the module, as it is still registered.
+                    return Ok(Some(ReferencedAssetIdent::LocalBinding {
+                        ident: rcstr!("default"),
+                        ctxt,
+                        liveness: Liveness::Constant,
+                    }));
+                }
+                if let Some(ctxt) = scope_hoisting_context.get_module_syntax_context(*asset)
                     && let Some(export) = &export
                     && let EcmascriptExports::EsmExports(exports) = *asset.get_exports().await?
                 {
