@@ -8,11 +8,13 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from 'http'
+import { availableParallelism } from 'os'
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
 import { proxyNativeRequest } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
+import { SWITCHYARD_ROUTE_GO_MAXPROCS_ENV } from './switchyard-env'
 
 const noop = () => {}
 
@@ -98,6 +100,84 @@ export type NativeRouteWorkerEvent =
   | Readonly<{ event: 'gone'; address: string; token: string }>
 
 let workerObserver: ((event: NativeRouteWorkerEvent) => void) | undefined
+
+/** Whether this process serves behind Switchyard (see switchyard.ts). */
+let behindSwitchyard = false
+
+/**
+ * Called by Switchyard when `next start` starts it, so the Go workers this
+ * process starts get Switchyard's thread limit (routeGoMaxProcs).
+ */
+export function applySwitchyardWorkerLimits() {
+  behindSwitchyard = true
+}
+
+/**
+ * How many threads a Go worker runs Go code on at once, by default, when
+ * `next start` runs behind Switchyard.
+ *
+ * Go's own default is one thread per core, for every Go process. Behind
+ * Switchyard, `next start` runs several processes on the same machine: Node,
+ * Switchyard (a Go process too), the app's route.go worker (a production
+ * build compiles every route.go into one executable, so one worker serves
+ * them all) and, with proxy.go, its worker. With every one of them using all
+ * the cores, they spend their CPU waking each other instead of serving
+ * requests.
+ */
+export const DEFAULT_ROUTE_GO_MAXPROCS = 4
+
+/**
+ * The GOMAXPROCS to start a Go worker (route.go or proxy.go) with, or
+ * undefined to leave the worker's environment as it is.
+ *
+ * In order: without Switchyard (behindSwitchyard false), nothing changes,
+ * whatever the environment says. Otherwise
+ * __NEXT_EXPERIMENTAL_SWITCHYARD_ROUTE_GO_MAXPROCS, when Go would accept it,
+ * sets it. Otherwise a GOMAXPROCS the user set is kept (the worker inherits
+ * it). Otherwise the default applies, but never above `cores`
+ * (os.availableParallelism()). Go 1.24 doesn't count a container's CPU
+ * quota, so without this a worker in a 2-CPU container on a large host would
+ * run on every one of the host's cores.
+ *
+ * Limits (measured in a 2-CPU container on a 15-core host):
+ * - os.availableParallelism() counts the quota on Node 22 and 24 (2), not on
+ *   Node 20 (15), so on Node 20 such a container gets 4.
+ * - Go counts the quota itself, and follows changes while the process runs,
+ *   only when the app's go.mod says go 1.25 or later (the containermaxprocs
+ *   and updatemaxprocs GODEBUG defaults), whatever the toolchain. Any
+ *   GOMAXPROCS, this one included, turns that off. For such an app the result
+ *   is the same number on Node 22 or 24, fixed at start; on Node 20 it is 4
+ *   where Go would have picked 2. For apps on go 1.24 or lower, Go ignores
+ *   the quota and this cap is what limits the worker.
+ * - The limit is for the worker, so all of an app's route.go handlers share
+ *   at most 4 cores, also for requests that go through Node.
+ *   __NEXT_EXPERIMENTAL_SWITCHYARD_ROUTE_GO_MAXPROCS raises it.
+ */
+export function routeGoMaxProcs(
+  env: Readonly<Record<string, string | undefined>>,
+  cores: number,
+  switchyard: boolean
+): string | undefined {
+  if (!switchyard) return undefined
+  const configured = env[SWITCHYARD_ROUTE_GO_MAXPROCS_ENV]
+  if (configured !== undefined && goAcceptsMaxProcs(configured)) {
+    return configured
+  }
+  if (env.GOMAXPROCS !== undefined && goAcceptsMaxProcs(env.GOMAXPROCS)) {
+    return undefined
+  }
+  return String(Math.max(1, Math.min(DEFAULT_ROUTE_GO_MAXPROCS, cores)))
+}
+
+/**
+ * Whether Go's runtime accepts value as GOMAXPROCS: decimal digits only (no
+ * sign; leading zeros are fine) for a number from 1 to 2^31 - 1.
+ */
+function goAcceptsMaxProcs(value: string): boolean {
+  if (!/^\d+$/.test(value)) return false
+  const n = Number(value)
+  return n >= 1 && n <= 2 ** 31 - 1
+}
 
 /**
  * Registers the one observer of every NativeRouteManager's workers, replacing
@@ -194,9 +274,20 @@ export class NativeRouteManager {
   }
 
   private async launch(executable: string, token: string): Promise<Worker> {
+    // Under Switchyard, the worker's Go runtime gets a thread limit of its
+    // own (see routeGoMaxProcs).
+    const maxProcs = routeGoMaxProcs(
+      process.env,
+      availableParallelism(),
+      behindSwitchyard
+    )
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
       stdio: ['pipe', 'pipe', 'inherit'],
-      env: { ...process.env, __NEXT_GO_TOKEN: token },
+      env: {
+        ...process.env,
+        __NEXT_GO_TOKEN: token,
+        ...(maxProcs !== undefined && { GOMAXPROCS: maxProcs }),
+      },
       windowsHide: true,
     })
     const worker: Worker = {
